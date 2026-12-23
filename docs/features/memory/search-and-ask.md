@@ -292,7 +292,9 @@ whatever the `namespace_scope`. Each carries `private: true`, `private_to`, the 
   similarity alone, over the threshold of the caller's own namespace, adding at most 300 ms.
   A read that fails or is slow answers none, and `degraded` says
   `memory.search: private_notes_unread`. The filters of the request hold but `agent`: a note
-  is the person's, whichever agent saved it.
+  is the person's, whichever agent saved it. A reply over its
+  [budget](../../reference/read-envelope.md#reply-budget) leaves the notes out before any of
+  `results`, with the same word in `degraded`.
 - **Where it is recorded.** The served counters and the read receipts of a note are those of
   the caller's own namespace.
 

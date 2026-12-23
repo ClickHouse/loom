@@ -1320,6 +1320,9 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.
     known_version: int | str | None = None
+    # Not on the wire. False skips the count behind `today`: the list of the private notes
+    # beside a team's page has no use for it.
+    _count_today: bool = True
 
 
 class _MemoryListEntry(
@@ -1490,8 +1493,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # the same time fields and filters. Set exactly when `truncated` is true.
     next_cursor: str | None = None
     # The parts of the answer that could not be read, as "<op>: <what is missing>":
-    # `memory.list: code_links_dropped` when no entry could carry its `code_state`. Left
-    # out when the answer is whole.
+    # `memory.list: code_links_dropped` when no entry could carry its `code_state`,
+    # `memory.list: private_notes_unread` when some private notes are missing. Those are the
+    # caller's own notes below, not read in time or with no room in the reply. Left out when
+    # the answer is whole.
     degraded: list[str] = Field(default_factory=list)
     # On a first page, the caller's own private notes about this namespace that pass the
     # list's filters (its `agent` aside), newest first and at most 50, each with

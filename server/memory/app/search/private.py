@@ -13,8 +13,9 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from server.core import cut_deadline
 from server.core.background import create_deferred_task
-from server.core.ch import pool_has_room
+from server.core.ch import NoRoom, pool_has_room
 from server.memory.api.models_search import (
     MemorySearchInput,
     MemorySearchOutput,
@@ -61,7 +62,7 @@ async def _read(ctx: SearchContext, reach: asyncio.Task[_Reach]) -> taken_up.Nam
         if to is None:
             return taken_up.NamespaceHits()
         if not pool_has_room(taken_up.NAMESPACE_READ_SLOTS):
-            raise taken_up.NoRoom("no free ClickHouse pool slots")
+            raise NoRoom("no free ClickHouse pool slots")
         # A note is the person's own, whichever of their agents saved it.
         nested = taken_up.nested_context(ctx, private_tag=private_notes.tag(to.team), agent="*")
         return await taken_up.namespace_hits(nested, to.home)
@@ -69,11 +70,12 @@ async def _read(ctx: SearchContext, reach: asyncio.Task[_Reach]) -> taken_up.Nam
 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `private_results`, less what `output` already
-    lists, and the read's own verdict, waiting `taken_up.BUDGET_S` at most."""
+    lists, and the read's own verdict, waiting `taken_up.BUDGET_S` at most, and half of what
+    is left before the caller cuts the search: past that cut it serves no hit at all."""
     if ctx.private is None:
         return
     try:
-        async with asyncio.timeout(taken_up.BUDGET_S):
+        async with asyncio.timeout(max(0.0, min(taken_up.BUDGET_S, cut_deadline.left_s() / 2))):
             found = await ctx.private
             hits = await _served(ctx.input, found.hits, output) if found.hits else []
     except Exception as e:  # noqa: BLE001 — a person's notes never fail a search of the team

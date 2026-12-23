@@ -771,7 +771,7 @@ async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     if out.found or another_time or input.agent == "*":
         return out
     unread = MemoryGetOutput(found=False)
-    note = await private_notes.beside("memory.get", _own_note(input), unread)
+    note = await private_notes.beside("memory.get", functools.partial(_own_note, input), unread)
     if note is unread:
         # The team's ledger does not say that this caller has notes to read.
         request_work.file_in(input.org, SENTINEL)
@@ -789,12 +789,13 @@ async def _own_note(input: MemoryGetInput) -> MemoryGetOutput | None:
     heads = await private_notes.heads(input.org, to.home, [input.memory_key], team=to.team)
     if not heads:
         return None
-    note_budget_shape("private")
     identity = {"agent": heads[0]["agent"], "user_id": SENTINEL, "session_id": SENTINEL}
     note = await handle_memory_get(input.model_copy(update={"namespace": to.home, **identity}))
     if not note.found:
         return None
     request_work.file_in(input.org, to.home)
+    # Last: the read of the note notes the shape of its own kind.
+    note_budget_shape("private")
     # An unchanged poll carries no tags to tell a private note by.
     note.private, note.private_to, note.namespace = True, to.team, to.home
     return note

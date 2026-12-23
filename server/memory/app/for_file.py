@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.app.common import repo_relative
@@ -1790,7 +1791,10 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
             _own_rows(input, path, line),
             _taken_up_rows(input, path, line),
             private_notes.beside(
-                "memory.for_file", _private_rows(input, path, line), [], seconds=_TAKEN_UP_SECONDS
+                "memory.for_file",
+                partial(_private_rows, input, path, line),
+                list[dict[str, Any]](),
+                seconds=_TAKEN_UP_SECONDS,
             ),
             _documents(input, path),
         )

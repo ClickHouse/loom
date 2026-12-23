@@ -718,32 +718,32 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
     )
     if getattr(input, "render", "") == "reader":
-        from server.memory.app.ask.reader_render import reader_instructions
-
         # in memory.ask's order, not `kinds_first`'s
         _output._reader_rows = tuple(ctx.reader_order or final_hits)
-        _output.reader_block, fenced = _reader_block(_output._reader_rows, input)
-        # A block rendered again fences the same rows: which are copied does not change.
-        _output.reader_instructions = reader_instructions(fenced=fenced)
+        _render_reader_block(_output, input)
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
 
 
-def _reader_block(rows: Sequence[_MemorySearchHit], input: MemorySearchInput) -> tuple[str, bool]:
-    """The reader block of `rows` for the search `input` settled, and whether it fences
-    any text; a row served short ends with the call that reads the rest."""
-    from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, reader_block
-
-    return reader_block(
-        [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query, namespace=input.namespace
+def _render_reader_block(out: MemorySearchOutput, input: MemorySearchInput) -> None:
+    """Set the reader block of `out`'s rows for the search `input` settled, and how to read
+    it; a row served short ends with the call that reads the rest."""
+    from server.memory.app.ask.reader_render import (
+        READER_EXCERPT_CHARS,
+        reader_block,
+        reader_instructions,
     )
+
+    rows = [marked(h, READER_EXCERPT_CHARS) for h in out._reader_rows]
+    out.reader_block, fenced = reader_block(rows, input.query, namespace=input.namespace)
+    out.reader_instructions = reader_instructions(fenced=fenced)
 
 
 def render_reader_block_again(out: MemorySearchOutput) -> None:
     """`out.reader_block`, when the search rendered one, rendered again from its rows as
     their labels read now: a label set after the search is in the block too."""
     if out.reader_block and out._settled_input is not None:
-        out.reader_block, _ = _reader_block(out._reader_rows, out._settled_input)
+        _render_reader_block(out, out._settled_input)
 
 
 async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:

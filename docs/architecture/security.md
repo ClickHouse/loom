@@ -1926,13 +1926,21 @@ and the organisation's admins. The team's namespace never holds it
   namespace meets it, and left out of the reads of taken-up namespaces.
 - **What such a read records.** Receipts and served counters go to the person's own
   namespace. The team's ledger row counts the team's part of the answer
-  (`private_notes.team_part`): its keys, tokens and hits are those of a read without notes. A
-  `memory.get` that a note answered is filed in the person's own namespace. The row's latency,
-  statement counts and latency budget are those of the whole call.
+  (`private_notes.team_part`): its keys, tokens, hits and reply cut leave out the notes, those
+  an `all_mine` search ranked among its results included. So do the search's trace, query-node
+  and exposure rows (`private_notes.team_rows`). A `memory.get` that a note answered is filed
+  in the person's own namespace. The row's latency and statement counts are those of the whole
+  call. The latency budget of a `memory.list` is the same for every person whose notes it asks
+  for, whether they have one or not.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
-  for `memory.for_file`): the answer is the team's and `degraded` says
-  `private_notes_unread`. That a person has no note about a team is kept for 30 s in each
-  server process, so a first note saved through another process can take that long to show.
+  for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
+  the team's and `degraded` says `private_notes_unread`. That a person has no note about a team
+  is kept for 30 s in each server process, so a first note saved through another process can
+  take that long to show.
+- **A reply over its budget.** `memory.search`, `memory.list` and `loom_search` fit the team's
+  answer first and add the notes there is room for (`ReplyShape.spare`), so the notes never cost
+  the caller a row of the team. `degraded` says `private_notes_unread` when some are left out
+  and the note itself fits.
 - **The move.** `memory.move_to_team` needs the writer role in both namespaces. The team's
   row, with the note's author, dates and expiry, and the note's tombstone go in one insert
   over the rows they were built from, so a failure leaves both namespaces as they were. The

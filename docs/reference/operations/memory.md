@@ -2021,7 +2021,7 @@ List memory keys under this identity, optionally filtered.
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
 | `coverage` | `Coverage \| None` | What a list at another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `next_cursor` | `str \| None` | On a list at another time, the position after this page: send it as `cursor` with the same time fields and filters. |
-| `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`. |
+| `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`, `memory.list: private_notes_unread` when some private notes are missing. |
 | `private_entries` | `list[_MemoryListEntry]` | On a first page, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), newest first and at most 50, each with `private: true`. |
 | `private_total` | `int` | How many of those notes there are; the one private field of a `count_only` answer. |
 | `private_namespace` | `str` | The caller's own namespace, which holds them. |

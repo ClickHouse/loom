@@ -21,6 +21,7 @@ from server.core import instances
 from server.core.ch import get_client
 from server.memory.app import read_batch
 from server.observability.events import get_emitter
+from server.settings import settings
 from server.transport.mcp_tools import PRIVATE_NOTES
 from tests.integration import _in_process
 from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
@@ -77,11 +78,12 @@ async def _reads(team: _Team, who: str) -> dict[str, str]:
 
 async def _events(team: _Team, namespace: str) -> tuple[list[dict[str, Any]], list[int]]:
     """What the call ledger holds of a namespace's reads, less what each cost: who asked
-    what and what the answer held (`out_*`); and the tokens of each answer."""
+    what, what the answer held (`out_*`), its latency budget and how its reply was cut
+    (`cut`); and the tokens of each answer."""
     await get_emitter().flush_now()
     await get_client().execute("SYSTEM FLUSH ASYNC INSERT QUEUE")
     rows = await get_client().query_all(
-        "SELECT operation, memory_key, response_tokens, subject, success, args "
+        "SELECT operation, memory_key, response_tokens, budget_ms, subject, success, args "
         "FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String} "
         "AND operation IN {ops:Array(String)} ORDER BY ts, operation",
         params={"org": team.org, "ns": namespace, "ops": sorted({op for op, _ in READS.values()})},
@@ -270,3 +272,90 @@ async def test_the_teams_ledger_shows_no_difference(team: _Team) -> None:
     # A search's answer holds its durations, a few tokens more or less.
     del sizes[READ_OF_THE_KEY]
     assert sizes_after[len(before) :] == pytest.approx(sizes, abs=20)
+
+
+@pytest.mark.parametrize("name", ["search", "loom_search", "list"])
+async def test_the_teams_ledger_shows_no_difference_of_a_cut_reply(team: _Team, name: str) -> None:
+    """Nor does the reply: it holds the rows of the team it would hold with no note."""
+    op, asked = READS[name]
+    for job in ("refund", "payout", "invoice", "ledger", "export", "report"):
+        rule = {"memory_key": f"rule/{job}", "value": f"{RULE} in the {job} job"}
+        await team.ok("bob", "memory.set", agent="helper", memory_type="semantic", **rule)
+    whole = len(json.dumps(await team.ok("bob", op, **asked), separators=(",", ":")))
+    asked = {**asked, "reply_chars": whole - 1_000}
+    alone = await team.ok("ann", op, **asked)
+    assert alone["cut"]["dropped"] and '"private' not in json.dumps(alone)
+    await _noted(team)
+    before, _ = await _events(team, TEAM)
+    seen = await team.ok("ann", op, **asked)
+
+    def rows(out: dict[str, Any]) -> list[str]:
+        found = out.get("entries") or out.get("results") or out["memory"]["results"]
+        return [r["memory_key"] for r in found]
+
+    assert rows(seen) == rows(alone) and seen["cut"]["dropped"] == alone["cut"]["dropped"]
+    (*_, last), _ = await _events(team, TEAM)
+    for row in (before[-1], last):  # the advice for a namespace whose rules look alike
+        row["args"].pop("out_hint_code", None)
+    assert "cut" in last["args"] and last == before[-1]
+
+
+@pytest.mark.parametrize("name", ["search", "loom_search"])
+async def test_a_note_ranked_among_the_teams_rows_is_in_no_record_of_the_team(
+    team: _Team, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """An `all_mine` search finds the caller's note as a row of their own namespace."""
+    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+    op, asked = READS[name]
+    asked = {**asked, "namespace_scope": "all_mine"}
+    await _rule(team)
+    await team.ok("ann", op, **asked)
+    # Its own fact: a restatement of the rule would be dropped from the ranking.
+    await _noted(team, value="The payment retry limit is six attempts here")
+    before, sizes = await _events(team, TEAM)
+    seen = await team.ok("ann", op, **asked)
+    ranked = seen["results"] if name == "search" else seen["memory"]["results"]
+    assert [h["memory_key"] for h in ranked if h.get("private")] == [KEY]
+    after, sizes_after = await _events(team, TEAM)
+    # What a verdict says of the whole ranking may move with the note; no count of rows does.
+    counts = ("out_served_n", "out_section_hits", "out_candidates_total")
+    first, second = ({k: r["args"].get(k) for k in counts} for r in after)
+    assert first == second and first["out_served_n"] == "1" and before == after[:1]
+    assert sizes_after[1:] == pytest.approx(sizes, abs=20)
+
+    await _in_process.drain()
+    await get_client().execute("SYSTEM FLUSH ASYNC INSERT QUEUE")
+    for table in ("memory_exposures", "search_trace_log"):
+        rows = await get_client().query_all(
+            f"SELECT returned_keys FROM loom.{table} "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": team.org, "ns": TEAM},
+        )
+        assert rows and {k for r in rows for k in r["returned_keys"]} == {"retry-limit"}, table
+
+
+async def test_a_colleague_who_took_the_home_up_reads_no_note_of_it(
+    team: _Team, mint_test_token: Callable[..., str]
+) -> None:
+    """Dan reads Ann's own namespace and took it up: the reads beside his team's answer him
+    what she keeps there for everyone, and none of her private notes."""
+    dan = "dan@loom.test"
+    await _rule(team)
+    await _noted(team)
+    plain = {"memory_key": "plain/retry", "value": f"{RULE} in my own service", "files": [FILE]}
+    asked = {"namespace": HOME, "agent": "helper", "memory_type": "semantic", **plain}
+    await team.ok("ann", "memory.set", **asked)
+    await team.ok("ann", "grants.create", namespace=HOME, subject=dan, role="viewer")
+    await _in_process.drain()
+    team.tokens["dan"] = mint_test_token(
+        org=team.org, subject=dan, namespaces=[TEAM], roles=["writer"], is_service_account=False
+    )
+    await team.ok("dan", "namespace.mark_seen", namespace=HOME)
+    for op, more in (
+        ("memory.search", {"query": RULE, "namespace_scope": "taken_up"}),
+        ("memory.for_file", {"path": FILE, "include_taken_up": True}),
+        ("context.pack", {"query": RULE, "agent": "helper", "namespace_scope": "taken_up"}),
+    ):
+        seen = json.dumps(await team.ok("dan", op, **more))
+        assert "plain/retry" in seen, op
+        assert KEY not in seen and NOTE not in seen, op

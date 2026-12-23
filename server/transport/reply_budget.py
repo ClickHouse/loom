@@ -26,7 +26,8 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   and a continuation skips past its entries with the items they ride beside. Before it
   cuts, it leaves out what its items carry beside their own fields (`ReplyShape.shed`),
   a step at a time from the last item, and sends a reply that then fits uncut unless its
-  parker names the rest.
+  parker names the rest. What an answer holds beside the op's rows for this caller alone
+  (`ReplyShape.spare`) is put back after the fit, as far as the budget has room for it.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -84,11 +85,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import accumulate
 from typing import Any, Final, NamedTuple
 
 from pydantic import BaseModel
@@ -118,7 +121,7 @@ from server.core.read_envelope import (
     with_clamp,
     with_values,
 )
-from server.memory.app import procedure, search_pages
+from server.memory.app import private_notes, procedure, search_pages
 from server.memory.app.loom_search import parked
 from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
@@ -1435,8 +1438,10 @@ async def fit_answer(
         request_work.note_reply(budget.chars)
     factory, live_factory = PARKERS.get(op.name), LIVE_PARKERS.get(op.name)
     pinner = PINNERS.get(op.name)
+    spare = {path: value for path in shape.spare if (value := value_at(payload, path))}
+    own = without(payload, list(spare)) if spare else payload
     fitted = await fit_reply(
-        payload,
+        own,
         budget,
         op=op.name,
         args=lambda: input_obj.model_dump(mode="json", exclude_unset=True),
@@ -1449,17 +1454,75 @@ async def fit_answer(
         park_live=live_factory(result, auth, input_obj) if live_factory is not None else None,
         pin=pinner(result, auth, input_obj) if pinner is not None else None,
     )
-    # The items the reply carried any of, which the ledger row counts (`out_served_n`).
-    request_work.narrow_reply_carried(op.name, fitted.carried)
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
+    carried, filed = fitted.carried, cut
+    if private_notes.team_part(result) is not result:
+        cut_by = resolved_shape(own, shape, measure)
+        carried, filed = _team_counts(fitted, own, cut_by, getattr(input_obj, "namespace", ""))
+    if spare:
+        fitted = _with_spare(fitted, spare, shape.spare[0], op.name, budget.chars, measure)
+    # The items the reply carried any of, which the ledger row counts (`out_served_n`).
+    request_work.narrow_reply_carried(op.name, carried)
     if cut is not None and budget.chars is not None:
-        ledger = ledger_cut(cut, live=fitted.live_dropped, live_handle=fitted.live_handle)
+        ledger = ledger_cut(filed, live=fitted.live_dropped, live_handle=fitted.live_handle)
         request_work.note_reply(budget.chars, ledger)
         if fitted.cut is None or fitted.cut.dropped or fitted.cut.clipped:
             metrics.record_reply_cut(
                 shape.kind if op.reply_shape is not None else "default", cut.reason
             )
     return fitted
+
+
+def _with_spare(
+    fitted: Fitted, spare: dict[str, Any], path: str, op: str, chars: int | None, measure: Measure
+) -> Fitted:
+    """`fitted`, an answer fitted without its `spare` parts, with those parts put back: all
+    of them, or, where `chars` has no room, the first items of the list at `path` that fit
+    and the fields about it, `degraded` saying that some are missing. A budget with no room
+    for that note either gets `fitted` as it is: nothing of the answer's own gives way."""
+    whole = with_values(fitted.payload, spare)
+    if chars is None or measure.whole(whole) <= chars:
+        return dataclasses.replace(fitted, payload=whole)
+    items = spare.get(path, [])
+    about = {field: value for field, value in spare.items() if field != path}
+
+    def holding(n: int) -> dict[str, Any]:
+        held = {**about, path: items[:n]} if n else about
+        return degradations.noted(with_values(fitted.payload, held), op, "private_notes_unread")
+
+    n, payload = 0, fitted.payload
+    if (room := chars - measure.whole(holding(0))) >= 0:
+        n = bisect_right(list(accumulate(measure.entries(path, items))), room)
+        while measure.whole(payload := holding(n)) > chars:
+            n -= 1
+    kept = {**fitted.kept, path: (0, n, len(items))}
+    return dataclasses.replace(fitted, payload=payload, kept=kept)
+
+
+def _team_counts(
+    fitted: Fitted, payload: dict[str, Any], shape: ReplyShape, namespace: str
+) -> tuple[dict[str, tuple[int, int, int]], Cut | None]:
+    """`fitted`'s spans (`Fitted.carried`) and cut for a ledger row filed in `namespace`:
+    they count the team's rows of `payload`, the answer fitted, and no private note ranked
+    among them. No cut when it left out or clipped none of the team's."""
+
+    def count(rows: Sequence[Any]) -> int:
+        return len(private_notes.team_rows(rows, namespace))
+
+    carried = {}
+    for path, (first, end, _) in fitted.carried.items():
+        rows = value_at(payload, path)
+        carried[path] = count(rows[:first]), count(rows[:end]), count(rows)
+    cut = fitted.cut
+    if cut is None or shape.kind == "ranges" or not (cut.dropped or cut.clipped):
+        return carried, cut
+    dropped = count(fitted.dropped[-cut.dropped :]) if cut.dropped else 0
+    # A clipped item is the one item its reply holds.
+    held = [row for _, rows in lists_at(fitted.payload, shape.paths) for row in rows]
+    clipped = cut.clipped if count(held) else None
+    if not (dropped or clipped):
+        return carried, None
+    return carried, cut.model_copy(update={"dropped": dropped, "clipped": clipped})
 
 
 def resume_point(input_obj: BaseModel) -> ResumeAt | None:

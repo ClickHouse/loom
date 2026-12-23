@@ -16,7 +16,7 @@ from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import scan_ceiling, serve_line
+from server.memory.app import private_notes, scan_ceiling, serve_line
 from server.memory.app.search import (
     audience_count,
     date_window,
@@ -225,9 +225,26 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     if out.coverage is None:  # an answer for another time carries its own
         out.coverage = _coverage(input, out, tally)
         metrics.record_coverage("memory.search", out.coverage)
-    if out.private_results:
-        out._team_part = out.model_copy(update={"private_results": []})
+    out._team_part = _without_notes(out, input.namespace)
     return out
+
+
+def _without_notes(out: MemorySearchOutput, namespace: str) -> MemorySearchOutput | None:
+    """What the team's ledger row counts of `out` (`private_notes.team_part`): all but the
+    private notes, those an `all_mine` search ranked among its results included. None when it
+    serves none."""
+    rows = private_notes.team_rows(out.results, namespace)
+    ranked = len(out.results) - len(rows)
+    if not ranked and not out.private_results:
+        return None
+    total = out.candidates_total - ranked
+    part = out.model_copy(
+        update={"results": rows, "private_results": [], "candidates_total": total}
+    )
+    if ranked:
+        part._reader_rows = tuple(private_notes.team_rows(out._reader_rows, namespace))
+        render_reader_block_again(part)
+    return part
 
 
 def _coverage(

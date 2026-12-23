@@ -1247,10 +1247,11 @@ def search_query_items(input: Any, out: Any) -> list[Item]:
     notes beside the memory hits, and the copies the document hits list. The memory hits
     are the search's models (`_memory_hits`, one per row of the section in its order), not
     the section's dumped rows, as many as the section holds: a reply cut to its budget
-    holds fewer (`_kept_view`)."""
-    rows = (out.memory or {}).get("results") or []
+    holds fewer (`_kept_view`). So are the notes (`_private_hits`)."""
+    memory = out.memory or {}
+    rows, notes = memory.get("results") or [], memory.get("private_results") or []
     knowledge = [h for h in (out.knowledge or {}).get("results") or [] if isinstance(h, dict)]
-    hits = [*out._memory_hits[: len(rows)], *out._private_hits]
+    hits = [*out._memory_hits[: len(rows)], *out._private_hits[: len(notes)]]
     return _hit_items(hits, input.namespace) + _documents_and_copies(knowledge, input.namespace)
 
 

@@ -10,6 +10,7 @@ import math
 import re
 import uuid
 from datetime import datetime
+from functools import partial
 from typing import Any, Literal, TypedDict
 
 from fastapi import HTTPException
@@ -19,6 +20,7 @@ from server.core import label_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
+from server.core.read_envelope import continues
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -530,11 +532,12 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
     private notes about the namespace, listed beside it from their own under the same
     filters. The team's part is the one every other caller gets, `unchanged` included."""
     today = input.as_of is None and input.known_as_of is None and input.cursor is None
-    if input.offset or input.private_to or not today:
+    if input.offset or input.private_to or not today or continues(input):
         return await _listed(input)
     unread = "", MemoryListOutput(entries=[], truncated=False)
     reading = asyncio.create_task(
-        private_notes.beside("memory.list", _own_notes(input), unread), name="memory.list.private"
+        private_notes.beside("memory.list", partial(_own_notes, input), unread),
+        name="memory.list.private",
     )
     try:
         out = await _listed(input)
@@ -543,6 +546,7 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
         reading.cancel()
     if notes is None:
         return out
+    # For a person who has none too: the team's ledger shows the budget of each call.
     note_budget_shape("private")
     home, page = notes
     if page.total:
@@ -554,13 +558,17 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
 
 async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | None:
     """The caller's own namespace and its list of their private notes about
-    `input.namespace`; None for a caller who has none."""
-    to = await private_notes.held(input.org, input.namespace)
+    `input.namespace`; None for a caller the notes are not for."""
+    to = await private_notes.reach(input.org, input.namespace, if_room=True)
     if to is None:
         return None
+    if not await private_notes.holds(to):
+        return to.home, MemoryListOutput(entries=[], truncated=False)
     # A note is the person's own, whichever of their agents saved it.
     asked = {"namespace": to.home, "private_to": to.team, "agent": "*", "known_version": None}
-    return to.home, await _listed(input.model_copy(update={**asked, "limit": PRIVATE_ENTRIES}))
+    own = input.model_copy(update={**asked, "limit": PRIVATE_ENTRIES})
+    own._count_today = False  # the answer has no field for it
+    return to.home, await _listed(own)
 
 
 async def _listed(input: MemoryListInput) -> MemoryListOutput:
@@ -589,9 +597,10 @@ async def _list_counts(
     namespace_version: str,
     ids: MemoryIdFilter,
 ) -> tuple[int, int]:
-    """The total and today counts, remembered per (scope, label scope, namespace version,
-    UTC day). Not remembered under an `instruction_state` filter: a sync changes the ids it
-    matches and leaves the namespace version as it was."""
+    """The total and today counts, the second 0 for a list that skips it (`_count_today`),
+    remembered per (scope, label scope, namespace version, UTC day). Not remembered under an
+    `instruction_state` filter: a sync changes the ids it matches and leaves the namespace
+    version as it was."""
     # The two counts under FINAL are remembered per (scope, label scope, namespace version,
     # UTC day) — a changed page recomputes them once, not on every poll that saw a change.
     from datetime import UTC, datetime
@@ -621,6 +630,7 @@ async def _list_counts(
         ids["id_prefix"],
         ids["applies"],
         ids["private_tag"],
+        input._count_today,
     )
     count_key = (
         input.org,
@@ -636,7 +646,8 @@ async def _list_counts(
     if cached is not None:
         total, today = cached
     else:
-        total = await memory_repo.count_by_namespace(
+        count = partial(
+            memory_repo.count_by_namespace,
             identity,
             memory_type=input.memory_type or None,
             key_prefix=input.prefix or None,
@@ -651,24 +662,10 @@ async def _list_counts(
             **ids,
             scope=scope,
         )
+        total = await count()
         # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
         # pass a naive UTC boundary to match.
-        today = await memory_repo.count_by_namespace(
-            identity,
-            memory_type=input.memory_type or None,
-            key_prefix=input.prefix or None,
-            source_trace=input.source_trace or None,
-            tag_filter=tag_filter,
-            contains=input.contains or None,
-            pinned_only=input.pinned_only,
-            conflicted_only=input.conflicted_only,
-            undecided_only=input.undecided_only,
-            include_tombstoned=input.include_tombstoned,
-            created_since=_today_start,
-            **_served,
-            **ids,
-            scope=scope,
-        )
+        today = await count(created_since=_today_start) if input._count_today else 0
         if remembered:
             _list_counts_cache.put(count_key, (total, today))
     return total, today

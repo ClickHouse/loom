@@ -32,7 +32,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core.background import create_deferred_task, gather_or_cancel
-from server.core.ch import pool_has_room, stops_when_cut
+from server.core.ch import NoRoom, pool_has_room, stops_when_cut
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import (
     MemorySearchInput,
@@ -118,10 +118,6 @@ def resolved(namespaces: list[str], *, seconds: float, due: float | None = None)
 
 async def _handed_over(namespaces: list[str]) -> list[str]:
     return list(namespaces)
-
-
-class NoRoom(Exception):
-    """A read beside the home legs was not sent: the ClickHouse pool had no free slot for it."""
 
 
 async def _take_up_read(input: MemorySearchInput) -> list[str]:
@@ -295,11 +291,10 @@ async def _dense(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
 
 @dataclass(frozen=True, slots=True)
 class NamespaceHits:
-    """What one namespace answered beside the addressed one: the hits its own verdict kept,
-    whether it abstained, and its confidence."""
+    """What one namespace answered beside the addressed one: the hits its own verdict kept
+    and its confidence."""
 
     hits: list[_MemorySearchHit] = field(default_factory=list)
-    abstain: bool = True
     confidence: float = 0.0
 
 
@@ -347,7 +342,7 @@ async def namespace_hits(nested: SearchContext, ns: str) -> NamespaceHits:
     hits = [h for h in hits if not h.below_threshold]
     stale = await pg_validation.stale_flags(input.org, ns, hits)
     kept = [h for h, gone in zip(hits, stale, strict=True) if not gone]
-    return NamespaceHits(kept, abstain=False, confidence=judged.confidence)
+    return NamespaceHits(kept, judged.confidence)
 
 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:

@@ -1068,7 +1068,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # Up to three of the caller's own private notes about the namespace, highest similarity
     # first, each with `private: true`, its `namespace` (the caller's own) and `author`.
     # They are apart from `results` and in no count or coverage of them. Left out when
-    # there is none; nobody else's answer has them.
+    # there is none; nobody else's answer has them. A reply over its budget leaves them out
+    # before any of `results`.
     private_results: list[_MemorySearchHit] = Field(default_factory=list, exclude_if=operator.not_)
     # What the answer covers and may leave out: the memory leg, partly searched with the
     # readable namespaces a limit left unread, and one sentence. An answer to a request

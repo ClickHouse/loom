@@ -181,8 +181,12 @@ memory_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    # A cut takes the caller's private notes first, so the team's page keeps its room.
-    reply_shape=ReplyShape(kind="items", paths=("entries", "private_entries"), resume=OFFSET),
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("entries",),
+        resume=OFFSET,
+        spare=("private_entries", "private_total", "private_namespace"),
+    ),
 )
 
 memory_keys = Operation(

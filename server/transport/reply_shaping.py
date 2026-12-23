@@ -68,6 +68,12 @@ HIT_LISTS: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
     }
 )
 
+# The lists projected as a section's hits and never made a table, which would take the place
+# of the `columns` and `rows` of the section's own.
+PROJECTED_ONLY: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
+    {"search.query": {"memory.private_results": "memory"}}
+)
+
 
 def project_items(
     payload: dict[str, Any], lists: Mapping[str, str], fields: Collection[str]
@@ -108,7 +114,7 @@ def shaped(payload: Any, op: str, input_obj: Any) -> Any:
     if lists is None or not isinstance(payload, dict):
         return payload
     if fields:
-        payload = project_items(payload, lists, fields)
+        payload = project_items(payload, {**lists, **PROJECTED_ONLY.get(op, {})}, fields)
     if table:
         payload = tabulate_items(payload, lists)
     return payload
@@ -143,13 +149,15 @@ def list_form(
     if lists is None or not (table or (fields and not whole_hits)):
         return None
     named = frozenset(fields or ())
+    beside = PROJECTED_ONLY.get(op, {})
 
     def form(path: str, items: list[Any]) -> tuple[Any, list[Any]]:
         sent = items
-        section = lists.get(path)
+        section = lists.get(path) or beside.get(path)
         if fields and section is not None:
             sent = _projected(items, named | PROJECTION_ALWAYS[section])
-        if not (table and sent and all(isinstance(item, dict) for item in sent)):
+        tabled = table and path not in beside
+        if not (tabled and sent and all(isinstance(item, dict) for item in sent)):
             return None, items if whole_hits else sent
         cells = _table(sent)
         head = {"columns": cells["columns"], "constants": cells["constants"]}
@@ -229,6 +237,7 @@ def _scalar(value: Any) -> bool:
 
 __all__ = [
     "HIT_LISTS",
+    "PROJECTED_ONLY",
     "PROJECTION_ALWAYS",
     "list_form",
     "project_items",

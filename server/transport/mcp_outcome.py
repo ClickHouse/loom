@@ -365,9 +365,18 @@ def _kept_hits(
     own lines and no excerpt of a hit the reply does not carry, and so is a continuation
     the reply left out for the cut's `next` (`ReplyShape.replaced_by_next`). The text
     names the notes the reply does (`degraded`), the cut's own among them. An answer the
-    fit did not cut is `full` as it is."""
+    fit did not cut is `full`, less what of its spare list (`ReplyShape.spare`) the reply
+    had no room for."""
+    if shape is None:
+        return full, None
+    for path, held in lists_at(full, shape.spare):
+        served = value_at(fitted, path) or []
+        if len(served) < len(held):
+            full = with_values(full, {path: held[: len(served)]})
+            if "degraded" in fitted:
+                full["degraded"] = fitted["degraded"]
     cut = fitted.get("cut")
-    if shape is None or not isinstance(cut, dict):
+    if not isinstance(cut, dict):
         return full, None
     kept: dict[str, list[Any]] = {}
     left_out: dict[str, int] = {}

@@ -9,9 +9,11 @@ from typing import Any
 
 import pytest
 
+from server.core import cut_deadline
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import private_notes
 from server.memory.app.search import handle_memory_search, taken_up
+from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -66,7 +68,9 @@ def _team(out: Any) -> list[tuple[str, float]]:
     return [(h.memory_key, h.rank_score) for h in out.results]
 
 
-async def test_a_slow_home_is_cut_and_noted(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def stalled(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The home's leg never answers."""
     import server.memory.app.retrieval as retrieval
 
     faked = retrieval.vector_search
@@ -76,10 +80,20 @@ async def test_a_slow_home_is_cut_and_noted(world: Any, monkeypatch: pytest.Monk
             await asyncio.Event().wait()
         return list(await faked(q))
 
-    alone = await _search(private=False)
     monkeypatch.setattr(retrieval, "vector_search", leg)
-    monkeypatch.setattr(taken_up, "BUDGET_S", 0.05)
-    out = await asyncio.wait_for(_search(), 10)
+
+
+@pytest.mark.parametrize("cut", [False, True])
+async def test_a_slow_home_is_cut_and_noted(
+    stalled: None, monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """After the read's own bound, or sooner when the caller cuts the search before it: a
+    section of `search.query` that is still running then answers nothing."""
+    alone = await _search(private=False)
+    monkeypatch.setattr(taken_up, "BUDGET_S", 60 if cut else 0.05)
+    ends = asyncio.get_running_loop().time() + (0.1 if cut else 60)
+    with cut_deadline.cut_at(ends):
+        out = await asyncio.wait_for(_search(), 10)
     assert _team(out) == _team(alone) == [("rule", 0.9)]
     assert out.private_results == [] and out._private_verdict == (True, 0.0)
     assert degradations.current() == ["memory.search: private_notes_unread (TimeoutError)"]
@@ -96,6 +110,31 @@ async def test_three_notes_of_any_agent_by_their_tag_alone(world: Any) -> None:
     (read,) = [q for q in world.search_queries if q.namespace == HOME]
     assert (read.private_tag, read.agent) == (TAG, "*")
     assert degradations.current() == []
+
+
+async def test_a_taken_up_namespace_is_read_without_its_private_notes(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They are its owner's: a colleague who took the namespace up is answered none."""
+
+    async def taken(org: str, namespace: str) -> list[str]:
+        return ["personal-lee"]
+
+    path = "server.identity.app.namespace_membership.taken_up_memory_namespaces"
+    monkeypatch.setattr(path, taken)
+    await _search(namespace_scope="taken_up")
+    tags = {q.namespace: q.private_tag for q in world.search_queries}
+    assert tags == {TEAM: None, "personal-lee": "", HOME: TAG}
+
+
+def test_a_statement_asks_for_every_row_for_no_note_or_for_one_teams() -> None:
+    for asked, where, bound in (
+        (None, [], {}),
+        ("", ["NOT arrayExists(t -> startsWith(t, 'private-to:'), tags)"], {}),
+        (TAG, ["has(tags, {private_tag:String})"], {"private_tag": TAG}),
+    ):
+        params: dict[str, Any] = {}
+        assert (private_where(asked, params), params) == (where, bound)
 
 
 @pytest.mark.parametrize(
