@@ -205,8 +205,7 @@ class PrOverlay:
     # The ids of the definitions the PR removes, which calls from other files still name
     gone: frozenset[str] = frozenset()
     changes: tuple[OverlayChange, ...] = ()  # of the calls in `replaced`, by path and line
-    # The merge with the index rows ran; `note` counts a deleted file it raised for
-    changes_known: bool = False
+    changes_known: bool = False  # each file in `replaced` was compared with its index rows
     # replaced path -> its calls that the extractor or the index declined
     misses: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
@@ -1526,13 +1525,12 @@ async def _merge_index(
     ov.changes = tuple(
         sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
     )
-    ov.changes_known = True
     ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
     # a deleted file has no parsed calls to keep in their place: its rows stay hidden, and
     # the calls it removes are not in `changes`
-    if unlisted := len(raised - changed.keys()):
-        return [f"calls of {unlisted} deleted file(s) not listed as removed"]
-    return []
+    unlisted = len(raised - changed.keys())
+    ov.changes_known = not unlisted
+    return [f"calls of {unlisted} deleted file(s) not listed as removed"] if unlisted else []
 
 
 async def _declined_calls(

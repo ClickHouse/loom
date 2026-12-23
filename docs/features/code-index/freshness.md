@@ -282,10 +282,12 @@ The answer names what it did with them:
   citation, `moved` also when it resolves in another file, with line 0 when it cites a path,
   an error code or a registration string. `overlay_changes_more` counts the rows past 200.
 - `overlay_changes_known: true` when the text was compared with the index. Without it, no
-  `overlay_changes` does not mean that nothing changed. `code.verify_citations` leaves it out
-  when a name was not looked for as a registration string: this host has no mirror, the
-  search failed or used up its git calls or time, or the text cites more than eight such
-  names. The changes it does list still hold.
+  `overlay_changes` does not mean that nothing changed. `code.callers`, `code.callees` and
+  `code.impact` leave it out when the calls of a deleted file could not be listed as removed,
+  which their `overlay_note` counts, and a brief takes it from its `code.impact` read.
+  `code.verify_citations` leaves it out when a name was not looked for as a registration
+  string: this host has no mirror, the search failed or used up its git calls or time, or the
+  text cites more than eight such names. The changes it does list still hold.
 - `overlay_unused`: each file the answer read from the index after all, with the reason.
 
 | Reason       | The file                                                                                    |

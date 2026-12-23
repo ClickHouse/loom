@@ -2703,11 +2703,13 @@ def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:
     assert {names[i] for i in ov.gone} == {"pkg.util::load", "pkg.util::store"}
 
 
+@pytest.mark.parametrize("kind", ["pr", "working"])
 @pytest.mark.parametrize("raises", [False, True])
 def test_a_deleted_file_whose_merge_raises_stays_hidden_and_is_counted(
-    monkeypatch: pytest.MonkeyPatch, raises: bool
+    monkeypatch: pytest.MonkeyPatch, raises: bool, kind: str
 ) -> None:
-    """Its removed calls are not in `changes`, which the note says; a brief does not."""
+    """Its removed calls are not in `changes`, which the note says and `changes_known` does
+    not claim; a brief does not say it."""
     real = po.merge_file
 
     def merge(path: str, **kw: Any) -> Any:
@@ -2717,8 +2719,18 @@ def test_a_deleted_file_whose_merge_raises_stays_hidden_and_is_counted(
 
     monkeypatch.setattr(po, "merge_file", merge)
     index = _index()
-    ov = _overlay_of(index, {}, GONE_DIFF.replace(UTIL, APP))
-    assert ov.replaced == {APP} and ov.changes_known
+    img = (
+        po.PostImage(pr_number=0, files={}, diff="", kind="working", deleted=(APP,))
+        if kind == "working"
+        else po.PostImage(pr_number=7, files={}, diff=GONE_DIFF.replace(UTIL, APP))
+    )
+    ov = asyncio.run(po.load_posted_overlay(index, "acme", "code-ch", img))
+    assert ov.replaced == {APP} and ov.changes_known is not raises
+    wire = ov.disclosure()
+    if kind == "working":
+        assert wire["overlay_changes_known"] is not raises
+    else:
+        assert "overlay_changes_known" not in wire
     run = index.edges[0]["from_symbol_id"]  # the deleted file's calls, from `pkg.app::run`
     assert po.apply_overlay(index.edges[:2], ov, [run], direction="callees").rows == []
     removed = [("removed", "pkg.util::load"), ("removed", "pkg.util::store")]
