@@ -17,22 +17,23 @@ commands under server/cli/ run on an operator's machine, not in a server process
   vet its host (`vet_host_addresses`), and returns on a refused pin before building it.
   Those two modules are the ones imported from `server.live.app`, and bound nowhere else.
   No pin is made, no `replace` changes a pin's host or address or a target's pin or base, no
-  call calls another call's result or holds a type, no special method that makes or changes
-  an object is used, and no builder call sits outside a function. The builders and the
-  target class are only called and `Pinned` only annotates; none of them, nor `replace`,
-  `type` or `typing.Type`, is passed as a value or imported under another name, and the
-  engine names neither `builtins` nor `__builtins__`. No other module reads the engine's
-  private names, or writes or deletes any name of the engine or of a module that leads to
-  it, through an import or any chain of module-level names other modules bind, or holds a
-  module that leads to the engine other than to reach a name in it. These checks also
-  refuse the spellings that would carry a target or a pin past them (a partial, a call of
-  a type, a special method, a re-exported module), so a live engine's sends stay pinned
-  short of `getattr` or another lookup by a string (`sys.modules`), `importlib`,
-  `__import__`, a module other than `builtins` that holds `type`, a star import, a
+  call calls another call's result or holds a type, no special attribute other than
+  `__name__`, nor `mro`, is used, and no builder call sits outside a function. The builders
+  and the target class are only called and `Pinned` only annotates; none of them, nor
+  `replace`, `type` or `typing.Type`, is passed as a value or imported under another name,
+  and the engine names neither `builtins` nor `__builtins__`. No other module reads the
+  engine's private names, or writes or deletes any name of the engine or of a module that
+  leads to it, through an import or any chain of module-level names other modules bind, or
+  holds a module that leads to the engine other than to reach a name in it. These checks
+  also refuse the spellings that would carry a target or a pin past them (a partial, a call
+  of a type, a special attribute, a re-exported module), so a live engine's sends stay
+  pinned short of `getattr` or another lookup by a string (`sys.modules`, `vars()`),
+  `importlib`, `__import__`, a reflection helper (`inspect`), a module held in a local or
+  another value, `type` bound under another name in another module, a star import, a
   type-checker override, a patch of the vetters, a sender other than an httpx client's own
   method or a request hook that rewrites its URL, or a value the checks see only as an
-  expression: what follows a target's base in its URL, a base that reads more than its
-  pin's address, or a target typed `Any`.
+  expression: what follows a target's base in its URL, a base that reads more than its pin's
+  address, or a target typed `Any`.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -81,25 +82,8 @@ _LIVE_PINNED = {
 _LIVE_VETTERS = {("registrations", "pin"): "refusal", ("checklist", "reach"): None}
 # The package each live vetter's module is imported from.
 _LIVE_VETTER_PACKAGE = "server.live.app"
-# The special methods that make an object, or change a frozen one, outside its class's call.
-_SPECIAL_MAKERS = frozenset(
-    {
-        "__call__",
-        "__class__",
-        "__copy__",
-        "__deepcopy__",
-        "__init__",
-        "__new__",
-        "__reduce__",
-        "__reduce_ex__",
-        "__replace__",
-        "__set__",
-        "__setattr__",
-        "__setstate__",
-    }
-)
-# The names that reach the builtins module, which holds `type`: a live engine names neither,
-# so an attribute named `type` is a field.
+# The names of the builtins module, which holds `type`: a live engine names neither, so no
+# local alias of the module carries `type` past the checks.
 _BUILTINS = frozenset({"builtins", "__builtins__"})
 # The module that declares `Pinned`, which must be frozen as the target class is.
 _PINNED_MODULE = "server/live/app/registrations.py"
@@ -451,15 +435,28 @@ def _bindings(fn: _Fn, name: str) -> int:
 
 
 def _special_attributes(tree: ast.Module) -> list[ast.Attribute]:
-    """Each use of a special method in `_SPECIAL_MAKERS`, other than on `super()`, where a
-    class's own `__init__` hands on to its base."""
+    """Each special attribute other than `__name__`, and each `mro`, other than on `super()`,
+    where a class's own `__init__` hands on to its base. Special attributes make or change an
+    object (`__setattr__`, `__setstate__`) or reach a class or `type` (`__class__`,
+    `__base__`, `__origin__` of `typing.Type`, `__self__` of a builtin function)."""
     return [
         n
         for n in ast.walk(tree)
         if isinstance(n, ast.Attribute)
-        and n.attr in _SPECIAL_MAKERS
+        and (n.attr == "mro" or (_special(n.attr) and n.attr != "__name__"))
         and not (isinstance(n.value, ast.Call) and _call_name(n.value) == "super")
     ]
+
+
+def _special(name: str) -> bool:
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+
+def _chain_root(node: ast.expr) -> ast.expr:
+    """The expression an attribute or subscript chain starts from."""
+    while isinstance(node, ast.Attribute | ast.Subscript):
+        node = node.value
+    return node
 
 
 def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
@@ -468,12 +465,12 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     target maker; a builder call outside any function; a pin made, or a pin's host or
     address or a target's pin or base replaced; a class that extends the target class or
     `Pinned`; a call of a call's result (`type(x)(..)`), a type held other than to read its
-    `__name__` (a write through it would replace a slot on the class), or a special method
-    that makes or changes an object (`_SPECIAL_MAKERS`); a builder, the target class,
-    `Pinned`, `replace`, `type` or `typing.Type` passed as a value, by name or as an
-    attribute, or imported under another name, which the checks above would not follow; and
-    `builtins` or `__builtins__` named or imported, so an attribute named `type` is a
-    field."""
+    `__name__` (a write through it would replace a slot on the class), or a special attribute
+    or `mro` (`_special_attributes`); a builder, the target class, `Pinned`, `replace`,
+    `type` or `typing.Type` passed as a value, by name or as an attribute (an attribute
+    named `type` only on a chain that starts at an imported name, since a field may be named
+    `type`), or imported under another name, which the checks above would not follow; and
+    `builtins` or `__builtins__` named or imported."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
     in_functions = set()
@@ -525,7 +522,7 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             faults.append(f"line {call.lineno} holds an object's type")
     for special in sorted(_special_attributes(tree), key=lambda n: n.lineno):
         faults.append(
-            f"line {special.lineno} uses {special.attr}, which can make or change a target"
+            f"line {special.lineno} uses {special.attr}, which can reach a type or change a target"
         )
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
@@ -536,18 +533,26 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
                 faults.append(f"line {node.lineno} extends {base}")
     typed = _annotation_nodes(tree)
     only_called = {target_class, "Pinned", "replace", "type", "Type", *builders}
+    imported = {
+        a.asname or a.name.split(".")[0]
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Import | ast.ImportFrom)
+        for a in n.names
+    }
     for node in sorted(
         (n for n in ast.walk(tree) if isinstance(n, ast.Name | ast.Attribute)),
         key=lambda n: n.lineno,
     ):
         named = node.id if isinstance(node, ast.Name) else node.attr
+        root = _chain_root(node)
+        from_import = isinstance(root, ast.Name) and root.id in imported
         if named in _BUILTINS:
             faults.append(f"line {node.lineno} names {named}")
         elif (
             named in only_called
             and isinstance(node.ctx, ast.Load)
             and id(node) not in call_funcs | typed
-            and not (named == "type" and isinstance(node, ast.Attribute))
+            and not (named == "type" and isinstance(node, ast.Attribute) and not from_import)
         ):
             faults.append(f"line {node.lineno} passes {named} as a value")
     for node in ast.walk(tree):
@@ -1047,12 +1052,12 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
 # before its refusal, behind a refusal that goes on, from a pin taken again, shadowed,
 # captured by a match or declared global, vetted only in a nested function, made outside
 # its maker, or at module level; a pin made, or a target's pin and base swapped, named or
-# forwarded; a call of a call's result, a type held, written through or aliased (by name or
-# from an imported module), or a special method that makes or changes a target, though
-# `super()`, a type's name and a field named `type` pass; a class extending the target's or
-# `Pinned`; a builder, the target class, `replace` and `typing.Type` passed as a value, by
-# name or as an attribute, or `replace` imported under another name; and `builtins` or
-# `__builtins__` named or imported.
+# forwarded; a call of a call's result, a type held, written through or aliased (by name, or
+# from an imported module under any name, as `enum` binds builtins as `bltns`), or a special
+# attribute that makes or changes a target or reaches a type, though `super()`, a type's name
+# and a field named `type` pass; a class extending the target's or `Pinned`; a builder, the
+# target class, `replace` and `typing.Type` passed as a value, by name or as an attribute, or
+# `replace` imported under another name; and `builtins` or `__builtins__` named or imported.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -1188,7 +1193,13 @@ async def nested_vet(row, opts):
 
 def aliased_type(row):
     import builtins as b
-    return inspect.builtins.type, __builtins__, typing.Type[Any](row), row.type
+    return inspect.builtins.type, __builtins__, typing.Type.__origin__(row), row.type
+
+def reflected(row):
+    import base64, enum
+    from enum import bltns
+    return bltns.type, base64.re.enum.bltns.type, enum.EnumType.__base__, len.__self__
+    return enum.EnumType.mro(), object.__subclasses__(), row.spec.type, row.type.name
 """
 
 
@@ -1220,9 +1231,14 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 119 holds an object's type",
         "line 122 holds an object's type",
         "line 123 holds an object's type",
-        "line 120 uses __setattr__, which can make or change a target",
-        "line 121 uses __setstate__, which can make or change a target",
-        "line 125 uses __class__, which can make or change a target",
+        "line 120 uses __setattr__, which can reach a type or change a target",
+        "line 121 uses __setstate__, which can reach a type or change a target",
+        "line 125 uses __class__, which can reach a type or change a target",
+        "line 136 uses __origin__, which can reach a type or change a target",
+        "line 141 uses __base__, which can reach a type or change a target",
+        "line 141 uses __self__, which can reach a type or change a target",
+        "line 142 uses mro, which can reach a type or change a target",
+        "line 142 uses __subclasses__, which can reach a type or change a target",
         "line 61 extends _Target",
         "line 61 extends Pinned",
         "line 66 passes _row_target as a value",
@@ -1234,6 +1250,8 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 136 names __builtins__",
         "line 136 names builtins",
         "line 136 passes Type as a value",
+        "line 141 passes type as a value",
+        "line 141 passes type as a value",
         "line 81 imports replace as _replace",
         "line 135 imports builtins",
     ]
