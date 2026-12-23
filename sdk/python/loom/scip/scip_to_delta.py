@@ -1654,10 +1654,13 @@ def _prepare(
     exclude_generated: bool,
     path_prefix: str,
     skips: _Skips,
+    whole_checkout: bool = False,
 ) -> _Run:
     """`_prepare_locked` under the scheme lock; the run keeps the state it built."""
     with _SCHEME_LOCK:
-        run = _prepare_locked(data, scip_pb2, source_root, exclude_generated, path_prefix, skips)
+        run = _prepare_locked(
+            data, scip_pb2, source_root, exclude_generated, path_prefix, skips, whole_checkout
+        )
         run.scheme = (_TS, _GO, _JVM, _JVM_DEFS)
     return run
 
@@ -1669,10 +1672,13 @@ def _prepare_locked(
     exclude_generated: bool,
     path_prefix: str,
     skips: _Skips,
+    whole_checkout: bool = False,
 ) -> _Run:
     """The index-wide passes before the emit: the source root, the scheme's
     context (Go package scopes, TypeScript workspace map and definition
-    kinds), the constructor overloads, the implementation ancestors."""
+    kinds), the constructor overloads, the implementation ancestors.
+    `whole_checkout`: a TypeScript index converts only when the checkout maps each of
+    its packages once, at the index's own directory (`_ts_checkout_mismatch`)."""
     if source_root is None:
         src = _SourceLines(_project_root(data, scip_pb2))
     else:
@@ -1710,7 +1716,7 @@ def _prepare_locked(
         workspace = _ts_workspace_dirs(src.root if src.available else None)
         _TS = _TsContext({name: dirs[0] for name, dirs in workspace.items()}, src)
         _ts_prepass(data, scip_pb2, _TS, skips)
-        refusal = _ts_checkout_mismatch(_TS.indexed, workspace)
+        refusal = _ts_checkout_mismatch(_TS.indexed, workspace) if whole_checkout else ""
         if refusal:
             # every package the index names maps to its own directory, or nothing converts
             _TS = None
@@ -2156,6 +2162,7 @@ class DeltaStream:
         failed: list[str] | None = None,
         delta_version: int = 1,
         indexed_at: int = 0,
+        whole_checkout: bool = False,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
@@ -2169,8 +2176,17 @@ class DeltaStream:
             if changed is None or path in changed:
                 self._skips.add(path, failure, -1)
         self._changed = changed
+        # `whole_checkout`: the SDK's upload from a user's checkout (`write_delta_file`)
+        # refuses a TypeScript index its checkout does not map; the server's own tier
+        # runs this script on the tree it indexed and converts what maps
         self._run = _prepare(
-            data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
+            data,
+            scip_pb2,
+            source_root,
+            exclude_generated,
+            path_prefix,
+            self._skips,
+            whole_checkout,
         )
         self._deleted = sorted(set(deleted))
         self._prefix = path_prefix.strip("/")
@@ -2569,7 +2585,7 @@ def main() -> int:
             delta_version=delta_version,
             indexed_at=args.indexed_at,
         )
-    except ValueError as e:  # an index that does not decode, a TypeScript one its checkout lacks
+    except ValueError as e:  # an index that does not decode, a TypeScript one with no checkout
         sys.exit(f"{args.index}: {type(e).__name__}: {e}")
 
     if args.dry_run:

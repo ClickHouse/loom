@@ -248,9 +248,10 @@ What the converter makes of a scip-typescript symbol
   `package.json` files (`--source-root`), so the qualified name is the
   tree-sitter tier's module-scoped name
   (`packages.shared.src.server.repositories.scores::getScoreById`) and
-  reads merge the tiers by qualified name; a checkout that does not declare
-  each package the index defines files of exactly once, at the index's own
-  directory, refuses the whole conversion and names the package;
+  reads merge the tiers by qualified name; `loom scip-upload` (the SDK's
+  `write_delta_file`) refuses the whole conversion, naming the package, when
+  the checkout does not declare each package the index defines files of
+  exactly once, at the index's own directory;
 - `Name#` is a class / interface / type alias / enum (the keyword on the
   definition's line decides), `f().` a function or method, `x.` a
   const — or a function when its definition has a body span (a const-bound

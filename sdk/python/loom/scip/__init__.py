@@ -73,7 +73,9 @@ def write_delta_file(
     document of the index). `deleted_files`: the paths the window deleted, whose rows
     the apply removes. `source_root`: the directory the index's document paths are
     relative to (default the index's own project root; "" reads none). `full`: the
-    index covers the whole repository."""
+    index covers the whole repository. A TypeScript index converts only when the
+    checkout's workspace declares each package it defines files of exactly once, at the
+    index's own directory; otherwise ValueError names the package."""
     stream = DeltaStream(
         str(index),
         None if changed_files is None else set(changed_files),
@@ -83,6 +85,7 @@ def write_delta_file(
         source_root=None if source_root is None else str(source_root),
         full=full,
         delta_version=delta_version_for(producer),
+        whole_checkout=True,
     )
     with Path(out).open("w", encoding="utf-8") as fh:
         return write_delta(stream, fh)

@@ -312,6 +312,42 @@ def test_a_checkout_that_does_not_map_every_package_once_is_refused(
     assert code == 2 and package in err and server.parts == []
 
 
+def test_the_server_tier_still_converts_a_checkout_without_one_package(
+    tmp_path: Path,
+) -> None:
+    """The server's own tier runs `scip_to_delta.py` on the tree it indexed: a package
+    its map lacks converts as on main (its symbols read as externals), with no refusal
+    and no skipped document."""
+    import subprocess
+    import sys
+
+    from tests.unit.test_scip_ts_kind_prepass import _CONVERTER
+
+    root, index = _ts_index(tmp_path)
+    shutil.rmtree(root / "b")
+    out = tmp_path / "d.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_CONVERTER),
+            "--index",
+            str(index),
+            "--commit",
+            SHA,
+            "--source-root",
+            str(root),
+            "--dry-run",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["a/src/index.ts", "b/src/index.ts"]
+    assert not delta.get("skipped_files")
+
+
 @pytest.mark.parametrize("flag", ["--changed-files", "--deleted-files"])
 def test_a_path_list_that_cannot_be_read_exits_2(
     monkeypatch: pytest.MonkeyPatch,
