@@ -178,6 +178,12 @@ issue its `origin` names with [a receiver it runs](../guides/post-task-results.m
 | Policy denies this poster or kind       | 403 `TASK_POSTER_DENIED`                               |
 | Disclosure not accepted                 | 422, with the accepted values                          |
 | Brief misses a `require_evidence` field | 422, with the missing field names                      |
+| Brief over 256 KiB                      | 422 `VALIDATION_FAILED`, naming `brief`                |
+
+A brief or an outcome is measured as compact JSON in UTF-8, and `task.update`, `task.complete` and `task.fail` hold
+it to the same 256 KiB. `task.accept` takes `constraints` of up to 8,000 characters that keep the brief within it, and
+`inbox.register` a `posters` name of up to 512 characters. A task or inbox stored over these bounds still reads,
+moves and finishes.
 
 The kind `namespace_reminder` is reserved for the
 [reminder Loom posts](../architecture/stewardship.md#reminders), and the kind `question` for

@@ -16,10 +16,11 @@ id exists).
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
@@ -35,6 +36,31 @@ from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskSt
 
 # The long-poll ceiling: a pull or an updates read may hold this long.
 MAX_WAIT_SECONDS = 30
+# The longest name in an inbox's `posters`: a subject or an agent label. A person's
+# subject can be an address of up to 320 characters.
+POSTER_MAX_CHARS = 512  # not a setting: the wire contract's bound
+# The most a task's brief or outcome holds, in bytes of its compact JSON in UTF-8.
+TASK_OBJECT_MAX_BYTES = 256 * 1024  # not a setting: the wire contract's bound
+
+
+def task_object_bytes(value: dict[str, Any]) -> int:
+    """The size of a brief or an outcome: its compact JSON in UTF-8, in bytes."""
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _bounded_object(value: dict[str, Any]) -> dict[str, Any]:
+    size = task_object_bytes(value)
+    if size > TASK_OBJECT_MAX_BYTES:
+        raise ValueError(
+            f"at most {TASK_OBJECT_MAX_BYTES} bytes of compact JSON in UTF-8, not {size}"
+        )
+    return value
+
+
+# A brief or an outcome as a caller writes it. Only the inputs bound it, so a stored task
+# over the bound still reads, moves and finishes.
+TaskObject = Annotated[dict[str, Any], AfterValidator(_bounded_object)]
 
 
 def _all_disclosures() -> list[Disclosure]:
@@ -156,7 +182,9 @@ class InboxRegisterInput(_Caller, PerItemInput, AudienceInput):
     description: str = Field(default="", max_length=2000)
     # Subjects allowed to post besides writers on the owner namespace; an agent label
     # here admits only a caller without a token.
-    posters: list[str] = Field(default_factory=list, max_length=200)
+    posters: list[Annotated[str, Field(max_length=POSTER_MAX_CHARS)]] = Field(
+        default_factory=list, max_length=200
+    )
     # The `disclosure` levels a task may carry to land here; a create or reassign
     # with any other level is refused (422).
     accept_disclosure: list[Disclosure] = Field(default_factory=_all_disclosures, fail_fast=True)
@@ -307,9 +335,9 @@ class TaskCreateInput(_Caller, PerItemInput, AudienceInput):
     kind: str = Field(min_length=1, max_length=128)
     # One-line summary shown in lists.
     title: str = Field(min_length=1, max_length=500)
-    # The task body as a JSON object; every `require_evidence` path of the matching
-    # policy must be non-empty here (else 422).
-    brief: dict[str, Any] = Field(default_factory=dict)
+    # The task body as a JSON object of at most 256 KiB; every `require_evidence` path of
+    # the matching policy must be non-empty here (else 422).
+    brief: TaskObject = Field(default_factory=dict)
     # 1 (most urgent) to 4; pulls take lower numbers first, then the oldest.
     priority: int = Field(default=3, ge=1, le=4)
     # How sensitive the brief is: `confidential`, `internal` or `public_ok`; the inbox
@@ -351,9 +379,9 @@ class TaskAcceptInput(_Caller, PerItemInput, AudienceInput):
     task_id: str
     # Optional edits the approver makes while accepting.
     priority: int | None = Field(default=None, ge=1, le=4)
-    # Text stored in the brief as `constraints`, replacing any there; None leaves
-    # the brief alone.
-    constraints: str | None = None
+    # Text stored in the brief as `constraints`, replacing any there, refused (422) when
+    # it takes the brief past 256 KiB; None leaves the brief alone.
+    constraints: str | None = Field(default=None, max_length=8000)
     # Free text stored on the `accepted` event.
     note: str = Field(default="", max_length=4000)
 
@@ -443,8 +471,8 @@ class TaskBlockInput(TaskFenceInput, PerItemInput, AudienceInput):
 
 
 class TaskCompleteInput(TaskFenceInput, PerItemInput, AudienceInput):
-    # The result as a JSON object, stored on the task.
-    outcome: dict[str, Any] = Field(default_factory=dict)
+    # The result as a JSON object of at most 256 KiB, stored on the task.
+    outcome: TaskObject = Field(default_factory=dict)
     # Free text stored on the `done` event.
     note: str = Field(default="", max_length=8000)
 
@@ -452,8 +480,8 @@ class TaskCompleteInput(TaskFenceInput, PerItemInput, AudienceInput):
 class TaskFailInput(TaskFenceInput, PerItemInput, AudienceInput):
     # Why it failed; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
-    # Any partial result as a JSON object, stored on the task.
-    outcome: dict[str, Any] = Field(default_factory=dict)
+    # Any partial result as a JSON object of at most 256 KiB, stored on the task.
+    outcome: TaskObject = Field(default_factory=dict)
 
 
 # ============================================================
@@ -502,8 +530,8 @@ class TaskUpdateInput(_Caller, PerItemInput, AudienceInput):
     if_match_version: int
     # New title; None keeps it.
     title: str | None = Field(default=None, min_length=1, max_length=500)
-    # Replaces the whole brief; None keeps it.
-    brief: dict[str, Any] | None = None
+    # Replaces the whole brief with a JSON object of at most 256 KiB; None keeps it.
+    brief: TaskObject | None = None
     # New priority, 1-4; None keeps it.
     priority: int | None = Field(default=None, ge=1, le=4)
     # New deadline; None keeps it (see `clear_deadline`).

@@ -25,6 +25,7 @@ from server.core.errors import PreconditionFailedError
 from server.core.nesting import ANSWER_CUT, cut_copy
 from server.observability.metrics import record_question_event
 from server.tasks.api.models_task import (
+    TASK_OBJECT_MAX_BYTES,
     TaskAcceptInput,
     TaskBlockInput,
     TaskClaimInput,
@@ -45,6 +46,7 @@ from server.tasks.api.models_task import (
     TaskUnblockInput,
     TaskUpdateInput,
     TaskUpdateOutput,
+    task_object_bytes,
 )
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
@@ -322,6 +324,15 @@ async def handle_task_accept(input: TaskAcceptInput) -> TaskOutput:
     if input.constraints is not None:
         brief = _loads(task.get("brief"), {})
         brief["constraints"] = input.constraints
+        # Held to the bound a create and an update hold a brief to, so an edit may send
+        # the stored brief back whole.
+        size = task_object_bytes(brief)
+        if size > TASK_OBJECT_MAX_BYTES:
+            raise _invalid(
+                f"with these constraints the brief is {size} bytes of compact JSON in UTF-8; "
+                f"a brief is at most {TASK_OBJECT_MAX_BYTES}",
+                field="constraints",
+            )
         changes["brief"] = json.dumps(brief, sort_keys=True, default=str)
         patch["constraints"] = input.constraints
     row, seq = await _record(

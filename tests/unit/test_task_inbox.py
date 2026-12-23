@@ -755,6 +755,45 @@ async def test_accept_moves_to_todo_and_a_poster_cannot_self_accept(
     assert e.value.detail["code"] == "TASK_NOT_IN_TRIAGE"
 
 
+@pytest.mark.asyncio
+async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept's `constraints` take the brief past the cap a create and an
+    update hold it to, so an edit that sends the stored brief back would be refused; when
+    the refusal moves the task or logs an event; or when constraints that fit are
+    refused."""
+    await _register(fake)
+    # `{"objective":"…"}` is 16 bytes and `,"constraints":"ok"` 19 more: with "ok" the
+    # accepted brief is exactly at the cap.
+    text = "x" * (wire.TASK_OBJECT_MAX_BYTES - 16 - 19)
+    t = (await _post(fake, brief={"objective": text})).task
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    events = len(fake.events)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(
+                **_caller("private", "alice"), task_id=t.task_id, constraints="okk"
+            )
+        )
+    assert e.value.status_code == 422
+    assert e.value.detail["code"] == "VALIDATION_FAILED"
+    assert e.value.detail["field"] == "constraints"
+    assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="ok")
+    )
+    assert out.task.status == "todo"
+    assert out.task.brief == {"objective": text, "constraints": "ok"}
+    # The stored brief is one an edit may send back whole.
+    wire.TaskUpdateInput(
+        **_caller("private", "alice"),
+        task_id=t.task_id,
+        if_match_version=out.task.version,
+        brief=out.task.brief,
+    )
+
+
 # ------------------------------------------------------------ claim, fence, lease
 
 
