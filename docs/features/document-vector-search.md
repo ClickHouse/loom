@@ -333,6 +333,27 @@ held documents delete the namespace's centroids too, and its build trains again 
 the documents the hold keeps
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
+## Warm and cold reads
+
+The documents leg of a `knowledge.search` or `search.query` answer names how its vector
+reads ran in `coverage.legs[].tier`: `cold` when one of the statements that ranked it took
+`LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, `warm` when none did. The
+field is absent when the search ran no vector read, as in `search_mode: "lexical"`. A read
+whose vectors are not in the page cache or the vector index cache reads them from disk,
+and a warm read of a large scan can take as long; set the setting above the warm reads'
+slowest time on your largest namespaces.
+
+```json
+{ "leg": "knowledge", "state": "searched", "hits": 10, "tier": "warm" }
+```
+
+Every vector-ranked read sends `merge_tree_min_rows_for_concurrent_read` from
+`LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS` (1024), so a scan of a namespace or a scope
+smaller than ClickHouse's default of 163,840 rows reads on several threads. It returns
+the same rows, except among rows tied on distance at its cut, where the split between the
+threads decides which it keeps ([where there is a vector
+index](../architecture/clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)).
+
 ## Settings
 
 All are live settings ([configuration](../reference/configuration.md)).
@@ -352,6 +373,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |
+| `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                 |
+| `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector leg makes the leg's `tier` `cold`.                                                                                            |
 
 With the budget at `0`, no server writes an index row or reads an index, `hnsw` is
 refused, and the index builds drop every index's storage about 90 seconds after they

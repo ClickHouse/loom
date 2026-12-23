@@ -330,6 +330,8 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_VECTOR_CODEC_REQUIRED` | `bool` | `False` |  | Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on. |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` | `float` | `3.0` |  | Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent. |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` | `int` | `90` | live | Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs. |
+| `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS` | `int` | `1024` | live | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read; 0 sends nothing, so the engine's default (163,840) applies. |
+| `LOOM_VECTOR_COLD_READ_MS` | `int` | `150` | live | Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage). |
 | `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS` | `int` | `60` |  | Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S). |
 
 ### Timeouts, budgets and caches

@@ -10053,6 +10053,13 @@
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
         },
+        "vector_cold_read_ms": {
+          "default": 150,
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage)."
+        },
         "vector_index_builds_in_flight": {
           "default": 2,
           "maximum": 32,
@@ -10228,6 +10235,13 @@
           "minimum": 10000,
           "type": "integer",
           "description": "The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_scan_concurrent_read_min_rows": {
+          "default": 1024,
+          "maximum": 10000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read; 0 sends nothing, so the engine's default (163,840) applies."
         },
         "vector_search_quantized_codes": {
           "default": true,
