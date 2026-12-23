@@ -153,12 +153,17 @@ def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]
 
 
 async def titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
-    """The live documents among `targets`, each with its title, a read per form field's
-    worth."""
+    """The live documents among `targets`, each with its title (`titled`)."""
+    return {address: title for address, (title, _) in (await titled(org, targets)).items()}
+
+
+async def titled(org: str, targets: Sequence[Address]) -> dict[Address, tuple[str, int]]:
+    """The live documents among `targets`, each with its title and the revision of the
+    row it was read from, a read per form field's worth."""
     rows = [
         r for part in ch_params.chunks(targets) for r in await documents.page_documents(org, part)
     ]
-    return {(r["namespace"], r["source_uri"]): r["title"] for r in rows}
+    return {(r["namespace"], r["source_uri"]): (r["title"], int(r["revision"])) for r in rows}
 
 
 def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:

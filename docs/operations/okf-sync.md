@@ -127,15 +127,21 @@ names no org with no `--org`, or an agent's run without a token.
   it was read (a write while it paged, or a row deleted before its full read), and prints
   which; a bundle an older release wrote has no marker.
 - The export carries the source's superseded and duplicate rows as `status: deprecated`,
-  so a key the source folds into another stays in the copy instead of being pruned.
+  so a key the source folds into another stays in the copy instead of being pruned. It
+  carries no rejected row: a row rejected at the source leaves the bundle as a deleted row
+  does, and the next run prunes its copy. A later run writes the copy again once the
+  source serves that row again.
 - Export pages the source by offset, so a write to the source mid-listing can shift the
-  pages and skip a live row. After the pages it reads `memory.keys`, every live row's
-  identity and key in one statement (the namespace at one moment), and calls the listing
-  whole only when each of those rows was listed. A row written after that moment is a
-  later change, which the next run carries. It lists up to three times in all, and
-  otherwise leaves `loom.complete` off, so that run copies without pruning and a later,
-  quieter run prunes. A source too old to answer `memory.keys`, or one with more than
-  100,000 live rows, is never marked complete.
+  pages and skip a live row. After the pages it reads `memory.keys`, the identity and key
+  of every row that listing serves, in one statement (the namespace at one moment), and
+  calls the listing whole only when each of those rows was listed. A row written after
+  that moment is a later change, which the next run carries. It lists up to three times in
+  all, and otherwise leaves `loom.complete` off, so that run copies without pruning and a
+  later, quieter run prunes. A source too old to answer `memory.keys`, or one with more
+  than 100,000 such rows, is never marked complete. Neither is a source too old to leave
+  a rejected row out of `memory.keys`, while it holds one: the first complete export
+  after that source is upgraded carries every removal made while it held one, and the
+  import of that bundle prunes them.
 - Before each delete it reads the row under its own identity again, and goes on only if
   that row is under its `--agent`, was written by its own token (the agent name alone is
   the caller's choice), is still the version the import's listing saw with an `okf:`

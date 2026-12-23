@@ -932,6 +932,59 @@ async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, ch=ch)
 
 
+async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A split of an oversized cluster by the clustered copy's upkeep
+    (`vector_ivf_maintenance`): the count of each cluster's rows; the halving of one
+    (its sample, the copy of its rows nearer the second centre under the new cluster,
+    the copies whose rows a delete outside the clusters lease took and their delete,
+    each side's mean, and the delete of the copies when a side is empty or reads never
+    switched to the split); then the delete of the copied rows from the cluster they
+    left, a page of keys at a time, the re-centre of the split clusters from their live
+    rows when a re-centre since the switch took their means with the copied rows, and
+    the delete of the generations below the serving one."""
+    import numpy as np
+
+    from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED
+    from server.knowledge.store import vector_centroids
+    from server.knowledge.store import vector_copy as C
+
+    centres = (np.ones(4, dtype=np.float32), np.zeros(4, dtype=np.float32))
+    key = (0, "doc://a", 0, 1)
+    await C.cluster_sizes(ORG, NS, model=MODEL, ch=ch)
+    await C.split_sample(ORG, NS, model=MODEL, cid=1, rows=10, ch=ch)
+    await C.copy_side_b(ORG, NS, model=MODEL, cid=1, to=2, centres=centres, ch=ch)
+    await C.unheld_copies(ORG, NS, model=MODEL, cid=1, to=2, ch=ch)
+    await C.delete_moved(ORG, NS, model=MODEL, cid=2, keys=[key], wait=True, ch=ch)
+    await C.split_means(ORG, NS, model=MODEL, cid=1, to=2, centres=centres, ch=ch)
+    await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
+    await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
+    await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
+    await C.survivor_means(
+        ORG,
+        NS,
+        model=MODEL,
+        cids=[1, 2],
+        where=NONE_ERASED.where,
+        params=dict(NONE_ERASED.params),
+        rows={1: 1},
+        ch=ch,
+    )
+    await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=3, ch=ch)
+
+
+async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The centroid generation statements of an `ivf` build (`vector_ivf_build`) and the
+    copy back-fill's check: whether the generation it trained is still stored, which an
+    erasure may have deleted, and the delete of the generations below the one it served
+    but the serving one."""
+    from server.knowledge.store import vector_centroids
+
+    await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
+    await vector_centroids.delete_generations_below(
+        ORG, NS, "documents", "", generation=2, keep=1, ch=ch
+    )
+
+
 # The index build's reads find one partition, one index row and one process below the
 # migration, so each statement after them renders; the delete's poll finds it done.
 _INDEX_BUILD_ROWS = rows_by_substring(
@@ -3388,6 +3441,16 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 )
 
 
+async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The namespaces a person owns, one of which a private save is addressed to, and the
+    heads a namespace holds under a note's keys."""
+    from server.auth.personal_namespace import OWN_PREFIXES
+    from server.memory.store import private_notes
+
+    await private_notes.owned_namespaces(ORG, "alice@example.test", OWN_PREFIXES)
+    await private_notes.heads(ORG, NS, ["k1", "k2"])
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
@@ -3853,6 +3916,9 @@ def cases() -> list[Case]:
             {"scope": ("namespace", "own_session")},
             rows=_EVIDENCE_TURN_ROWS,
         )
+    )
+    out.append(
+        Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
     )
     out.append(
         Case(
@@ -4413,6 +4479,13 @@ def cases() -> list[Case]:
         ),
         Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
         Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
+        Case("vector_copy.split", "server.knowledge.store.vector_copy", _vector_copy_split, {}),
+        Case(
+            "vector_centroids.build_generations",
+            "server.knowledge.store.vector_centroids",
+            _ivf_build_generations,
+            {},
+        ),
         Case(
             "vector_index_build",
             "server.knowledge.store.vector_index",

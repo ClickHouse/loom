@@ -6,6 +6,7 @@ addressing pair (get_by_id / update_by_id) plus redact.
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -618,6 +619,12 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         description="Keep a one-off ('for now', 'on this branch') to this `session` or "
         "`branch`; if refused, do not save it without. Default everywhere.",
     )
+    # Save it as the person's private note about `namespace`, the team's: the memory is
+    # stored in the person's own namespace, which the answer names, and never in the team's.
+    # A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE), and so is every
+    # call while a server that would save it in the team's namespace may still answer
+    # (503 OVERLOADED). Not in the MCP listing.
+    private: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
@@ -861,6 +868,15 @@ class MemorySetOutput(AudienceEcho):
     # left out of the answer, when the write states no fact: a dry run, a proposal, a
     # 'high' row, or a merge into another writer's row.
     ontology_notes: list[OntologyNote] = ontology_notes_field()
+    # True when the memory was saved as the person's private note, in `namespace`, their own.
+    # An answer to `private: true` without it is a failed save. The three fields are left out
+    # of every other answer.
+    private: bool = Field(default=False, exclude_if=operator.not_)
+    # The team namespace the private note is about; left out when that is the person's own.
+    private_to: str = Field(default="", exclude_if=operator.not_)
+    # Said when the team's namespace records conversations: the note is private, the
+    # conversation it was written in is not.
+    recorded_conversation_note: str = Field(default="", exclude_if=operator.not_)
     # Not on the wire: the row this write stored, for an in-process caller that ranks it
     # without reading it back (`standing.behind`); empty when nothing was stored.
     _row: dict[str, Any] = PrivateAttr(default_factory=dict)
@@ -1489,12 +1505,12 @@ class MemoryKeyRef(BaseModel):
 
 
 class MemoryKeysOutput(BaseModel):
-    # Every live row's identity and key, read by one statement, so the set is the
-    # namespace at one moment (memory.list's pages are read one at a time). The rows
-    # memory.list serves with every identity at "*", superseded and duplicate rows included
-    # and proposed rows left out.
+    # The identity and key of every row memory.list serves with every identity at "*",
+    # `include_superseded` and `include_duplicates`, read by one statement, so the set is
+    # the namespace at one moment (memory.list reads a page at a time). Deleted, rejected
+    # and proposed rows are left out.
     keys: list[MemoryKeyRef]
-    # True when the namespace holds more than `limit` live rows.
+    # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
 
 

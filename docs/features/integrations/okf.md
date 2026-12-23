@@ -57,6 +57,12 @@ session. `--dry-run` lists what it would remove. When a namespace holds more tha
 2,000 session digests the server serves, the export says so and removes no session digest
 file.
 
+`memory.list` serves no rejected row, so the bundle holds no file for one. A row rejected
+at the source with `memory.reject` leaves the bundle as a deleted row does: the next
+export that read every row removes its file, and an import of that bundle with `--prune`
+withdraws its copy. A prune refuses no text, so a row whose rejection is undone at the
+source is copied again once the source serves it.
+
 The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested);
 `server/cli/okf.py` is the transport and the file system.
 
@@ -199,7 +205,9 @@ every row rejected since the export; a rejected proposal keeps the `updated_at` 
 last write, and the same two conditions decide for it. An edit that left the value as it
 was, such as other tags, is not seen on a rejected row. No export writes a rejected row
 or a pending proposal, so exporting again does not rewrite the file, and the run's line
-says so. Two things end the failure. One is removing the file. The other is having the
+says so. Two things end the failure. One is removing the file. An export into the same
+directory that read every row removes it itself while its body is the one an export
+wrote; a file edited by hand stays. The other is having the
 row [served again](#a-copy-rejected-at-the-target) (a reopen that a review then accepts,
 or, for a decision, a withdrawn mark) and then exporting again, which rewrites the file:
 keep any edit of the file before that export and re-apply it after. A pending proposal no
@@ -324,7 +332,8 @@ whose root index does not carry `loom.complete: true` is written but not pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in
 one statement after the listing was listed, and every listed row came back from
 `memory.bulk_get`. Never when it stopped at `--limit`, with `--include-tombstoned` (which
-keeps deleted rows in the bundle), or from an older release. Each delete goes through
+keeps deleted rows in the bundle), or from an older release. `memory.keys` reads the rows
+the export's listing serves: no deleted row and no rejected one. Each delete goes through
 `memory.delete_version` with the version the import's listing saw with an `okf:` trace,
 under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept.
 A bundle written over an older one without removing its files no longer matches its

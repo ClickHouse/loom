@@ -52,6 +52,7 @@ from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
     current_request_branch,
     current_request_lineage,
@@ -85,7 +86,8 @@ def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
 def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
     """The tags of a direct save with what its `stage` and `only_for` say
     (`fact_scope.said_tags`), on the request's lineage, else the `session` the save names,
-    and on the request's branch and repository."""
+    and on the request's branch and repository. A reserved tag the caller sent goes: it is
+    never stored (`carry_state`), so it names no scope to judge the row in."""
     if save.stage == "undecided" and save.pinned:
         raise ValidationError(
             "A pin decides: send stage='undecided' without pinned.",
@@ -93,7 +95,7 @@ def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
             memory_key=save.memory_key,
         )
     return fact_scope.said_tags(
-        save.tags,
+        carry_state(save.tags, ()),
         stage=save.stage,
         only_for=save.only_for,
         session=named(session) or "",

@@ -49,6 +49,17 @@ nobody else holds a grant on it. A namespace's settings name its owner, or say i
 write registers a name with no owner answers with an `ownerless_namespace` advisory, and an org admin's list marks such
 a namespace **No owner**.
 
+`owner_email` names the owner `namespace.register` writes, whom `admin.users` lists as the namespace's admin. On a
+server that requires a token it is the caller's own subject, `""` for no owner, or a person of the org: an email
+verified for an account (an SSO account's, or one an `sso_links` row links), stored as the account's login handle so
+the person is listed once, or a handle or email that owns an active namespace of the org or holds a live grant there,
+stored as spelled there. An email counts that way because a person whose tokens carry it (a gateway's, an issuer's,
+`loom mint-token --subject`'s) has no account to verify it, and `admin.users` lists that subject already;
+[`grants.invite`](../architecture/sharing.md#invitations) counts an email only when an account verifies it. Any other
+owner answers 422 (`reason` `owner_unknown`) and writes nothing; the stored owner, sent back with a settings change, is
+kept. A row whose owner no account holds keeps it until an admin of the namespace registers it with another. On a
+server that requires no token (Loom Lite by default) the owner is written as sent.
+
 Re-registering is a partial update: an omitted field keeps its stored value, `tags` included, and a `tags` list sent
 replaces the stored one whole (`[]` clears it). The `auto-registered` marker the owner's right rests on is the row's:
 it stays whatever list is sent, and goes when the call changes the owner, so a corrected owner does not inherit the
@@ -126,7 +137,7 @@ from loom import Agent
 
 async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     await agent.namespaces.register(
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         description="Shared memory for the build tooling agents",
         visibility="public",
         default_conflict_policy="newest_wins",
@@ -135,7 +146,7 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     # Fields the SDK method does not take go through Agent.call:
     await agent.call(
         "namespace.register",
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         join_policy="approval",
         daily_cost_cap_usd=5.0,
     )
@@ -743,7 +754,7 @@ from loom import Agent
 
 async with Agent(org="acme", namespace="platform-team", agent="setup") as agent:
     await agent.namespaces.register(
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         description="Conventions, decisions and runbooks of the platform team",
         default_conflict_policy="newest_wins",
     )

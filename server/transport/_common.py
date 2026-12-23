@@ -243,9 +243,23 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     Then a row under an org that still names no user is filed under the unmapped person
     a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
     `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`). That is
-    `sent_identity`. Last, one that still names no session is filed under the
-    conversation the client declared (`with_declared_session`)."""
-    return with_declared_session(sent_identity(op_name, args, failed=failed))
+    `sent_identity`. One that still names no session is filed under the conversation the
+    client declared (`with_declared_session`). Last, the row of a call about a private note
+    is filed in the person's own namespace, never in the team's (`_with_filed_namespace`)."""
+    named = with_declared_session(sent_identity(op_name, args, failed=failed))
+    return _with_filed_namespace(named)
+
+
+def _with_filed_namespace(out: dict[str, str]) -> dict[str, str]:
+    """`out` in the namespace the call's rows are filed in (`request_work.file_in`); in none
+    when that is another org's than the row's."""
+    from server.core import request_work
+    from server.core.naming import SENTINEL
+
+    filed = request_work.filed_in()
+    if filed is None:
+        return out
+    return {**out, "namespace": filed[1] if filed[0] == out["org"] else SENTINEL}
 
 
 def sent_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
