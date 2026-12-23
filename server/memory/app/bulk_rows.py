@@ -165,7 +165,8 @@ class _BulkWriteState:
     new_ids: dict[str, str] = field(default_factory=dict)
     # Live key -> denormalized content_sha256: lets the
     # per-entry loop skip rewrite+re-embed+re-project of a byte-identical
-    # re-ingest. The store's view only: the batch's own rows are in `steps`.
+    # re-ingest. The store's view only: the batch's own rows are in `steps`. "" for a
+    # head the caller's label scope leaves out, which no entry restates.
     existing_sha: dict[str, str] = field(default_factory=dict)
     # Pin + creation-time of each live key, read in the SAME batched lookup.
     # `pinned` gates the per-entry skip; `created_at` is carried forward so an

@@ -185,7 +185,10 @@ pinned. A pin is a write-time rule, not a ranking hint:
   token bounded to one user it is refused like any close write, so the answer does not
   tell which value another user pinned.
 - A changed value for a pinned key is refused the same way unless the write itself pins.
-- A byte-identical restatement passes and keeps the pin.
+- A byte-identical restatement passes and keeps the pin, but not over a head the caller's
+  label scope leaves out, which a read answers as missing: such a head restates nothing,
+  so the same value is refused as a changed one is, in `memory.set` and in
+  `memory.bulk_set` alike ([labels](../../architecture/labels.md#reading-labelled-rows)).
 - In `memory.bulk_set`, an entry for a pinned key is skipped (`skipped_pinned`); one
   close to a pinned peer is listed in `rejected_pinned` (a `decision`, `definition`,
   `requirement`, `hypothesis` or `experiment` excepted, see above). Entries for one key

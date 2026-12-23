@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import org_quota, pg
+from server.core import label_scope, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -58,7 +58,7 @@ from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
-from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
@@ -101,7 +101,7 @@ def served_sha256(row: Any) -> str:
     return "" if row is None else served_content_sha256(row.value)
 
 
-def _guard_existing_row(
+async def _guard_existing_row(
     existing: Any, input: MemorySetInput, retyped_from: str
 ) -> tuple[bool, MemorySetOutput | None]:
     """What the live row under this key permits a memory.set to do.
@@ -113,16 +113,24 @@ def _guard_existing_row(
     also to the same key the peer search excludes. memory.update (keeps the pin) and
     memory.set with pinned=true (re-pins) are the explicit ways to change a pinned value.
     A dry run answers the refusal as a verdict instead of raising.
+
+    A row the caller's label scope leaves out restates nothing, so a value that passes its
+    lock or pin confirms none of its content: its lock refuses every value and its pin every
+    write that does not pin. No refusal over it names its author, kind or lock details. Its
+    pin's refusal names its id, which the set with pinned=true that lands above it answers
+    too; a lock that refuses every value lets no set land, so its 423 names no id
+    (`lock.refusal`).
     """
-    assert_own_row(existing, op="memory.set")  # a code-namespace member's own rows
     if existing is None:
         return False, None
+    hidden = await label_scope.hides(input.org, input.namespace, existing)
+    assert_own_row(existing, op="memory.set", hidden=hidden)  # a code-namespace member's rows
     existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
-    restated = _content_sha256(input.value) == existing_sha
+    restated = not hidden and _content_sha256(input.value) == existing_sha
     if not restated:
-        _lock.assert_unlocked(existing, "value", op="memory.set")
+        _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
     if input.clear_expiry or input.ttl_seconds is not None:
-        _lock.assert_unlocked(existing, "expire", op="memory.set")
+        _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
     if not getattr(existing, "pinned", False) or input.pinned:
         return restated, None
     if restated:
@@ -311,7 +319,9 @@ async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
     """Phase 2 of memory.set: the row under this key and the write-config prefetch.
 
     Returns (the scheduled write-config task, the key's head or None): its live head, or
-    under Postgres its deleted head too.
+    under Postgres its deleted head too. Read whatever the caller's label scope leaves
+    out, on either authority: the write goes above the head, keeps its memory_id and
+    label columns, and answers to its lock and pin.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). Single read, reused below. The namespace's
@@ -324,7 +334,7 @@ async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
         input.org, input.namespace, input.memory_type, input.memory_key
     )
     with traced("ch.query.existing_memory"):
-        head = await _mr.get_by_key(
+        head = await _mr.get_by_key_for_write(
             _mr.Identity(
                 org=input.org,
                 namespace=input.namespace,
@@ -507,7 +517,9 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     Under Postgres a hash is checked against the strong head the guards checked, which the
     commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
     the key lock. Absence uses the head the guards checked, keeping an expired physical row
-    for exact commit admission.
+    for exact commit admission. A live head the caller's label scope leaves out meets no
+    precondition, `absent` included, since the write would go above it: its 409 names none
+    of the head and says no hash holds (`hidden_head_refusal`).
     """
     input, existing = w.input, w.existing
     if not input.if_match_sha256:
@@ -519,7 +531,7 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     elif not pg.enabled():
         import server.memory.store as memory_repo
 
-        existing = await memory_repo.get_by_key(
+        existing = await memory_repo.get_by_key_for_write(
             memory_repo.Identity(
                 org=input.org,
                 namespace=input.namespace,
@@ -535,6 +547,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
+    if await label_scope.hides(input.org, input.namespace, existing):
+        raise hidden_head_refusal()
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)
@@ -795,7 +809,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
-    _restated, _pin_refusal = _guard_existing_row(existing, input, retyped_from)
+    _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal

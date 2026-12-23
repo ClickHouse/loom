@@ -1211,7 +1211,7 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
         existing = await memory_repo.get_by_key(
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
-        _guard_existing_row(existing, inp, "")
+        await _guard_existing_row(existing, inp, "")
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(pinned=inp.pinned, value=json.dumps(inp.value), memory_key=inp.memory_key)
         await ch.insert("loom.memory", [row])
@@ -1330,7 +1330,7 @@ async def test_an_outcome_meeting_a_pin_after_its_read_asks_for_another_call(
         existing = await memory_repo.get_by_key(
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
-        _guard_existing_row(existing, inp, "")
+        await _guard_existing_row(existing, inp, "")
         raise AssertionError("the pin guard let an unpinned write through")
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _pin_then_set)
