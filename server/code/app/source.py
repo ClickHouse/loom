@@ -24,14 +24,13 @@ from server.code.domain.index.repos import (
     default_code_namespace,
     derived_once,
     repo_for_namespace,
-    repo_members,
-    repository_trunk,
 )
 from server.code.domain.scope import current_code_scope
 from server.core import limiter_errors, request_work
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
+from server.identity.app.directory import access_trunk
 from server.identity.app.namespace_membership import kept_from
 from server.memory.domain.request_repo import current_request_client, current_request_repo
 
@@ -61,7 +60,7 @@ class ReadableRepo:
     """A repository the caller reads."""
 
     repo: str  # owner/name
-    namespace: str  # its trunk's, or the first branch's the caller reads
+    namespace: str  # the first of `repos.repo_members`, or the first branch's the caller reads
     tag: str  # `repo:<id>`, "" where its entry has no id
     branch: str  # the one `namespace` indexes, "" for the repository's trunk
 
@@ -248,7 +247,7 @@ def _branch(org: str, namespace: str) -> str:
     """The branch `namespace` indexes, "" for its repository's trunk and for no repository.
     One on `main` is not always that trunk: the operator may have marked another."""
     cfg = repo_for_namespace(org, namespace)
-    if cfg is None or repository_trunk(cfg, repo_members(org, cfg.repo)) == cfg:
+    if cfg is None or access_trunk(org, namespace) == namespace:
         return ""
     return cfg.git_branch
 

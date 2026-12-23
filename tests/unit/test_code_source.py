@@ -135,16 +135,24 @@ def test_the_branches_of_one_repository_are_one_named_by_the_trunk() -> None:
     ("trunk", "main"),
     [
         ({"git_branch": "develop", "trunk": True}, {}),
+        ({"git_branch": "develop", "trunk": True, "repo": "Acme/App"}, {}),
         ({"git_branch": "master"}, {"source": "registry"}),
     ],
-    ids=["one marked", "the operator's beside one added from the page"],
+    ids=[
+        "one marked",
+        "one marked that spells the name another way",
+        "the operator's beside one added from the page",
+    ],
 )
 def test_main_is_named_where_another_entry_is_the_repositorys_trunk(
     monkeypatch: pytest.MonkeyPatch, trunk: dict[str, object], main: dict[str, object]
 ) -> None:
     """Else an agent in a checkout of that trunk takes `main`'s lines for its own."""
     ns = "code-app-trunk"
-    entries = _entry(ns, "acme/app", **trunk), _entry(APP, "acme/app", git_branch="main", **main)
+    entries = (
+        _entry(APP, "acme/app", git_branch="main", **main),
+        _entry(ns, **{"repo": "acme/app", **trunk}),
+    )
     configure_repositories(monkeypatch, *entries)
     named = CodeSource(APP, "only_readable", "acme/app", branch="main")
     assert _resolve(auth=_reads(APP)) == _resolve(auth=_reads(APP, ns)) == named
