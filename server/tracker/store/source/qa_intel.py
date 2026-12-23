@@ -19,9 +19,11 @@ cooldown — the caller answers `tracker_unavailable`, not a 500.
 
 A client follows the source map of its process: a read builds the client again when
 the source's address or credential is no longer what the client was built from, and
-the registry refresh closes the client of a source the map no longer holds. So a
+a read of the registry drops the slot of a source the map no longer holds. So a
 rotation or a removal one process served reaches every other at its next registry
-refresh (`tracker_sources_refresh_seconds`).
+refresh (`tracker_sources_refresh_seconds`). A client that is replaced or dropped is
+closed in a task of its own: the close waits for the reads in flight on it, and no
+later read and no source change waits for those.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from server.core.ch_errors import error_code
 from server.core.hosts import vet_host
 from server.core.remote_ch import connect
 from server.core.secrets_at_rest import SealingUnavailable, root_names
+from server.core.shielded import held
 from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.source_circuit import SourceCircuit
@@ -152,41 +155,57 @@ async def _pinned_address(credential: str, host: str) -> str:
 
 
 def _built_from(credential: str) -> tuple[Any, ...]:
-    """Where a source's client connects and who it signs in as, from the source map."""
+    """Where a source's client connects, who it signs in as and whether its stored
+    password opens in this process, from the source map. A build refuses a password that
+    does not open, so the tuple of a client that was built says it opens."""
     ep = _sources.endpoint(credential)
     where = (ep.host, ep.port, ep.secure, ep.database) if ep is not None else ()
-    return (where, _user_password(credential))
+    opens = not (_sources.credential_unopened(credential) or _sources.credential_waits(credential))
+    return (where, _user_password(credential), opens)
 
 
-async def _closed(client: Any | None) -> None:
-    if client is None:
-        return
+async def _close(client: Any) -> None:
     try:
         await client.close()
     except Exception:  # noqa: BLE001 — a failed close still drops the client
         pass
 
 
+def _close_apart(credential: str, client: Any | None) -> None:
+    """Close a client no read is given any more, in a task held until it is done. The
+    close waits for the reads in flight on it, each inside its own budget: awaited by a
+    read it would be cut at that read's deadline, which ends those reads as failures of
+    the source, and awaited by a source change it would count against the change's
+    claim."""
+    if client is not None:
+        held(_close(client), name=f"tracker client close {credential}")
+
+
 async def _get_client(credential: str) -> Any:
     """The source's client, built again when the map holds another address or credential
-    than the one it was built from: the stale client is closed first, so no read signs
-    in with a credential the source's row no longer holds, whatever the build answers.
-    A client whose slot the registry refresh dropped while it was built is closed, and
-    the read is refused as for a source the map does not hold."""
+    than the one it was built from. The stale client leaves the slot before the build, so
+    no later read is given a client of a credential the map no longer holds, whatever the
+    build answers. A client built while its source left the map, or while the source's
+    address or credential changed again, is closed and the read is refused: the next
+    read builds from the map as it then is."""
     slot = _slot(credential)
     if slot.client is not None and slot.built_from == _built_from(credential):
         return slot.client
     async with slot.building:
         if slot.client is None or slot.built_from != _built_from(credential):
             stale, slot.client, slot.built_from = slot.client, None, ()
-            await _closed(stale)
-            # Read after the close, which waits for the reads in flight: the build reads
-            # the map before its first await, so both read one map.
+            _close_apart(credential, stale)
+            # The build reads the map before its first await, so both read one map.
             built_from = _built_from(credential)
             client = await _build_client(credential)
             if _slots.get(credential) is not slot:
-                await _closed(client)
+                _close_apart(credential, client)
                 raise QaIntelUnavailable(f"unknown tracker credential {credential!r}")
+            if _built_from(credential) != built_from:
+                _close_apart(credential, client)
+                raise QaIntelUnavailable(
+                    f"qa_intel[{credential}] changed while its client was built"
+                )
             slot.client, slot.built_from = client, built_from
         return slot.client
 
@@ -425,24 +444,19 @@ async def probe() -> dict[str, Any]:
     return out
 
 
-async def close_removed() -> None:
-    """Close the client of every source the map no longer holds and drop its slot,
-    breaker included: a source registered later under the key is another service. Each
-    close may wait for reads in flight, so each slot is looked up again before it is
-    dropped: another refresh may have dropped it, or the source may be registered again."""
-    held = _sources.endpoints()
-    for credential in [c for c in _slots if c not in held and c not in CREDENTIALS]:
-        if credential in _sources.endpoints():
-            continue
-        slot = _slots.pop(credential, None)
-        if slot is not None:
-            await _closed(slot.client)
+def close_removed() -> None:
+    """Drop the slot of every source the map no longer holds, breaker included (a source
+    registered later under the key is another service), and close its client."""
+    kept = _sources.endpoints()
+    for credential in [c for c in _slots if c not in kept and c not in CREDENTIALS]:
+        _close_apart(credential, _slots.pop(credential).client)
 
 
 async def close() -> None:
     for slot in _slots.values():
         client, slot.client = slot.client, None
-        await _closed(client)
+        if client is not None:
+            await _close(client)
 
 
 __all__ = [

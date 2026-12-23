@@ -16601,7 +16601,7 @@ in ClickHouse as before.
      migration; no stored form; no wire change). N builds a source's client again at the
      first read after its process holds another address or credential for the source,
      and its registry refresh closes the client of a source it no longer holds. A
-     `tracker.source.rotate` or a `tracker.source.remove` that one replica served so
+     `tracker.source.rotate` or a `tracker.source.remove` that one replica served
      reaches every N replica at its next registry refresh
      (`LOOM_TRACKER_SOURCES_REFRESH_SECONDS`). N-1 drops a source's client only in the
      process that served the rotation or the removal: each of its other processes signs

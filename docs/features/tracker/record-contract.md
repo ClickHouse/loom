@@ -222,7 +222,10 @@ Rules:
   once.
 - A server's connection to a source follows what it last read: after a rotated
   credential or a changed address, its next read of the source connects again, and the
-  connection to a removed source is closed. The breaker of a rotated source is kept.
+  connection to a removed source is closed. A connection that is replaced or closed ends
+  once the reads in flight on it have, each within its own budget; no later read waits
+  for them. A rotation that stores the user and password a server already connects with
+  opens no connection. The breaker of a rotated source is kept.
 
 Every tracker setting is in the [configuration reference](../../reference/configuration.md#tracker).
 
