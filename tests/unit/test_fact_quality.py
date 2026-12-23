@@ -533,6 +533,22 @@ def test_precision_floor_keeps_a_past_time_hit_its_words_matched():
     assert [h["memory_key"] for h in p["memory"]["results"]] == ["words"]
 
 
+def test_a_past_time_hit_its_words_matched_stays_behind_a_lead_its_vector_found(monkeypatch):
+    # An unchanged key found by its vector leads; a key edited since, found by the words of
+    # its earlier text, has no similarity to set beside the lead's and is served too.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.37)
+    p = _payload(
+        {"memory_key": "kept", "namespace": "z", "similarity": 0.6, "matched_on": "vector"},
+        {"memory_key": "edited", "namespace": "z", "similarity": 0.0, "matched_on": "words"},
+        {"memory_key": "far", "namespace": "z", "similarity": 0.4, "matched_on": "vector"},
+    )
+    af.answer_first(p, "z")
+    assert [h["memory_key"] for h in p["memory"]["results"]] == ["kept", "edited"]
+    assert p[af.HELD_BACK] == {"memory": {"home_fact_leads": 1}}
+
+
 def test_precision_floor_zero_disables():
     p = _payload({"memory_key": "a", "similarity": 0.01})
     assert af.apply_precision_floor(p, "z", floor=0.0) == 0

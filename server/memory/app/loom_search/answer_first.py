@@ -155,6 +155,13 @@ def precision_floor() -> float:
     return round((noise + p25) / 2.0, 4)
 
 
+def found_by_words(hit: dict[str, Any]) -> bool:
+    """Whether a hit of a search at another time was found by the words of its text alone
+    (`matched_on`): a version with no vector, whose `similarity` of 0 judges nothing. A hit
+    found by its vector can read 0 too, at a distance of 1 or more."""
+    return hit.get("matched_on") == "words"
+
+
 def apply_precision_floor(
     payload: dict[str, Any], home_ns: str = "", floor: float | None = None
 ) -> int:
@@ -162,9 +169,8 @@ def apply_precision_floor(
     a hit from another namespace below the floor plus
     `mcp_loom_search_foreign_margin` — and return the number withheld. A hit
     without a similarity (a pinned or structural row) is kept, and so is a hit of a
-    search at another time that the words of its text matched: it has no vector
-    to be judged by, and its `similarity` of 0 says so. Pure apart from reading the
-    settings."""
+    search at another time that the words of its text matched (`found_by_words`).
+    Pure apart from reading the settings."""
     from server.settings import settings
 
     mem = payload.get("memory")
@@ -179,7 +185,7 @@ def apply_precision_floor(
     def keep(h: Any) -> bool:
         if not isinstance(h, dict) or h.get("similarity") is None:
             return True
-        if h.get("matched_on") == "words":
+        if found_by_words(h):
             return True
         ns = str(h.get("namespace") or home_ns)
         return float(h.get("similarity") or 0.0) >= (f if not home_ns or ns == home_ns else foreign)
@@ -255,8 +261,9 @@ def answer_first(
     """Withhold, in place, the sections of `payload` a leading home fact makes redundant
     (see the module docstring), and put that fact first whether or not anything was
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
-    `home_margin`, and the first `keep_conversations` past-session turns (all of them for
-    None). The rows kept are the same dict objects (`search_sections` maps each
+    `home_margin`, a hit found by its words at another time whatever its similarity
+    (`found_by_words`), and the first `keep_conversations` past-session turns (all of them
+    for None). The rows kept are the same dict objects (`search_sections` maps each
     back to its search model by id); `HELD_BACK` is added only when something was
     withheld. Under `explain` nothing is withheld: the same lead goes first and every other
     row keeps its place."""
@@ -355,7 +362,8 @@ def _answer_first(
     lead_sim = float(lead.get("similarity") or 0.0)
     # The lead comes first whatever rank said, and a row that is
     # itself a Loom recall is withheld outright — every lookup writes one,
-    # and each competes with the fact it recalled.
+    # and each competes with the fact it recalled. A hit found by its words has no
+    # similarity to set beside the lead's, and stays.
     kept = [lead] + [
         h
         for h in hits
@@ -363,6 +371,7 @@ def _answer_first(
         and not recall_echo_hit(h)
         and (
             h.get("private_to") == home_ns
+            or found_by_words(h)
             or float(h.get("similarity") or 0.0)
             >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
         )
