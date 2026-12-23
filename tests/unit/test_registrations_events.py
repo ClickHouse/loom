@@ -172,8 +172,33 @@ def test_a_name_a_function_binds_is_not_the_modules(top: str) -> None:
 @pytest.mark.parametrize("top", ["from app.bus import bus", "bus = Bus()"])
 def test_a_name_a_python_function_binds_is_not_the_modules(top: str) -> None:
     python = top + "\ndef f(%s):\n    %s\n    bus.emit('k')\n"
-    for parameters, first in (("bus", "pass"), ("", "bus = make()"), ("", "global bus")):
+    for parameters, first in (("bus", "pass"), ("", "bus = make()")):
         assert _receivers(python % (parameters, first), "app/a.py") == [""]
+    # and one it declares `global` is, whatever the functions around it bind
+    [other] = _receivers(python % ("", "global bus; bus = make()"), "app/a.py")
+    assert other.endswith("#bus")
+    nested = "\ndef f(bus):\n    def g():\n        global bus\n        bus.emit('k')\n"
+    [other] = _receivers(top + nested, "app/a.py")
+    assert other.endswith("#bus")
+
+
+def test_a_name_imported_from_two_modules_is_neither_ones() -> None:
+    source = """
+def a():
+    from app.%s import bus, done
+    bus.on("k", done)
+def b():
+    from app.users import bus, done
+    bus.emit("k")
+"""
+    assert _receivers(source % "orders", "app/a.py") == ["", ""]
+    assert [f.symbol for f in _facts(source % "orders", "app/a.py")] == ["done", "app.a::b"]
+    assert _receivers(source % "users", "app/a.py") == ["module:app/users#bus"] * 2
+    # two names there: no one of them is the handler
+    renamed = (
+        "try:\n    from a import f as h\nexcept E:\n    from b import g as h\nbus.on('k', h)\n"
+    )
+    assert _facts(renamed, "app/a.py") == []
 
 
 @pytest.mark.parametrize(
@@ -247,6 +272,18 @@ def test_a_name_of_a_python_block_is_the_modules(block: str) -> None:
     assert _receivers(decorated, "app/a.py") == ["module:app/a#Bus"]
 
 
+def test_each_name_of_a_top_level_assignment_is_the_modules() -> None:
+    for targets in ("order_paid, order_closed", "order_paid = order_closed"):
+        source = f"{targets} = make()\norder_paid.send()\norder_closed.send()\n"
+        assert _receivers(source, "app/signals.py") == [PAID, CLOSED], targets
+    # a script's own names are no module's
+    script = "if __name__ == '__main__':\n    order_paid = Signal()\n    order_paid.send()\n"
+    assert _facts(script, "app/signals.py") == []
+    for targets in ("{ bus, events }", "[bus, ...events]", "{ a: bus, b: { events = 1 } }"):
+        source = f'export const {targets} = make(); bus.emit("k"); events.emit("k");'
+        assert _receivers(source, "src/bus.ts") == [BUS, EVENTS], targets
+
+
 def test_a_decorated_function_that_is_no_symbol_has_its_bare_name() -> None:
     loop = "for sig in (saved, deleted):\n    @receiver(sig)\n    def clear(sender): ...\n"
     assert _handlers(loop, "app/a.py") == {"signal:sig": "clear"}
@@ -271,6 +308,35 @@ def test_a_handler_the_class_lacks_is_one_of_its_base(
     assert _handlers(source, path) == ({"k": "onResize"} if states else {})
 
 
+@pytest.mark.parametrize(
+    ("path", "members", "states"),
+    [
+        ("src/a.ts", "constructor(private x: Store) { super(); }", False),
+        ("src/a.ts", "constructor(readonly x = make()) { super(); }", False),
+        ("src/a.ts", "constructor(x: Store) { super(); }", True),
+        ("src/a.ts", "x: Handler;", False),
+        ("src/a.js", "x = 1;", False),
+        ("src/a.js", "set(x) { this.x = x; }", False),
+        ("src/a.js", "constructor() { this.x = this.x.bind(this); }", True),
+        # the `this` of another object
+        ("src/a.js", "set() { f(function () { this.x = 1; }); }", True),
+        ("src/a.js", "set() { return class { x = 1; }; }", True),
+    ],
+)
+def test_a_value_the_class_gives_a_name_is_no_function_of_its_base(
+    path: str, members: str, states: bool
+) -> None:
+    source = f'class A extends B {{ {members} go() {{ el.on("k", this.x); }} }}'
+    assert _handlers(source, path) == ({"k": "x"} if states else {})
+
+
+def test_a_field_that_holds_a_function_is_a_handler() -> None:
+    source = 'class A { h = () => {}; go() { el.on("k", this.h); } }'
+    # a field of a `.js` class is no symbol
+    assert _handlers(source, "src/a.js") == {"k": "h"}
+    assert _handlers(source, "src/a.ts") == {"k": "src.a::A::h"}
+
+
 def test_a_handler_the_python_class_lacks_is_one_of_its_base() -> None:
     source = "class A({}):\n    def go(self):\n        el.on('k', self.on_resize)\n"
     for bases, states in (
@@ -281,6 +347,77 @@ def test_a_handler_the_python_class_lacks_is_one_of_its_base() -> None:
     ):
         found = _handlers(source.format(bases), "app/a.py")
         assert found == ({"k": "on_resize"} if states else {}), bases
+    for given in ("def set(self):\n        self.on_resize = 1", "on_resize = None"):
+        assert _handlers(f"{source.format('Base')}    {given}\n", "app/a.py") == {}, given
+
+
+def test_a_class_named_by_its_export_or_its_variable_has_its_symbol() -> None:
+    body = '{ h() {} go() { el.on("k", this.h); this.fs.push(this.h); } }'
+    for head, name in (
+        ("export default class extends B", "default"),
+        ("export default class", "default"),
+        ("const Foo = class", "Foo"),
+        ("const Foo = class Bar", "Foo"),
+    ):
+        facts = _facts(f"{head} {body}", "src/a.ts")
+        assert {f.symbol for f in facts} == {f"src.a::{name}::h"}, head
+        # the list of a class that no other code can name has no key
+        lists = [(f.key, f.receiver) for f in facts if f.role == "list_add"]
+        assert lists == ([] if name == "default" else [("Foo.fs", "type:Foo")]), head
+    # two classes in one line, and one without a name inside another
+    beside = 'class A { go() { el.on("k", this.h); } } class C { h() {} }'
+    inside = f"export default class {{\n  h() {{}}\n  c = class {body.replace('h() {}', '')};\n}}"
+    for source in (beside, inside):
+        assert _facts(source, "src/a.ts") == [], source
+
+
+def test_the_this_of_a_function_in_a_method_is_not_the_class() -> None:
+    source = """class Server extends Base {
+  bus: Bus;
+  go() { sock.on("close", %s); }
+}"""
+    inner = '{ this.emit("k"); this.bus.emit("k"); this.fs.push(this.h); this.fs.push(done); }'
+    for function in (f"function () {inner}", f"function* () {inner}", f"{{ close() {inner} }}"):
+        facts = _facts(source % function + "\nfunction done() {}", "src/a.ts")
+        assert [(f.key, f.receiver) for f in facts] == [("k", ""), ("k", "")], function
+    facts = _facts(source % f"() => {inner}" + "\nfunction done() {}", "src/a.ts")
+    assert [(f.key, f.receiver) for f in facts] == [
+        ("k", "type:Server"),
+        ("k", "type:Bus"),
+        ("Server.fs", "type:Server"),
+        ("Server.fs", "type:Server"),
+    ]
+
+
+def test_an_argument_is_that_of_the_function_that_binds_its_name() -> None:
+    source = "class A { subscribe(id) { xs.forEach((%s) => { %s this.ids.push(id); }); } }"
+    for parameter, first in (("{ id }", ""), ("[id]", ""), ("x", "const id = x.id;")):
+        for path in ("src/a.ts", "src/a.js"):
+            assert _facts(source % (parameter, first), path) == [], (parameter, path)
+    assert [f.key for f in _facts(source % ("x", ""), "src/a.ts")] == ["subscribe()"]
+    # no caller hands over the object of the method
+    python = "ITEMS = []\nclass A:\n    def subscribe(self, cls):\n        ITEMS.append(%s)\n"
+    assert _facts(python % "self", "app/a.py") == []
+    assert [f.key for f in _facts(python % "cls", "app/a.py")] == ["subscribe()"]
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "symbols"),
+    [
+        ("app/a.py", "import json\nxs = []\nxs.append(json)\n", []),
+        ("app/a.py", "import app.plug as plug\nregistry.register(plug)\n", []),
+        ("app/a.py", "import asyncpg\nfrom app.env import dsn\nasyncpg.connect(dsn)\n", []),
+        ("app/a.py", "import mail\nmail.send()\n", []),
+        ("app/a.py", "import app.plug as plug\nregistry.register(plug.run)\n", ["run"]),
+        ("src/a.ts", 'import * as plug from "./plug"; registry.register(plug);', []),
+        # `module.exports` can be a function
+        ("src/a.js", 'const plug = require("./plug"); registry.register(plug);', ["plug"]),
+    ],
+)
+def test_a_module_is_neither_a_function_nor_a_signal(
+    path: str, source: str, symbols: list[str]
+) -> None:
+    assert [f.symbol for f in _facts(source, path)] == symbols
 
 
 def test_a_handler_is_the_function_its_scope_defines() -> None:

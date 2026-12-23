@@ -238,7 +238,7 @@ async def ingest_file(
     embed_excluded = not is_reference and rules.embed_excluded(path)
     # A SQL test has statement symbols and statement → object edges, but no call guards
     # to derive.
-    is_sql = pf.lang == SQL_LANG and _statement_records_on()
+    is_sql = _is_sql_test(pf)
     run_chunk = scope is None or "chunk" in scope
     run_symbol = (scope is None or "symbol" in scope) and not is_reference
     run_edge = (scope is None or "edge" in scope) and not is_reference
@@ -652,6 +652,11 @@ async def _chunk_stage(
 _STAGES: tuple[str, ...] = STAGES
 
 
+def _is_sql_test(pf: ParsedFile) -> bool:
+    """Whether the file is a SQL test, read as statement records."""
+    return pf.lang == SQL_LANG and _statement_records_on()
+
+
 async def _facet_stage(
     repo: CodeRepo,
     org: str,
@@ -674,8 +679,7 @@ async def _facet_stage(
     key-diffed, so a call the file no longer makes is tombstoned. So are registration
     facts, which are read from the file only when its parse worked (`parsed`)."""
     wrote = False
-    is_sql = pf.lang == SQL_LANG and _statement_records_on()
-    if _facets_ride_symbols(pf, path, is_sql, facets):
+    if _facets_ride_symbols(pf, path, _is_sql_test(pf), facets):
         wrote = await _reconcile_facets(
             repo, org, ns, path, facets, commit_sha, table="code_test_facets"
         )
