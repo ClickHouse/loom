@@ -379,7 +379,7 @@ function SourceRow({
           {/* Channels the follow item found that wait for their notice, apart from the
               sync badge, which keeps its status. */}
           {waiting && <Badge text={waiting} state="warning" size="sm" />}
-          {/* Every reader of the place is answered whether a worker source is paused. */}
+          {/* Every reader of the place is answered whether a source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {/* Some copies may hold what the earlier field profile let leave until a full pass. */}
           {assigned && s.sync.profile_changed === true && <Badge text={PROFILE_CHANGED} state="info" size="sm" />}

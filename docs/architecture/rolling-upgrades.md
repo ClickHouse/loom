@@ -16010,14 +16010,19 @@ in ClickHouse as before.
 
 699. **The gate admits a person by a grant under their verified alias** (no migration; no
      wire change). N's grant map holds the verified aliases that tie a person
-     (`grant_cache.GrantMap`), so a grant stored under such an address admits the person
-     on N, while N-1 admits by none of them, which is narrower: while both serve, a
-     request N-1 answers refuses what N admits. N moves the org's grants watermark with
-     every alias write, and N-1 does not, so a removal or a proof N-1 writes reaches N's
-     cached grant maps within `grant_cache_ttl_seconds` (10 s), the bound of a change whose
-     watermark row was never written, not within `acl_watermark_poll_seconds`. Nothing is
-     stored, so a rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks
-     N's side; the mixed-version gate does not check this rule.
+     (`grant_cache.GrantMap`) and folds the rows stored under them into its ranks, and
+     N-1 reads none of those rows, so while both serve the builds differ both ways. A
+     live grant under such an address admits the person on N and not on N-1: a request
+     N-1 answers refuses what N admits. Any row under the address caps a token's claim
+     on its namespace on N at the row's live rank, 0 for a revoked or pending row
+     (`authz.claim_cap` reads `GrantMap.rank`), while N-1 lets the claim stand as minted
+     where the person holds no other row there: a request N-1 answers admits what N
+     refuses. N moves the org's grants watermark with every alias write, and N-1 does
+     not, so a removal or a proof N-1 writes reaches N's cached grant maps within
+     `grant_cache_ttl_seconds` (10 s), the bound of a change whose watermark row was
+     never written, not within `acl_watermark_poll_seconds`. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 700. **A decision purge prunes the names only its rows held** (no migration, no stored
      form): N's decision purge, which a speaker erasure, a document's removal for privacy
@@ -16238,7 +16243,34 @@ in ClickHouse as before.
      `tests/integration/test_session_run_ledger_live_ch.py` check N's side; the
      mixed-version gate does not check this rule.
 
-708. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
+708. **A native source's pause** (`365_source_pause_gate.sql`, no statement;
+     `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for
+     a native source from a namespace admin and keeps it as `paused: true` in the row's
+     `options_json`, beside the crawl selectors for a crawl source. While it holds, N
+     starts no sync turn, probe, store check or turn backfill of the source, renews none
+     of its change-notification channels, answers a live search or fresh read of it
+     `unavailable`, and leaves a sync request or a delivery in its sync state with no
+     request marker. N-1 reads the key as nothing: it syncs the source and calls its
+     upstream as before, reads a crawl source's options as no selectors (its crawl
+     authority refuses it, so it is not synced), and its rewrite of a native row's
+     options drops the key, which resumes the source. So N stores a pause only once
+     `machines.fleet_at` says every live replica runs the migration: until then a call
+     that sends `paused: true` for a native source answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and writes nothing, while a resume writes no new shape and
+     waits for nothing. No N-1 process runs once a pause can be written, so no replica
+     syncs a paused source and no rewrite drops a pause. N-1 answers `paused` on a native
+     source with 422 `BAD_CONFIG` and stores nothing, as it did before. Rolled back to
+     N-1 with pauses stored: every paused source that is not a crawl syncs again at N-1's
+     next pass, from the cursor its last turn stored, with the requests that waited, and
+     reads its stored copies as before; a paused crawl source stays unsynced until an
+     update of its crawl options on N-1 rewrites them. An operator who needs a source held
+     across a rollback removes it or revokes its credential first. The governance journal
+     records a pause and a resume as the field `sync_paused` from migration 364; N-1
+     knows no such field, so its rewrite that drops a pause after a rollback writes no
+     record of the resume. `tests/unit/test_source_pause.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+709. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
      after `since_seq` and answers `truncated` when the task has more. N-1 does not know
      either field: it answers a task's first events again and names `since_seq` in
      `ignored_args`, and its handler sends no `truncated`, which a client reads as no
