@@ -1,0 +1,200 @@
+// The note on a Loom code answer: which lines it gets, from what git found.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { answerBody, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
+import { CANNOT_COMPARE, askedName, driftNote } from "../lib/code-note.mjs";
+
+const FRESH = { seen: {}, told: false };
+
+/** driftNote for an answer that names `paths`, where `changed` (path → state) differs
+ *  and all of it changed here, unless `over` says otherwise. */
+const note = (paths, changed, over = {}) =>
+  driftNote({
+    op: "code.symbol",
+    paths,
+    changed: new Map(Object.entries(changed)),
+    mine: new Set(Object.keys(changed)),
+    name: "",
+    cut: false,
+    state: FRESH,
+    ...over,
+  });
+const text = (...args) => note(...args).text;
+const callers = (over = {}) => ({ op: "code.callers", name: "refresh_token", ...over });
+
+test("the four lines, word for word", () => {
+  const two = { "src/auth.py": "edit", "src/token.py": "edit" };
+  const first = note(["src/auth.py", "src/token.py", "src/same.py"], two);
+  assert.equal(
+    first.text,
+    "Loom: the lines for src/auth.py and src/token.py are from the indexed commit; you have newer versions of both. Go by your files, not these lines.",
+  );
+  assert.equal(
+    text(["src/auth.py", "src/token.py"], two, { state: first.state }),
+    "Loom: older lines: src/auth.py, src/token.py.",
+  );
+  assert.equal(
+    text([], { "src/retry.py": "edit", "src/api.py": "edit", "src/cli.py": "edit" }, callers()),
+    "Loom: 3 files you changed are not in this list: src/retry.py, src/api.py, src/cli.py. Grep them for refresh_token before you rely on it.",
+  );
+  assert.equal(
+    text(["src/auth.py"], {}, { compared: false }),
+    "Loom cannot compare this checkout with the indexed commit, so lines in its code answers may be older than your files.",
+  );
+});
+
+test("one file and three files read as sentences, and a state that is no plain edit is written", () => {
+  assert.equal(
+    text(["a.py"], { "a.py": "edit" }),
+    "Loom: the lines for a.py are from the indexed commit; you have a newer version. Go by your file, not these lines.",
+  );
+  assert.equal(
+    text(["a.py", "b.py", "c.py"], { "a.py": "new", "b.py": "deleted", "c.py": "since" }),
+    "Loom: the lines for a.py (new), b.py (deleted) and c.py (changed since the index) are from the indexed commit; you have newer versions of all of them. Go by your files, not these lines.",
+  );
+  assert.equal(
+    text([], { "a.py": "edit" }, callers({ name: "" })),
+    "Loom: 1 file you changed is not in this list: a.py. Grep it before you rely on it.",
+  );
+});
+
+test("a new state gives the full line again, for every file the answer names", () => {
+  const { state } = note(["a.py", "b.py"], { "a.py": "edit", "b.py": "edit" });
+  assert.match(
+    text(["a.py", "b.py"], { "a.py": "edit", "b.py": "deleted" }, { state }),
+    /^Loom: the lines for a\.py and /,
+  );
+  assert.match(
+    text(["a.py", "c.py"], { "a.py": "edit", "c.py": "edit" }, { state }),
+    /^Loom: the lines for a\.py and /,
+  );
+  assert.equal(text(["b.py"], { "b.py": "edit" }, { state }), "Loom: older lines: b.py.");
+});
+
+test("the state keeps the newest 500 files", () => {
+  const paths = Array.from({ length: 501 }, (_, i) => `f${i}.py`);
+  const { state } = note(paths, Object.fromEntries(paths.map((p) => [p, "edit"])));
+  assert.equal(Object.keys(state.seen).length, 500);
+  assert.equal("f0.py" in state.seen, false);
+});
+
+test("the files a list lacks are named each time, whole", () => {
+  const changed = { "a.py": "edit", "b.py": "new" };
+  const first = note(["a.py"], changed, callers());
+  const missing =
+    "Loom: 1 file you changed is not in this list: b.py (new). Grep it for refresh_token before you rely on it.";
+  assert.equal(first.text.split("\n")[1], missing);
+  assert.equal(text(["a.py"], changed, callers({ state: first.state })), `Loom: older lines: a.py.\n${missing}`);
+  assert.equal(text([], changed), "", "an answer that is no list lacks nothing");
+});
+
+test("a list lacks no file that can hold no call the index reads", () => {
+  const changed = { "docs/a.md": "edit", "src/gone.py": "deleted", "other/b.py": "edit", "src/B.TSX": "edit" };
+  assert.match(
+    text([], changed, callers({ prefixes: ["src/"] })),
+    /^Loom: 1 file you changed is not in this list: src\/B\.TSX\./,
+  );
+  // Changed on both sides to the same text: the index has it.
+  assert.equal(text([], {}, callers({ mine: new Set(["src/same.py"]) })), "");
+});
+
+test("a cut list says that a file may be missing", () => {
+  assert.equal(
+    text([], { "a.py": "edit", "b.py": "edit" }, callers({ cut: true })),
+    "Loom: 2 files you changed may be missing from this list: a.py, b.py. Grep them for refresh_token before you rely on it.",
+  );
+});
+
+test("six paths, then how many more", () => {
+  const paths = Array.from({ length: 10 }, (_, i) => `f${i}.py`);
+  const changed = Object.fromEntries(paths.map((p) => [p, "edit"]));
+  const six = "f0.py, f1.py, f2.py, f3.py, f4.py, f5.py and 4 more";
+  assert.ok(text(paths, changed).startsWith(`Loom: the lines for ${six} are from`));
+  assert.ok(text([], changed, callers()).startsWith(`Loom: 10 files you changed are not in this list: ${six}. Grep`));
+});
+
+test("a file changed only upstream is not called newer", () => {
+  const behind = { mine: new Set() };
+  const first = note(["a.py"], { "a.py": "since" }, behind);
+  assert.equal(
+    first.text,
+    "Loom: the lines for a.py are from the indexed commit; you have another version. Go by your file, not these lines.",
+  );
+  assert.equal(
+    text(["a.py"], { "a.py": "since" }, { ...behind, state: first.state }),
+    "Loom: lines of another version: a.py.",
+  );
+  assert.match(
+    text(["a.py", "b.py"], { "a.py": "edit", "b.py": "deleted" }, { mine: new Set(["a.py"]) }),
+    /for a\.py and b\.py \(not in your checkout\) are .* you have other versions of both\./,
+  );
+  assert.equal(text([], { "a.py": "since" }, callers(behind)), "", "nor is it a file you changed");
+});
+
+test("the compare line comes once, beside the lines for uncommitted changes", () => {
+  const first = note(["a.py"], { "a.py": "edit" }, { compared: false });
+  assert.equal(first.text.split("\n")[1], CANNOT_COMPARE);
+  assert.equal(text(["a.py"], { "a.py": "edit" }, { compared: false, state: first.state }), "Loom: older lines: a.py.");
+});
+
+test("an answer of 60 files misses none of them, and a candidate site's file is named", () => {
+  const files = Array.from({ length: 60 }, (_, i) => `f${i}.py`);
+  const body = {
+    edges: files.map((path) => ({ path })),
+    candidate_sites: { groups: [{ sites: [{ path: "site.py" }] }] },
+    registrations: [{ path: "table.c" }],
+  };
+  const paths = codeResponsePaths(body, { max: Infinity });
+  assert.deepEqual(paths, [...files, "table.c", "site.py"]);
+  assert.equal(codeResponsePaths(body).length, 50, "the outcome stash keeps its bound");
+  assert.equal(text(paths, { "f59.py": "edit" }, callers()).split("\n").length, 1);
+  assert.match(text(paths, { "site.py": "edit" }, callers()), /^Loom: the lines for site\.py /);
+});
+
+test("codeResponsePaths covers every code op response shape", () => {
+  const at = (path) => [{ path }];
+  assert.deepEqual(codeResponsePaths({ results: [...at("a"), ...at("a")] }), ["a"]);
+  assert.deepEqual(codeResponsePaths({ path: "o", entries: [{ name: "f" }] }), ["o"]);
+  assert.deepEqual(codeResponsePaths({ definitions: [{ path: "d", examples: [...at("test"), ...at("d")] }] }), [
+    "d",
+    "test",
+  ]);
+  assert.deepEqual(codeResponsePaths({ citations: at("c") }), ["c"]);
+  assert.deepEqual(codeResponsePaths({ edges: at("e") }), ["e"]);
+  assert.deepEqual(codeResponsePaths({ impacted_symbols: at("i"), touched_symbols: at("t") }), ["i", "t"]);
+  const related = { matches: at("m"), definitions: [...at("m"), ...at("d")], dependencies: at("dependency") };
+  assert.deepEqual(codeResponsePaths({ matches: [], related }), ["m", "d", "dependency"]);
+  assert.deepEqual(codeResponsePaths({ evidence: [{ path: "v" }, { from: "x" }] }), ["v"]);
+  assert.deepEqual(codeResponsePaths({ frames: [{ path: "f", resolved: true }, { frame: "u" }] }), ["f"]);
+  assert.deepEqual(codeResponsePaths({ paths: ["h1", "h2"] }), ["h1", "h2"]);
+  assert.deepEqual(codeResponsePaths({ context: "pack" }), []);
+});
+
+test("codeOp and answerBody read a call as each host hands it over", () => {
+  assert.equal(codeOp("mcp__plugin_clickhouse-loom_loom__loom_code_symbol"), "code.symbol");
+  assert.equal(codeOp("mcp__loom__loom_code_verify_citations"), "code.verify_citations");
+  for (const other of ["mcp__loom__loom_search", "mcp__github__loom_code_symbol", "Read", undefined]) {
+    assert.equal(codeOp(other), "", String(other));
+  }
+  const body = { edges: [] };
+  const block = { type: "text", text: JSON.stringify(body) };
+  for (const response of [{ content: [], structuredContent: body }, { content: [block] }, [block], body, block.text]) {
+    assert.deepEqual(answerBody(response), body, JSON.stringify(response));
+  }
+  for (const none of [
+    { isError: true, structuredContent: body },
+    { content: [{ type: "text", text: "Not found" }] },
+    "",
+    null,
+  ]) {
+    assert.equal(answerBody(none), null, JSON.stringify(none));
+  }
+});
+
+test("askedName: the bare name asked for, or the first definition of the walk", () => {
+  assert.equal(askedName({ name: "Auth::refresh" }, {}), "refresh");
+  assert.equal(askedName({ name: "src/auth.py:12" }, { seed_symbols: ["src.auth::Auth::refresh"] }), "refresh");
+  assert.equal(askedName({ symbol_id: "0f" }, { seed: "Pool<int>::take" }), "take");
+  assert.equal(askedName({ files: ["src/auth.py"] }, {}), "");
+});
