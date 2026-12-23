@@ -1434,6 +1434,7 @@ SETTINGS = {
     "llm_model": LLM,
     "memory_extract_verify_models": "verifier-a",
     "memory_conflict_resolver_enabled": True,
+    "conflict_resolver_model": "resolver-a",
     "memory_extract_compact_prompt_max_chars": 1200,
 }
 
@@ -1930,7 +1931,7 @@ async def test_report_header_names_models(
     assert out[0] == "capture-precision: 5 cases, 7 captures, 7 labelled items, repeats=1"
     assert out[1] == (
         f"  server            {URL}  llm provider-a/{LLM}  extraction {EXTRACTOR}  "
-        "verify verifier-a  resolver on"
+        "verify verifier-a  resolver resolver-a"
     )
 
 

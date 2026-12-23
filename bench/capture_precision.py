@@ -1960,8 +1960,13 @@ async def preflight_capture(
 def server_line(
     url: str, health: Mapping[str, Any], extraction_model: str, settings: Mapping[str, Any]
 ) -> str:
-    """The instrument the run measured: two runs compare only when this line matches."""
-    resolver = "on" if settings.get("memory_conflict_resolver_enabled") else "off"
+    """The instrument the run measured: two runs compare only when this line matches. The
+    resolver shows as its model while it is on, since that model decides retirements."""
+    resolver = (
+        str(settings.get("conflict_resolver_model") or "on")
+        if settings.get("memory_conflict_resolver_enabled")
+        else "off"
+    )
     return (
         f"  {'server':<17} {url}  llm {health.get('llm_provider')}/{health.get('llm_model')}  "
         f"extraction {extraction_model}  verify {settings.get('memory_extract_verify_models')}  "
