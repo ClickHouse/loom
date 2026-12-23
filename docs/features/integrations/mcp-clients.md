@@ -273,7 +273,8 @@ With the plugin installed, read [codex.md](codex.md#the-server) first: an entry 
 same name replaces the plugin's. Without the plugin, add the
 [agent instructions](agent-instructions.md) block to `AGENTS.md`; the memory, code and
 status skills install on their own as [standalone bundles](standalone-skills.md).
-To bind Codex to one repository, see the next section.
+To bind Codex to one repository, give the project its
+[own entry](#bind-a-client-to-a-repository).
 
 ## Bind a client to a repository
 
@@ -295,24 +296,33 @@ nothing from this section.
 1. **Find the two names.** Ask the agent to run `loom_op` with `{"op": "code.repos"}`:
    each row has the `org` and the `namespace` of one indexed branch, and says whether the
    token reads it (`readable`). Take the row of the branch you start work from, usually
-   `main`. The dashboard shows the namespace at the top of a repository you open on the
-   **Repositories** page.
+   `main`. In the dashboard, the **Repositories** page shows the org beside its title, and
+   the namespace at the top of a repository you open.
 2. **Write the entry in the project's own file**, from the snippets below. In a user-wide
    file such as `~/.cursor/mcp.json`, the header would send the code questions of every
    other checkout to this repository. An entry named `loom` in the project's file is used
    in place of a user-wide `loom`. Where `loom install` wrote the user-wide one, copy its
-   `X-Loom-Client` header too.
+   `X-Loom-Client` header into a file that one client reads, such as `.cursor/mcp.json`.
+   Leave it out of `.mcp.json`, which several clients read: the header would count all
+   their calls under one client.
 3. **Export `LOOM_API_KEY`** where the client starts. A project file is usually committed,
    so each snippet names the variable and holds no token. A single-user server on the same
    machine takes calls without a token: leave out the line that names the variable.
 4. **Trust the project in the client.** Claude Code asks you to approve the entry; Codex,
-   Gemini CLI and Copilot CLI use the file only in a folder you trust; in Cursor you
+   Gemini CLI, Copilot CLI and
+   [VS Code](https://code.visualstudio.com/docs/agents/run/manage-mcp-servers#_mcp-server-trust)
+   use the file only in a folder you trust; in Cursor you
    [enable the server](cursor.md#connect-an-indexed-checkout).
 
 A committed entry reaches everyone who opens the repository, plugin users included. In
 Codex an entry named `loom` replaces the plugin's, and in Claude Code it lists every tool
-twice. Where somebody uses a plugin, list the file in `.git/info/exclude` instead of
-committing it.
+twice. Where somebody uses one of these two plugins, keep the entry out of the commit: list
+the file in the path that `git rev-parse --git-path info/exclude` prints. That does not
+hide a change to a file the project already tracks.
+
+The [Copilot CLI plugin](#other-editors-and-agents) has its own `loom` entry, for a server
+on the same machine and with no scope header, which overrides the project's: uninstall the
+plugin first.
 
 **Cursor**, in `.cursor/mcp.json`:
 
@@ -438,7 +448,7 @@ reload the client afterwards.
 | Visual Studio (Copilot agent mode)                                  | `%USERPROFILE%\.mcp.json`, or `.mcp.json` in the solution                                                                                                                                                                                                                          | `{"servers": {"loom": {"type": "http", "url": "URL", "headers": {…}}}}` (Visual Studio also reads `.vscode/mcp.json`)                                                                                                                                                                                                                                                                                                                                |                                                                    |
 | [Kiro](../../guides/headless-bots.md#kiro-cli)                      | `~/.kiro/settings/mcp.json`, or `.kiro/settings/mcp.json`; Kiro CLI reads the same `~/.kiro/settings/mcp.json` as the Kiro IDE (and copies `~/.aws/amazonq/mcp.json` there once, when Kiro CLI is installed, skipping servers that conflict with ones already there)               | `{"mcpServers": {"loom": {"url": "URL", "headers": {…}}}}`, which [`loom install`](#what-it-writes-per-client) writes (the Kiro IDE expands a `${LOOM_API_KEY}` placeholder only for a variable listed in **Mcp Approved Env Vars**); for a single-user server, an install link `https://kiro.dev/launch/mcp/add?name=loom&config=<URL-encoded {"url": "URL"}>`                                                                                      | installed (CLI 3.3.0); `mcp list` requires login                   |
 | Gemini CLI                                                          | `~/.gemini/settings.json`, or `.gemini/settings.json`                                                                                                                                                                                                                              | `{"mcpServers": {"loom": {"httpUrl": "URL", "headers": {…}}}}`, or `gemini mcp add --transport http --header "Authorization: Bearer <JWT>" loom URL` (drop `--header` for a single-user server); or the extension, below; Gemini lists a server as disabled in a folder it does not trust                                                                                                                                                            | connected (`gemini mcp add`, and the extension)                    |
-| GitHub Copilot CLI                                                  | `$COPILOT_HOME/mcp-config.json`, or `~/.copilot/mcp-config.json` when `COPILOT_HOME` is unset                                                                                                                                                                                      | `{"mcpServers": {"loom": {"type": "http", "url": "URL", "headers": {…}, "tools": ["*"]}}}`, which [`loom install`](#what-it-writes-per-client) writes with the code hook; or the plugin, below                                                                                                                                                                                                                                                       | accepted                                                           |
+| GitHub Copilot CLI                                                  | `$COPILOT_HOME/mcp-config.json`, or `~/.copilot/mcp-config.json` when `COPILOT_HOME` is unset; or `.mcp.json` at the repository root                                                                                                                                               | `{"mcpServers": {"loom": {"type": "http", "url": "URL", "headers": {…}, "tools": ["*"]}}}`, which [`loom install`](#what-it-writes-per-client) writes with the code hook; or the plugin, below                                                                                                                                                                                                                                                       | accepted                                                           |
 | Neovim with mcphub.nvim (also serves avante.nvim and CodeCompanion) | `~/.config/mcphub/servers.json`                                                                                                                                                                                                                                                    | `{"mcpServers": {"loom": {"url": "URL", "headers": {…}}}}`                                                                                                                                                                                                                                                                                                                                                                                           |                                                                    |
 | Emacs with mcp.el and gptel                                         | `mcp-hub-servers` in your init file, then `gptel-mcp-connect`                                                                                                                                                                                                                      | `(setq mcp-hub-servers '(("loom" . (:url "URL"))))` (single-user server only: no header field is documented)                                                                                                                                                                                                                                                                                                                                         |                                                                    |
 | OpenCode                                                            | `opencode.json` or `.opencode/opencode.json` in the project or a folder above it, or `~/.config/opencode/opencode.json`                                                                                                                                                            | `loom install --client opencode`, which also installs the [code hook](../../guides/code-hook-in-other-clients.md), or `opencode mcp add loom --url URL --header "Authorization=Bearer <JWT>"`, which in OpenCode 2.x writes `{"mcp": {"servers": {"loom": {"type": "remote", "url": "URL", "headers": {…}}}}}`; the 1.x `opencode-ai` npm package takes `{"mcp": {"loom": {"type": "remote", "url": "URL", "headers": {…}}}}`, which 2.x still reads | configuration checked; connectivity unverified                     |

@@ -179,8 +179,8 @@ block to a coding client's rule file, so the agent knows when to call the tools;
 client other than Cursor, add `?toolset=coding` to the entry's URL (`--toolset coding`
 with `loom install`) so the tools the block names are listed. These clients do not say
 which repository they are in:
-[bind each one to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository)
-in the project's own MCP file.
+[bind each coding client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository),
+in the project's own MCP file where the client has one.
 
 ## Share a team namespace with separate credentials
 
