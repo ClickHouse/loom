@@ -173,8 +173,8 @@ _TEXT = {
         "the limit."
     ),
     "relation_spelling_taken": (
-        "Not registered: {spelling} would be stored as the same verb as {other} ({role}); "
-        "choose another spelling."
+        "Not registered: {spelling} would be stored as the same verb as {holder}; choose "
+        "another spelling."
     ),
     "relation_name_unstorable": (
         "Not registered: {spelling} would be stored as '{stored}'. Use instance_of or kind_of."
@@ -187,11 +187,11 @@ _TEXT = {
         "inherited sha256"
     ),
 }
-# What a verb's spelling is to it, in a refusal.
-_ROLE_WORDS = {
-    "name": "a relation",
-    "alias": "an alias of {verb}",
-    "inverse": "the inverse of {verb}",
+# The spelling a refusal names and what it is to the verb holding it: a name is the verb.
+_HOLDER_WORDS = {
+    "name": "the relation {verb}",
+    "alias": "{spelling}, an alias of {verb}",
+    "inverse": "{spelling}, the inverse of {verb}",
 }
 
 
@@ -346,7 +346,9 @@ def _precondition(
     changed the entry and when; the digest now held rides in `current_sha256`, so a client
     that shows the change can save over it without another read."""
     if input.if_match_sha256 is not None:
-        now = ontology_hash.ABSENT if stored is None else entry_sha256(stored, refs)
+        now = ontology_hash.ABSENT
+        if stored is not None:
+            now = entry_sha256(stored, shown_refs(stored.get("code_refs") or (), refs)[1])
         if input.if_match_sha256 != now:
             held = stored or {}
             by = str(held.get("created_by") or "")
@@ -572,13 +574,14 @@ def _parsed(text: object) -> Any:
         return str(text)
 
 
-def entry_sha256(row: Mapping[str, Any], view: RefView) -> str:
-    """The digest of a stored entry as `view`'s reader sees it: the refs it can read, and
-    how many it cannot. Two readers with different repository reads can get different
-    digests, which can only make a precondition refuse."""
-    refs = list(row.get("code_refs") or ())
-    _shown, declared = shown_refs(refs, view)
-    return ontology_hash.term_sha256(_hashed(row, declared, len(refs) - len(declared)))
+def entry_sha256(row: Mapping[str, Any], declared: Sequence[str]) -> str:
+    """The digest of a stored entry as a reader sees it: `declared`, the id forms of the
+    refs it can read (`shown_refs`), and how many others the row stores. The list and the
+    precondition both digest through here, so a save sending back what the list served
+    matches. Two readers with different repository reads can get different digests, which
+    can only make a precondition refuse."""
+    hidden = len(row.get("code_refs") or ()) - len(declared)
+    return ontology_hash.term_sha256(_hashed(row, declared, hidden))
 
 
 def _same(stored: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
@@ -1090,10 +1093,10 @@ def _check_spellings(
     if hit.reason == "relation_name_unstorable":
         text = _TEXT[hit.reason].format(**words)
         raise ValidationError(text, reason=hit.reason, field=hit.field, **words)
-    role = _ROLE_WORDS[hit.role or "name"].format(verb=hit.other)
+    holder = _HOLDER_WORDS[hit.role or "name"].format(verb=hit.other, spelling=hit.other_spelling)
     if hit.other == candidate.name:  # two of its own spellings, read from both ends
-        role = f"its own {hit.role}"
-    text = _TEXT[hit.reason].format(other=hit.other_spelling, role=role, **words)
+        holder = f"{hit.other_spelling}, its own {hit.role}"
+    text = _TEXT[hit.reason].format(holder=holder, **words)
     raise ValidationError(
         text,
         reason=hit.reason,
@@ -1221,7 +1224,7 @@ def _served(
         stale_hidden=any(view.repository(r["repo_id"]) is None for r in stale),
         rejected=status == "tombstoned" and not row.get("ever_accepted", 1),
         delivered=(str(row["kind"]), str(row["name"])) in delivery.delivered,
-        sha256=ontology_hash.term_sha256(_hashed(row, declared, len(refs) - len(declared))),
+        sha256=entry_sha256(row, declared),
         **fields,
     )
 

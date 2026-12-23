@@ -14,6 +14,7 @@ import {
   refFiles,
   refSymbols,
   registerOntologyTerm,
+  type EntitySpec,
   type OntologyEntry,
   type OntologyRef,
   type TryPreview,
@@ -499,6 +500,41 @@ describe("TermDialog", () => {
       const [, over, changes] = vi.mocked(registerOntologyTerm).mock.calls[1];
       expect(over).toMatchObject({ sha256: "b".repeat(64) });
       expect(changes).toMatchObject({ usage_notes: "Mine." });
+    });
+
+    // Fails if a change the digest covers but the table leaves out (refs the reader cannot
+    // read, an entity kind) shows the notice with no word of what changed.
+    const spec: EntitySpec = {
+      key_pattern: "[a-z]+",
+      names: [],
+      match_keys: [],
+      context: [],
+      identity_attributes: [],
+      tie_rule: { context: null, window_s: 0 },
+      suggest_min_score: 0.8,
+      person: false,
+    };
+    it.each<[string, Partial<OntologyEntry>, string[]]>([
+      ["refs the reader cannot read", { code_refs_hidden: 1 }, ["Code refsNone+1 in repositories you cannot read"]],
+      ["the entity kind", { entity: spec }, []],
+    ])("says what changed when the change is to %s", async (_what, change, changed) => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
+      vi.mocked(listOntologyNames).mockResolvedValueOnce([{ ...opened, ...change, sha256: "b".repeat(64) }]);
+      open(opened);
+      await save();
+      const unshown = "The change is to fields this dialog does not show, such as the entity kind.";
+      if (changed.length) {
+        const table = await screen.findByRole("table", { name: "What changed in Customer" });
+        expect(
+          within(table)
+            .getAllByRole("row")
+            .map((r) => r.textContent),
+        ).toEqual(["FieldBeforeNow", ...changed]);
+        expect(screen.queryByText(unshown)).toBeNull();
+      } else {
+        expect(await screen.findByText(unshown)).toBeInTheDocument();
+        expect(screen.queryByRole("table")).toBeNull();
+      }
     });
 
     it("reloads the term as read, and reads it again when that read failed", async () => {

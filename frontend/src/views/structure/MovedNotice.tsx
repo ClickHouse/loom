@@ -1,7 +1,7 @@
 import { Button } from "@clickhouse/click-ui/Button";
 import type { OntologyEntry, TermMoved } from "../../api/structure";
 import { docsText, type DocsTextKey } from "../../lib/docsText";
-import { listTime } from "../../lib/format";
+import { fmtInt, listTime } from "../../lib/format";
 import { Alert } from "../../components/ui";
 
 const t = docsText;
@@ -30,10 +30,16 @@ const FIELDS: [keyof OntologyEntry, DocsTextKey][] = [
   ["attributes", "ui.structure.relation_attributes"],
 ];
 
-/** A field's value as the table shows it; a term not stored shows each as none. */
+/** A field's value as the table shows it; a term not stored shows each as none. The code
+ *  refs count those in repositories the reader cannot read, as the digest does, so a change
+ *  to those alone shows too. */
 function shown(e: OntologyEntry | null, field: keyof OntologyEntry, status: (e: OntologyEntry) => string): string {
   const v = e?.[field];
   if (e && field === "status") return status(e);
+  if (e && field === "code_refs" && e.code_refs_hidden > 0) {
+    const hidden = t("ui.structure.refs_hidden", { n: fmtInt(e.code_refs_hidden) });
+    return e.code_refs.length ? `${e.code_refs.join(", ")} ${hidden}` : hidden;
+  }
   if (typeof v === "boolean") return t(v ? "ui.structure.moved_yes" : "ui.structure.moved_no");
   if (Array.isArray(v)) {
     const items = v.map((x) => (typeof x === "string" ? x : String((x as { name?: unknown }).name ?? "")));
@@ -45,9 +51,11 @@ function shown(e: OntologyEntry | null, field: keyof OntologyEntry, status: (e: 
 /**
  * The term dialog's notice of a save refused because someone changed the term after the
  * dialog opened (409 `ontology_entry_moved`): who and when, then, once the term is read
- * again, the fields that changed between the term as opened and as read, Before and Now.
- * "Save mine over it" saves the form over the change; "Reload" opens the term as read, or
- * reads it again when the read failed (`now` null). `now` is undefined while it is read.
+ * again, the fields that changed between the term as opened and as read, Before and Now,
+ * or a line saying the change is to fields the table does not show (an entity kind, an
+ * attribute's type). "Save mine over it" saves the form over the change; "Reload" opens the
+ * term as read, or reads it again when the read failed (`now` null). `now` is undefined
+ * while it is read.
  */
 export function MovedNotice({
   name,
@@ -76,6 +84,7 @@ export function MovedNotice({
       <Alert role="alert" state="warning" text={movedWords("ui.structure.moved", moved, name)} />
       {now === undefined && <p className="m-0 text-sm text-text-muted">{t("ui.structure.moved_checking")}</p>}
       {now === null && <p className="m-0 text-sm text-text-muted">{t("ui.structure.moved_unread")}</p>}
+      {now && rows.length === 0 && <p className="m-0 text-sm text-text-muted">{t("ui.structure.moved_unshown")}</p>}
       {rows.length > 0 && now && (
         <div className="overflow-x-auto">
           <table className="native-table text-sm">

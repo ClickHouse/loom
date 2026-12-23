@@ -531,8 +531,8 @@ def test_a_save_over_a_term_changed_after_it_was_read_stops_naming_who(
         assert code == 1
         assert err == (
             f"loom ontology {action}: customer changed in billing after it was read "
-            f"(ann@example.com, 12 min ago); run `loom ontology {action} customer --org acme "
-            "--namespace billing` again\n"
+            "(ann@example.com, 12 min ago); read it with `loom ontology show customer --kind "
+            "entity_type --org acme --namespace billing`, then run this command again\n"
         )
         assert server.bodies(REGISTER)[-1]["if_match_sha256"] == _sha("customer")
     # Another refusal of the register is the server's own.

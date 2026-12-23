@@ -1048,6 +1048,28 @@ describe("StructureTab team vocabulary", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
+  // Fails if a retire that wrote nothing, because another change had already retired the
+  // term, offers an Undo: that Undo would restore the term over the other change.
+  it("says a row action the term already stood as changed nothing, with no Undo", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    listed(customer);
+    signIn("admin");
+    vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({
+      registered: true,
+      sha256: "b".repeat(64),
+      written: false,
+    });
+    render(<StructureTab />);
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(await screen.findByRole("button", { name: "Retire Customer" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Customer already stands this way; nothing changed.", "info"),
+    );
+    expect(vi.mocked(toast).mock.calls.filter((c) => c[2] !== undefined)).toEqual([]);
+    expect(api.registerOntologyTerm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+  });
+
   // A pending term accepted before is retired by a Reject, not rejected: the toast and the
   // row follow the answer.
   it.each([

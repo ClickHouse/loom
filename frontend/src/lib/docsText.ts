@@ -616,12 +616,15 @@ export const DOCS_TEXT = {
   "ui.structure.saved": "Saved {name}.",
   "ui.structure.undo": "Undo",
   "ui.structure.change_failed": "Couldn't change {name}",
+  // A row action the term already stood as: nothing was written (`written: false`).
+  "ui.structure.unchanged": "{name} already stands this way; nothing changed.",
   // A save refused because the term changed after it was read (409 ontology_entry_moved).
   "ui.structure.moved_row": "{by} changed {name} {ago}, after this list was read; try again on the updated row.",
   "ui.structure.moved": "{by} changed this term {ago}, after you opened it.",
   "ui.structure.moved_someone": "Someone",
   "ui.structure.moved_checking": "Checking what changed…",
   "ui.structure.moved_unread": "Couldn't read the term as it is now.",
+  "ui.structure.moved_unshown": "The change is to fields this dialog does not show, such as the entity kind.",
   "ui.structure.moved_field": "Field",
   "ui.structure.moved_none": "None",
   "ui.structure.moved_yes": "Yes",

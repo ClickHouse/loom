@@ -402,8 +402,8 @@ async def test_a_memory_verb_of_an_inverse_spelling_leaves_the_relation_editable
             "fixed_by",
         )
         assert refused.value.message == (
-            "Not registered: fixed_by would be stored as the same verb as fixed_by (a "
-            "relation); choose another spelling."
+            "Not registered: fixed_by would be stored as the same verb as the relation "
+            "fixed_by; choose another spelling."
         )
         clock[0] += timedelta(seconds=5)
         await _register(name="fixed_by", status="tombstoned")
@@ -2269,7 +2269,12 @@ async def test_refs_the_writer_cannot_read_are_kept_and_counted(
     # one that is not Missing unread.
     ref_rows.put(ref_row(f"{READ}:a.py", shown_state="changed"))
     clock[0] += timedelta(minutes=1)
-    out = await _entity(name="customer", code_refs=[f"{READ}:a.py", "acme/billing:b.py"])
+    # The listed digest counts the hidden ref as the save's check does, so it saves.
+    out = await _entity(
+        name="customer",
+        code_refs=[f"{READ}:a.py", "acme/billing:b.py"],
+        if_match_sha256=entry.sha256,
+    )
     assert refs.resolved[-1] == (
         [f"{READ}:a.py", "acme/billing:b.py"],
         {f"{READ}:a.py": "changed", hidden: ""},
@@ -2819,8 +2824,8 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
     with pytest.raises(ValidationError) as refused:
         await _register(name="member")
     assert refused.value.message == (
-        "Not registered: member would be stored as the same verb as has_member (the inverse of "
-        "member_of); choose another spelling."
+        "Not registered: member would be stored as the same verb as has_member, the inverse of "
+        "member_of; choose another spelling."
     )
     assert refused.value.extra == {
         "reason": "relation_spelling_taken",
@@ -2843,9 +2848,16 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
     with pytest.raises(ValidationError) as refused:
         await _register(name="owns", inverse="owned_by", aliases=["own_by"])
     assert refused.value.message.endswith(
-        "same verb as own_by (its own alias); choose another spelling."
+        "same verb as own_by, its own alias; choose another spelling."
     )
-    assert [r["name"] for r in table.final()] == ["member_of"]
+    await _register(name="watches", aliases=["monitors"])
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="monitor")
+    assert refused.value.message == (
+        "Not registered: monitor would be stored as the same verb as monitors, an alias of "
+        "watches; choose another spelling."
+    )
+    assert sorted(r["name"] for r in table.final()) == ["member_of", "watches"]
 
 
 async def test_a_collision_stored_before_the_check_blocks_no_edit_and_a_restore_is_checked(

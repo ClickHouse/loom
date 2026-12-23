@@ -975,7 +975,10 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       };
       try {
         const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
-        if (action === "accept") {
+        // Nothing was written: the term already stood so, by a change made after the list was
+        // read. There is nothing to undo, and an Undo would write over that change.
+        if (answer.written === false) toast(docsText("ui.structure.unchanged", { name }), "info");
+        else if (action === "accept") {
           const told = answer.entry?.delivered && !pastCap(e, latest.current.entries, latest.current.delivery);
           toast(docsText(told ? "ui.structure.accepted_delivered" : "ui.structure.accepted", { name }), "ok");
         } else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");

@@ -912,15 +912,15 @@ async def _registered(
     """The register's answer. An older server refuses an entity type's aliases as it does
     a relation's fields on another kind: said as what it is. A refused code ref is named
     as sent: its position counts the stored refs too, and a long ref is not quoted. A term
-    changed after the command read it stops with who changed it and the command to run
-    again, which reads the change."""
+    changed after the command read it stops with who changed it and the command that shows
+    it as it is now."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
     except PreconditionFailed as e:
         detail = e.detail or {}
         if detail.get("reason") != "ontology_entry_moved":
             raise
-        raise _Stop(1, _moved(args, agent, str(body["name"]), detail)) from e
+        raise _Stop(1, _moved(args, agent, body, detail)) from e
     except ValidationError as e:
         detail = e.detail or {}
         reason, index = str(detail.get("reason") or ""), detail.get("index")
@@ -934,16 +934,22 @@ async def _registered(
     return answer
 
 
-def _moved(args: argparse.Namespace, agent: Any, name: str, detail: Mapping[str, Any]) -> str:
-    """The line of a save refused because `name` changed after the command read it."""
-    at = detail.get("changed_at")
+def _moved(
+    args: argparse.Namespace, agent: Any, body: Mapping[str, Any], detail: Mapping[str, Any]
+) -> str:
+    """The line of a save refused because the term `body` saves changed after the command
+    read it: who changed it, and `show` for the term as it is now. The edit is the person's
+    command, run again once they have read the change: it reads the term afresh."""
+    name, at = str(body["name"]), detail.get("changed_at")
     who = ", ".join(w for w in (_line(detail.get("changed_by") or ""), at and ago(at)) if w)
-    again = ["loom", "ontology", args.action, name]
+    show = ["loom", "ontology", "show", name, "--kind", str(body["kind"])]
     command = cli_output.printed_command(
-        again, cli_output.session_words(args), ["--namespace", agent.namespace]
+        show, cli_output.session_words(args), ["--namespace", agent.namespace]
     )
     said = f"{_line(name)} changed in {_line(agent.namespace)} after it was read"
-    return f"{said}{f' ({who})' if who else ''}; run `{command}` again"
+    return (
+        f"{said}{f' ({who})' if who else ''}; read it with `{command}`, then run this command again"
+    )
 
 
 def _unchanged(name: str) -> str:
