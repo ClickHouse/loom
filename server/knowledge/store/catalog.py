@@ -830,15 +830,18 @@ async def pushed_sets(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The `top` tags with the most live documents of `namespace` that every reader of it
-    may read (no access list, no user) and none of `actors` wrote, each with its count and
-    newest date: the sets pushed to the namespace. A tag `reserved` matches (a prefix Loom
-    writes) is none. FINAL: the tags of the newest versions."""
+    may read (no access list, no user, no removal entry) and none of `actors` wrote, each
+    with its count and newest date: the sets pushed to the namespace. A tag `reserved`
+    matches (a prefix Loom writes) is none. FINAL: the tags of the newest versions. The
+    counts are kept once per namespace and served to each of its readers, so a document a
+    removal may hide from one of them is counted for none."""
     return await (ch or _default_client()).query_all(
         "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
         " FROM loom.documents FINAL"
         " ARRAY JOIN arrayFilter(x -> NOT match(x, {reserved:String}), tags) AS t"
         " WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL"
         " AND actor NOT IN {actors:Array(String)} AND access_json = '' AND user_id = '-'"
+        " AND empty(reach_removed)"
         " GROUP BY t ORDER BY documents DESC, newest_at DESC, t LIMIT {top:UInt32}",
         params={
             "org": org,
@@ -861,7 +864,8 @@ async def repo_sets(
 ) -> list[dict[str, Any]]:
     """At most `limit` repository document sets of `namespace`, by their `repo:<id>` tag:
     the live documents at addresses under `root` that `actor` wrote and every reader of
-    the namespace may read, counted with their newest date. FINAL, as `pushed_sets`."""
+    the namespace may read, counted with their newest date. FINAL, and kept for every
+    reader, as `pushed_sets`."""
     return await (ch or _default_client()).query_all(
         "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
         " FROM loom.documents FINAL"
@@ -869,6 +873,7 @@ async def repo_sets(
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND startsWith(source_uri, {root:String}) AND superseded_at IS NULL"
         " AND actor = {actor:String} AND access_json = '' AND user_id = '-'"
+        " AND empty(reach_removed)"
         " GROUP BY t ORDER BY documents DESC, t LIMIT {limit:UInt32}",
         params={
             "org": org,

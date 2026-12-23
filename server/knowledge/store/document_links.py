@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
-from server.core import ch_params, ch_writes
+from server.core import ch_params, ch_writes, label_scope
 from server.core.datetimes import naive_utc_now_ms
 from server.core.key_range import after_key_params, after_key_sql, key_range_where
 from server.core.repo_base import _CHClient, _default_client
@@ -559,30 +559,34 @@ async def gone_sources(
     """(source_uri, edge id, state) of each live `derived_from` edge of a live document
     whose source was deleted or is gone (a scrubbed edge reads gone), after `after`
     (source_uri, edge id as text) in that order, at most `limit`. The order and the cursor
-    both compare the id as text."""
+    both compare the id as text. A live document the request may not read
+    (`label_scope`) has none."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
         if after
         else ""
     )
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "limit": int(limit),
+        **after_key_params(after or ()),
+    }
+    scope = await label_scope.scope(org, [namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, edge_id, state FROM {TABLE} FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'derived_from'
+        WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
+          AND kind = 'derived_from'
           AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
           AND source_uri IN (SELECT source_uri FROM loom.documents FINAL
-                             WHERE org = {{org:String}} AND namespace = {{ns:String}}{one}
+                             WHERE org = {{org:String}}
+                               AND {label_scope.namespaces_sql(scope, params)}{one}
                                AND superseded_at IS NULL){one}{since}
         ORDER BY source_uri, toString(edge_id)
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "limit": int(limit),
-            **after_key_params(after or ()),
-        },
+        params,
     )
     return [(str(r["source_uri"]), str(r["edge_id"]), str(r["state"])) for r in rows]
