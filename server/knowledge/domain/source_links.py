@@ -144,9 +144,9 @@ def _notion(path: str, query: dict[str, list[str]]) -> tuple[str, dict[str, Any]
 
 
 def notion_id(value: str) -> str:
-    """The dashed lower-case id `value` names: an id with or without its dashes, or a
-    page-store link's (its `p` query, else its last path segment, as `_notion` reads
-    them); '' for anything else, another host's link included."""
+    """The dashed lower-case id `value` names: an id with or without its dashes, or the
+    one a page-store link names (`_notion`); '' for anything else, another host's link
+    included."""
     text = value.strip()
     if m := _NOTION_ID_RE.fullmatch(text.replace("-", "")):
         return _dashed(m.group(1))
@@ -158,11 +158,8 @@ def notion_id(value: str) -> str:
         "notion"
     ):
         return ""
-    peeked = parse_qs(url.query).get("p", [""])[0]
-    if m := _NOTION_ID_RE.fullmatch(peeked):
-        return _dashed(m.group(1))
-    m = _NOTION_ID_RE.search(url.path.rstrip("/").rsplit("/", 1)[-1])
-    return _dashed(m.group(1)) if m else ""
+    found = _notion(url.path.rstrip("/"), parse_qs(url.query))
+    return "" if isinstance(found, str) else _dashed(found[1]["id"])
 
 
 def _dashed(hexes: str) -> str:

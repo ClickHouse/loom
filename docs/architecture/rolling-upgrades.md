@@ -17404,7 +17404,8 @@ in ClickHouse as before.
      sync state keys only N writes (`traversal`, `changes`, `queue`, `checkpoint_at`, the
      `data_sources` map and the marks in `child_pages` values) belong to workspace
      sources alone; a page source keeps reading `child_pages` values as before, and an
-     update that drops the workspace item drops the traversal's keys. The
+     update that drops the workspace item drops the traversal's keys and its
+     `child_pages` map, as does the record of a workspace turn that ran meanwhile. The
      `sync.traversal` field of `knowledge.source.inspect` is additive: N-1 serves none,
      and an older SDK ignores it. Rolled back to N-1 with a workspace source stored:
      replace its workspace item with page and database items, or remove the source,

@@ -9,15 +9,18 @@ that resumes where the last turn's end left it. Rows are pages, so the search li
 edited row too. Then it goes on with the generation, the reading of the whole workspace
 that spans turns (`kinds.notion` tells its state): the search's every page, then its
 every data source, then a queue of the pages, databases, data sources and windows of a
-data source's rows by creation time found on the way. A read page's child pages and child
-databases join the queue; a page whose stored copy has its revision is not read, and the
-pages and data sources it held when last read join the queue in its place. A query the
-store answers incomplete is split by creation time until it answers whole; one that fails
-is tried again by a later turn. Each page is handled once a generation, and its mark is
-written after its outcome, so a page a turn stops at is handled again. A turn stops
-between items once the pass's budget is spent; the next one resumes from the stored
-queue. A generation starts when the last one is done and a full reading is due, or when
-a full sync is asked for (once a request).
+data source's rows by creation time found on the way. Each page is looked up once a
+generation (a query's row arrives whole); a read page's child pages and child databases
+join the queue, and a page whose stored copy has its revision has no block read: the
+pages and data sources it held when last read join the queue in its place. A window's
+rows are read a result page at a time; a query the store answers incomplete is split by
+creation time until it answers whole, and one that fails is tried again by a later turn.
+Each page is handled once a generation, and its mark is written after its outcome, so a
+page a turn stops at is handled again. A turn stops between items once the pass's budget
+is spent, and is marked cut; the next one resumes from the stored queue. A generation
+starts when the last one is done and a full reading is due, or when a full sync is asked
+for (once a request); a request to retry given-up pages gives them one more try in the
+current generation.
 
 A page an exclusion keeps out, or one under a page or data source one keeps out, is not
 written and not read further; one whose place cannot be told (a refused or failed
@@ -46,7 +49,7 @@ from server.clients._checked_access import Credential
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
-from server.knowledge.domain import convert
+from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.notion import (
     CHANGES,
@@ -182,10 +185,16 @@ async def walk(
     # The changes keep a stamp of their own: the source's moves only on a whole turn.
     since = t.changes.since if sync.valid_stamp(t.changes.since) else stamp
     requested = str(detail.get("requested_at") or "")
-    asked = bool(detail.get("full")) and bool(requested) and requested != t.trav.for_request
+    # A retry request is recorded as a full one with the failure classes it retries: it
+    # keeps the generation, which a plain full request restarts, once a request.
+    retry = failures.retry_classes(detail)
+    new_request = bool(requested) and requested != t.trav.for_request
+    asked = bool(detail.get("full")) and not retry and new_request
     due = t.trav.phase == "done" and (not sync.valid_stamp(since) or sync.full_due(detail))
     if asked or due:
         _start(t, detail, listed_at, requested)
+    if retry and t.result.waits_reset_for:
+        _retry_granted(t, detail.get("file_waits"))
     try:
         await _retry(t)
         if sync.valid_stamp(since):
@@ -227,8 +236,17 @@ def _record(t: _WorkspaceTurn) -> None:
     t.queue.update(t.later)
     state[QUEUE] = t.queue
     # The turn's state merges into the stored one: an empty queue clears the time.
-    state[CHECKPOINT] = _now().replace(microsecond=0).isoformat() if t.queue else ""
+    state[CHECKPOINT] = iso_utc_ms(_now()) if t.queue else ""
     t.result.newest = t.changes.since
+
+
+def _cut(t: _WorkspaceTurn) -> bool:
+    """Whether the pass's budget is spent; the turn is then marked cut, so it keeps the
+    source's stamp and records no complete turn."""
+    if bound := t.run.cut_by():
+        t.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+        return True
+    return False
 
 
 def _phase(t: _WorkspaceTurn, phase: str) -> None:
@@ -284,6 +302,23 @@ def _start(t: _WorkspaceTurn, detail: dict[str, Any], listed_at: datetime, reque
     if not t.result.waits_reset_for and detail.get("retry_granted_for") != listed:
         t.result.retry_granted_for = listed
         sync.grant_retries(t.result, lambda _file_id, _reason: True)
+
+
+def _retry_granted(t: _WorkspaceTurn, stored: Any) -> None:
+    """Put off to the turn's retries (`_retry`) each page a retry request's grant gave one
+    more try (`sync.start_waits`): given up before the grant and waiting after it. The
+    generation may have handled it already, so its mark sends it back."""
+    if not isinstance(stored, dict):
+        return
+    waits = t.result.waits
+    for page_id, entry in stored.items():
+        if _given_up(entry) and page_id in waits and not _given_up(waits[page_id]):
+            _mark(t, page_id, kind.holder_of(t.children.get(page_id)), RETRY)
+
+
+def _given_up(entry: Any) -> bool:
+    """Whether a `file_waits` entry waited all its passes."""
+    return (failures.wait_passes(entry) or 0) >= failures.GIVE_UP_PASSES
 
 
 def _ends(e: notion.VendorError) -> None:
@@ -455,8 +490,8 @@ def _enqueue_data_source(t: _WorkspaceTurn, data_source_id: str, holder: str) ->
     stored = t.data_sources.get(data_source_id)
     if kind.generation_in(stored) == t.generation or data_source_id in t.queue:
         return
-    mark = stored.rpartition("|")[2] if stored and "|" in stored else ""
-    if _keep(t, t.data_sources, data_source_id, kind.entry(holder, mark)):
+    last = str(kind.generation_in(stored) or "")  # the generation that last queried it
+    if _keep(t, t.data_sources, data_source_id, kind.entry(holder, last)):
         t.queue[data_source_id] = f"ds:{holder}"
 
 
@@ -512,8 +547,9 @@ async def _handle(
             obj = await _read(t, page_id, notion.page)
         except notion.VendorError as e:
             _ends(e)
-            # Refused, or failed again: its lookup at the generation's end decides.
-            _mark(t, page_id, holder, UNREAD if e.refused or before == RETRY else RETRY)
+            # Refused: its lookup at the generation's end decides. Failed: each later turn
+            # reads it again, so an edit waits for no generation.
+            _mark(t, page_id, holder, UNREAD if e.refused else RETRY)
             t.seen.add(page_id)
             t.result.note = t.result.note or f"page {page_id}: {sync.client_error(e)}"
             return True
@@ -578,10 +614,11 @@ async def _fetch_and_write(t: _WorkspaceTurn, f: dict[str, Any], uri: str, read:
 async def _retry(t: _WorkspaceTurn) -> None:
     """Handle again each page a failure that may pass put off (`RETRY`), once a turn and in
     any phase: a page whose blocks or write keep failing is given up once its wait runs
-    out, and one whose read fails again is left to its lookup at the generation's end."""
+    out, and one whose read keeps failing is read again by each turn until it reads, the
+    store refuses it or no longer has it."""
     put_off = f"|{kind.mark_of(RETRY, t.generation)}"
     for page_id in [k for k, v in t.children.items() if v.endswith(put_off)]:
-        if t.run.cut_by() or not await _handle(t, page_id, ""):
+        if _cut(t) or not await _handle(t, page_id, ""):
             return
 
 
@@ -589,14 +626,15 @@ async def _changes(t: _WorkspaceTurn, since: str, listed_at: datetime) -> None:
     """What changed since `since`: the search's pages edited after it less the settle
     margin, newest first, in a round that the pass's bound, a failed request or a stop
     leaves for the next turn to resume (`Changes`). A page whose stored copy holds the
-    listed edit costs no read, and a row of an excluded data source none at all. A search
-    page the store answers incomplete is counted: the generation's reading lists what it
-    left out. Once the round meets an edit before the margin, or the search's end, the
-    newest edit its first page listed is the next `since`."""
+    listed edit costs no read, and a row of an excluded data source none at all. Once the
+    round meets an edit before the margin, or the search's end, the newest edit its first
+    page listed is the next `since`, unless a search page of the round answered
+    incomplete: that turn is marked, and `since` stays for the next round to list the
+    same edits again."""
     margin = timedelta(seconds=pages.SETTLE_S)
     after = iso_utc_ms((parse_iso_aware(since) or listed_at) - margin)
     ch = t.changes
-    while not t.run.cut_by():
+    while not _cut(t):
         try:
             found = await notion.search(t.token, object_type="page", cursor=ch.cursor)
         except notion.VendorError as e:
@@ -608,6 +646,8 @@ async def _changes(t: _WorkspaceTurn, since: str, listed_at: datetime) -> None:
             return
         if found.incomplete:
             t.trav.search_incomplete += 1
+            t.result.mark(sync.TurnMark.INCOMPLETE_SEARCH)
+            ch.incomplete = True
         if not ch.cursor:
             edits = (str(o.get("last_edited_time") or "") for o in found.results)
             ch.newest = sync.capped(max(edits, default=""), listed_at - margin)
@@ -617,10 +657,12 @@ async def _changes(t: _WorkspaceTurn, since: str, listed_at: datetime) -> None:
             if edited and edited < after:
                 older = True
                 break
-            if t.run.cut_by() or not await _edited(t, obj, edited):
+            if _cut(t) or not await _edited(t, obj, edited):
                 return
         if older or not found.next_cursor:
-            ch.since, ch.cursor, ch.newest = max(since, ch.newest), "", ""
+            if not ch.incomplete:
+                ch.since = max(since, ch.newest)
+            ch.cursor, ch.newest, ch.incomplete = "", "", False
             return
         ch.cursor = found.next_cursor
 
@@ -642,9 +684,9 @@ async def _edited(t: _WorkspaceTurn, obj: dict[str, Any], edited: str) -> bool:
 
 async def _advance(t: _WorkspaceTurn) -> None:
     """Go on with the generation: the search's pages, its data sources, then the queue,
-    until the pass's budget is spent (the turn is not marked) or the turn must stop. With
-    nothing left, and nothing put off to the next turn, the generation turns to retiring."""
-    while _goes_on(t) and not t.run.cut_by():
+    until the pass's budget is spent or the turn must stop. With nothing left, and nothing
+    put off to the next turn, the generation turns to retiring."""
+    while _goes_on(t) and not _cut(t):
         if t.trav.search_step in ("pages", "data_sources"):
             if not await _search_step(t):
                 return
@@ -771,58 +813,66 @@ def _window_entry(end: str, failed: int) -> str:
 async def _window(
     t: _WorkspaceTurn, data_source_id: str, start: str, end: str, failed: int
 ) -> bool:
-    """A window of a data source's rows by creation time: each row handled, oldest first.
-    An answer the store says is incomplete is split in two; at its narrowest the rows it
-    gave are handled and the generation retires nothing. A query that fails is sent again
-    by a later turn, `_WINDOW_TRIES` in all; past them the generation retires nothing. A
-    turn that stops puts back the window from the row it stopped at. False when the turn
-    must stop."""
+    """A window of a data source's rows by creation time, read a result page at a time:
+    each row handled, oldest first. A page the store says is incomplete splits the rest of
+    the window in two; at its narrowest its rows are handled and the generation retires
+    nothing. A query that fails is sent again by a later turn, `_WINDOW_TRIES` in all;
+    past them the generation retires nothing. A turn that stops puts back the rest of the
+    window, from the creation time of the last row it reached. False when the turn must
+    stop."""
     if data_source_id in t.ex.data_sources or not notion.valid_id(data_source_id):
         return True
-    key = f"{data_source_id}@{start}"
-    try:
-        rows, whole = await notion.query_window(
-            t.token, data_source_id, created_from=start, created_before=end
-        )
-    except notion.VendorError as e:
-        if pages.ends_turn(e):
-            t.queue[key] = _window_entry(end, failed)  # the next turn runs it
-            raise pages.TurnStop(e) from e
-        if e.refused:
-            return True  # no longer shared: its rows are looked up at the generation's end
-        if failed + 1 < _WINDOW_TRIES:
-            t.later[key] = _window_entry(end, failed + 1)
-        else:
-            t.trav.incomplete = True
-            t.result.note = t.result.note or f"data source {data_source_id}: query failed"
-        return True
-    if not whole:
-        if (middle := kind.split_window(start, end)) is not None:
-            t.trav.partitioned_queries += 1
-            t.queue[key] = f"w:{middle}"
-            t.queue[f"{data_source_id}@{middle}"] = f"w:{end}"
-            return True
-        t.trav.incomplete = True
-        t.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
+    at, cursor = start, ""  # where the rest of the window starts, and its next page
 
-    def rest_from(row: dict[str, Any]) -> None:
-        created = str(row.get("created_time") or "")
-        resume = created if parse_iso_aware(created) is not None and created >= start else start
-        t.queue[f"{data_source_id}@{resume}"] = f"w:{end}"
+    def put_back(entry: str) -> None:
+        t.queue[f"{data_source_id}@{at}"] = entry
 
-    for row in rows:
-        if t.run.cut_by():
-            rest_from(row)
+    while True:
+        if cursor and _cut(t):
+            put_back(f"w:{end}")
             return False
         try:
-            go_on = await _handle(t, str(row.get("id") or ""), data_source_id, row)
-        except pages.TurnStop:
-            rest_from(row)
-            raise
-        if not go_on:
-            rest_from(row)
-            return False
-    return True
+            found = await notion.query_window(
+                t.token, data_source_id, created_from=start, created_before=end, cursor=cursor
+            )
+        except notion.VendorError as e:
+            if pages.ends_turn(e):
+                put_back(_window_entry(end, failed))  # the next turn runs it
+                raise pages.TurnStop(e) from e
+            if e.refused:
+                return True  # no longer shared: its rows are looked up at the generation's end
+            if failed + 1 < _WINDOW_TRIES:
+                t.later[f"{data_source_id}@{at}"] = _window_entry(end, failed + 1)
+            else:
+                t.trav.incomplete = True
+                t.result.note = t.result.note or f"data source {data_source_id}: query failed"
+            return True
+        if found.incomplete:
+            if (middle := kind.split_window(at, end)) is not None:
+                t.trav.partitioned_queries += 1
+                put_back(f"w:{middle}")
+                t.queue[f"{data_source_id}@{middle}"] = f"w:{end}"
+                return True
+            t.trav.incomplete = True
+            t.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
+        for row in found.results:
+            created = str(row.get("created_time") or "")
+            if parse_iso_aware(created) is not None and created > at:
+                at = created
+            if _cut(t):
+                put_back(f"w:{end}")
+                return False
+            try:
+                go_on = await _handle(t, str(row.get("id") or ""), data_source_id, row)
+            except pages.TurnStop:
+                put_back(f"w:{end}")
+                raise
+            if not go_on:
+                put_back(f"w:{end}")
+                return False
+        if not found.next_cursor:
+            return True
+        cursor = found.next_cursor
 
 
 async def _retire(t: _WorkspaceTurn) -> None:
@@ -836,9 +886,14 @@ async def _retire(t: _WorkspaceTurn) -> None:
         _finish(t)
         return
     gen = t.generation
+    # Each listed page at its newest copy's address: a page that moved keeps its old copy
+    # while a hold defers that copy's retirement, at an address in any order to the new.
+    copies = sorted(
+        t.result.copies or (), key=lambda d: (d["source_revision"], d.get("read_at", ""))
+    )
     listed = {
         d["file_id"]: d["source_uri"]
-        for d in t.result.copies or ()
+        for d in copies
         if kind.state_in(t.children.get(d["file_id"]), gen) in LISTED
     }
     await sync.retire_absent(
@@ -893,11 +948,12 @@ def _finish(t: _WorkspaceTurn) -> None:
     t.result.waits = {k: v for k, v in t.result.waits.items() if k in t.children}
     t.queue.clear()
     t.pages_queued = 0
-    now = _now().replace(microsecond=0).isoformat()
-    t.trav.done_at = now
+    now = _now()
+    t.trav.done_at = iso_utc_ms(now)
     t.trav.search_cursor = ""
     if not t.trav.incomplete:
-        t.result.kind_state["full_listed_at"] = now
+        # In the form every turn records a full listing's end in (`source_sync`).
+        t.result.kind_state["full_listed_at"] = now.replace(microsecond=0).isoformat()
     _phase(t, "done")
 
 

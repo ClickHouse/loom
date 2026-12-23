@@ -1558,17 +1558,22 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     return config_from_items(src.kind, src.items, include_in(src.config))
 
 
-def stale_walk_keys(src: KnowledgeSource) -> tuple[str, ...]:
+def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None) -> tuple[str, ...]:
     """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
     walks no windows, so the keys of a walk by scope it ran before go
     (`recording_scope.WALK_KEYS`), and a page store source without a workspace item
-    traverses nothing (`kinds.notion.WALK_KEYS`); () for every other source."""
+    traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the source as it stood
+    before, read its workspace, its `child_pages` go too: the traversal's map holds every
+    page it knew, which a page turn would read as children of its own pages. () for every
+    other source."""
     if src.kind == "recording" and recording_scope.is_id_list(src.config):
         return recording_scope.WALK_KEYS
-    if src.kind == "notion" and not any(i["type"] == "workspace" for i in src.items):
-        from server.knowledge.domain.kinds.notion import WALK_KEYS  # it imports this module
+    if src.kind == "notion":
+        # It imports this module.
+        from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
 
-        return WALK_KEYS
+        if not reads_workspace(src.items):
+            return (*WALK_KEYS, CHILD_PAGES) if was and reads_workspace(was.items) else WALK_KEYS
     return ()
 
 

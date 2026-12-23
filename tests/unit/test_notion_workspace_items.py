@@ -135,6 +135,18 @@ def test_each_rule_on_the_items_says_what_to_change() -> None:
     notion_item_rules([page], credential_mode="connected")
 
 
+def test_a_connected_add_of_a_workspace_item_is_refused_with_the_page_store_s_rule(
+    fake: _Store, fleet: dict[str, Any], store_answers: list[str]
+) -> None:
+    detail = _refusal(_added([WORKSPACE], credential_mode="connected"))
+    assert (detail["code"], detail["message"]) == (
+        "BAD_CONFIG",
+        "items: a workspace item reads with a shared integration token; a connected "
+        "account reads its own pages",
+    )
+    assert fake.rows == {}
+
+
 def test_a_workspace_source_has_no_id_list_form() -> None:
     items = parse_items("notion", [WORKSPACE, {"type": "exclude_creator", "id": PERSON}])
     assert items == [WORKSPACE, {"type": "exclude_creator", "id": PERSON}]
@@ -258,3 +270,26 @@ def test_a_database_s_id_is_refused_with_its_data_sources(
     assert fake.rows == {}
     detail = _refusal(_added([WORKSPACE, {"type": "exclude_data_source", "id": PAGE}]))
     assert detail["message"] == f"exclude_data_source {PAGE}: not shared with the integration"
+
+
+def test_replacing_the_workspace_item_with_a_page_drops_the_traversal_s_state(
+    fake: _Store, fleet: dict[str, Any], store_answers: list[str]
+) -> None:
+    creator = {"type": "exclude_creator", "id": PERSON}
+    asyncio.run(_added([WORKSPACE, creator]))
+    walked = {
+        kind.TRAVERSAL: kind.Traversal(generation=3, phase="listing").state(),
+        kind.CHANGES: kind.Changes(since="2026-01-02T00:00:00.000Z").state(),
+        kind.QUEUE: {DB: "db:"},
+        kind.DATA_SOURCES: {DS: "|3"},
+        kind.CHECKPOINT: "2026-01-02T00:00:00.000Z",
+        # Every page the traversal knew, an excluded one among them.
+        kind.CHILD_PAGES: {PAGE: "|3", DB_SOURCES[0]: f"{PAGE}|-3"},
+    }
+    fake.states["wiki"] = {"state_value": "", "detail": json.dumps(walked)}
+    page = {"type": "page", "id": PAGE}
+    asyncio.run(_update(add_items=[page], remove_items=[WORKSPACE, creator]))
+    assert _stored(fake).items == [page]
+    detail = json.loads(fake.states["wiki"]["detail"])
+    assert sorted(walked.keys() & detail.keys()) == []
+    assert detail["full"] is True

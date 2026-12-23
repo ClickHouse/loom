@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,6 +20,8 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core.datetimes import iso_utc_ms
 from server.knowledge.app import source_sync
 from server.knowledge.app import source_sync_notion_workspace as walk
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.sources import KnowledgeSource, home
 from server.knowledge.store import sources as source_store
@@ -110,6 +112,12 @@ def _pace(w: Workspace, monkeypatch: pytest.MonkeyPatch, requests: int) -> None:
         return _Paced(now, now + 600.0, w.ledger, len(w.ledger), requests)
 
     monkeypatch.setattr(source_sync, "_budget", budget)
+
+
+def _set_detail(w: Workspace, **values: Any) -> None:
+    """Set keys of the stored sync state's detail, as another writer would."""
+    state = w.states["wiki"]
+    w.states["wiki"] = {**state, "detail": json.dumps({**json.loads(state["detail"]), **values})}
 
 
 def _forget(w: Workspace, page_id: str) -> None:
@@ -254,7 +262,12 @@ def test_an_edit_after_the_stamp_is_written_by_the_next_turn(world: Workspace) -
     assert world.paths("GET").count(f"/pages/{other}") == 0
     assert (world.block_reads(ROOT), world.block_reads(row)) == (1, 1)
     assert _traversal(world)["generation"] == 1  # no new generation for an edit
-    assert world.detail()["changes"] == {"since": edited, "cursor": "", "newest": ""}
+    assert world.detail()["changes"] == {
+        "since": edited,
+        "cursor": "",
+        "newest": "",
+        "incomplete": False,
+    }
     assert world.states["wiki"]["state_value"] == edited
 
 
@@ -297,8 +310,12 @@ def test_a_generation_ends_with_more_data_sources_than_a_pass_can_query(
     _generation(world)
     assert world.written() == {ROOT, *rows}
     _pace(world, monkeypatch, 20)  # fewer requests a pass than data sources
-    turns = _generation(world, full=True)
-    assert turns > 1
+    _set_detail(world, last_complete_at="2000-01-01T00:00:00+00:00")
+    _run(full=True)
+    cut = world.detail()
+    assert cut["cut_reason"] and cut["last_complete_at"] == "2000-01-01T00:00:00+00:00"
+    assert cut["traversal"]["phase"] == "listing"
+    _generation(world)
     trav = _traversal(world)
     assert (trav["generation"], trav["incomplete"]) == (2, False)
     assert set(world.detail()["data_sources"]) == set(sources)
@@ -367,7 +384,7 @@ def test_a_data_source_too_large_for_one_query_is_split_by_creation_time(
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1_000)
     world.add_database(DB1, ROOT, [DS1])
-    world.window_rows = 100
+    world.window_rows = 150  # an incomplete answer spans two result pages
     rows = [oid(1_000 + i, "6") for i in range(250)]
     for i, row in enumerate(rows):
         created = iso_utc_ms(world.now - timedelta(days=30) + timedelta(minutes=i))
@@ -377,6 +394,34 @@ def test_a_data_source_too_large_for_one_query_is_split_by_creation_time(
     assert world.written() == {ROOT, *rows}
     trav = _traversal(world)
     assert trav["partitioned_queries"] >= 2 and not trav["incomplete"]
+    # A window's next result page is read only when its answer is whole.
+    for body in world.queries(DS1):
+        if "start_cursor" in body:
+            low, high = (next(iter(t["created_time"].values())) for t in body["filter"]["and"])
+            held = sum(low <= world.pages[r]["created_time"] < high for r in rows)
+            assert held <= world.window_rows
+
+
+def test_a_window_s_rows_are_read_a_result_page_at_a_time_across_turns(
+    world: Workspace,
+) -> None:
+    world.add_database(DB1, ROOT, [DS1])
+    rows = [oid(1_000 + i, "6") for i in range(250)]
+    for i, row in enumerate(rows):
+        created = iso_utc_ms(world.now - timedelta(days=30) + timedelta(minutes=i))
+        world.add_row(row, DS1, created=created)
+    world.unlisted.update(rows)
+    sent: list[int] = []
+    for _ in range(30):
+        before = len(world.queries(DS1))
+        _run()
+        sent.append(len(world.queries(DS1)) - before)
+        if _traversal(world)["phase"] == "done":
+            break
+    assert world.written() == {ROOT, *rows}
+    # 40 rows a turn span two result pages of 100 at most: no turn queries further ahead.
+    assert len(sent) > 3 and max(sent) <= 2
+    assert {world.block_reads(r) for r in rows} == {1}
 
 
 def test_a_window_whose_query_fails_once_is_sent_again_and_the_generation_retires(
@@ -530,6 +575,69 @@ def test_a_page_whose_read_fails_once_is_read_again_by_a_later_turn(world: Works
     assert world.detail()["child_pages"][kid] == f"{ROOT}|1"
 
 
+def test_an_incomplete_search_page_keeps_the_stamp_of_the_edits_for_the_next_round(
+    world: Workspace,
+) -> None:
+    _generation(world)
+    since, stamp = world.detail()["changes"]["since"], world.states["wiki"]["state_value"]
+    world.now += timedelta(minutes=10)
+    edited = iso_utc_ms(world.now - timedelta(minutes=5))
+    world.edit(ROOT, edited, "Edited.")
+    world.search_incomplete = True
+    _run()
+    assert world.docs[world.uri(ROOT)]["input"].content.startswith("Edited.")
+    assert world.detail()["changes"]["since"] == since
+    assert world.states["wiki"]["state_value"] == stamp
+    world.search_incomplete = False
+    _run()
+    assert world.detail()["changes"]["since"] == edited
+    assert world.block_reads(ROOT) == 2  # listed again, but its copy holds the edit
+
+
+def test_an_edit_whose_read_keeps_failing_is_read_by_a_later_turn(world: Workspace) -> None:
+    kid = oid(3)
+    world.add_page(kid, under_page(ROOT))
+    _generation(world)
+    world.now += timedelta(minutes=10)
+    edited = iso_utc_ms(world.now - timedelta(minutes=5))
+    world.edit(kid, edited, "Edited.")
+    world.answers[f"/pages/{kid}"] = httpx.Response(503)
+    _run()
+    _run()
+    assert world.detail()["changes"]["since"] == edited
+    assert world.detail()["child_pages"][kid] == f"{ROOT}|r1"
+    assert _traversal(world)["phase"] == "done"
+    del world.answers[f"/pages/{kid}"]
+    _run()
+    assert world.docs[world.uri(kid)]["input"].content.startswith("Edited.")
+    assert world.detail()["child_pages"][kid] == f"{ROOT}|1"
+
+
+def test_a_retry_request_keeps_the_generation_and_reads_a_given_up_page_again(
+    world: Workspace,
+) -> None:
+    _children(world, 100)
+    stuck = oid(9)
+    world.add_page(stuck)
+    world.answers[f"/blocks/{stuck}/children"] = httpx.Response(400)  # refused: given up
+    for _ in range(10):
+        _run()
+        if failures.wait_passes(world.detail()["file_waits"].get(stuck)) == (
+            failures.GIVE_UP_PASSES
+        ):
+            break
+    else:
+        raise AssertionError("the page was never given up")
+    assert stuck not in world.written() and _traversal(world)["generation"] == 1
+    del world.answers[f"/blocks/{stuck}/children"]
+    reads = world.block_reads(stuck)
+    detail = world.detail()
+    _set_detail(world, **(source_ops.request_over(detail, full=False, retry=["item"]) or {}))
+    _run()
+    assert _traversal(world)["generation"] == 1
+    assert stuck in world.written() and world.block_reads(stuck) == reads + 1
+
+
 def test_a_request_during_a_generation_starts_one_new_generation(world: Workspace) -> None:
     kids = _children(world, 100)
     _run()
@@ -642,6 +750,52 @@ def test_a_new_generation_leaves_a_row_of_an_excluded_data_source_unread() -> No
     t.trav.phase = "done"
     walk._start(t, {}, datetime.now(UTC), "")
     assert t.queue == {page: "p:"}
+
+
+def test_a_switch_to_a_page_item_leaves_its_turns_none_of_the_workspace_s_pages(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    theirs, kid = oid(3), oid(4)
+    world.add_page(theirs, under_page(ROOT), creator=PERSON)
+    world.add_page(kid, under_page(ROOT))
+    world.add_page(OTHER)
+    workspace = world.source([{"type": "exclude_creator", "id": PERSON}])
+    _generation(world)
+    assert world.written() == {ROOT, kid, OTHER}
+    one_page = replace(workspace, items=[{"type": "page", "id": OTHER}])
+    traverse = walk.walk
+
+    async def switched_meanwhile(*args: Any) -> None:
+        await traverse(*args)
+        world.sources[:] = [one_page]  # the update lands before the turn records its state
+
+    monkeypatch.setattr(walk, "walk", switched_meanwhile)
+    _run()
+    assert not {kind.CHILD_PAGES, *kind.WALK_KEYS} & world.detail().keys()
+    before = len(world.upserts)
+    _fail_once(world, f"/pages/{kid}")
+    _run(full=True)
+    assert theirs not in world.written()
+    assert {u.metadata["ingested_from"] for u in world.upserts[before:]} <= {OTHER}
+
+
+def test_a_page_s_listed_address_is_its_newest_copy_s(monkeypatch: pytest.MonkeyPatch) -> None:
+    page_id = oid(3)
+    t = _turn({page_id: f"{ROOT}|1"}, 1)
+    new, held = "https://pages.example.com/a-renamed", "https://pages.example.com/z-before"
+    # In address order: the old copy, which a hold keeps, sorts after the current one.
+    t.result.copies = [
+        {"file_id": page_id, "source_uri": new, "source_revision": "2026-01-03T00:00:00.000Z"},
+        {"file_id": page_id, "source_uri": held, "source_revision": "2026-01-02T00:00:00.000Z"},
+    ]
+    seen: dict[str, str] = {}
+
+    async def retire_absent(src: Any, listed: dict[str, str], *args: Any, **kw: Any) -> None:
+        seen.update(listed)
+
+    monkeypatch.setattr(source_sync, "retire_absent", retire_absent)
+    asyncio.run(walk._retire(t))
+    assert seen == {page_id: new}
 
 
 def test_writes_only_home(world: Workspace) -> None:

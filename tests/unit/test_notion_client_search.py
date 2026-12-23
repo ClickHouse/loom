@@ -109,7 +109,7 @@ async def test_a_data_source_is_read_by_its_id(
         await notion.data_source(TOKEN, "../pages")
 
 
-async def test_a_window_query_filters_by_creation_time_and_pages_through(
+async def test_a_window_query_filters_by_creation_time_one_result_page_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
     sent: list[httpx.Request],
     draw_scope: upstream_draw.DrawScope,
@@ -121,10 +121,12 @@ async def test_a_window_query_filters_by_creation_time_and_pages_through(
         {"results": [_page()], "has_more": True, "next_cursor": "c-2"},
         {"results": [_page()], "has_more": False, "request_status": {"type": "incomplete"}},
     )
-    rows, whole = await notion.query_window(
-        TOKEN, DS, created_from="2025-01-01T00:00:00.000Z", created_before="2025-02-01T00:00:00Z"
-    )
-    assert (len(rows), whole) == (2, False)
+    bounds = {"created_from": "2025-01-01T00:00:00.000Z", "created_before": "2025-02-01T00:00:00Z"}
+    first = await notion.query_window(TOKEN, DS, **bounds)
+    assert (len(first.results), first.next_cursor, first.incomplete) == (1, "c-2", False)
+    assert len(sent) == 1  # the next page is read only when asked for
+    second = await notion.query_window(TOKEN, DS, **bounds, cursor=first.next_cursor)
+    assert (second.next_cursor, second.incomplete) == ("", True)
     assert [r.url.path for r in sent] == [f"/v1/data_sources/{DS}/query"] * 2
     assert _body(sent[0]) == {
         "page_size": 100,

@@ -4829,13 +4829,13 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
 - **The listing is a union.** The store's search does not promise every page, so no single
   read is a complete listing. A generation lists the union of the search's pages and data
   sources, a traversal of every known page (its child pages and the child databases in its
-  blocks) and each data source's rows, queried in windows of creation time. A query the
-  store answers incomplete is split at the window's middle until it answers whole
-  (`partitioned_queries`); one still incomplete at a second marks the generation
-  incomplete. A query that fails is sent again by a later turn, three times in all, and
-  one that failed them all marks the generation incomplete too. A search answer marked
-  incomplete is counted (`search_incomplete`), since the traversal and the queries list
-  what it left out.
+  blocks) and each data source's rows, queried in windows of creation time a result page
+  at a time. A query the store answers incomplete is split at the middle of what is left
+  of the window until it answers whole (`partitioned_queries`); one still incomplete at a
+  second marks the generation incomplete. A query that fails is sent again by a later
+  turn, three times in all, and one that failed them all marks the generation incomplete
+  too. A search answer marked incomplete in the generation's listing is counted
+  (`search_incomplete`), since the traversal and the queries list what it left out.
 - **A generation spans turns.** The sync state keeps the traversal as ids, counts and
   times, never titles (`kinds.notion`): `traversal` (the generation, its phase and search
   cursor, its counters and the request it started for), `changes` (the reading of the
@@ -4844,21 +4844,29 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   generation that last queried it), `queue` (the pages, databases, data sources and
   windows left, at most 5,000 pages; a page found past that waits in its mark) and
   `checkpoint_at`. A turn goes on with the generation until the pass's budget is spent,
-  handling each page once a generation and writing its mark after the outcome, so a page
-  a turn stops at is handled again and no unchanged page's blocks are read twice. A page
-  whose stored copy has its revision is not read; what it held when last read joins the
-  queue instead. A page whose read or write fails on what may pass is marked to be
-  handled again by the next turn, in any phase, until its wait gives up (a failed page
-  read gets one more try); its stored copy counts as listed. A generation starts when
-  the last one is done and the full interval has passed, or for a full sync request, once
-  a request; a new one carries the old queue's work.
+  and one the budget stops is marked cut, so it records no complete turn. It handles each
+  page once a generation and writes its mark after the outcome, so a page a turn stops at
+  is handled again and no unchanged page's blocks are read twice. Each page is looked up
+  once a generation (a query's row arrives whole); one whose stored copy has its revision
+  has no block read, and what it held when last read joins the queue instead. A page
+  whose read or write fails on what may pass is marked to be handled again by the next
+  turn, in any phase: until its wait gives up when its blocks or write fail, until it
+  reads, is refused or is gone when its lookup fails; its stored copy counts as listed. A
+  generation starts when the last one is done and the full interval has passed, or for a
+  full sync request, once a request; a new one carries the old queue's work. A retry
+  request gives the pages it re-queues one more try in the current generation. An update
+  that replaces the workspace item with pages or databases drops the traversal's state,
+  `child_pages` included, and so does the record of a workspace turn that ran meanwhile:
+  the page turn would read every page the traversal knew as a child of its own pages.
 - **The edits since the stamp come first.** Each turn first reads the search's pages
   edited after its stamp, newest first; a data-source row is a page, so the search lists
   an edited row and no data source is queried for it. A listed page whose stored copy has
   the listed edit, read past the settle margin, costs no read, and a row the search shows
   in an excluded data source costs none at all. The reading is a round that keeps its
   search cursor in `changes`, so a turn the pass's budget cuts leaves the rest to the
-  next; once the round ends, the newest edit its first page listed is the stamp. That
+  next; once the round ends, the newest edit its first page listed is the stamp, unless a
+  search page of the round answered incomplete: the stamp then stays, the turn is marked
+  (`listing: incomplete search`), and the next round lists the same edits again. That
   stamp is the reading's own: the source's stamp moves only on a turn that ended whole,
   so a page that failed elsewhere in a turn would hold it, and each round would list a
   longer window.

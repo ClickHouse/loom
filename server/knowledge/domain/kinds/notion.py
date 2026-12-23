@@ -90,8 +90,8 @@ WALK_KEYS: Final = (TRAVERSAL, CHANGES, QUEUE, DATA_SOURCES, CHECKPOINT)
 # What a generation did with a page, as its mark's prefix before the generation number:
 # read (written, unchanged or held back), kept out by an exclusion, kept unread because
 # where it sits could not be told, found gone (not found or in the trash), unread (the
-# store refused the read, or failed it twice), found and waiting for a place in the
-# queue, or put off by a failure that may pass, for a later turn to handle again.
+# store refused the read), found and waiting for a place in the queue, or put off by a
+# failure that may pass, for each later turn to handle again.
 HANDLED, EXCLUDED, KEPT, GONE, UNREAD, WAITING, RETRY = "", "-", "k", "x", "u", "p", "r"
 MARKS: Final = (HANDLED, EXCLUDED, KEPT, GONE, UNREAD, WAITING, RETRY)
 # The marks a generation is done with: the page is not handled again in it. A kept page is
@@ -249,25 +249,29 @@ class Traversal:
 class Changes:
     """Where a workspace source's reading of the edits since its stamp stands. A round
     reads the search from its newest edit back to `since`, less the settle margin; one a
-    turn's end cuts keeps the search cursor it resumes at and the newest edit its first
-    page listed, which becomes `since` once the round ends. The source's own stamp moves
-    only on a turn that ended whole; this one moves on every round's end."""
+    turn's end cuts keeps the search cursor it resumes at, the newest edit its first page
+    listed, which becomes `since` once the round ends, and whether a search page of the
+    round answered incomplete, which keeps `since` for the next round to list again. The
+    source's own stamp moves only on a turn that ended whole; this one moves on every
+    round's end."""
 
     since: str = ""
     cursor: str = ""
     newest: str = ""
+    incomplete: bool = False
 
     @classmethod
     def of(cls, raw: Any) -> Changes:
         """Stored changes; fresh ones when they are not."""
         if not isinstance(raw, Mapping):
             return cls()
-        values = {f.name: raw.get(f.name, "") for f in fields(cls)}
-        if not all(isinstance(v, str) for v in values.values()):
+        fresh = cls()
+        values = {f.name: raw.get(f.name, getattr(fresh, f.name)) for f in fields(cls)}
+        if any(type(v) is not type(getattr(fresh, k)) for k, v in values.items()):
             return cls()
         return cls(**values)
 
-    def state(self) -> dict[str, str]:
+    def state(self) -> dict[str, Any]:
         return asdict(self)
 
 

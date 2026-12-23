@@ -26,6 +26,38 @@
             }
           ]
         }
+      },
+      {
+        "name": "wiki",
+        "kind": "notion",
+        "items": [
+          {
+            "type": "workspace"
+          },
+          {
+            "type": "exclude_data_source",
+            "id": "33333333-3333-4333-8333-333333333333"
+          },
+          {
+            "type": "exclude_creator",
+            "id": "66666666-6666-4666-8666-666666666666"
+          }
+        ],
+        "sync": {
+          "traversal": {
+            "generation": 2,
+            "phase": "listing",
+            "started_at": "2026-01-02T10:00:00.000Z",
+            "done_at": "2026-01-01T10:20:00.000Z",
+            "queue": 120,
+            "checkpoint_at": "2026-01-02T10:05:00.000Z",
+            "incomplete": false,
+            "search_incomplete": 1,
+            "partitioned_queries": 3,
+            "excluded": 4,
+            "ancestry_unknown": 0
+          }
+        }
       }
     ],
     "copy_counts": {

@@ -551,8 +551,9 @@ def _registration(
         raise BadConfigError(f"{' and '.join(sent)}: {domain.item_bounds(kind)}")
     domain.require_propose_patterns(items, "items")
     _require_count(kind, items, sent)
-    domain.check_tracker_items(items, credential_mode=input.credential_mode)
-    if kind == "notion":
+    if kind == "linear":
+        domain.check_tracker_items(items, credential_mode=input.credential_mode)
+    elif kind == "notion":
         domain.notion_item_rules(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
 
@@ -4018,7 +4019,7 @@ async def _commit_update(
                 updated,
                 state,
                 request_for_change(detail, full=updated.kind != "github"),
-                dropped=domain.stale_walk_keys(updated),
+                dropped=domain.stale_walk_keys(updated, was=fresh),
             )
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
@@ -4414,8 +4415,9 @@ def _updated(
     if not items:
         raise BadConfigError("that removes every item; knowledge.source.remove ends a source")
     domain.check_item_counts(src.kind, items, "items")
-    domain.check_tracker_items(items, credential_mode=src.credential_mode)
-    if src.kind == "notion":
+    if src.kind == "linear":
+        domain.check_tracker_items(items, credential_mode=src.credential_mode)
+    elif src.kind == "notion":
         domain.notion_item_rules(items, credential_mode=src.credential_mode)
     config = _stored_options(src.kind, items, include or domain.include_in(src.config))
     return _Change(dataclasses.replace(src, items=items, config=config), added_now, dropped)

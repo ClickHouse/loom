@@ -3536,25 +3536,32 @@ page under one. Removing an exclusion takes its link or either form of its id. A
 update that stores a workspace item or an exclusion answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
 build that reads them ([rolling upgrades](../architecture/rolling-upgrades.md)), and any
-change of the items asks for a full sync.
+change of the items asks for a full sync. Replacing the workspace item with page or
+database items drops the traversal's state.
 
 Every turn first reads what changed since its own stamp: the search's pages edited after
 it, newest first. A data-source row is a page, so the search lists an edited row too. A
 listed page whose stored copy has the listed edit is not read, and a row of an excluded
 data source is not read at all. When the pass's budget runs out first, the next turn
-resumes where this one stopped, and the stamp moves once the whole list is read. The turn
-then goes on with the current generation, one reading of the whole workspace that spans
-as many turns as the pass's budget needs: the search's every page and every data source,
-then the pages, child databases and data sources found on the way. A page whose stored
-copy has its revision is not read again; the child pages and data sources it held when
-last read are visited in its place. A data source's rows are queried by creation time,
-and a query the store answers incomplete is split in two until it answers whole. Each
-page is handled once a generation. A turn that stops on the budget, a rate limit or a
-refused token keeps what is left in the sync state, and the next one resumes from it. A
-page whose read or write fails on what may pass is read again by the next turn, until its
-wait gives up; a query that fails is sent again by a later turn, three times in all. A
-generation starts when the last one is done and the full interval has passed, or on a
-full sync request (once a request).
+resumes where this one stopped, and the stamp moves once the whole list is read, unless
+the search answered a page of it incomplete: the next turn then lists the same edits
+again. The turn then goes on with the current generation, one reading of the whole
+workspace that spans as many turns as the pass's budget needs: the search's every page
+and every data source, then the pages, child databases and data sources found on the
+way. Each page is looked up once a generation (a data source's row arrives whole); one
+whose stored copy has its revision has no block read again, and the child pages and data
+sources it held when last read are visited in its place. A data source's rows are
+queried by creation time, a result page at a time, and a query the store answers
+incomplete is split in two until it answers whole. Each page is handled once a
+generation. A turn that stops on the budget, a rate limit or a refused token keeps what
+is left in the sync state, and the next one resumes from it; one the budget stops reports
+its `cut_reason` and leaves `last_complete_at` as it was. A page whose read or write
+fails on what may pass is read again by the next turn: one whose blocks or write keep
+failing until its wait gives up, one whose lookup keeps failing until it answers. A query
+that fails is sent again by a later turn, three times in all. A generation starts when
+the last one is done and the full interval has passed, or on a full sync request (once a
+request); a retry request gives the pages it re-queues one more try in the current
+generation.
 
 A page an exclusion keeps out is not written. One whose place cannot be told (a refused or
 failed lookup on the way up, or more than 32 parents to look up) is kept as it is, not

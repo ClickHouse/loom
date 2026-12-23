@@ -45,7 +45,7 @@ from server.core.hashing import sha256_text
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures
-from server.knowledge.domain.kinds.notion import holder_of, reads_workspace
+from server.knowledge.domain.kinds.notion import reads_workspace
 from server.knowledge.domain.sources import KnowledgeSource, item_ids, json_object
 from server.settings import settings
 
@@ -141,8 +141,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         return result
     stored_children = detail.get("child_pages")
     known = {
-        # A workspace source's value also marks what its traversal did with the page.
-        str(k): holder_of(v)
+        str(k): str(v)
         for k, v in (stored_children if isinstance(stored_children, dict) else {}).items()
         if notion.valid_id(str(k))
     }

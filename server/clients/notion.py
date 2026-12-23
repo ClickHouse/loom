@@ -132,19 +132,30 @@ async def data_source(token: Credential, data_source_id: str) -> dict[str, Any]:
 
 
 @dataclass(frozen=True, slots=True)
-class SearchPage:
-    """One page of a search: the objects found (a page or data source each, possibly
-    partial), where the next page starts ('' at the end), and whether the store says
-    its answer is incomplete."""
+class ResultPage:
+    """One page of a search's or a query's results: the objects found (a page or data
+    source each, a search's possibly partial), where the next page starts ('' at the end),
+    and whether the store says its answer is incomplete."""
 
     results: list[dict[str, Any]]
     next_cursor: str
     incomplete: bool
 
 
+def _result_page(data: dict[str, Any], object_type: str) -> ResultPage:
+    results = [
+        r
+        for r in data.get("results") or []
+        if isinstance(r, dict) and r.get("object") == object_type
+    ]
+    after = data.get("next_cursor")
+    cursor = after if isinstance(after, str) and data.get("has_more") else ""
+    return ResultPage(results, cursor, _incomplete(data))
+
+
 async def search(
     token: Credential, *, object_type: Literal["page", "data_source"], cursor: str = ""
-) -> SearchPage:
+) -> ResultPage:
     """One page of everything of `object_type` shared with the integration, the latest
     edit first, from `cursor` ('' for the first page)."""
     body: dict[str, Any] = {
@@ -155,14 +166,7 @@ async def search(
     if cursor:
         body["start_cursor"] = cursor
     data = await _call("POST", "/search", token, f"search {object_type}", body=body)
-    results = [
-        r
-        for r in data.get("results") or []
-        if isinstance(r, dict) and r.get("object") == object_type
-    ]
-    after = data.get("next_cursor")
-    cursor = after if isinstance(after, str) and data.get("has_more") else ""
-    return SearchPage(results, cursor, _incomplete(data))
+    return _result_page(data, object_type)
 
 
 def _incomplete(data: dict[str, Any]) -> bool:
@@ -236,12 +240,19 @@ async def query_pages(
 
 
 async def query_window(
-    token: Credential, data_source_id: str, *, created_from: str, created_before: str
-) -> tuple[list[dict[str, Any]], bool]:
-    """The pages of a data source created in [`created_from`, `created_before`), oldest
-    first, and whether the store returned them all, as `query_pages` answers."""
+    token: Credential,
+    data_source_id: str,
+    *,
+    created_from: str,
+    created_before: str,
+    cursor: str = "",
+) -> ResultPage:
+    """One page of the pages of a data source created in [`created_from`,
+    `created_before`), oldest first, from `cursor` ('' for the first page)."""
     body = _query_body("", created_from=created_from, created_before=created_before)
-    return await _every_page(token, data_source_id, body)
+    if cursor:
+        body["start_cursor"] = cursor
+    return _result_page(await _query(token, data_source_id, body), "page")
 
 
 async def _every_page(
@@ -330,7 +341,7 @@ __all__ = [
     "CredentialRefused",
     "NotFound",
     "RateLimited",
-    "SearchPage",
+    "ResultPage",
     "TooLarge",
     "VendorError",
     "block",
