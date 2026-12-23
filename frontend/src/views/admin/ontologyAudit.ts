@@ -57,6 +57,11 @@ export function ontologySentence(eventType: string, subject: Record<string, unkn
   // Every successful call writes its row, one that found nothing stale and wrote nothing too.
   if (eventType === CONFIRM)
     return subject["cleared"] ? `Confirmed ${term} still holds` : `Checked ${term}: nothing was stale`;
-  if (eventType === REGISTER) return `${registerVerb(subject["before"], subject["after"])} ${term}`;
+  if (eventType === REGISTER) {
+    // A save of the term as it stood writes nothing but its row; a row an earlier build wrote
+    // has no `written`, and its save wrote.
+    if (subject["written"] === false) return `Saved ${term}: nothing changed`;
+    return `${registerVerb(subject["before"], subject["after"])} ${term}`;
+  }
   return null;
 }

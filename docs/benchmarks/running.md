@@ -2455,10 +2455,10 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 
 ## Datasets
 
-The repository commits only data written for it: one synthetic memory QA set, fixtures
+The repository commits only data written for it: two synthetic memory sets, fixtures
 under `bench/fixtures/`, the skill-eval tasks and replays, the judge rubric and the
 `code.ask` cache pairs. **Nothing third-party is committed.** `bench/datasets/` has its
-own `.gitignore` that keeps only `synthetic_memory_qa.json`; downloads go there or
+own `.gitignore` that keeps only those two sets; downloads go there or
 wherever `--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py`
 skips paths with a `datasets` segment.
 
@@ -2467,6 +2467,7 @@ skips paths with a `datasets` segment.
 | File                                                                             | Items                                                                           | Read by                                                                 | Provenance                                                                                                |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
+| `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
