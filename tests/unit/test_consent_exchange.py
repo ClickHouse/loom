@@ -1039,6 +1039,63 @@ def test_a_person_whose_own_consent_binds_audiences_is_never_read_for_through_a_
     assert _member_exchange(bed, _person(bed.key)).status_code == 200
 
 
+def test_a_bound_persons_refusal_is_that_of_a_person_no_group_consent_covers(
+    bed: Bed, members: Members
+) -> None:
+    """Fails when the answer to a member whose own consent binds audiences differs from the
+    answer to a person no group consent covers: the bot would learn that the person is in
+    the group. Without the link fields both answers are the same bytes; with them, all but
+    the link, which asks the bound person for their consent's audiences."""
+    members.bound["ada"] = replace(bed.consent, audiences=("group:eng",))
+    emails = ("ada@example.com", "bob@example.com")
+    bound, uncovered = (_member_exchange(bed, _person(bed.key, e)) for e in emails)
+    assert (bound.status_code, bound.json()["reason"]) == (400, "delegation_required")
+    assert "consent_link" not in bound.json()
+    assert bound.content == uncovered.content
+    linked = [_member_exchange(bed, _person(bed.key, e), **_with_link()) for e in emails]
+    links = [_state(a.json().pop("consent_link")).audiences for a in linked]
+    assert links == [("group:eng",), ()]
+    unlinked = [{k: v for k, v in a.json().items() if k != "consent_link"} for a in linked]
+    assert unlinked[0] == unlinked[1]
+    assert bed.outcomes == ["audience_not_permitted", "not_member"] * 2
+    assert members.asked == [("bob", ["bob", "user:bob"], "helpdesk")] * 2 and bed.audit == []
+
+
+_BINDING_CONSENT = consent.binding_consent  # the members fixture stands in for it
+
+
+def test_a_binding_consent_that_cannot_be_read_answers_503_and_reads_no_group(
+    bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an unread binding consent is taken for none: a group consent would then
+    read, unbound, for a person whose own consent binds audiences. The failed read is
+    ConsentUnavailable, the OAuth 503 a client retries on; no token is minted and no
+    group is read."""
+
+    class Away:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            raise RuntimeError("ClickHouse away")
+
+    raised: list[type[BaseException]] = []
+
+    async def binding_consent(org: str, bot: str, spellings: list[str]) -> consent.Consent | None:
+        try:
+            return await _BINDING_CONSENT(org, bot, spellings)
+        except Exception as e:
+            raised.append(type(e))
+            raise
+
+    monkeypatch.setattr(consent, "binding_consent", binding_consent)
+    monkeypatch.setattr(ch, "get_client", Away)
+    r = _member_exchange(bed, _person(bed.key))
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
+    assert r.headers["Retry-After"]
+    assert "access_token" not in r.json()
+    assert raised == [consent.ConsentUnavailable]
+    assert members.asked == [] and bed.audit == []
+    assert bed.outcomes == ["unavailable"]
+
+
 @pytest.mark.parametrize(
     "over",
     [

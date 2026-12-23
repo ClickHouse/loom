@@ -525,6 +525,45 @@ async def test_a_grant_bound_to_audiences_audits_them(store: Store) -> None:
     assert store.log[-1][1]["subject"]["audiences"] == bound
 
 
+async def test_a_grant_bound_to_audiences_revokes_the_persons_group_consent_tokens_first(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a group-consent token the bot already holds for the person keeps reading
+    unbound, until it expires, after they approve a consent that binds audiences: the grant
+    revokes their opt-out id, a parent of every such token, under the subject a member's
+    token reads as, before its row, past the end of every token issued before it."""
+    monkeypatch.setattr(aliases, "canonical_subject", AsyncMock(return_value="ada"))
+    roles = [("support", "viewer")]
+    await _grant("acme", "helpdesk", "ada@example.com", roles=roles, days=90, audiences=["public"])
+    steps = [step for step, _ in store.log]
+    assert steps == ["revocation", "write", "widening", "auth.delegation_granted"]
+    token_id, kw = store.log[0][1]
+    assert token_id == consent.opt_out_id("acme", "helpdesk", "ada")
+    assert (kw["reason"], kw["revoked_by"]) == ("delegation_bound", "ada")
+    left = kw["expires_at"] - datetime.now(UTC)
+    assert left <= timedelta(seconds=consent.TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds)
+    assert left > timedelta(seconds=consent.TOKEN_TTL_MAX_S - 60)
+
+
+async def test_a_bound_grant_whose_revocation_fails_writes_no_consent(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a consent that binds audiences lands while the group-consent tokens it
+    must end still read: a revocation that cannot be written refuses the grant for a
+    retry. A grant that binds none revokes nothing."""
+
+    async def away(token_id: str, **kw: Any) -> dict[str, Any]:
+        raise RuntimeError("store away")
+
+    monkeypatch.setattr(consent.revocation, "revoke", away)
+    roles = [("support", "viewer")]
+    with pytest.raises(consent.ConsentUnavailable):
+        await _grant("acme", "helpdesk", "ada", roles=roles, days=90, audiences=["everyone"])
+    assert store.rows == [] and store.log == []
+    await _grant("acme", "helpdesk", "ada", roles=roles, days=90)
+    assert [row["audiences"] for row in store.rows] == [[]]
+
+
 async def test_a_second_grant_keeps_the_consent_id_at_a_higher_version(store: Store) -> None:
     first = await _grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
     second = await _grant("acme", "helpdesk", "ada", roles=[("faq", "viewer")], days=90)

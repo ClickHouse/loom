@@ -3,8 +3,10 @@ this process: the bot asks for a link that names them, the person approves on a 
 says who may see what the bot reads, and every token the bot redeems or exchanges is bound
 to one of them, so its reads are answered for that audience and a read naming another is
 refused. A consent of several needs the bot to name one; an audience it does not name is
-refused and leaves the code unspent. Before the person consents, the bot's own read for
-them under their audience says the consent is absent."""
+refused and leaves the code unspent. A person who approves a consent bound to a group ends
+the group-consent tokens the bot held for them, and is answered as a person no group
+consent covers. Before the person consents, the bot's own read for them under their
+audience says the consent is absent."""
 
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ from tests.integration._delegation import (
     stored_now,
 )
 from tests.integration._delegation import world as world  # the fixture
+from tests.integration.test_delegation_admin_consent import _consented, _member_exchange
 from tests.integration.test_delegation_tokens import (
     _exchange,
     _grant_ada,
@@ -165,6 +168,35 @@ async def test_a_consent_of_several_audiences_binds_the_one_the_bot_names(world:
     grant = first.json()["refresh_token"]
     assert _bound(await _exchange(w, bot, key, grant, aud_principal="everyone")) == "everyone"
     assert _refused(await _exchange(w, bot, key, grant))[2] == "audience_ambiguous"
+
+
+async def test_a_consent_bound_to_a_group_ends_and_refuses_the_persons_group_consent_tokens(
+    world: World,
+) -> None:
+    """A group consent's token for ada is refused once she approves a consent of her own
+    bound to the group, at the revocation list's refresh rather than at its expiry; the
+    person-assertion exchange then reads her consent from the store
+    (`consent.binding_consent`) and answers her, byte for byte, as it answers bob, whom no
+    group consent covers. Her own consent's code redeems a token bound to the group."""
+    from server.auth import consent, revocation
+
+    w = world
+    bot, key, group, _ = await _consented(w)
+    search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
+    held = await _member_exchange(w, bot, key, w.ada)
+    assert held.status_code == 200 and "aud_principal" not in held.json(), held.text[:400]
+    token = str(held.json()["access_token"])
+    assert (await call_op(w, token, "memory.search", search)).status_code == 200
+
+    code = await _approved(w, bot, [f"group:{group}"])
+    await revocation.refresh()
+    assert revocation.is_revoked(consent.opt_out_id(w.org, bot, w.ada))
+    ended = await call_op(w, token, "memory.search", search)
+    assert ended.status_code == 401, ended.text[:300]
+    bound, uncovered = [await _member_exchange(w, bot, key, email) for email in (w.ada, w.bob)]
+    assert _refused(bound) == (400, "invalid_grant", "delegation_required")
+    assert bound.content == uncovered.content, (bound.text, uncovered.text)
+    assert _bound(await _redeem(w, bot, key, code)) == f"group:{group}"
 
 
 async def test_a_consent_without_audiences_refuses_a_binding_and_reads_as_the_person(

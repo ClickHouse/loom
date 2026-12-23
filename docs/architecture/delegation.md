@@ -245,9 +245,18 @@ consent to the bot names audiences: its token would read wider than they consent
 exchange reads that consent (`consent.binding_consent`) before the person's groups and
 answers the same `delegation_required` as for a person no group consent covers, with a
 consent link that asks for those audiences; the consent is the bot's own, so the answer
-says nothing of the person's membership. The bound audience is read from the token, not
-the consent row, so a consent the person approves again with other audiences binds the
-next token; one issued before lives out its few minutes.
+says nothing of the person's membership. The approval of such a consent first revokes the
+person's opt-out id, a parent of every group-consent token issued for them, as an opt-out
+does, outright until past the end of every token issued before it: a group-consent token
+the bot already holds for the person is refused at each replica's next revocation list
+refresh, not left to read unbound until it expires. A revocation that cannot be written
+fails the approval before the consent is recorded. Until the revocation lapses, 15
+minutes and the token leeway after the approval, every group-consent token for the
+person is refused, including one issued after they revoke that consent or after an
+approval that failed once the revocation was written: the revocation errs toward refusing.
+The bound audience is read from the token, not the consent row, so a consent the person
+approves again with other audiences binds the next token; one issued before lives out its
+few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
