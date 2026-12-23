@@ -8679,6 +8679,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
+    "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
     "memory.import": {"entries[].valid_to": "valid_to_written"},
     "memory.search": {
         "exclude_tags": "",
@@ -8906,7 +8907,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.evidence": {"reply_offset": "", "audience": "audience"},
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
-    "memory.get": {"reply_offset": "", "audience": "audience"},
     "memory.get_by_id": {"reply_offset": "", "audience": "audience"},
     "memory.health": {"reply_offset": "", "audience": "audience"},
     "memory.history": {"reply_offset": "", "audience": "audience"},
@@ -31024,6 +31024,7 @@ class MemoryGetOutput(TypedDict, total=False):
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
     shared: NotRequired[Optional[bool]]
+    embedding_models: NotRequired[Optional[list[str]]]
 
 
 class EventRef(TypedDict, total=False):
@@ -32762,6 +32763,7 @@ class MemoryGetInput(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32788,6 +32790,7 @@ class MemoryGetBody(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
