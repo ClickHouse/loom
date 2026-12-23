@@ -41,8 +41,8 @@ class PassResult:
     since_walks: int = 0
     since_capped: int = 0
     # callees of linked code (`code_link_deps`): the marks made and those a revert took away,
-    # the ones too many definitions use to be marked, the symbols with more call sites than
-    # are read, and the versions that did not parse
+    # the ones a range changed that too many definitions use to be marked, the symbols with
+    # more call sites than are read, and the versions that did not parse
     deps_marked: int = 0
     deps_cleared: int = 0
     deps_hubs: int = 0
@@ -91,7 +91,8 @@ class PassResult:
         """A leg (one repository's link or recheck) not run because this host has no
         mirror to read (`why`, `code.mirror_gap`), or a range whose callees could not be
         followed: named once in the pass's outcome and the log, and no failure of the pass.
-        Its links stay as they are; without a mirror, for a pass on a host that has it."""
+        The leg's links stay as they are for a pass on a host that has the mirror; those of
+        such a range are computed whole again."""
         entry = f"{leg}: {why}"
         if entry not in self.skipped:
             self.skipped.append(entry)

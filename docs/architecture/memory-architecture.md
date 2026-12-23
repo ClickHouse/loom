@@ -2041,10 +2041,11 @@ to a definition whose text changed is not made again, which would read `fresh` a
 the code as it is now: it is written under the revised text with the baseline, the
 `changed` state and the `changed_since` it had, so the name in the text and the state of
 the code are kept apart. A `suggestion` judged for the old text is dropped and its link
-left due for the revised claim. Under the Postgres authority a revision whose
-publication is pending is linked all the same. The policy step drops the links of a due
-memory that were made from another text than the head ClickHouse holds, and leaves those
-made from the head the authority holds until ClickHouse holds it.
+left due for the revised claim. Every link keeps the [called code that
+changed](#called-code-that-changed) of the one it replaces. Under the Postgres authority a
+revision whose publication is pending is linked all the same. The policy step drops the
+links of a due memory that were made from another text than the head ClickHouse holds, and
+leaves those made from the head the authority holds until ClickHouse holds it.
 
 ### Called code that changed
 
@@ -2058,13 +2059,16 @@ last written at, `''` on a link they are not computed for.
 
 - **What counts.** One hop, over the calls and `reads` edges the index resolved
   (confidence 0.8 and over), from and to product code: test paths are left out on both
-  sides. A class calls what its methods call, less its own members. A link to a file calls
-  nothing. A class or another type is not a callee, because its text holds its methods. An
-  edit of comments, whitespace or a docstring's text is no change, and every overload of a
-  name counts as one function. A callee that was deleted or renamed is not recorded: its
-  caller had to change too, and the caller's own state says so. A function or constant that
-  `code_symbol_uses_hub_fan_in` or more definitions outside tests use is not recorded on
-  the memories of its callers.
+  sides. A class calls what its methods in its own file call, less its own members; a method
+  defined in another file (a C++ `.cpp`, another file of a Go package) is not read. A link
+  to a file calls nothing. A class or another type is not a callee, because its text holds
+  its methods. An edit of comments, whitespace or a docstring's text is no change, and every
+  overload of a name counts as one function. A callee that was deleted or renamed is not
+  recorded: its caller had to change too, and the caller's own state says so. A C, C++ or Go
+  function or constant moved to another file under its name is not followed there, although
+  no caller changes: a link written before the move records no later change of it. A
+  function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
+  use, under all the signatures it had, is not recorded on the memories of its callers.
 - **Which definition.** An edge names its callee by symbol id, which holds the name and the
   signature. Two C or C++ files may each define a static function of one name and
   signature, under one id: code calls the one in its own file.
@@ -2073,18 +2077,24 @@ last written at, `''` on a link they are not computed for.
   each callee with its text at the commit the link was written against
   (`anchored_commit`). The same text there means a revert, which takes the mark away. A
   callee marked already keeps its commit and time through further changes, and through a
-  rename of its file that git detects. A file that does not parse at the new head or at
-  `anchored_commit` leaves the links that call into it uncomputed. A mark made before
+  rename of its file that git detects. A link is left uncomputed when its callee's text at
+  the new head or at `anchored_commit` cannot be told, and when a callee without a mark
+  changed while `deps_more` counts others, which it may be among. A mark made before
   somebody said the memory is still true is replaced when the callee changes again; until
   then it stays stored below the later ones, while the five have room, and shows again
   when what they said is revoked.
-- **A link not computed** (a new memory's, one a build without the columns rewrote, or one
-  whose code is found again after a pass had lost it) is computed whole at the next head:
-  every callee's text at `anchored_commit` against its text at the head, up to 100 links a
-  pass. A change no newer than the last time somebody said the memory is still true is
-  left out. A link stays uncomputed, which is not the same as unchanged, while the git
-  mirror does not hold its `anchored_commit` or the file of a callee does not parse at one
-  of the two commits.
+- **A link anchored again** (made from a text the pass revised after a rename, or judged to
+  hold) keeps its marks: nobody has read those changes. A mark older than its
+  `anchored_commit` stays, whatever the callee's text, until somebody says the memory is
+  still true.
+- **A link not computed** (a new memory's, one a build without the columns rewrote, one the
+  steps above leave so, or one whose code is found again after a pass had lost it) is
+  computed whole, in the same pass or at the next head: every callee's text at
+  `anchored_commit` against its text at the head, up to 100 links a pass. A change no newer
+  than the last time somebody said the memory is still true is left out. A link stays
+  uncomputed, which is not the same as unchanged, while the git mirror does not hold its
+  `anchored_commit`, git cannot say what a callee's file was named there, or the file does
+  not parse at one of the two commits. It keeps the marks it has.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
   repository to date changes, after the links' own. A pass that may read no more, or found
   200 changed callees, writes where it stopped in the cursor `deps/{org}/{code namespace}`
@@ -2092,9 +2102,10 @@ last written at, `''` on a link they are not computed for.
   next pass goes on. A mark names the newest commit of its callee's file, not the first
   that changed the callee, when the file had more versions since than the pass may read. A
   head already computed costs the read of `memory_deps_checked`. A range no longer in the
-  history after a force-push is named in the pass outcome under `skipped`, and the next
-  range starts at the new head; one git fails to read is read again by the next pass. A
-  failure of the step is an error of the pass, and the policies still run.
+  history after a force-push is named in the pass outcome under `skipped`, and every link of
+  the repository is computed whole again. A mark made then names the new head when
+  `anchored_commit` is not in the new history. A range git fails to read is read again by
+  the next pass. A failure of the step is an error of the pass, and the policies still run.
 
 ### Memories made stale by an event
 

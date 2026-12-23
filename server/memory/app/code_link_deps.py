@@ -5,12 +5,14 @@ One hop, over the calls and reads the index resolved between product code. A pas
 the commits since the last one changed and marks the links at the callers of that; a link that
 is not computed is computed whole, from the commit it is anchored at. An edit of comments,
 whitespace or a docstring's text changes nothing (`Definition.doc_blind_hash`), a revert takes
-its mark away, and a callee deleted or renamed is not marked: its caller had to change too."""
+its mark away, and a callee deleted or renamed is not marked: its caller had to change too. Nor
+is a C, C++ or Go function moved to another file: its name does not say which file it is in, so
+no caller changes, and nothing pairs the two places."""
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from operator import itemgetter
@@ -91,6 +93,7 @@ async def follow_dependencies(
 class _Dependencies:
     def __init__(self, org: str, cns: str, files: RepoReads, result: PassResult) -> None:
         self.org, self.cns, self.files, self.result = org, cns, files, result
+        self.path = ""  # the uncomputed links are done up to it
         # (commit, path) -> `_prints`
         self._read: dict[tuple[str, str], dict[str, Print] | None] = {}
 
@@ -103,7 +106,7 @@ class _Dependencies:
         name = scope_key("deps/", self.org, self.cns)
         cursor = Cursor[dict[str, Any]](name, {}, namespace=code.MEMORY_CURSOR_NS)
         cut = await cursor.read()
-        to, start, path = cut.get("head", head), cut.get("next"), cut.get("path", "")
+        to, start, self.path = cut.get("head", head), cut.get("next"), cut.get("path", "")
         if to != head and not await self.files.has(to):
             to, start = head, None  # gone with a rewrite: followed from the mark again
         elif cut and start is None:
@@ -112,12 +115,12 @@ class _Dependencies:
             if base and base != end:
                 left = await self._follow_range(base, end, start if end == to else None)
                 if left:
-                    await cursor.write({"head": end, "next": left, "path": path})
+                    await cursor.write({"head": end, "next": left, "path": self.path})
                     return
             if end != head:
                 await code.set_checked_head(self.org, self.cns, end, mark=CHECKED)
             base = end
-        more = await self._backfill(head, path)
+        more = await self._backfill(head, self.path)
         if more is not None:
             await cursor.write({"head": head, "path": more})
             return
@@ -136,6 +139,7 @@ class _Dependencies:
         if changed is None or scope is None:
             why = f"{base[:12]}..{end[:12]} cannot be read, as after a history rewrite"
             self.result.skip(f"callees {self.org}/{self.cns}", why)
+            await self._uncompute()
             return None
         first = tuple(start or ("", ""))
         ends = sorted(
@@ -154,6 +158,14 @@ class _Dependencies:
             and a["state"] in code_change.LOCATED
         ]
         return await self._mark(links, called, changes, end) or left
+
+    async def _uncompute(self) -> None:
+        """Have every link computed whole again: no range says what a rewrite changed or
+        put back."""
+        links = await store.in_code_namespace(self.org, self.cns)
+        computed = [a for a in links if a["deps_checked_commit"]]
+        await store.write_deps([(a, a["deps_changed"], a["deps_more"]) for a in computed], "")
+        self.path = ""
 
     async def _changed(
         self, base: str, end: str, ends: Sequence[tuple[str, str]], first: tuple[str, ...]
@@ -185,15 +197,11 @@ class _Dependencies:
 
     async def _callers(self, changes: Mapping[Place, Change]) -> Called:
         """The product code that calls or reads what changed, utilities left out."""
-        ids = await code.symbol_ids_at(self.org, self.cns, sorted(changes))
-        at: dict[str, set[Place]] = defaultdict(set)
-        for place, change in changes.items():
-            for symbol_id in change.ids.union(ids.get(place, ())):
-                at[symbol_id].add(place)
-        hubs = await code.utilities(self.org, self.cns, sorted(at))
-        busy = {place for symbol_id in hubs for place in at[symbol_id]}
+        stored = await code.symbol_ids_at(self.org, self.cns, sorted(changes))
+        at, busy = await self._by_id(
+            {place: c.ids.union(stored.get(place, ())) for place, c in changes.items()}
+        )
         self.result.deps_hubs += sum(changes[place].edited for place in busy)
-        at = {symbol_id: rest for symbol_id, places in at.items() if (rest := places - busy)}
         edges, full = await code.one_hop(self.org, self.cns, sorted(at), direction="callers")
         self.result.deps_cut += full
         return Called(_by_caller(edges), at)
@@ -204,8 +212,8 @@ class _Dependencies:
         """Mark on each link the callees whose print is not the one at its anchor, and
         answer the callee to go on from. One marked already keeps its commit and time, in
         another file too, unless somebody said since then that the memory is still true. A
-        link that calls into a file that does not parse, at its anchor or at `end`, is left
-        uncomputed."""
+        link is left uncomputed when nothing tells a callee's text at its anchor or at `end`,
+        and when one it does not name may be among those it only counts."""
         moved = {c.was: place for place, c in changes.items() if c.was != place}
         callees = []
         for a in links:
@@ -216,52 +224,55 @@ class _Dependencies:
         callees = [(a, places) for a, places in callees if a["memory_id"] in heads]
         then, left = await self._then(callees, end)
         differ = sorted(
-            {p for (*_, p), text in then.items() if text and text != changes[p].after != ""}
+            {p for (*_, p), text in then.items() if text and changes[p].after not in ("", text)}
         )
         found = await self._found([changes[place] for place in differ], end)
         commits = {place: at.commit or end for place, at in zip(differ, found, strict=True)}
         now = naive_utc_now()
         rows: list[tuple[LinkRow, list[ChangedCallee], int]] = []
-        untold: list[LinkRow] = []
+        untold: list[tuple[LinkRow, list[ChangedCallee], int]] = []
         for a, places in callees:
-            texts = {p: then.get((a["path"], a["anchored_commit"], p)) for p in places}
-            if any(text == "" or not changes[p].after for p, text in texts.items()):
-                untold.append(a)
-                continue
+            read = ((p, then.get((a["path"], a["anchored_commit"], p))) for p in places)
+            texts = {p: text for p, text in read if text is not None}
             here = [_placed(m, moved) for m in a["deps_changed"]]
             (seen,) = code_change.standing(
                 [{**a, "deps_changed": here}], *code_change.clear_times(heads[a["memory_id"]])
             )
+            marks = _by_place(here)
+            # as when a cut pass reads its range again, or a callee past the five changes again
+            counted = seen["deps_more"] > 0 and not texts.keys() <= marks.keys()
+            if counted or any(not text or not changes[p].after for p, text in texts.items()):
+                untold.append((a, here, a["deps_more"]))
+                continue
             answered = [m for m in here if m not in seen["deps_changed"]]
-            marks: dict[Place, ChangedCallee] = {(m["path"], m["name"]): m for m in here}
             for place, text in texts.items():
-                if text is None:
-                    continue
-                held = marks.pop(place, None)
+                held = marks.get(place)
                 if text == changes[place].after:
-                    self.result.deps_cleared += held is not None
-                    continue
-                if held in answered:
-                    held = None  # it changed since: a new mark
-                self.result.deps_marked += held is None
-                commit, at = (held["commit"], held["at"]) if held else (commits[place], now)
-                marks[place] = ChangedCallee(path=place[0], name=place[1], commit=commit, at=at)
-            if marks != {(m["path"], m["name"]): m for m in a["deps_changed"]}:
+                    # no revert of a mark older than the anchor: the text there is the changed one
+                    if held and not await self._older(held, a):
+                        del marks[place]
+                        self.result.deps_cleared += 1
+                elif held is None or held in answered:  # answered: it changed since
+                    self.result.deps_marked += 1
+                    marks[place] = ChangedCallee(
+                        path=place[0], name=place[1], commit=commits[place], at=now
+                    )
+            if marks != _by_place(a["deps_changed"]):
                 kept = [m for m in marks.values() if m in answered]
                 standing = [m for m in marks.values() if m not in kept]
                 newest, more = _newest(standing, more=seen["deps_more"])
                 # an answered mark shows again once the answer is revoked
                 rows.append((a, [*newest, *kept][:MARKS], more))
         await store.write_deps(rows, end)
-        await store.write_deps([(a, a["deps_changed"], a["deps_more"]) for a in untold], "")
+        await store.write_deps(untold, "")
         return left
 
     async def _then(
         self, callees: Sequence[tuple[LinkRow, list[Place]]], end: str
     ) -> tuple[dict[tuple[str, str, Place], str], Place | None]:
         """(a link's path, the commit it is anchored at, callee) -> the callee's print there,
-        '' where its file does not parse, for the callees the link has and that were there;
-        and the callee to go on from."""
+        '' where that cannot be told, for the callees the link has and that were there; and
+        the callee to go on from."""
         anchors: dict[Place, set[tuple[str, str]]] = defaultdict(set)
         for a, places in callees:
             for place in places:
@@ -286,9 +297,8 @@ class _Dependencies:
     async def _backfill(self, head: str, after: str) -> str | None:
         """Compute the callees of up to `BACKFILL` links that are not computed, in path order
         after `after`; the path to go on after while there may be more: a path cut half way
-        is read again, without the links done. A link stays as it is when the mirror does
-        not hold its anchor, or a version of a callee's file does not parse: nothing says
-        what it was written against, or what that is now."""
+        is read again, without the links done. A link stays as it is when nothing tells what
+        a callee was at its anchor, or is at `head`."""
         links = await store.deps_unchecked(self.org, self.cns, after=after, limit=BACKFILL)
         left = links[-1]["path"] if len(links) >= BACKFILL else None
         heads = await self._heads(links)
@@ -301,18 +311,19 @@ class _Dependencies:
         ]
         called = await self._called(known)
         spare = self.files.versions_left // 2
-        read: list[tuple[LinkRow, list[Change]]] = []
+        read: list[tuple[LinkRow, dict[Place, ChangedCallee], list[Change]]] = []
         for a in known:
             if read and self.files.versions_left <= spare:
                 left = max((k["path"] for k in known if k["path"] < a["path"]), default=after)
                 break
             changes = await self._changes_of(a, _callees(a, called), head)
             if changes is not None:
-                read.append((a, changes))
-        found = iter(await self._found([c for _, changes in read for c in changes], head))
+                held = await self._held(a, heads[a["memory_id"]], {c.now for c in changes}, head)
+                read.append((a, held, [c for c in changes if c.now not in held]))
+        found = iter(await self._found([c for *_, changes in read for c in changes], head))
         now = naive_utc_now()
         rows: list[tuple[LinkRow, list[ChangedCallee], int]] = []
-        for a, changes in read:
+        for a, held, changes in read:
             said = code_change.last_said(*code_change.clear_times(heads[a["memory_id"]]))
             marks = [
                 ChangedCallee(path=c.now[0], name=c.now[1], commit=commit, at=now)
@@ -320,7 +331,7 @@ class _Dependencies:
                 if (commit := await self._told(next(found), said, head))
             ]
             self.result.deps_marked += len(marks)
-            rows.append((a, *_newest(marks)))
+            rows.append((a, *_newest([*held.values(), *marks])))
         await store.write_deps(rows, head)
         return left
 
@@ -331,11 +342,6 @@ class _Dependencies:
         callers = sorted({symbol_id for some in ids.values() for symbol_id in some})
         edges, full = await code.one_hop(self.org, self.cns, callers, direction="callees")
         self.result.deps_cut += full
-        hubs = await code.utilities(
-            self.org, self.cns, sorted({str(e["to_symbol_id"]) for e in edges})
-        )
-        self.result.deps_hubs += len(hubs)
-        edges = [e for e in edges if e["to_symbol_id"] not in hubs]
         callees = sorted({str(e["to_qualified_name"]) for e in edges})
         defs = sorted(
             (d.path, d.qualified_name)
@@ -343,18 +349,15 @@ class _Dependencies:
             if d.kind not in TYPE_KINDS and not is_test_path(d.path)
         )
         # by id: unrelated functions of two C files may have one name
-        ids = await code.symbol_ids_at(self.org, self.cns, defs)
-        at: dict[str, set[Place]] = defaultdict(set)
-        for place in defs:
-            for symbol_id in ids.get(place, ()):
-                at[symbol_id].add(place)
+        stored = await code.symbol_ids_at(self.org, self.cns, defs)
+        at, _ = await self._by_id({place: stored.get(place, ()) for place in defs})
         return Called(_by_caller(edges), at)
 
     async def _changes_of(
         self, a: LinkRow, places: Sequence[Place], head: str
     ) -> list[Change] | None:
         """Those of `places` whose print at `head` is not the one at the link's anchor; None
-        when a version that would tell does not parse."""
+        when one of the two cannot be told."""
         base, changes = a["anchored_commit"], []
         for place in sorted({await self._meant(a["path"], place, head) for place in places}):
             if _holds(a, place):
@@ -370,6 +373,23 @@ class _Dependencies:
                 changes.append(_change(base, old, was, path, here[local]))
         return changes
 
+    async def _held(
+        self, a: LinkRow, memory: Mapping[str, Any], changed: Set[Place], head: str
+    ) -> dict[Place, ChangedCallee]:
+        """The marks of `a` that no one answered and that stay as they are when it is
+        computed whole: those of the callees `changed` since its anchor, by a commit still
+        in the history, and those older than the anchor (`_older`)."""
+        (seen,) = code_change.standing([a], *code_change.clear_times(memory))
+        return {
+            place: m
+            for place, m in _by_place(seen["deps_changed"]).items()
+            if (
+                await self.files.is_ancestor(m["commit"], head)
+                if place in changed
+                else await self._older(m, a)
+            )
+        }
+
     async def _told(self, at: Found, said: datetime | None, head: str) -> str:
         """The commit a mark names: the first that changed the callee, or the last when only
         that one is newer than when somebody `said` the memory is still true. '' when
@@ -384,6 +404,24 @@ class _Dependencies:
 
     # ---- reads both make -----------------------------------------------------------
 
+    async def _by_id(
+        self, ids: Mapping[Place, Collection[str]]
+    ) -> tuple[dict[str, set[Place]], set[Place]]:
+        """A symbol id -> the definitions of `ids` that have it, utilities left out, and the
+        utilities."""
+        busy = await code.utilities(self.org, self.cns, ids)
+        at: dict[str, set[Place]] = defaultdict(set)
+        for place in ids.keys() - busy:
+            for symbol_id in ids[place]:
+                at[symbol_id].add(place)
+        return at, busy
+
+    async def _older(self, mark: ChangedCallee, a: LinkRow) -> bool:
+        """Whether `mark` was made before the link `a` was anchored where it is, as when its
+        memory's text was revised after a rename: the callee's text at the anchor is then the
+        changed one, and says nothing of the mark."""
+        return await self.files.is_ancestor(mark["commit"], a["anchored_commit"])
+
     async def _heads(self, links: Sequence[LinkRow]) -> dict[str, dict[str, Any]]:
         ids = sorted({a["memory_id"] for a in links})
         return {str(h["mid"]): h for h in await store.memory_heads(self.org, ids)}
@@ -397,7 +435,8 @@ class _Dependencies:
         asks has counted it."""
         key = commit, path
         if key not in self._read:
-            self.files.versions_left -= not walked
+            if not walked:
+                self.files.versions_left -= 1
             try:
                 file = await self.files.at(commit, path)
             except code.ParseFailed:
@@ -419,15 +458,18 @@ class _Dependencies:
         self, commit: str, end: str, place: Place
     ) -> tuple[str, dict[str, Print] | None]:
         """Where the file that defines `place` at `end` was at `commit`, followed through a
-        rename when it does not define it there, and its `_prints` there: nothing when it was
-        not there or that cannot be told."""
+        rename when it does not define it there, and its `_prints` there, empty when it was
+        not there. None when that cannot be told: the file does not parse, the mirror does
+        not hold `commit`, or git does not say what the file was named."""
         path = place[0]
         if not commit or not await self.files.has(commit):
-            return path, {}
+            return path, None
         here = await self._prints(commit, path)
         if here is not None and _local(place) not in here:
             renamed = await self.files.renamed_from(commit, end, [path])
-            path = (renamed or {}).get(path, "")
+            if renamed is None:
+                return path, None
+            path = renamed.get(path, "")
             here = await self._prints(commit, path) if path else {}
         return path, here
 
@@ -485,6 +527,10 @@ def _placed(m: ChangedCallee, moved: Mapping[Place, Place]) -> ChangedCallee:
     return ChangedCallee(path=path, name=name, commit=m["commit"], at=m["at"])
 
 
+def _by_place(marks: Iterable[ChangedCallee]) -> dict[Place, ChangedCallee]:
+    return {(m["path"], m["name"]): m for m in marks}
+
+
 def _by_caller(edges: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, set[str]]]:
     by: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for e in edges:
@@ -502,9 +548,9 @@ def _holds(a: LinkRow, place: Place) -> bool:
 
 
 def _callees(a: LinkRow, called: Called) -> list[Place]:
-    """What the link's code calls or reads, a class through its methods; not what is
-    declared inside it, whose change is the link's own. Of the definitions that share an
-    id, the one in the caller's file is the one it calls."""
+    """What the link's code calls or reads, a class through its methods in the link's file;
+    not what is declared inside it, whose change is the link's own. Of the definitions that
+    share an id, the one in the caller's file is the one it calls."""
     ids = {
         symbol_id
         for caller, some in called.by.get(a["path"], {}).items()

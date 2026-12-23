@@ -186,6 +186,9 @@ class _World:
     ) -> list[store.LinkRow]:
         return [a for a in self.links if a["path"] in paths]
 
+    async def in_code_namespace(self, org: str, cns: str) -> list[store.LinkRow]:
+        return list(self.links)
+
     async def memory_heads(self, org: str, ids: Sequence[str]) -> list[dict[str, Any]]:
         self.heads_read += ids
         return [self.heads[i] for i in ids if i in self.heads]
@@ -221,7 +224,8 @@ def world(tmp_path, monkeypatch) -> _World:
         return SimpleNamespace(takes=lambda path: not path.startswith("vendor/"))
 
     monkeypatch.setattr(memory_links, "ingest_scope", ingest_scope)
-    for name in ("for_paths", "memory_heads", "deps_unchecked", "write_deps"):
+    stored = ("for_paths", "in_code_namespace", "memory_heads", "deps_unchecked", "write_deps")
+    for name in stored:
         monkeypatch.setattr(store, name, getattr(made, name))
     return made
 
@@ -458,7 +462,26 @@ async def test_a_function_used_from_everywhere_but_its_tests_marks_nothing(
     head = world.repo.commit({RULES: TWO})
     result = await world.follow(head)
     marks = [] if folder == "pkg" else [("limit", head)]
-    assert (world.marks(), bool(result.deps_hubs)) == (marks, not marks)
+    # counted once, where the range changed it, and not on each link computed whole
+    assert (world.marks(), result.deps_hubs) == (marks, int(not marks))
+    result = await world.follow(world.repo.commit({"pkg/other.py": ONE}))
+    assert result.deps_hubs == 0
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_the_uses_of_a_function_count_under_every_signature_it_had(
+    world, monkeypatch, computed
+):
+    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 3)
+    base = world.repo.commit({RULES: ONE, USE: CALLER, "pkg/a.py": CALLER, "pkg/b.py": CALLER})
+    for other in ("pkg/a.py", "pkg/b.py"):
+        await world.calls(base, (other, "apply"), (RULES, "limit"))
+    resigned = world.repo.commit({RULES: ONE.replace("(n)", "(n, least=0)")})
+    await world.calls(resigned, (USE, "apply"), (RULES, "limit"))  # its edge alone is new
+    await world.follow(resigned)
+    await world.link(base, USE, "apply", computed=computed)
+    await world.follow(world.repo.commit({RULES: TWO}))
+    assert world.marks() == []
 
 
 @pytest.mark.parametrize("computed", [True, False])
@@ -543,14 +566,51 @@ async def test_a_cut_pass_finishes_the_head_it_was_at_before_the_next(world):
     assert world.marks() == [("limit", first)] * 4
 
 
-async def test_a_link_whose_anchor_the_mirror_lost_stays_uncomputed(world):
-    base = await _caller_of_limit(world, computed=False)
-    await world.link(base, USE, "apply", computed=False, mid="lost")
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_link_whose_anchor_the_mirror_lost_is_left_uncomputed(world, computed):
+    base = await _caller_of_limit(world, computed=computed)
+    await world.link(base, USE, "apply", computed=computed, mid="lost")
     world.links[1]["anchored_commit"] = "0" * 40
     head = world.repo.commit({RULES: TWO})
     await world.follow(head)
     assert (world.mark, world.marks(0), world.marks(1)) == (head, [("limit", head)], [])
     assert world.links[1]["deps_checked_commit"] == ""
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_link_is_left_uncomputed_when_git_cannot_say_what_a_file_was_named(
+    world, monkeypatch, computed
+):
+    await _caller_of_limit(world, computed=computed)
+
+    async def unknown(*_: Any) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_links, "renamed_from", unknown)
+        moved = await _moved(world, TWO)
+        await world.follow(moved)
+    assert (world.mark, world.marks(), world.links[0]["deps_checked_commit"]) == (moved, [], "")
+    await world.follow(world.repo.commit({"pkg/other.py": ONE}))
+    assert world.marks() == [("limit", moved)]
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["range", "whole"])
+async def test_a_mark_from_before_its_link_was_anchored_again_stands(world, whole):
+    """As after the pass revised the memory's text for a rename: the text at the new anchor
+    is the changed one."""
+    await _caller_of_limit(world)
+    changed = world.repo.commit({RULES: TWO})
+    await world.follow(changed)
+    anchored = world.repo.commit({"pkg/other.py": ONE})
+    await world.follow(anchored)
+    world.links[0]["anchored_commit"] = anchored
+    if whole:
+        world.links[0]["deps_checked_commit"] = ""
+    else:
+        await world.follow(world.repo.commit({RULES: THREE}))
+    await world.follow(world.repo.commit({RULES: TWO, "pkg/other.py": TWO}))
+    assert world.marks() == [("limit", changed)]
 
 
 async def test_a_link_never_computed_names_no_change_its_memory_was_confirmed_after(world):
@@ -570,18 +630,75 @@ async def test_only_the_newest_changed_callees_are_named_and_the_rest_counted(wo
     for name in names:
         await world.calls(base, (USE, "apply"), (name, "limit"))
     await world.link(base, USE, "apply")
-    await world.follow(world.repo.commit(dict.fromkeys(names, TWO)))
+    first = world.repo.commit(dict.fromkeys(names, TWO))
+    await world.follow(first)
     assert [m["path"] for m in world.links[0]["deps_changed"]] == names[:5]
     assert world.links[0]["deps_more"] == 2
+    # a callee that is only counted counts once however often it changes, and leaves the
+    # count with its change; one named keeps its commit
+    await world.follow(world.repo.commit({names[6]: THREE}))
+    assert (world.links[0]["deps_more"], world.marks()) == (2, [("limit", first)] * 5)
+    named = {m["path"] for m in world.links[0]["deps_changed"]}
+    counted = next(name for name in names if name not in named)
+    await world.follow(world.repo.commit({counted: ONE}))
+    assert (world.links[0]["deps_more"], world.marks()) == (1, [("limit", first)] * 5)
 
 
-async def test_a_rewritten_history_is_named_and_followed_from_its_new_head(world):
-    base = await _caller_of_limit(world)
+async def test_a_range_a_cut_pass_reads_again_counts_no_callee_twice(world, monkeypatch):
+    names = [f"pkg/r{i}.py" for i in range(7)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | {USE: CALLER})
+    await world.follow(base)
+    for name in names:
+        await world.calls(base, (USE, "apply"), (name, "limit"))
+    await world.link(base, USE, "apply")
+    head = world.repo.commit(dict.fromkeys(names, TWO))
+
+    async def cut(*_: Any) -> None:
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "deps_unchecked", cut)  # the marks are written, the head is not
+        for _ in range(2):
+            await world.follow(head, errors=1)
+    assert world.mark == base
+    await world.follow(head)
+    assert (world.mark, world.links[0]["deps_more"]) == (head, 2)
+    assert world.marks() == [("limit", head)] * 5
+
+
+async def test_a_rewritten_history_has_every_link_computed_whole_again(world):
+    other = "pkg/other.py"
+    base = world.repo.commit({RULES: ONE, other: ONE, USE: CALLER})
+    await world.calls(base, (USE, "apply"), (RULES, "limit"))
+    await world.calls(base, (USE, "apply"), (other, "limit"))
+    await world.follow(base)
+    await world.link(base, USE, "apply")
+    dropped = world.repo.commit({RULES: TWO})
+    await world.follow(dropped)
+    assert world.marks() == [("limit", dropped)]
+    git(world.repo.root, "checkout", "-q", "--orphan", "rewritten")
+    head = world.repo.commit({RULES: ONE, other: TWO})  # puts one change back, makes another
+    result = await world.follow(head)
+    (mark,) = world.links[0]["deps_changed"]
+    assert (world.mark, mark["path"], mark["commit"]) == (head, other, head)
+    assert world.links[0]["deps_checked_commit"] == head
+    assert [s for s in result.skipped if dropped[:12] in s] == result.skipped != []
+
+
+async def test_a_rewrite_computes_the_links_a_cut_pass_had_done_already(world, monkeypatch):
+    monkeypatch.setattr(code_link_deps, "BACKFILL", 1)
+    uses = ["pkg/u0.py", "pkg/u1.py"]
+    base = world.repo.commit({RULES: ONE} | dict.fromkeys(uses, CALLER))
+    for use in uses:
+        await world.calls(base, (use, "apply"), (RULES, "limit"))
+        await world.link(base, use, "apply", computed=False)
+    await world.follow(base)  # stops past the first link
+    assert [a["deps_checked_commit"] for a in world.links] == [base, ""]
     git(world.repo.root, "checkout", "-q", "--orphan", "rewritten")
     head = world.repo.commit({RULES: TWO})
-    result = await world.follow(head)
-    assert (world.mark, world.marks()) == (head, [])
-    assert [s for s in result.skipped if base[:12] in s] == result.skipped != []
+    for _ in range(3):
+        await world.follow(head)
+    assert (world.mark, world.marks(0), world.marks(1)) == (head, *[[("limit", head)]] * 2)
 
 
 async def test_a_range_git_fails_to_read_is_read_by_the_next_pass(world, monkeypatch):

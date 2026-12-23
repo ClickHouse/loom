@@ -14,7 +14,7 @@ import asyncio
 import contextlib
 import logging
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any
@@ -404,18 +404,24 @@ async def one_hop(
     return edges, full
 
 
-async def utilities(org: str, namespace: str, symbol_ids: Iterable[str]) -> set[str]:
-    """Those of `symbol_ids` that `code_symbol_uses_hub_fan_in` or more definitions outside
-    tests use (0: none is). Counted on the edges: the weekly statistics are off by default
-    and count no reads."""
+async def utilities(
+    org: str, namespace: str, definitions: Mapping[tuple[str, str], Collection[str]]
+) -> set[tuple[str, str]]:
+    """Those of `definitions`, (path, qualified name) -> its symbol ids, that
+    `code_symbol_uses_hub_fan_in` or more definitions outside tests use (0: none is), under
+    all its ids together: an unchanged caller names the id from before a change of
+    signature, and the compiler tier's ids have no counted use. Counted on the edges: the
+    weekly statistics are off by default and count no reads."""
     threshold = settings.code_symbol_uses_hub_fan_in
     if not threshold:
         return set()
-    repo, found = CodeRepo(), set[str]()
-    for some in batched(symbol_ids, USE_COUNT_IDS_MAX):
-        uses = await repo.use_counts(org, namespace, some, excluded_paths=TEST_PATH_PATTERN)
-        found |= {i for i, n in uses.items() if n >= threshold}
-    return found
+    repo, uses = CodeRepo(), dict[str, int]()
+    every = sorted({i for ids in definitions.values() for i in ids})
+    for some in batched(every, USE_COUNT_IDS_MAX):
+        uses |= await repo.use_counts(org, namespace, some, excluded_paths=TEST_PATH_PATTERN)
+    return {
+        place for place, ids in definitions.items() if sum(uses.get(i, 0) for i in ids) >= threshold
+    }
 
 
 async def symbol_definitions(

@@ -122,6 +122,8 @@ async def test_a_link_found_again_records_what_changed_while_its_code_was_gone(e
 
 
 async def test_what_many_definitions_outside_tests_use_is_not_recorded(env, monkeypatch) -> None:
+    from server.core.ch import get_client
+    from server.memory.store import code_links as store
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 3)
@@ -150,3 +152,48 @@ async def test_what_many_definitions_outside_tests_use_is_not_recorded(env, monk
     # two functions and three tests call `price_limit`; three functions read `MOST`
     assert [c for _, _, c in await _marks(called)] == [c2]
     assert (await _marks(read), result.deps_marked, result.deps_hubs) == ([], 1, 1)
+
+    # nor on a link computed whole, whose edge the compiler tier names by an id of its own
+    # that no use is counted under
+    scope = {"org": links.ORG, "ns": links.TRUNK}
+    mine = "org = {org:String} AND namespace = {ns:String}"
+    for table, column in (("code_edges", "to_symbol_id"), ("code_symbols", "symbol_id")):
+        await get_client().execute(
+            f"INSERT INTO loom.{table} SELECT * REPLACE ('scip' AS tier, 'compiler' AS {column}) "
+            f"FROM (SELECT * FROM loom.{table} FINAL WHERE {mine} AND {column} IN "
+            f"(SELECT symbol_id FROM loom.code_symbols WHERE {mine} AND name = 'MOST'))",
+            params=scope,
+        )
+    (named,) = await get_client().query_all(
+        f"SELECT count() AS n FROM loom.code_edges WHERE {mine} AND to_symbol_id = 'compiler'",
+        scope,
+    )
+    assert named["n"] >= 3
+    await store.write_deps([(await _link(read), [], 0)], "")
+    c3 = env.commit({RULES: f"# prices\n{LIMIT}"})
+    await _index(links.TRUNK, env, c3, [RULES])
+    await _pass()
+    assert (await _marks(read), (await _link(read))["deps_checked_commit"]) == ([], c3)
+
+
+async def test_a_text_revised_after_a_rename_keeps_the_changed_callees(env) -> None:
+    from server.code.domain.index.repos import configured_repos, set_registry_repos
+
+    # the pass revises a text of the code namespace of a repository indexed on one branch
+    trunk = [c for c in configured_repos() if c.namespace == links.TRUNK]
+    set_registry_repos(trunk, frozenset())
+    c1 = env.commit({RULES: LIMIT, USE: BILLING})
+    await _index(links.TRUNK, env, c1, [RULES, USE])
+    memory = await _remember(links.TRUNK, "apply", "`apply_price` takes any price over one")
+    await _pass()
+    c2 = env.commit({RULES: LIMIT.replace("> 1", "> 2")})
+    await _index(links.TRUNK, env, c2, [RULES])
+    await _pass()
+    marked = await _marks(memory)
+    assert [c for _, _, c in marked] == [c2]
+    c3 = env.commit({USE: BILLING.replace("apply_price", "charge_price")})
+    await _index(links.TRUNK, env, c3, [USE])
+    assert (await _pass()).renamed == 1
+    link = await _link(memory)
+    assert (link["anchored_commit"], link["deps_checked_commit"]) == (c3, c2)
+    assert await _marks(memory) == marked
