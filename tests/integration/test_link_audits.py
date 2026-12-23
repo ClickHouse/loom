@@ -206,9 +206,11 @@ async def _extractor_links(
             source_uri=seed.source_uri,
             links=LinksRequest(authority=authority),
         )
-        graph, _, _ = await _as(org, NS, lambda b=body, d=seed: item_links_read.read_links(b, d))
+        walk = await _as(org, NS, lambda b=body, d=seed: item_links_read.read_links(b, d, call={}))
         out[seed.source_uri] = {
-            e.authority for e in graph.edges if any(a.startswith("extractor:") for a in e.asserters)
+            e.authority
+            for e in walk.graph().edges
+            if any(a.startswith("extractor:") for a in e.asserters)
         }
     return out
 

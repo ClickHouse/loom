@@ -404,7 +404,7 @@ def asserted_spans(
         if fld not in rule.applies_to.fields:
             continue
         prepared = reference_rules.prepare(facts.title if fld == "title" else facts.body)
-        for within in _sections(rule.applies_to, fld, prepared):
+        for within in _spans(prepared, fld, rule.applies_to.sections):
             ctx = MatchContext(
                 container=facts.container, highest_known=facts.highest_known, within=within
             )

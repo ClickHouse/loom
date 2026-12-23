@@ -21,7 +21,7 @@ import asyncio
 import dataclasses
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -42,6 +42,7 @@ from server.identity.domain import relations
 from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor
 from server.knowledge.app import (
+    copy_freshness,
     item_links_read,
     item_links_write,
     link_audits,
@@ -275,12 +276,15 @@ class World:
         ) -> set[tuple[str, str]]:
             return {(w.owner_ns, u) for u in w.docs if u not in w.hidden}
 
-        async def resolve(scope: Any, ends: Mapping[int, Any]) -> dict[int, Resolved]:
-            return {
+        async def resolve(
+            scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
+        ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
+            found = {
                 k: Resolved(e.address, NS, NS, e.address, "live", title=e.address)
                 for k, e in ends.items()
                 if e.address not in w.hidden
             }
+            return found, {}
 
         async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
             w.text_reads += 1
@@ -667,6 +671,34 @@ async def test_receipts_name_only_the_samples_answered(world: World) -> None:
     assert world.candidate_calls == []
 
 
+async def test_a_withheld_owner_s_sample_waits_until_it_is_served(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sample whose owner a read of the namespace leaves out is neither shown nor
+    retired, and the owner is not read: the sample is answered again once it is served."""
+    world.docs = {u: _doc(u, f"Ticket {u[-1]}", "Blocked by OPS-7.") for u in (A, B)}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    span = (len("Ticket 1\n\nBlocked by "), len("Ticket 1\n\nBlocked by OPS-7"))
+    for n, u in (("a1", A), ("b1", B)):
+        drawn = _link(u, sample_id=f"00000000000000{n}")
+        world.rows[drawn["sample_id"]] = _stored(drawn, 4, span)
+    withheld = {A}
+
+    async def served(org: str, namespace: str, uris: Iterable[str], **_: Any) -> list[str]:
+        return [u for u in uris if u not in withheld]
+
+    monkeypatch.setattr(copy_freshness, "served", served)
+
+    held = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    assert [s.sample_id for s in held.samples] == ["00000000000000b1"]
+    assert world.head_owners == [[B]] and world.read_owners == [[B]]
+    assert world.rows["00000000000000a1"]["removed"] == 0
+    withheld.clear()
+    again = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    assert [s.sample_id for s in again.samples] == ["00000000000000a1"]
+
+
 async def test_waiting_samples_are_read_until_the_count_is_held(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -855,7 +887,7 @@ class IndexReads:
         self.fail = False
         reads = self
 
-        async def active_sources_of(org: str) -> list[KnowledgeSource]:
+        async def index_sources_of(org: str) -> list[KnowledgeSource]:
             reads.calls.append("sources")
             return list(sources)
 
@@ -875,7 +907,7 @@ class IndexReads:
                 raise RuntimeError("store down")
             return labels
 
-        monkeypatch.setattr(sources_store, "active_sources_of", active_sources_of)
+        monkeypatch.setattr(sources_store, "index_sources_of", index_sources_of)
         monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
         monkeypatch.setattr(source_profile, "read_org", read_org)
         monkeypatch.setattr(store, "org_label_counts", org_label_counts)

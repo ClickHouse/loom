@@ -670,7 +670,7 @@ async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
     monkeypatch.setattr(documents, "_default_client", lambda: ch)
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     plan = SimpleNamespace(sources={})
-    scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)))  # type: ignore[arg-type]
+    scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)), EVERY_EXTRACTOR)  # type: ignore[arg-type]
     addresses = [f"https://example.com/{'p' * 60}/{i}" for i in range(6_000)]
 
     owners = (("pub", "docs/o.md"),)

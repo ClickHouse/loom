@@ -661,8 +661,8 @@ async def check_versions(
     a version `before` does not run. The inline versions the change stops running, whose
     audit rows an apply retires (`extraction.stopped_inline`)."""
     shipped = reference_rules.default_rules()
-    was = extraction.effective(before.extractors, shipped)
-    now = extraction.effective(after.extractors, shipped)
+    was = profiles.extractor_specs(before.extractors, shipped)
+    now = profiles.extractor_specs(after.extractors, shipped)
     ran = {(s.rule.id, s.rule.version) for s in was}
     new = [
         s.rule.id

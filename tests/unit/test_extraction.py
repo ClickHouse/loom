@@ -650,7 +650,7 @@ def test_asserted_spans_name_each_link_at_its_first_match() -> None:
 
 def _specs(*entries: dict[str, Any]) -> tuple[ExtractorSpec, ...]:
     """The extractors a profile of `entries` runs."""
-    return extraction.effective(_profile(*entries).extractors, reference_rules.default_rules())
+    return extractor_specs(_profile(*entries).extractors, reference_rules.default_rules())
 
 
 # The shipped URL rule held inline with another pattern, at the shipped version.

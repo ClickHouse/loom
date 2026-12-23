@@ -18,6 +18,7 @@ below the floor across the deployment (`below_floor_count`).
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import math
@@ -47,6 +48,7 @@ from server.knowledge.api.models_link_audits import (
 from server.knowledge.api.models_sources import KnowledgeSourceEntry
 from server.knowledge.app import (
     anchoring,
+    copy_freshness,
     item_links_read,
     item_links_write,
     mirrors,
@@ -62,7 +64,7 @@ from server.knowledge.app.item_links_read import (
 from server.knowledge.domain import extraction, reference_rules
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
-from server.knowledge.domain.extraction import CompiledExtractor, ExtractorSpec
+from server.knowledge.domain.extraction import CompiledExtractor
 from server.knowledge.domain.item_links import (
     DeriveInput,
     ItemRef,
@@ -70,7 +72,7 @@ from server.knowledge.domain.item_links import (
     stored_address,
 )
 from server.knowledge.domain.link_audits import Serving, Verdict, serving_of
-from server.knowledge.domain.source_profile import StoredProfile
+from server.knowledge.domain.source_profile import ExtractorSpec, StoredProfile, extractor_specs
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import link_audits as store
@@ -191,7 +193,7 @@ def _audits(
         owner_namespace, _ = domain.home(src)
         source_key = item_links_write.record_key(src)
         applied = _EPOCH + timedelta(microseconds=p.row_version // 1000) if p.row_version else None
-        for spec in extraction.effective(p.profile.extractors, shipped):
+        for spec in extractor_specs(p.profile.extractors, shipped):
             rule = spec.rule
             correct, incorrect = labels.get(
                 (src.namespace, src.name, rule.id, rule.version), (0, 0)
@@ -230,7 +232,7 @@ _NO_VERSIONS: Final = ServingIndex((), frozenset())
 async def _read_index(org: str) -> ServingIndex:
     generation = _serving.generation
     with query_tag("knowledge.extractor_serving"):
-        found = await sources_store.active_sources_of(org)
+        found = await sources_store.index_sources_of(org)
         homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
         sources = [s for s in homed if domain.has_home(s)]
         index = await _index_of(org, sources) if sources else _NO_VERSIONS
@@ -385,7 +387,7 @@ def _extractor(
 ) -> tuple[ExtractorSpec, int]:
     """The profile's extractor of that id at the version the profile runs now, and the
     version asked for: that one, or any earlier. NotFoundError for any other."""
-    specs = extraction.effective(stored.profile.extractors, reference_rules.default_rules())
+    specs = extractor_specs(stored.profile.extractors, reference_rules.default_rules())
     spec = next((s for s in specs if s.rule.id == extractor), None)
     if spec is None or (version is not None and version > spec.rule.version):
         raise NotFoundError(_NOT_FOUND)
@@ -541,8 +543,8 @@ async def _sample(
     src = await mirrors.homed(src)
     if not domain.has_home(src):
         return []
-    compiled = source_profile.compiled_extractors(stored, source=src.source_id)
-    ce = next((c for c in compiled if c.id == spec.rule.id), None)
+    loaded = await asyncio.to_thread(source_profile.compiled_extractors, stored.profile)
+    ce = next((c for c in loaded.compiled if c.id == spec.rule.id), None)
     if ce is None:  # a rule this build cannot compile writes no link
         return []
     owner_namespace, tag = domain.home(src)
@@ -732,13 +734,14 @@ async def _spans(
     text, in a worker thread past `anchoring.PARSE_IN_THREAD_CHARS`."""
     if not docs:
         return {}
+    container = source_profile.container_spec(cut.stored.profile)
     known = await source_profile.known_numbers(
         cut.src.org,
         cut.owner_namespace,
         cut.stored.profile,
+        source_profile.Loaded((cut.ce,), container=container),
         sorted({item_links_write.owner_address(d.source_uri) for d in docs}),
     )
-    container = source_profile.container_spec(cut.stored.profile)
     limit = settings.knowledge_extractor_matches_per_item_max
     return await anchoring.off_loop(
         sum(len(d.title) + len(d.content) for d in docs),
@@ -817,8 +820,12 @@ async def _readable(
     scope: LinkScope, owner_namespace: str, rows: Sequence[Mapping[str, Any]]
 ) -> _Read:
     """The live owners of `rows` the caller may read, as their heads by address, the ends
-    it may read, resolved, by address, and the owners with no live head; no text."""
-    uris = sorted({str(r["owner_uri"]) for r in rows})
+    it may read, resolved, by address, and the owners with no live head; no text. An
+    owner a read of the namespace leaves out (`copy_freshness.served`) is neither read
+    nor gone: its samples wait until it is served again."""
+    uris = await copy_freshness.served(
+        scope.org, owner_namespace, sorted({str(r["owner_uri"]) for r in rows})
+    )
     heads: dict[str, Mapping[str, Any]] = {}
     for part in batched(uris, _TEXT_BATCH):
         heads |= await documents_store.head_columns(
@@ -827,10 +834,8 @@ async def _readable(
     gone = frozenset(uris).difference(heads)
     seen = await item_links_read.visible(scope.org, scope, heads.values())
     heads = {uri: h for uri, h in heads.items() if (owner_namespace, uri) in seen}
-    keys = _end_keys(scope.org, rows)
-    refs = {k: EndRef(address, owner_namespace, owner_namespace) for address, k in keys.items()}
-    resolved = await item_links_read.resolve(scope, refs) if refs else {}
-    ends = {address: resolved[k] for address, k in keys.items() if k in resolved}
+    refs = {a: EndRef(k, a, (), owner_namespace) for a, k in _end_keys(scope.org, rows).items()}
+    ends, _ = await item_links_read.resolve(scope, refs)
     return _Read(heads, ends, {}, gone)
 
 

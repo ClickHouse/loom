@@ -20,7 +20,6 @@ version of an extractor, which the index no longer lists, served strong."""
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -35,7 +34,7 @@ from server.knowledge.store import item_links
 from server.knowledge.store import link_audits as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.item_links import link_row
-from tests.fixtures.links.index_analysis import key_read
+from tests.fixtures.links.index_analysis import KeyRead, assert_key_read, explain_sql, key_reads
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.clickhouse_local import KeptCH, ddl
 from tests.unit.item_link_rows import AT, ORG, insert, writer
@@ -93,22 +92,11 @@ class Sent:
         return []
 
 
-# The lines a branching plan draws its tree with, which `key_read` reads past.
-_TREE = str.maketrans("│├└─", "    ")
-
-
-class Plans:
-    """`key_read`'s client over the kept database: each row of a read as a tuple, its
-    text without the plan's tree lines."""
-
-    def __init__(self, ch: KeptCH) -> None:
-        self.path = ch.path
-
-    def query(self, sql: str, parameters: dict[str, Any]) -> SimpleNamespace:
-        rows = clickhouse_local.run([], sql, parameters, path=self.path)
-        return SimpleNamespace(
-            result_rows=[tuple(str(v).translate(_TREE) for v in r.values()) for r in rows]
-        )
+def _key_reads(ch: KeptCH, sql: str, params: dict[str, Any]) -> list[KeyRead]:
+    """How `sql`, bound to `params`, reads each table by its primary key in the kept
+    database."""
+    rows = clickhouse_local.run([], explain_sql(sql), params, path=ch.path)
+    return key_reads(str(v) for r in rows for v in r.values())
 
 
 async def _statement(arms: list[store.Position]) -> tuple[str, dict[str, Any]]:
@@ -123,8 +111,8 @@ async def test_draw_reads_key_ranges(tmp_path: Path) -> None:
     arms = [store.Position(_owner(i)) for i in range(0, OWNERS, OWNERS // 20)]
 
     # The key selects every granule from the arm's owner on: the limit stops the read.
-    read = key_read(Plans(ch), *await _statement(arms[3:4]))
-    assert read.keys[:3] == ["org", "namespace", "owner_uri"], read
+    reads = _key_reads(ch, *await _statement(arms[3:4]))
+    assert_key_read(reads, "loom.item_links", ("org", "namespace", "owner_uri"))
     # Each arm reads at most two granules wherever it starts, the last one included.
     for arm in (arms[0], arms[3], arms[-1], store.Position(_owner(OWNERS - 1))):
         sql, params = await _statement([arm])
@@ -241,7 +229,7 @@ async def test_unlisted_version_reads_lead(tmp_path: Path, monkeypatch: pytest.M
     ]
     profile = StoredProfile(SourceProfile.model_validate({"extractors": [V3]}), version=4)
 
-    async def active_sources_of(org: str) -> list[KnowledgeSource]:
+    async def index_sources_of(org: str) -> list[KnowledgeSource]:
         return [SRC]
 
     async def read_org(org: str, sources: Any) -> dict[str, StoredProfile]:
@@ -250,7 +238,7 @@ async def test_unlisted_version_reads_lead(tmp_path: Path, monkeypatch: pytest.M
     async def org_label_counts(org: str) -> list[dict[str, Any]]:
         return labels
 
-    monkeypatch.setattr(sources_store, "active_sources_of", active_sources_of)
+    monkeypatch.setattr(sources_store, "index_sources_of", index_sources_of)
     monkeypatch.setattr(source_profile, "read_org", read_org)
     monkeypatch.setattr(store, "org_label_counts", org_label_counts)
     link_audits._serving.clear()

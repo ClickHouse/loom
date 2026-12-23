@@ -540,6 +540,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/knowledge/domain/extraction.py::container_of": (
         "none: a source profile's container rule"
     ),
+    "server/knowledge/domain/link_audits.py::labels_to_pass": (
+        "none: label counts and the precision floor settings"
+    ),
     "server/knowledge/domain/near_duplicates.py::projection_matrix": "none: a dimension and a seed",
     "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",

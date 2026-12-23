@@ -1162,7 +1162,9 @@ owner changed since is cut again from the owner's text now when the match is sti
 stored as a later version that a label still outranks. One whose match is gone, or whose
 owner was deleted, is retired: a later version with `removed` set, which leaves the
 samples answered and the unlabelled count, and whose link a later draw may take again, one
-version above it. One whose match is gone answers `stale` and no text in the call that
+version above it. One whose owner a read of the namespace leaves out
+(`copy_freshness.served`) is neither answered nor retired: it waits until the owner is
+served again. One whose match is gone answers `stale` and no text in the call that
 retires it, after the fresh samples, so stale samples never fill an answer. The unlabelled
 samples are read 50 at a time, in sample-id order, until the call holds as many with text
 as it answers, and never more than one batch past what its count takes, so a call reads

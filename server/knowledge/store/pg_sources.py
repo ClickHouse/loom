@@ -163,7 +163,7 @@ async def in_namespaces(
 
 async def index_rows(org: str) -> list[dict[str, Any]]:
     """The org's active rows, by namespace and name, with the columns
-    `sources.active_sources_of` reads."""
+    `sources.index_sources_of` reads."""
     if not _held(org):
         return []
     found = await pg.fetch(

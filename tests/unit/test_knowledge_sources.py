@@ -1261,6 +1261,8 @@ def test_list_names_each_source_s_extractors_with_counts_only_where_served(
         return asyncio.run(app.handle_knowledge_source_list(body))
 
     served = listed()
+    # No version of the source has an audit to show.
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
     assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
     assert [e.model_dump() for e in served.sources[0].extractors] == [
         {
@@ -1271,6 +1273,7 @@ def test_list_names_each_source_s_extractors_with_counts_only_where_served(
             "linked": 4,
             "dropped": {"x": 1},
             "read_in_part": 2,
+            **unaudited,
         },
         {
             "id": "url_references",
@@ -1280,6 +1283,7 @@ def test_list_names_each_source_s_extractors_with_counts_only_where_served(
             "linked": 0,
             "dropped": {},
             "read_in_part": 0,
+            **unaudited,
         },
     ]
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
