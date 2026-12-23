@@ -400,10 +400,10 @@ async def begin_erasure(
         if pg.enabled():
             # The request fails: its open ledger row goes, or a reconcile after a
             # ClickHouse restore would find it and run an erasure its caller was told had
-            # failed. Not marked ended: the insert may have landed, and a saga the
-            # recovery worker then resumes records the row again (`run_saga`). The delete
-            # follows whichever write raised: the ledger write is one statement sent
-            # alone, which reports a commit whose answer was lost as not committed
+            # failed. Not marked ended: the checkpoint's insert may have landed, and a saga
+            # the recovery worker then resumes records the row again (`run_saga`). The
+            # delete follows whichever write raised: the ledger write is one statement
+            # sent alone, which reports a commit whose answer was lost as not committed
             # (`pg.execute`).
             await _forget_ledger_row(input.org, erasure_id)
         raise

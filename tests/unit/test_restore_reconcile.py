@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import contextlib
 import json
-import logging
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -4740,7 +4739,7 @@ def test_a_request_whose_ledger_write_raises_closes_its_ledger_row(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     with (
-        caplog.at_level(logging.WARNING, logger=saga.log.name),
+        caplog.at_level("WARNING", logger=saga.log.name),
         pytest.raises(pg.PostgresUnavailableError) as raised,
     ):
         asyncio.run(
@@ -4762,7 +4761,7 @@ def test_a_request_whose_ledger_write_raises_closes_its_ledger_row(
     # The delete's answer is lost on this connection too: logged with the erasure's id, and
     # the error raised is still the ledger write's.
     (warning,) = [r for r in caplog.records if r.name == saga.log.name]
-    assert warning.levelno == logging.WARNING and str(erasure_id) in warning.getMessage()
+    assert warning.levelname == "WARNING" and str(erasure_id) in warning.getMessage()
 
 
 def test_a_replay_runs_nothing_for_an_erasure_the_restored_row_completed(
