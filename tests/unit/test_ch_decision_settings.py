@@ -1869,6 +1869,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "archive import jobs of an org": lambda c: archive_imports.active_in_org("acme", ch=c),  # type: ignore[arg-type]
+    # Where a preview resumes, and whether it starts over.
+    "archive import index": lambda c: archive_imports.index_of("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import copies": lambda c: archive_imports.import_copies(
         "acme",
         "docs",

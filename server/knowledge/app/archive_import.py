@@ -5,8 +5,8 @@ the fleet gate every writer of an import job passes first, and
 Every refusal comes before anything is written, in this order: the fleet gate, the mode,
 the source's kind, the caller's upload parts (scope, uploader and expiry), the export's
 size, then, under the org's claim and the namespace's sources lease, the source's one
-open job and the org's job cap. No sync worker turn takes a job on yet, so a recorded job
-stays previewing, or cancelling after a cancel, until it stalls.
+open job and the org's job cap. The source's sync turns preview a recorded job
+(`archive_leg`).
 """
 
 from __future__ import annotations

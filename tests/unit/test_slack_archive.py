@@ -1,6 +1,8 @@
 """A workspace export's members, lists, days, threads and per-message plan
 (`server/knowledge/domain/slack_archive.py`), over exports `build_export` writes from a
-`FakeSlack`, and the import figures' JSON round trip."""
+`FakeSlack`, the import figures' JSON round trip, and the import leg's pure parts: the
+walk's progress, the thread index it keeps, the messages of an item and the preview's
+hash."""
 
 from __future__ import annotations
 
@@ -12,23 +14,38 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.archive_jobs import JobRow
 from server.knowledge.domain.slack import ts_of
 from server.knowledge.domain.slack_archive import (
     CONVERSATION_LISTS,
+    PERSON_NAME_MAX,
     ArchiveChannel,
     ArchiveCounts,
     ArchiveFormatError,
+    ArchiveLayout,
     ArchiveUser,
     ThreadSpan,
+    add_day,
     archive_team,
+    cross_day,
     day_in_window,
+    days_done,
+    flat_messages,
+    index_from_json,
+    index_to_json,
     layout,
+    orphans_of,
     parse_channels,
     parse_day,
     parse_users,
+    person_name,
     plan_members,
     plan_message,
+    preview_digest,
+    replies_to,
+    roots_of,
     thread_index,
+    thread_messages,
 )
 from tests.unit.slack_archive_fake import CONVERSATION_DAY, CONVERSATION_FOLDERS, build_export
 from tests.unit.slack_fake import TEAM, FakeSlack
@@ -549,3 +566,161 @@ def test_changed_channels_names_those_whose_reason_differs() -> None:
     run.channel("C0123ABCH", "new", "channel_external")
 
     assert run.changed_channels(preview) == [DESIGN, QUIET, "C0123ABCH"]
+
+
+# ---- the import leg's pure parts --------------------------------------------------------
+
+
+def _lay(days: dict[str, int]) -> ArchiveLayout:
+    """A layout of channels named by id, each with `n` day files from DAY1."""
+    channels = tuple(ArchiveChannel(cid, cid.lower(), cid.lower()) for cid in days)
+    return ArchiveLayout(
+        channels=channels,
+        days={
+            cid: tuple(
+                (DAY1 + timedelta(days=i), f"{cid.lower()}/{DAY1 + timedelta(days=i)}.json")
+                for i in range(n)
+            )
+            for cid, n in days.items()
+        },
+        conversations_skipped=0,
+    )
+
+
+def test_days_done_counts_the_day_files_a_walk_is_past() -> None:
+    lay = _lay({DESIGN: 5, RANDOM: 40, QUIET: 3})
+    member = lay.days[DESIGN][2][1]
+
+    assert days_done(lay, {}) == 0
+    assert days_done(lay, {"channel": "C0NOTHERE1", "phase": "items"}) == 0
+    assert days_done(lay, {"channel": DESIGN, "member": member, "phase": "index"}) == 3
+    assert days_done(lay, {"channel": RANDOM, "member": lay.days[RANDOM][11][1]}) == 17
+    assert days_done(lay, {"channel": RANDOM, "member": "", "phase": "items"}) == 45
+    assert days_done(lay, {"channel": QUIET, "member": lay.days[QUIET][0][1]}) == 46
+    assert days_done(lay, {"channel": QUIET, "phase": "items"}) == 48
+
+
+def test_add_day_keeps_each_root_s_earliest_day_and_every_reply_day() -> None:
+    root = _msg(_at(DAY1, 10), thread_ts=ts_of(_at(DAY1, 10)))
+    ts = root["ts"]
+    index: dict[str, ThreadSpan] = {}
+    add_day(index, DAY3, [_msg(_at(DAY3, 8), thread_ts=ts)])
+    assert index == {ts: ThreadSpan(None, (DAY3,))}
+    add_day(index, DAY1, [root, _msg(_at(DAY1, 11), thread_ts=ts)])
+    add_day(index, DAY2, [_msg(_at(DAY2, 8), thread_ts=ts)])
+
+    assert index == {ts: ThreadSpan(DAY1, (DAY1, DAY2, DAY3))}
+
+
+def test_cross_day_keeps_only_held_roots_with_a_reply_on_another_day() -> None:
+    index = {
+        "1.0": ThreadSpan(DAY1, (DAY1,)),
+        "2.0": ThreadSpan(DAY1, (DAY1, DAY3)),
+        "3.0": ThreadSpan(None, (DAY2,)),
+        "4.0": ThreadSpan(DAY2, ()),
+    }
+
+    assert cross_day(index) == {"2.0": ThreadSpan(DAY1, (DAY1, DAY3))}
+
+
+def test_orphans_of_are_replies_whose_root_neither_the_day_nor_the_index_holds() -> None:
+    here = ts_of(_at(DAY2, 9))
+    root = _msg(_at(DAY2, 9), thread_ts=here)
+    held, gone = ts_of(_at(DAY1, 9)), ts_of(_at(DAY1, 23))
+    day = [
+        root,
+        _msg(_at(DAY2, 10), thread_ts=here),
+        _msg(_at(DAY2, 11), thread_ts=held),
+        lost := _msg(_at(DAY2, 12), thread_ts=gone),
+        _msg(_at(DAY2, 13)),
+    ]
+    index = {held: ThreadSpan(DAY1, (DAY1, DAY2)), gone: ThreadSpan(None, (DAY2,))}
+
+    assert orphans_of(day, index) == [lost]
+
+
+def test_thread_messages_are_the_readable_ones_oldest_first_each_once() -> None:
+    ts = ts_of(_at(DAY1, 10))
+    root = _msg(_at(DAY1, 10), "root", thread_ts=ts)
+    late = _msg(_at(DAY3, 8), "late", thread_ts=ts)
+    early = _msg(_at(DAY1, 11), "early", thread_ts=ts)
+    other = _msg(_at(DAY1, 12), "other", thread_ts=ts_of(_at(DAY1, 7)))
+    joined = _msg(_at(DAY1, 13), "joined", subtype="channel_join", thread_ts=ts)
+
+    got = thread_messages(root, [late, early, late, other, joined])
+
+    assert [m["text"] for m in got] == ["root", "early", "late"]
+    assert roots_of([root, early, _msg(_at(DAY1, 9))]) == [root]
+    assert replies_to([root, early, other], ts) == [early]
+
+
+def test_flat_messages_are_a_day_s_readable_messages_outside_any_thread() -> None:
+    ts = ts_of(_at(DAY1, 10))
+    day = [
+        _msg(_at(DAY1, 12), "noon"),
+        _msg(_at(DAY1, 10), "root", thread_ts=ts),
+        _msg(_at(DAY1, 11), "reply", thread_ts=ts),
+        _msg(_at(DAY1, 9), "nine"),
+        _msg(_at(DAY1, 8), "joined", subtype="channel_join"),
+    ]
+
+    assert [m["text"] for m in flat_messages(day)] == ["nine", "noon"]
+
+
+def test_an_index_round_trips_and_a_malformed_entry_is_left_out() -> None:
+    index = {"1.0": ThreadSpan(DAY1, (DAY1, DAY3)), "2.0": ThreadSpan(None, (DAY2,))}
+    stored = json.loads(json.dumps(index_to_json(index)))
+
+    assert stored == {"1.0": [str(DAY1), [str(DAY1), str(DAY3)]], "2.0": ["", [str(DAY2)]]}
+    assert index_from_json(stored) == index
+    assert index_from_json({"1.0": "x", "2.0": [str(DAY1)], "3.0": [7, ["bad", str(DAY2)]]}) == {
+        "3.0": ThreadSpan(None, (DAY2,))
+    }
+    assert index_from_json(None) == {}
+
+
+def test_person_name_is_the_display_name_then_the_handle_then_the_id() -> None:
+    def user(name: str, display: str) -> ArchiveUser:
+        return ArchiveUser(ANA, name, display, TEAM, False)
+
+    assert person_name(user("ana", "  Ana   Lima ")) == "Ana Lima"
+    assert person_name(user("ana", " ")) == "ana"
+    assert person_name(user("", "")) == ANA
+    assert len(person_name(user("", "x" * 200))) == PERSON_NAME_MAX
+
+
+def _job_row(**over: Any) -> JobRow:
+    fields: dict[str, Any] = {
+        "org": "acme",
+        "namespace": "eng",
+        "source_name": "eng-chat",
+        "source_id": "11111111-2222-4333-8444-555555555555",
+        "job_id": "ai_" + "a" * 24,
+        "state": "previewing",
+        "created_at": FLOOR,
+        "changed_at": FLOOR,
+        "part_sha256": ("aa" * 32, "bb" * 32),
+        "channels": (RANDOM, DESIGN),
+    }
+    return JobRow(**{**fields, **over})
+
+
+def test_preview_digest_covers_the_request_and_the_counts_the_person_saw() -> None:
+    job, counts = _job_row(), ArchiveCounts(messages=3, documents=1)
+    base = preview_digest(job, counts, FLOOR)
+
+    assert preview_digest(_job_row(channels=(DESIGN, RANDOM)), counts, FLOOR) == base
+    more = ArchiveCounts(messages=4, documents=1)
+    changed = [
+        preview_digest(_job_row(part_sha256=("bb" * 32, "aa" * 32)), counts, FLOOR),
+        preview_digest(_job_row(job_id="ai_" + "c" * 24), counts, FLOOR),
+        preview_digest(_job_row(channels=(DESIGN,)), counts, FLOOR),
+        preview_digest(_job_row(since=_at(DAY1, 0)), counts, FLOOR),
+        preview_digest(_job_row(until=_at(DAY3, 0)), counts, FLOOR),
+        preview_digest(job, more, FLOOR),
+        preview_digest(job, counts, FLOOR + timedelta(seconds=1)),
+    ]
+    assert base not in changed and len(set(changed)) == len(changed)
+    # A job's state, times and progress are no part of it.
+    moved = _job_row(state="previewed", changed_at=FLOOR + timedelta(hours=1), counts='{"x":1}')
+    assert preview_digest(moved, counts, FLOOR) == base

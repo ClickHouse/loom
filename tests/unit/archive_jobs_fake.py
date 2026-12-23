@@ -2,14 +2,18 @@
 writes and reads archive import jobs.
 
 `FakeJobs.install(monkeypatch)` answers `archive_imports.job`, `jobs_of`, `active_in_org`,
-`insert_job` and `insert_decision` from `jobs` and `decisions`, each keyed as the table's
-sorting key is, so a later insert of a key replaces the row as a merge does. `now` stands
-in for the server's clock in `active_in_org`, and `unreadable` makes every read raise.
-`inserts` records each insert's row kind and job id in order.
+`insert_job`, `insert_decision`, `index_of` and `insert_index` from `jobs`, `decisions` and
+`indexes`, each keyed as the table's sorting key is, so a later insert of a key replaces
+the row as a merge does. An index row goes through JSON, as the table stores it. `now`
+stands in for the server's clock in `active_in_org`, and `unreadable` makes every read
+raise. `inserts` records each insert's row kind and job id in order, and `rows` each job
+row inserted.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -35,7 +39,10 @@ class FakeJobs:
     jobs: dict[_Key, JobRow] = field(default_factory=dict)
     # (org, namespace, source name, job id) -> row kind -> the decision
     decisions: dict[_Key, dict[str, DecisionRow]] = field(default_factory=dict)
+    # (org, namespace, source name, job id) -> the index row's body
+    indexes: dict[_Key, dict[str, Any]] = field(default_factory=dict)
     inserts: list[tuple[str, str]] = field(default_factory=list)
+    rows: list[JobRow] = field(default_factory=list)
     unreadable: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeJobs:
@@ -44,6 +51,8 @@ class FakeJobs:
         monkeypatch.setattr(archive_imports, "active_in_org", self._active_in_org)
         monkeypatch.setattr(archive_imports, "insert_job", self._insert_job)
         monkeypatch.setattr(archive_imports, "insert_decision", self._insert_decision)
+        monkeypatch.setattr(archive_imports, "index_of", self._index_of)
+        monkeypatch.setattr(archive_imports, "insert_index", self._insert_index)
         return self
 
     def seed(self, job: JobRow, *decisions: DecisionRow) -> JobRow:
@@ -87,12 +96,26 @@ class FakeJobs:
 
     async def _insert_job(self, row: JobRow, *, ch: Any = None) -> None:
         self.inserts.append(("job", row.job_id))
+        self.rows.append(row)
         self.jobs[_key(row)] = row
 
     async def _insert_decision(self, row: DecisionRow, *, ch: Any = None) -> None:
         self.inserts.append((row.row_kind, row.job_id))
         key = (row.org, row.namespace, row.source_name, row.job_id)
         self.decisions.setdefault(key, {})[row.row_kind] = row
+
+    async def _index_of(
+        self, org: str, namespace: str, source: str, job_id: str, *, ch: Any = None
+    ) -> dict[str, Any] | None:
+        self._read()
+        found = self.indexes.get((org, namespace, source, job_id))
+        return json.loads(json.dumps(found)) if found is not None else None
+
+    async def _insert_index(
+        self, job: JobRow, body: Mapping[str, Any], *, at: datetime, ch: Any = None
+    ) -> None:
+        self.inserts.append(("index", job.job_id))
+        self.indexes[_key(job)] = json.loads(json.dumps(body, sort_keys=True))
 
 
 def _key(job: JobRow) -> _Key:

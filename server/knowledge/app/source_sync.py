@@ -342,6 +342,12 @@ TURN_STATE_LEASE_WAIT_S = 30.0  # not a setting: each holder reads or writes a f
 # On a workers pod, a source turned less than this share of the sync interval ago is
 # skipped: another pod (or a leader of the previous build) ran it.
 _DUE_SHARE = 0.5  # not a setting: the pods' passes interleave within one interval
+# Not a setting: the archive import leg time one sync pass gives its turns, one leg at a
+# time across its concurrent turns, so the other sources of the pass keep their share.
+ARCHIVE_LEG_MAX_S = 300.0
+# Not a setting: the leg time one request worker pass gives its turns, so a sync request's
+# turn still starts within a minute behind an import.
+ARCHIVE_PROMPT_LEG_MAX_S = 30.0
 # Uploaded files the extractor reads from their bytes, by the store's type.
 _FORMAT_OF_MIME = {
     GDRIVE_MIME_TYPES["pdf"]: "pdf",
@@ -627,6 +633,9 @@ class TurnResult:
     # read through), which the turn's revalidation pass reads through too: in memory
     # only, never in the sync state.
     upstream: Any = field(default=None, repr=False)
+    # A leg made progress a later turn goes on with (an archive import): a request this
+    # turn settles leaves no idle hold, as a turn that wrote a document does. Not stored.
+    continues: bool = False
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -833,6 +842,10 @@ class Pass:
     unwatched: set[UUID] = field(default_factory=set)
     # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
     profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
+    # Seconds the pass's archive import legs may still spend (`archive_leg.run_leg`):
+    # ARCHIVE_LEG_MAX_S for the sync pass, ARCHIVE_PROMPT_LEG_MAX_S for a request worker
+    # pass, 0 for any other pass, which runs no leg.
+    leg_s: float = 0.0
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -879,7 +892,11 @@ async def run_sync(
     freshness from the states it read (`source_freshness.publish`). The mining leg reads
     only the sources whose turn ran on this process."""
     result = PassResult()
-    run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_turn))
+    run = Pass(
+        budget=_budget(),
+        left=int(settings.knowledge_source_sync_documents_per_turn),
+        leg_s=ARCHIVE_LEG_MAX_S,
+    )
     deployment_wide = leader.runs_deployment_part()
     if deployment_wide:
         # An admin's delete request goes first, before the backlog of changed files and
@@ -4149,7 +4166,7 @@ async def _write_state(
         detail["cut_reason"] = turn.cut_reason
         detail["cut_at"] = now
         stamp = current.get("state_value", "")
-        if turn.changed or turn.removed:
+        if turn.changed or turn.removed or turn.continues:
             detail.pop("request_idle_at", None)
         if turn.complete:
             # A change made after this listing is stamped later than anything it saw.
@@ -4221,11 +4238,12 @@ def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again
     ended ok and neither wrote nor retired a document holds the source's next prompt
     turn for a sync interval (`prompt_not_before`): requests that concern none of its
     documents start one turn per interval. The hold is left as it is by every other
-    turn, ended by one that wrote or retired a document, and never set once another
-    request was made during the turn, which only a person's request can be."""
+    turn, ended by one that wrote or retired a document or left a leg's work for the next
+    turn (`continues`), and never set once another request was made during the turn,
+    which only a person's request can be."""
     if again:
         detail["requested_at"] = source_ops._request_stamp()
-    if turn.status == "ok" and not (turn.changed or turn.removed):
+    if turn.status == "ok" and not (turn.changed or turn.removed or turn.continues):
         detail["request_idle_at"] = now
 
 

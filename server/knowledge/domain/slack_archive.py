@@ -13,6 +13,13 @@ those are counted and never read. Emails in `users.json` are dropped as it is pa
 
 A list or day file that is no JSON list raises `ArchiveFormatError` with a code, never
 the file's text.
+
+The import leg (`server/knowledge/app/archive_leg.py`) plans its documents with the rest:
+each thread whole at its root's day, gathering replies from other days through the
+channel's thread index, which keeps only the threads that cross days once a channel's
+members are all read (`cross_day`); a reply whose root the export lacks is an orphan
+(`orphans_of`). A walk's progress in day files comes from its position (`days_done`), and
+a finished preview's hash from the request and its counts (`preview_digest`).
 """
 
 from __future__ import annotations
@@ -26,13 +33,17 @@ from datetime import date, datetime
 from typing import Any, Final, Literal
 
 from server.core.datetimes import iso_utc_ms
+from server.knowledge.domain.archive_jobs import JobRow
 from server.knowledge.domain.slack import (
     CONVERSATION_RE,
     MEMBER_RE,
     SLACKBOT,
     parse_ts,
+    readable,
+    ts_key,
     utc_day,
 )
+from server.knowledge.domain.source_controls import preview_sha256
 
 ARCHIVE_KINDS: Final = ("slack",)  # the source kinds whose export format this reads
 MAX_ARCHIVE_PARTS: Final = 1024  # not a setting: the wire bound on an import's upload parts
@@ -112,6 +123,7 @@ _BOT_KEYS = ("name", "app_id", "id")
 _EDITED_KEYS = ("user", "ts")
 _REACTION_KEYS = ("name", "users", "count")
 _NAME_MAX = 80  # not a setting: the platform's channel name bound
+PERSON_NAME_MAX: Final = 80  # not a setting: the name bound of a live member lookup
 
 
 class ArchiveFormatError(ValueError):
@@ -556,3 +568,176 @@ def plan_message(
 def day_in_window(d: date, floor: datetime) -> bool:
     """Whether a day is live sync's: the floor's UTC day and every later one."""
     return d >= utc_day(floor)
+
+
+# ---- the import leg ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveItem:
+    """One document an import plans: a thread at its root's address, or a day's messages
+    outside any thread at the channel-day's address. `messages` are the readable ones,
+    oldest first, each once."""
+
+    uri: str
+    kind: Literal["thread", "day"]
+    day: date  # the root's UTC day, or the channel-day's
+    thread_ts: str  # '' for a channel-day
+    messages: tuple[Mapping[str, Any], ...]
+
+
+@dataclass(slots=True)
+class Judged:
+    """What live sync's rules make of an item: `reason` keeps it out whole; otherwise the
+    `kept` messages are written. `dropped` counts, per reason, the messages a rule left
+    out of it either way."""
+
+    reason: SkipReason | None
+    kept: tuple[Mapping[str, Any], ...] = ()
+    dropped: dict[SkipReason, int] = field(default_factory=dict)
+
+
+def _root(m: Mapping[str, Any]) -> bool:
+    return bool(m.get("thread_ts")) and m.get("thread_ts") == m.get("ts")
+
+
+def _reply_of(m: Mapping[str, Any]) -> str:
+    """The thread ts of a reply; '' for a root or a message outside any thread."""
+    thread_ts = _text(m.get("thread_ts"))
+    return thread_ts if thread_ts and thread_ts != m.get("ts") else ""
+
+
+def _oldest_first(messages: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return sorted(messages, key=lambda m: ts_key(_text(m.get("ts"))))
+
+
+def roots_of(day: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The thread roots a day file holds."""
+    return [m for m in day if _root(m)]
+
+
+def replies_to(day: Sequence[Mapping[str, Any]], thread_ts: str) -> list[Mapping[str, Any]]:
+    """The replies a day file holds to the thread rooted at `thread_ts`."""
+    return [m for m in day if _reply_of(m) == thread_ts]
+
+
+def thread_messages(
+    root: Mapping[str, Any], replies: Iterable[Mapping[str, Any]]
+) -> tuple[Mapping[str, Any], ...]:
+    """A thread's readable messages, oldest first, each ts once: the root and the replies
+    whose thread ts is the root's."""
+    ts = _text(root.get("ts"))
+    found = {_text(m.get("ts")): m for m in replies if _reply_of(m) == ts}
+    found[ts] = root
+    return tuple(_oldest_first(m for m in found.values() if readable(m)))
+
+
+def flat_messages(day: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """A day's readable messages outside any thread, oldest first: what the live
+    channel-day of that day holds."""
+    return _oldest_first(m for m in day if not m.get("thread_ts") and readable(m))
+
+
+def add_day(index: dict[str, ThreadSpan], day: date, messages: Sequence[Mapping[str, Any]]) -> None:
+    """Adds one day file's threads to `index`, in place: a root's earliest day, and every
+    day a reply was seen on."""
+    for ts, span in thread_index([(day, messages)]).items():
+        held = index.get(ts)
+        if held is None:
+            index[ts] = span
+            continue
+        roots = [d for d in (held.root_day, span.root_day) if d is not None]
+        index[ts] = ThreadSpan(
+            root_day=min(roots) if roots else None,
+            reply_days=tuple(sorted({*held.reply_days, *span.reply_days})),
+        )
+
+
+def cross_day(index: ThreadIndex) -> dict[str, ThreadSpan]:
+    """The threads whose root the export holds and that have a reply on another day: the
+    only ones a day file's own messages do not complete."""
+    return {
+        ts: s
+        for ts, s in index.items()
+        if s.root_day is not None and any(d != s.root_day for d in s.reply_days)
+    }
+
+
+def orphans_of(day: Sequence[Mapping[str, Any]], index: ThreadIndex) -> list[Mapping[str, Any]]:
+    """A day's readable replies whose root is neither a message of the day nor recorded
+    with its day in `index`: no item of the import holds them."""
+    roots = {m.get("ts") for m in roots_of(day)}
+    out = []
+    for m in day:
+        thread_ts = _reply_of(m)
+        if not thread_ts or thread_ts in roots or not readable(m):
+            continue
+        span = index.get(thread_ts)
+        if span is None or span.root_day is None:
+            out.append(m)
+    return out
+
+
+def index_to_json(index: ThreadIndex) -> dict[str, list[Any]]:
+    """`index` as an import's index row holds it: thread ts -> [the root's day or '',
+    the reply days], days in ISO form."""
+    return {
+        ts: [s.root_day.isoformat() if s.root_day else "", [d.isoformat() for d in s.reply_days]]
+        for ts, s in index.items()
+    }
+
+
+def index_from_json(raw: Any) -> dict[str, ThreadSpan]:
+    """An index row's index as `index_to_json` wrote it; an entry of another shape is
+    left out, which costs its thread's replies on other days, never a wrong one."""
+    out: dict[str, ThreadSpan] = {}
+    for ts, entry in (raw if isinstance(raw, dict) else {}).items():
+        if not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[1], list):
+            continue
+        root = _day(entry[0]) if isinstance(entry[0], str) and entry[0] else None
+        days = [_day(d) for d in entry[1] if isinstance(d, str)]
+        out[str(ts)] = ThreadSpan(root, tuple(sorted(d for d in days if d is not None)))
+    return out
+
+
+def days_done(lay: ArchiveLayout, cp: Mapping[str, Any]) -> int:
+    """The day files a walk at checkpoint `cp` is past: every day file of the channels
+    before its channel, then that channel's members up to its member in phase `index`,
+    or all of them in phase `items`. 0 for a walk that names no channel of the layout."""
+    ids = [c.channel_id for c in lay.channels]
+    channel = cp.get("channel")
+    if channel not in ids:
+        return 0
+    i = ids.index(channel)
+    done = sum(len(lay.days[c]) for c in ids[:i])
+    days = lay.days[ids[i]]
+    if cp.get("phase") == "items":
+        return done + len(days)
+    names = [name for _, name in days]
+    member = cp.get("member")
+    return done + (names.index(member) + 1 if member in names else 0)
+
+
+def person_name(user: ArchiveUser) -> str:
+    """The name live sync shows for a member: the display name, else the handle, else the
+    id, its whitespace collapsed and cut as a live lookup (`slack.user_info`) cuts it."""
+    for name in (user.display_name, user.name):
+        if text := " ".join(name.split()):
+            return text[:PERSON_NAME_MAX]
+    return user.user_id
+
+
+def preview_digest(job: JobRow, counts: ArchiveCounts, as_of: datetime) -> str:
+    """The hash a confirm of the preview sends back: the job's request (its parts in
+    upload order, which defines the archive) and the counts the person saw, at `as_of`."""
+    values = {
+        "op": "archive_import",
+        "job_id": job.job_id,
+        "source_id": job.source_id,
+        "parts": list(job.part_sha256),
+        "channels": sorted(job.channels),
+        "since": iso_utc_ms(job.since),
+        "until": iso_utc_ms(job.until),
+        "counts": json.loads(counts.to_json()),
+    }
+    return preview_sha256(values, as_of, [])

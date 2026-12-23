@@ -6,11 +6,13 @@ rows, the sync worker every later job row. Each insert takes a version past its 
 newest row, so a user erasure's rewrite of a decision is never outranked by a writer whose
 clock runs ahead. The reads that build a `JobView` decide (the caps, the one open job of a
 source, a confirm), so they read sequentially consistent with the condition cache off; none
-returns a job's 'index' row, which only the sync worker reads, by its full key.
+returns a job's 'index' row, which only the sync worker reads and writes, by its full key
+(`index_of`, `insert_index`).
 """
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -31,7 +33,7 @@ from server.knowledge.domain.archive_jobs import (
     JobView,
 )
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 from server.memory.domain.trust import fold_principal
 
 TABLE: Final = "loom.knowledge_source_archive_imports"
@@ -150,6 +152,40 @@ async def insert_decision(row: DecisionRow, *, ch: _CHClient | None = None) -> N
     client = ch or _default_client()
     stored = decision_row(row, version=await _version(row, row.row_kind, client))
     await client.insert(TABLE, [stored], settings={"async_insert": 0})
+
+
+async def insert_index(
+    job: JobRow, body: Mapping[str, Any], *, at: datetime, ch: _CHClient | None = None
+) -> None:
+    """The job's index row, `body` in its checkpoint: the thread index of the channel the
+    import reads and the member it reached, so a later turn goes on from there."""
+    client = ch or _default_client()
+    stored = {
+        **_identity(job.org, job.namespace, job.source_name, job.source_id),
+        "job_id": job.job_id,
+        "row_kind": "index",
+        "checkpoint": json.dumps(body, sort_keys=True, separators=(",", ":")),
+        "created_at": at,
+        "changed_at": at,
+        "version": await _version(job, "index", client),
+    }
+    await client.insert(TABLE, [stored], settings={"async_insert": 0})
+
+
+async def index_of(
+    org: str, namespace: str, source: str, job_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The job's index row as `insert_index` wrote it; None when it has none. Read as the
+    job reads are: a turn on another replica wrote it, and it decides where a walk resumes."""
+    client = ch or _default_client()
+    with sequential_reads():
+        rows = await client.query_all(
+            f"SELECT checkpoint FROM {TABLE} FINAL "
+            f"PREWHERE {_SOURCE} AND job_id = {{job:String}} AND row_kind = 'index'",
+            params={"org": org, "ns": namespace, "src": source, "job": job_id},
+            settings=decision_settings(),
+        )
+    return json_object(str(rows[0]["checkpoint"])) if rows else None
 
 
 def _when(value: Any) -> datetime | None:
