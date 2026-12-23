@@ -80,9 +80,12 @@ jobs:
           retention-days: 7
 
   # The governance journal under load on each of its stores, with a drainer under faketime
-  # and one reading a replica behind (tests/integration/test_governance_journal_load.py).
+  # and one reading a replica behind (tests/integration/test_governance_journal_load.py),
+  # and removals with a replica stopped or killed
+  # (tests/integration/test_governance_journal_replicas.py, whose three-replica case skips:
+  # the job starts two).
   governance-journal-load:
-    name: Governance journal under load
+    name: Governance journal on two replicas
     needs: clickhouse
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -144,9 +147,14 @@ jobs:
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
       - name: Start two ClickHouse replicas
+        id: replicas
         run: docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait
       - name: Drain three times the peak rate for 10 minutes on each store
         run: .venv/bin/python -m pytest -q -p no:cacheprovider tests/integration/test_governance_journal_load.py
+      - name: Acknowledge and journal removals with a replica stopped or killed
+        # Also after a failed load run: the cases need only the replicas up.
+        if: ${{ !cancelled() && steps.replicas.outcome == 'success' }}
+        run: .venv/bin/python -m pytest -q -p no:cacheprovider -m replicated_ch tests/integration/test_governance_journal_replicas.py
       - name: Stop the replicas
         if: always()
         run: docker compose -f dev/docker-compose.ch-replicas-2.yml down -v

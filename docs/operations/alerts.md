@@ -1624,8 +1624,9 @@ replay it. The drainer reports `loom.governance.outbox_oldest_undrained_seconds`
 process that holds the journal lease: the age of the oldest row past the journal's
 watermark, or, while that process has not read the watermark yet, of the oldest row
 committed since it took the lease. With no journal store, while the genesis waits for every
-replica to run the outbox migration, from every process that does not hold the lease, and
-after a pass whose read of the outbox failed, it reports nothing and the rule stays quiet.
+replica to run the outbox migration, from every process that does not hold the lease or
+whose workers stopped, and after a pass whose read of the outbox failed, it reports nothing
+and the rule stays quiet.
 
 First step: read the reason `/v1/health/ready` lists for the not-required check
 `governance_journal`, or run `loom doctor`, whose `governance_journal` line names the

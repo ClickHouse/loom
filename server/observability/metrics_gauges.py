@@ -2015,15 +2015,23 @@ def register_state_gauges(
 
 def _register_governance_journal_gauges(meter: Any) -> None:
     """The governance outbox's drain, as this process's drainer passes last left it: a
-    process that holds no journal lease, waits for the genesis or has no journal store
-    reports no reading, so `LoomGovernanceJournalFailing` has no series without a store.
-    The straggler and refused-write counts are this process's own since it started."""
+    process that holds no journal lease, waits for the genesis, has no journal store or
+    may no longer run passes reports no reading, so `LoomGovernanceJournalFailing` has no
+    series without a store. The straggler and refused-write counts are this process's own
+    since it started."""
     from opentelemetry.metrics import Observation
 
     def _drained(name: str) -> Callable[[Any], Any]:
         def cb(_options: Any) -> Any:
             from server.workers import governance_journal_drainer as drainer
+            from server.workers import leader
 
+            # A process whose workers lease went stale runs no more passes: the holder's
+            # reading counts, until the supervisor's stop drops this one's. `fresh`, not
+            # `held`: a workers child, where the drainer runs by default, never holds it.
+            lease = leader.current()
+            if lease is not None and not lease.fresh():
+                return []
             state = drainer.state()
             return [Observation(int(getattr(state, name)))] if state.measured else []
 

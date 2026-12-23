@@ -71,7 +71,8 @@ STRAGGLER_HOLDS: Final = 10
 class _State:
     """What this process keeps between the passes it holds the lease for."""
 
-    held: bool = False  # held the lease on its previous pass
+    # Held the lease on its previous pass, and the workers ran on since (`forget`).
+    held: bool = False
     head: journal_store.Head | None = None
     watermark: datetime = START
     watermark_read: bool = False  # a take-over read the watermark from the journal
@@ -137,6 +138,16 @@ def state() -> _State:
     return _STATE
 
 
+def forget() -> None:
+    """Drop what this process read under the journal lease, and its readings: another
+    process may drain from now on, so this one's next pass under the lease takes it over
+    and no reading of this one stands for the deployment's. Called when a pass cannot take
+    the lease, loses it or is stopped, and when the supervisor stops the workers (a lost
+    workers lease among the reasons)."""
+    _STATE.held = _STATE.watermark_read = _STATE.measured = _STATE.genesis_waiting = False
+    _STATE.head = _STATE.floor = None
+
+
 async def run_pass() -> None:
     with record_pass(WORKER) as rec:
         st = journal_store.open_store()
@@ -152,8 +163,7 @@ async def run_pass() -> None:
                 out = await _drain(st, ch)
         except leases.LeaseBusy:
             # Another process drains: its readings are the deployment's, never this one's.
-            _STATE.held = _STATE.watermark_read = _STATE.measured = False
-            _STATE.floor = None
+            forget()
             rec.outcome = {"lease_held_elsewhere": 1}
             return
         except audit_keys.AuditKeyGone as e:
@@ -167,13 +177,16 @@ async def run_pass() -> None:
             # failed under the lease measures the outbox again and declares its counts, so a
             # failure that repeats every pass still fires the age alert and the health check
             # reads the wait; without the lease, or with it lost, another process may have
-            # drained the rows it would count.
-            _STATE.held = _STATE.measured = False
+            # drained the rows it would count, and may drain next.
             if leased and not isinstance(e, leases.LeaseLost):
+                _STATE.held = _STATE.measured = False
                 await _declare_failed(ch)
+            else:
+                forget()
             raise
         except BaseException:
-            _STATE.held = _STATE.measured = False
+            # Stopped: the workers may be stopping, and another process may drain next.
+            forget()
             raise
         _STATE.store_error = ""
         pass_context.public_counts(**out.counts())

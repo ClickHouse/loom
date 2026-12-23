@@ -538,8 +538,11 @@ process has read it from the journal, else rows committed since it first held th
 without it. A pass that fails under the lease measures the outbox too, so a failure that
 repeats every pass still reports the wait. A process reports no reading while another
 holds the lease, while the genesis waits for the fleet (a failed pass included), after a
-pass that could not take the lease or lost it, or after a pass whose outbox read failed,
-which that pass's `worker_status` row names as a failed leg.
+pass that could not take the lease or lost it, after a pass whose outbox read failed,
+which that pass's `worker_status` row names as a failed leg, or once its workers lease
+goes stale. When the supervisor stops the workers, it drops the drainer's state, so the
+process's first pass once they start again takes the lease over and reads the head and
+the watermark from the journal.
 `LoomGovernanceJournalFailing` fires when that age passes 60 seconds
 ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
 

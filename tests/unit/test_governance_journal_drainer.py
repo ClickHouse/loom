@@ -507,6 +507,122 @@ def test_a_pass_that_fails_while_the_genesis_waits_reports_no_reading(
     assert counts["oldest_undrained_seconds"] >= 3 * 86_400
 
 
+def _as_another_process(env: Env) -> None:
+    """One pass of another process's drainer, on its own state and store over the bucket."""
+    mine, st = drainer._STATE, env.st
+    drainer._STATE, env.st = drainer._State(), env.st.twin()
+    try:
+        env.run()
+    finally:
+        drainer._STATE, env.st = mine, st
+
+
+def test_a_genesis_another_process_appended_ends_the_wait_a_failed_pass_declares(
+    env: Env, patched_fleet_at: Callable[..., Any]
+) -> None:
+    """Fails when a process keeps the genesis wait it saw before another process held the
+    lease: once that one appended the genesis, a pass of this one that the store fails
+    would declare the wait and no reading, and the age alert would have no series from it
+    for the length of the outage."""
+    env.box.add(datetime.now(UTC) - timedelta(days=3))
+    patched_fleet_at({OUTBOX_MIGRATION: False})
+    assert env.run()["genesis_waiting"] == 1
+    env.held.add(drainer.LEASE)
+    assert env.run() == {}
+    env.held.discard(drainer.LEASE)
+    patched_fleet_at({OUTBOX_MIGRATION: True})
+    _as_another_process(env)
+    assert env.records(env.st.twin(read_only=True))[0].kind == "genesis"
+
+    env.st.down = True
+    counts = env.run()
+    assert counts["store_failed"] == 1 and "genesis_waiting" not in counts
+    # Measured from when this process held the lease again: the other one drained the rest.
+    assert drainer.state().measured and counts["undrained"] == 0
+
+
+class _WorkersLease:
+    """`leader.current()` as the drain gauges read it: fresh while the workers run here."""
+
+    def __init__(self) -> None:
+        self.running = True
+
+    def fresh(self) -> bool:
+        return self.running
+
+
+def _drain_gauges() -> dict[str, Callable[[Any], list[Any]]]:
+    """The governance journal gauges' callbacks, by name."""
+    from server.observability import metrics_gauges
+
+    found: dict[str, Callable[[Any], list[Any]]] = {}
+
+    class Meter:
+        def create_observable_gauge(self, *, name: str, callbacks: Any, **_: Any) -> None:
+            found[name] = callbacks[0]
+
+        create_observable_counter = create_observable_gauge
+
+    metrics_gauges._register_governance_journal_gauges(Meter())
+    return found
+
+
+def test_a_process_whose_workers_stopped_reports_nothing_and_takes_the_lease_over(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a process whose workers lease went stale keeps exporting its last outbox
+    reading, which another process's drain never clears, or when its first pass once its
+    workers start again keeps the head and the watermark it left: it would check again each
+    row the other process journalled meanwhile, and count them as waiting."""
+    from unittest.mock import AsyncMock
+
+    from server.workers import leader, status_store, supervisor
+    from server.workers.registry import WorkerSpec
+
+    assert supervisor.JOURNAL_DRAINER == drainer.WORKER
+    lease = _WorkersLease()
+    monkeypatch.setattr(leader, "current", lambda: lease)
+    monkeypatch.setattr(status_store, "drain", AsyncMock())
+    age = _drain_gauges()["loom.governance.outbox_oldest_undrained_seconds"]
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(seconds=2000))
+    env.run()
+    assert len(age(None)) == 1
+
+    lease.running = False  # the workers lease went stale
+    assert age(None) == []
+
+    async def loop() -> None:  # the drainer's supervised loop, between two passes
+        await asyncio.Event().wait()
+
+    async def stop() -> None:
+        spec = WorkerSpec(drainer.WORKER, 5, AsyncMock())
+        sup = supervisor.WorkerSupervisor()
+        sup._workers = [spec]
+        sup._tasks = [asyncio.create_task(loop(), name=supervisor._task_name(spec))]
+        await sup.stop_all(drain_timeout_s=1)
+
+    asyncio.run(stop())
+    theirs = [env.box.add(now - timedelta(seconds=s)) for s in (1000, 999, 5)]
+    _as_another_process(env)
+
+    lease.running = True  # the workers start here again
+    assert age(None) == []  # no reading before this process's first pass
+    read: list[str] = []
+    read_since = outbox.read_since
+
+    async def reading(*args: Any, **kwargs: Any) -> list[Any]:
+        rows = await read_since(*args, **kwargs)
+        read.extend(r["record_id"] for r in rows)
+        return rows
+
+    monkeypatch.setattr(outbox, "read_since", reading)
+    env.run()
+    # From the journal's watermark less the hold: the rows journalled before it are not read.
+    assert read == [theirs[-1]["record_id"]]
+    assert [o.value for o in age(None)] == [0]
+
+
 def test_a_pass_whose_outbox_read_fails_notes_it_on_its_row(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
