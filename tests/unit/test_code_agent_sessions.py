@@ -104,16 +104,19 @@ class _Repo:
 
 
 class Memory:
-    """The runs of `sessions` and the memories they were `served`, for a caller who reads
-    `team`; every read of the runs is kept."""
+    """The runs of `sessions` and the memories they were `served`, at `served_at` when it
+    names one, for a caller who reads `team`, the first of more namespaces when `cut`; every
+    read of the runs is kept."""
 
     def __init__(self) -> None:
         self.sessions: list[RecentSession] = []
         self.served: dict[str, int] = {}
+        self.served_at: dict[str, datetime] = {}
+        self.cut = False
         self.asked: list[dict[str, Any]] = []
 
     async def repo_run_namespaces(self, *a: Any) -> tuple[list[str], bool]:
-        return ["team"], False
+        return ["team"], self.cut
 
     async def session_reach(self, org: str, names: list[str]) -> SessionReach:
         return SessionReach(readable=tuple(names), admin=())
@@ -129,8 +132,11 @@ class Memory:
             and (after is None or (s.last_ts, s.session_id) > after)
         ][: kw["limit"]]
 
-    async def memories_served(self, org: str, sids: list[str], *a: Any, **kw: Any) -> Counter[str]:
-        return Counter({sid: self.served[sid] for sid in sids if sid in self.served})
+    async def memories_served(
+        self, org: str, sids: list[str], *a: Any, since: datetime
+    ) -> Counter[str]:
+        seen = [sid for sid in sids if self.served_at.get(sid, since) >= since]
+        return Counter({sid: self.served[sid] for sid in seen if sid in self.served})
 
 
 @pytest.fixture
@@ -557,10 +563,11 @@ def test_the_statement_leaves_out_hooks_workers_benches_refused_calls_and_no_ses
             trace(T0, session_id="refused", route="validation_failed"),
             trace(T0, session_id="-"),
             trace(T0, session_id="dash", client="dashboard"),
+            trace(NOW, session_id="late"),
         ],
     )
-    # A hook event of no session is no session either.
-    ch.load("code_hook_events", [_session("-", T0)])
+    # A hook event of no session is no session either, and one past the window is not read.
+    ch.load("code_hook_events", [_session("-", T0), _session("late", NOW)])
     _on(wired, ch, admin={"ns-a", "ns-a-rel"}, own=[])
     assert [s.session_id for s in call(namespace="ns-a").sessions] == ["tool"]
     sql, used = ch.reads[-1]
@@ -571,13 +578,13 @@ def test_the_statement_leaves_out_hooks_workers_benches_refused_calls_and_no_ses
     assert "FINAL" in sql and "{admin_ns:Array(String)}" in sql
     # A session counts as one with code by the rows the list reads, and by no other.
     window = au.report_window(NOW, 28)
-    sids = ["tool", "hook", "worker", "bench", "refused", "dash"]
+    sids = ["tool", "hook", "worker", "bench", "refused", "dash", "late"]
     seen = {"namespaces": ["ns-a"], "admin_ns": ["ns-a"], "own": []}
     store = CodeRepo(ch)  # type: ignore[arg-type]
-    with_code = asyncio.run(store.sessions_with_code(ORG, window.since, sids, **seen))
+    with_code = asyncio.run(store.sessions_with_code(ORG, window, sids, **seen))
     assert with_code == {"tool", "dash"}
     hidden = {**seen, "admin_ns": [], "own": ["bob"]}
-    assert asyncio.run(store.sessions_with_code(ORG, window.since, sids, **hidden)) == set()
+    assert asyncio.run(store.sessions_with_code(ORG, window, sids, **hidden)) == set()
 
 
 def test_the_check_for_code_rows_takes_more_namespaces_than_one_statement_carries() -> None:
@@ -591,7 +598,12 @@ def test_the_check_for_code_rows_takes_more_namespaces_than_one_statement_carrie
 
     found = asyncio.run(
         CodeRepo(_Slices()).sessions_with_code(  # type: ignore[arg-type]
-            ORG, T0, ["s1", "s2", "s3"], namespaces=names, admin_ns=names[::2], own=["bob"]
+            ORG,
+            au.report_window(NOW, 28),
+            ["s1", "s2", "s3"],
+            namespaces=names,
+            admin_ns=names[::2],
+            own=["bob"],
         )
     )
     assert len(reads) > 1 and found == {f"s{i + 1}" for i in range(len(reads))}

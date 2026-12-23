@@ -676,7 +676,7 @@ async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=51,
     )
     await repo.sessions_with_code(
-        ORG, window.since, ["sess-1"], namespaces=[NS], admin_ns=[NS], own=["alice"]
+        ORG, window, ["sess-1"], namespaces=[NS], admin_ns=[NS], own=["alice"]
     )
     await repo.session_namespaces(ORG, "sess-1", window, readable=named)
     session = SessionQuery(

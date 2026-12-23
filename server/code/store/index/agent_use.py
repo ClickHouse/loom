@@ -499,8 +499,7 @@ _SCOPE_SESSION_NS_SQL = _session_ns_sql(" AND namespace IN {readable:Array(Strin
 _SEES = "(actor IN {own:Array(String)} OR namespace IN {admin_ns:Array(String)})"
 
 # Which of `{sids}` have a row of the kind `_SESSIONS_LIST_SQL` reads, whatever its client.
-# With no end: that list's window ends at the last full minute, and a session whose first code
-# call came after it has not used only memory.
+# Both read the same window: a session known only by a later row would be in neither list.
 _WITH_CODE_SQL = f"""
 SELECT DISTINCT sid
 FROM
@@ -510,7 +509,7 @@ FROM
     WHERE org = {{org:String}}
       AND namespace IN {{ns:Array(String)}}
       AND session_id IN {{sids:Array(String)}}
-      AND ts >= {{since:DateTime64(3)}}
+      AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
       AND {_SEES}
     UNION ALL
     SELECT DISTINCT session_id AS sid
@@ -518,7 +517,7 @@ FROM
     WHERE org = {{org:String}}
       AND namespace IN {{ns:Array(String)}}
       AND session_id IN {{sids:Array(String)}}
-      AND ts >= {{since_s:DateTime}}
+      AND ts >= {{since_s:DateTime}} AND ts < {{until_s:DateTime}}
       AND {_DIRECT}
       AND {_AGENT_TRACE}
       AND {_SEES}
@@ -834,16 +833,16 @@ class AgentUseMixin(CodeRepoBase):
     async def sessions_with_code(
         self,
         org: str,
-        since: datetime,
+        window: Window,
         sids: list[str],
         *,
         namespaces: list[str],
         admin_ns: list[str],
         own: list[str],
     ) -> set[str]:
-        """Those of `sids`, at most 1,000, with a row since `since` of the kind `session_list`
-        reads for the same caller, in `namespaces`, however many."""
-        params = {"org": org, "since": since, "since_s": since, "sids": sids, "own": own}
+        """Those of `sids`, at most 1,000, with a row in the window of the kind
+        `session_list` reads for the same caller, in `namespaces`, however many."""
+        params = {**_bounds(org, window), "sids": sids, "own": own}
         admin = set(admin_ns)
         found: set[str] = set()
         for part in chunks(namespaces):

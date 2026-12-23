@@ -188,7 +188,11 @@ class SessionRow(BaseModel):
     worked_around: int = Field(description="Answered paths the agent read another way.")
     mcp_calls: int = Field(description="Code ops the agent called itself.")
     memories_served: int = Field(
-        0, description="Memories Loom served in the session, as far as you may see them."
+        0,
+        description=(
+            "Memories Loom served in the session in the window, as far as you may see them; for "
+            "one that used only memory, from first_ts on when that is earlier."
+        ),
     )
 
 

@@ -683,7 +683,7 @@ export interface SessionRow {
   worked_around: number;
   /** Code ops the agent called itself. */
   mcp_calls: number;
-  /** Memories Loom served in the session, as far as you may see them. */
+  /** Memories Loom served in the session in the window, as far as you may see them; for one that used only memory, from first_ts on when that is earlier. */
   memories_served?: number;
 }
 

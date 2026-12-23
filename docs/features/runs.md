@@ -2648,8 +2648,8 @@ final response, **Did it hold up?** with its grade, **Memories the agent used**,
 the run has any, **Memories that misled the agent** and **Likely used**, the memories it
 wrote, and **Observations and cost**. A [private note](#recalled-is-not-relied-on) of your own
 stands in the list of what you reported of it, as text with the badge **Private**; nobody
-else is shown it. Open the note from your own namespace.
-What it did on the way follows:
+else is shown it. Open the note from your own namespace. What the run did on the way
+follows:
 
 - **Summary**: what it did and the items it dropped. The Claude Code and Codex plugins
   fill it from the session's briefs ([a summary from a session

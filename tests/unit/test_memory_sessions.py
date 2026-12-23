@@ -35,13 +35,13 @@ class _Code(_Repo):
         finally:
             self.rows = held
 
-    async def sessions_with_code(self, org: str, since: Any, sids: list[str], **kw: Any) -> Any:
+    async def sessions_with_code(self, org: str, window: Any, sids: list[str], **kw: Any) -> Any:
         asked = set(kw["namespaces"])
         return {r.session_id for r in self.rows if asked.intersection(r.namespaces)} & set(sids)
 
 
-def _run(sid: str, last: datetime) -> RecentSession:
-    return RecentSession(sid, "codex", "bob", "acme/api", "main", last, last)
+def _run(sid: str, last: datetime, first: datetime | None = None) -> RecentSession:
+    return RecentSession(sid, "codex", "bob", "acme/api", "main", first or last, last)
 
 
 def _asked(**kw: Any) -> tuple[CodeAgentSessionsOutput, list[str]]:
@@ -132,6 +132,34 @@ def test_a_session_id_no_timeline_takes_is_not_listed(wired: Any, memory: Memory
     memory.sessions = [_run("my session", T0), _run("s1", T0)]
     memory.served = {"my session": 1, "s1": 1}
     assert [s.session_id for s in _asked()[0].sessions] == ["s1"]
+
+
+def test_a_run_that_began_before_the_window_counts_what_it_was_served_then(
+    wired: Any, memory: Memory
+) -> None:
+    wired(_Code([]), admin=set(READABLE), own=["bob"])
+    began = T0 - timedelta(days=8)
+    memory.sessions, memory.served = [_run("m1", T0, began)], {"m1": 1}
+    # The first recall comes before the client begins the run.
+    memory.served_at = {"m1": began - timedelta(minutes=5)}
+    out, _ = _asked(since_days=7)
+    assert [(s.session_id, s.memories_served) for s in out.sessions] == [("m1", 1)]
+
+
+def test_a_session_with_code_counts_a_recall_long_before_its_first_code_row(
+    wired: Any, memory: Memory
+) -> None:
+    wired(_Code([_row("s1", T0)]), admin=set(READABLE), own=["bob"])
+    memory.served, memory.served_at = {"s1": 1}, {"s1": T0 - timedelta(hours=3)}
+    assert [s.memories_served for s in _asked()[0].sessions] == [1]
+
+
+def test_a_scope_in_too_many_namespaces_says_so(wired: Any, memory: Memory) -> None:
+    wired(_Code([_row("s1", T0)]), admin=set(READABLE), own=["bob"])
+    memory.sessions, memory.served, memory.cut = [_run("m1", T0)], {"m1": 1}, True
+    out, notes = _asked()
+    assert [s.session_id for s in out.sessions] == ["s1", "m1"]
+    assert notes == ["code_index: memory_sessions_capped"]
 
 
 @pytest.mark.parametrize("fails", ["session_reach", "memories_served"])

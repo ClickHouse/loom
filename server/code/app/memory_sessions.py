@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 
 from server.code.app.call_identity import OwnPrincipals
 from server.code.app.coding_session_reach import SessionReach, memories_served, session_reach
@@ -69,6 +70,8 @@ async def with_memory(
     floor = position(code[-1]) if len(code) > limit else None
     memory, served, read_to = await _memory_only(q, reach, before, floor, limit + 1)
     page, next_at = merge_sessions(code, memory, read_to, limit)
+    # Those left have code rows: counted over the window, as their other counts are, since a
+    # recall can come hours before the first code row.
     served += await memories_served(
         q.org,
         [s.session_id for s in page if s.session_id not in served],
@@ -124,17 +127,26 @@ async def _served_without_code(
     """What each of `found` with no code row was served."""
     # A run may name any session; one that breaks the id rule has no timeline to open.
     ids = [s.session_id for s in found if DECLARED_ID.fullmatch(s.session_id)]
-    if ids:
-        with_code = await CodeRepo().sessions_with_code(
-            q.org,
-            q.window.since,
-            ids,
-            namespaces=q.code_namespaces,
-            admin_ns=q.code_admin,
-            own=q.own.actors,
-        )
-        ids = [sid for sid in ids if sid not in with_code]
-    return await memories_served(q.org, ids, reach, q.own.subjects, since=q.window.since)
+    if not ids:
+        return Counter()
+    with_code = await CodeRepo().sessions_with_code(
+        q.org,
+        q.window,
+        ids,
+        namespaces=q.code_namespaces,
+        admin_ns=q.code_admin,
+        own=q.own.actors,
+    )
+    # A run active in the window may have begun before it, and a session's first recall comes
+    # before its client begins a run.
+    began = min(s.first_ts for s in found) - timedelta(hours=1)
+    return await memories_served(
+        q.org,
+        [sid for sid in ids if sid not in with_code],
+        reach,
+        q.own.subjects,
+        since=min(q.window.since, began),
+    )
 
 
 def _activity(session: RecentSession) -> SessionActivity:
