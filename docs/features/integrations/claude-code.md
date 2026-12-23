@@ -2245,6 +2245,18 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   and each agent asks at most five times a session. `/clickhouse-loom:loom-status` says in
   its `error recall` line whether it is on, and which switch says so.
 
+  It is off by default because it shows a note for too many failures that have no stored
+  fix: the limit for a default is 2%. A replay runs 167 made-up failures through the
+  plugin's hooks. With a Loom server that embeds with `local:bge-small`, 3 of the 117
+  failures with no stored fix got a note (2.6%), each one that names the same port and is
+  no fix. Of the 50 with a stored fix, 33 got it (66%), and none got another note. The
+  replay's own server ranks notes by shared words, so its numbers show the hook's rule
+  alone: 1 of 117 (0.9%) and 36 of 50 (72%). The rule was written with these failures in
+  view, so the shares on your server can differ. In a checkout of Loom,
+  `node integrations/claude-code-plugin/tests/replay/run.mjs` prints the second pair, and
+  with `--server <url> --seed` and a token in `LOOM_API_KEY` that server's own. `--seed`
+  leaves two new namespaces with the notes on the server.
+
 - **What it does not cover.** The SessionStart primer is not a prompt's context:
   `LOOM_INJECT_CONTEXT=false` turns it off. What a tool call gets (a file's memories,
   the blast radius, the test line) keeps its own switches.
@@ -2290,6 +2302,20 @@ eight asked, and one for the first qualifying prompt after each compaction, whic
 the recalled records out of the context. `/clickhouse-loom:loom-status` counts the prompts
 that stayed silent as `on the same topic`, `past the limit`, `after 8 lookups` or
 `too soon after the last recall`.
+
+The default is `first`, because `topic` takes too many follow-ups for a change of topic.
+On labelled prompts that were kept out of tuning, 58 changes of topic and 152 follow-ups,
+it misses two of the three limits:
+
+| Measure                                | `topic`            | Needed for a default |
+| -------------------------------------- | ------------------ | -------------------- |
+| recalls that were at a change of topic | 44 of 52 (84.6%)   | at least 90%         |
+| changes of topic that got a recall     | 44 of 58 (75.9%)   | at least 50%         |
+| follow-ups that stayed silent          | 144 of 152 (94.7%) | at least 95%         |
+
+In a replayed session of 20 prompts on three topics, `topic` searched memory for 4 prompts
+and added 4,550 characters to them, `first` for 1 and 1,316. In a checkout of Loom,
+`node integrations/claude-code-plugin/tests/replay/run.mjs` prints these numbers.
 
 The comparison runs on your machine. Its state files hold hashes of terms and file names,
 never a word of a prompt or a path, and are not sent. A `loom: no-recall` prompt is

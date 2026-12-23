@@ -443,7 +443,8 @@ export function failureTable({ no_fix: noFix, close_note: closeNote, fix, wrong 
 
 /** What a run printed as JSON, as a table. */
 function table({ topic_gate: { precision, recall, quiet }, sessions, failures, broken }) {
-  const [p, r, q] = [precision, recall, quiet].map((x) => x.toFixed(2));
+  // Three digits: the gate is judged at 0.95, and 0.947 is under it.
+  const [p, r, q] = [precision, recall, quiet].map((x) => x.toFixed(3));
   return [
     `topic gate, held-out prompts: precision ${p}, recall ${r}, quiet ${q}`,
     "",
