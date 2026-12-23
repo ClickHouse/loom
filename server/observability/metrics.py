@@ -1042,7 +1042,8 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Requests refused for their bearer token (none, one that failed"
             " verification, or one that could not be checked yet), by reason, transport"
-            " (http, mcp, or scim for the SCIM provider's token) and loom.surface (op|other)"
+            " (http, mcp, or scim for a refusal a SCIM route answers itself) and"
+            " loom.surface (op|other)"
         ),
         unit="1",
     )
