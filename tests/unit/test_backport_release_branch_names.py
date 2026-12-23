@@ -29,7 +29,7 @@ def test_release_branch_names_parse_to_their_version() -> None:
 
 def _repos():
     mk = lambda ns, repo, br: SimpleNamespace(  # noqa: E731
-        org="clickhouse", namespace=ns, repo=repo, git_branch=br
+        org="clickhouse", namespace=ns, repo=repo, git_remote="", git_branch=br
     )
     return [
         mk("code-clickhouse", "ClickHouse/ClickHouse", "master"),

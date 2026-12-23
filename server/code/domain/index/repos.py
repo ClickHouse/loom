@@ -1248,10 +1248,14 @@ def repo_members(
     first, then the rest by name. The first is the repository's trunk, whose namespace
     holds its documents, so every branch reads the same docs under the repository's own
     access rules. An entry that fetches the repository from another remote (a fork) is
-    one of them. `entries` is one snapshot to read, default the configured entries. The
-    trunk whose readers its branches take is chosen by who configured it instead
-    (`entry_index`), and may be another entry."""
-    return sorted(
+    one of them, and never that first one: the first is on the remote of the operator's
+    entries (of the one marked `trunk`, when one is), else of the entry registered first.
+    `entries` is one snapshot to read, default the configured entries. The trunk whose
+    readers its branches take is chosen by who configured it instead (`entry_index`), and
+    may be another entry."""
+    from server.code.domain.index.remote import repo_key
+
+    members = sorted(
         (
             c
             for c in (configured_repos() if entries is None else entries)
@@ -1259,16 +1263,26 @@ def repo_members(
         ),
         key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
     )
+    remotes = [repo_key(c.repo, c.git_remote) for c in members]
+    if len(set(remotes)) > 1:
+        operator = sorted((c for c in members if c.source == "config"), key=lambda c: not c.trunk)
+        origins = [
+            repo_key(c.repo, c.git_remote) for c in operator[:1] or _first_registered(members)
+        ]
+        # Several registered in one second (`created_at` holds no less): the one `repo` names.
+        named = repo_key(repo, "")
+        trunk = members[remotes.index(named if named in origins else origins[0])]
+        members.sort(key=lambda c: c is not trunk)  # stable: the others keep their order
+    return members
 
 
 def repository_tag(cfg: RepoConfig, entries: Iterable[RepoConfig] | None = None) -> str:
-    """The `repo:<id>` of `cfg`'s repository: its trunk's (`repository_trunk`, chosen by
-    who configured it, never by name order), so a branch fetched from another remote
-    carries the id of the repository it is a branch of, and no trunk's id moves. A
-    repository with no trunk has none to share: each entry keeps its own remote's id. The
-    id of the entry's own remote still finds the repository (`repo_scope.resolve_repository`,
+    """The `repo:<id>` of `cfg`'s repository: the one of its first member (`repo_members`),
+    whose namespace holds its documents, so the id a branch fetched from another remote
+    carries is the one the documents' addresses carry. The id of the entry's own remote
+    still finds the repository (`repo_scope.repositories_by_id`,
     `memory_links.trunk_entries`)."""
     from server.code.domain.index.remote import entry_tag
 
-    trunk = repository_trunk(cfg, configured_repos() if entries is None else entries) or cfg
+    trunk = next(iter(repo_members(cfg.org, cfg.repo, entries)), cfg)
     return entry_tag(trunk.git_remote, trunk.repo)

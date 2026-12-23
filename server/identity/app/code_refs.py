@@ -18,6 +18,7 @@ from server.code.app import memory_links
 from server.code.app.repo_scope import (
     Repository,
     namespace_repo_tag,
+    one_each,
     readable_repository,
     repositories_by_id,
     stored_repository,
@@ -140,9 +141,7 @@ async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]
     found = await asyncio.gather(
         *(readable_repository(org, repo=f"repo:{rid}", namespace="") for rid in ids)
     )
-    return frozenset(
-        rid for rid, f in zip(ids, found, strict=True) if f and f.repository.repo_id == rid
-    )
+    return frozenset(rid for rid, f in zip(ids, found, strict=True) if f)
 
 
 async def namespace_repositories(org: str, namespace: str) -> list[Repository]:
@@ -161,7 +160,7 @@ async def namespace_repositories(org: str, namespace: str) -> list[Repository]:
         *(split_stored(ref)[0] for ref in refs),
     ]
     by_id = repositories_by_id(org)
-    return [by_id[rid] for rid in dict.fromkeys(ids) if rid in by_id]
+    return one_each(by_id[rid] for rid in ids if rid in by_id)
 
 
 async def resolve_refs(
@@ -378,7 +377,7 @@ async def repository_of(
     written = written_ref(repo) or repo
     if slug := "" if repo_id_of(repo) else repo_slug(repo):
         try:
-            same = [r for r in repositories_by_id(org).values() if r.name == slug]
+            same = [r for r in one_each(repositories_by_id(org).values()) if r.name == slug]
         except RegistryUnread:  # unread: `readable_repository` below notes it and refuses
             same = []
         if len(same) > 1:

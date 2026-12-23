@@ -56,6 +56,7 @@ class _Repo:
     namespace: str
     repo: str
     git_branch: str = "master"
+    git_remote: str = ""
     classification: str = "standard"
     trunk: bool = False
 

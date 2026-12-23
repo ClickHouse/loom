@@ -1246,11 +1246,12 @@ async def test_a_second_models_row_an_excluding_branch_marked_is_embedded_once_a
     assert [int(r["embedding_dim"]) > 0 for r in rows] == [True]
 
 
-async def test_a_stub_in_the_table_the_served_model_is_mapped_to_is_pending_and_counted(
+async def test_a_stub_in_the_table_the_served_model_is_mapped_to_is_pending(
     repo: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The served model is mapped to a clone of the chunk table: a shared branch's stub written
-    there is listed by the worker's read and by the recovery's three, and counted."""
+    there is listed by the worker's read and by the recovery's three. Once it is embedded, the
+    counts and the coverage, which read one table, leave nothing for the next recovery scan."""
     import json
 
     from server.core.vectors import code_tables
@@ -1276,7 +1277,12 @@ async def test_a_stub_in_the_table_the_served_model_is_mapped_to_is_pending_and_
         live = await repo.live_stub_keys("code_chunks", MODEL, keys, 3)
         rows = await repo.pending_embed_rows_by_keys("code_chunks", MODEL, live, 3)
         assert [r["path"] for r in rows] == ["a.py"]
-        assert await repo.chunk_embed_coverage(ORG, ns) == (1, 0)
+
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+        assert await repo.pending_embed_chunks(ORG, ns, MODEL, 3, 10) == []
+        await repo.refresh_coverage(ORG, ns)
+        await repo.refresh_table_counts(ORG, ns)
+        assert not await repo.published_chunks_behind(ORG, ns)
     finally:
         code_tables.reset()
         await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")

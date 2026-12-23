@@ -1463,10 +1463,11 @@ async def _rows_elsewhere(org: str, other: str, doc_namespace: str, source_uri: 
 async def _readable_names(org: str, tags: set[str]) -> dict[str, str]:
     """`repo:<id>` tag -> owner/name of each of `tags`' repositories the caller may read;
     another stays a tag, as `_target` answers for a repository the caller may not read."""
-    from server.code.app.repo_scope import repo_names
+    from server.code.app.repo_scope import repositories_by_id
 
     out: dict[str, str] = {}
-    for tag, (name, trunk) in repo_names(org).items():
+    for rid, repo in repositories_by_id(org).items():
+        tag, name, trunk = f"repo:{rid}", repo.name, repo.code_namespace
         if tag not in tags:
             continue
         try:
