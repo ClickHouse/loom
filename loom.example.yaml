@@ -7500,7 +7500,8 @@ settings:
   # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
   # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
   # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
-  # days after they are written. [restart]
+  # days after they are written. A governance journal on the bucket sits beside it under
+  # `<prefix>-governance-journal/`. [restart]
   # document_s3_prefix: "loom/originals"
 
   # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
@@ -7524,6 +7525,16 @@ settings:
   # document_object_store is s3, else Postgres under the Postgres memory authority, else
   # none, and no governance outbox row is written. Read at startup. [restart]
   # governance_journal_store: ""
+
+  # The failure domain the journal store sits in, as the operator declares it (another
+  # zone or account for a bucket, another cluster for Postgres). Shown by Health and
+  # loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at
+  # startup. [restart]
+  # governance_journal_failure_domain: ""
+
+  # Days each bucket journal object is kept under compliance-mode object lock: at least
+  # the longest backup retention. Read at startup. [restart]
+  # governance_journal_object_lock_days: 400
 
   # --- retention ---
   # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by

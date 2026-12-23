@@ -8695,14 +8695,17 @@ The server's credentials need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` 
 offloads ([storage layout](../architecture/storage-layout.md#context-offloads)) and
 compiler-tier upload parts ([backup and
 recovery](../operations/backup-and-recovery.md#compiler-tier-upload-parts)) keep their
-bytes. Without `s3:ListBucket`, S3 answers a read of a missing object with
-`403 AccessDenied` instead of `404 NoSuchKey`, so a gone original answers `503` rather than
-`410`, and the sweep's walk and every erasure of the bucket fail. A namespace erasure also
-reads the bucket's versioning and, for a versioned bucket, its lifecycle and its object
-versions under the erased namespaces, so it needs `s3:GetBucketVersioning`,
+bytes. With the governance journal on the bucket, they need `s3:PutObject`,
+`s3:PutObjectRetention`, `s3:GetObject`, `s3:DeleteObject`, `s3:DeleteObjectVersion`,
+`s3:ListBucket` and `s3:ListBucketVersions` on `<document_s3_prefix>-governance-journal/`
+too ([backup and recovery](../operations/backup-and-recovery.md#governance-journal-store)).
+Without `s3:ListBucket`, S3 answers a read of a missing object with `403 AccessDenied`
+instead of `404 NoSuchKey`, so a gone original answers `503` rather than `410`, and the
+sweep's walk and every erasure of the bucket fail. A namespace erasure also reads the
+bucket's versioning and, for a versioned bucket, its lifecycle and its object versions
+under the erased namespaces, so it needs `s3:GetBucketVersioning`,
 `s3:GetLifecycleConfiguration` and `s3:ListBucketVersions`; without them it fails, and the
-recovery pass retries it ([the
-receipt](memory/retention-and-erasure.md#the-receipt)).
+recovery pass retries it ([the receipt](memory/retention-and-erasure.md#the-receipt)).
 
 The `document_blob_gc` sweep, with a bucket:
 
@@ -8721,11 +8724,11 @@ The `document_blob_gc` sweep, with a bucket:
   hourly default, a day per 480,000 objects).
 
 The bucket and prefix are this deployment's alone: two deployments whose roots (the prefix,
-and under the Postgres authority the `-scip` and `-offloads` roots beside it) overlap can
-delete one another's objects. Erasure does not wait for the walk: it deletes the scope's
-objects before their rows, and a user's erasure keeps another user's write of the same
-bytes, which that user's upload record locates ([retention and
-erasure](./memory/retention-and-erasure.md)).
+under the Postgres authority the `-scip` and `-offloads` roots beside it, and the governance
+journal's `-governance-journal` root) overlap can delete one another's objects. Erasure
+does not wait for the walk: it deletes the scope's objects before their rows, and a user's
+erasure keeps another user's write of the same bytes, which that user's upload record
+locates ([retention and erasure](./memory/retention-and-erasure.md)).
 
 Switch to `s3` only when every replica runs a build that reads the row's location: an
 older build reads the empty `data` column and answers the download `410 BLOB_GONE`. For

@@ -219,8 +219,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "DELETE FROM", "{CELL_TABLE}"): 1,
     },
     "server/core/namespace_write_marks.py": {("", "INSERT INTO", "{KEYS_TABLE}"): 1},
-    # The governance outbox: a removal's or a governance change's record, never a control.
-    "server/core/store/governance_outbox.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    # The governance outbox: a removal's or a governance change's record, never a control,
+    # and the journal drainer's delete of a day the journal holds.
+    "server/core/store/governance_outbox.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("", "DELETE FROM", "{TABLE}"): 1,
+    },
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
         ("_ledger", "CREATE TABLE IF NOT EXISTS", "{schema}"): 1,

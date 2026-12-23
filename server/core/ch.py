@@ -1494,6 +1494,13 @@ def cut_write_undone(e: BaseException) -> None:
         e.write_in_flight = False  # type: ignore[attr-defined]
 
 
+def mark_write_in_flight(e: asyncio.CancelledError) -> None:
+    """Put the mark of `_cut_may_leave_a_write` on the cancel `e`, for a caller that waits
+    for its write behind a shield, where the cancel passes through no statement: the write
+    ran on after it, so it landed or may land (`timeout_cut_a_write`)."""
+    e.write_in_flight = True  # type: ignore[attr-defined]
+
+
 @contextmanager
 def _cut_may_leave_a_write(cls: str) -> Iterator[None]:
     """Mark a cancel that leaves the block for `timeout_cut_a_write`, unless the statement

@@ -69538,6 +69538,137 @@
       }
      ]
     },
+    "governance-journal": {
+     "prog": "loom governance-journal",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "journal_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "journal_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "COMMAND",
+       "subcommands": {
+        "export": {
+         "prog": "loom governance-journal export",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.governance_journal:_cmd_export"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "out"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "an empty or new directory",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "export": "loom governance-journal export"
+       },
+       "choices_help": [
+        {
+         "dest": "export",
+         "help": "Verify the journal from record 1, then write each record's signed note to `DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for an offline check with a standard signed-note verifier.",
+         "metavar": "export"
+        }
+       ]
+      }
+     ]
+    },
     "authority": {
      "prog": "loom authority",
      "usage": null,
@@ -76172,6 +76303,7 @@
     "erasure-re-verify": "loom erasure-re-verify",
     "reconcile": "loom reconcile",
     "restore-cleanup": "loom restore-cleanup",
+    "governance-journal": "loom governance-journal",
     "authority": "loom authority",
     "org-usage": "loom org-usage",
     "router": "loom router",
@@ -76672,6 +76804,11 @@
      "dest": "restore-cleanup",
      "help": "After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. Stop every server and worker first. Dry run by default.",
      "metavar": "restore-cleanup"
+    },
+    {
+     "dest": "governance-journal",
+     "help": "Read the governance journal: the signed, append-only record of every governance change, on the document bucket or in Postgres.",
+     "metavar": "governance-journal"
     },
     {
      "dest": "authority",

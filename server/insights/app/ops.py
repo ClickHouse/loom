@@ -726,7 +726,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     checks.append(_workers_check(worker_status))
 
     if is_platform_admin(current_auth()):
-        checks.append(_governance_bypass_check())
+        checks += [_governance_bypass_check(), await _governance_journal_check()]
 
     # A caller's own reach is no health problem: a count it may not read stays out.
     graded = [c for c in checks if c.data.get("read") != "not_permitted"]
@@ -784,6 +784,25 @@ def _governance_bypass_check() -> OpsHealthCheck:
             if sites
             else ""
         ),
+    )
+
+
+async def _governance_journal_check() -> OpsHealthCheck:
+    """The governance journal's store, drain and recovery target: deployment-wide, so a
+    platform admin's alone."""
+    from dataclasses import asdict
+    from datetime import datetime
+
+    from server.workers import governance_journal_health
+
+    h = await governance_journal_health.health()
+    data = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in asdict(h).items()}
+    return OpsHealthCheck(
+        name="governance_journal",
+        status=h.status(),
+        detail=h.detail(),
+        data=data,
+        repair=h.repair,
     )
 
 

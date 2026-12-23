@@ -693,7 +693,7 @@ async def test_revoking_an_address_takes_its_squatters_row_and_tokens(
 
 @pytest.mark.asyncio
 async def test_grants_list_folds_a_verified_email_only(ch: _CH) -> None:
-    people = await grants.people_page(ORG, "team-x", after=None, limit=10, ch=ch)
+    people = await grants.people_page(ORG, "team-x", after=None, limit=10, held={}, ch=ch)
     # One row per person, its spellings in any order.
     assert {frozenset([p.subject, *p.also]) for p in people} == {
         frozenset(["bob@corp.example"]),
