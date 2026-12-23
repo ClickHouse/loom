@@ -494,8 +494,8 @@ def records_receipts(
     `required_from` is the gate migration of the first release that receipts the op:
     `audit_reads_required` waits on its receipts only once every live process is at it,
     since an older one serves the op with none (None: every release that honours the
-    setting receipts it). A call that `writes` (True, or a test of its input for an op
-    whose call changes state only when asked) queues its receipts after the answer
+    setting receipts it). A call that `writes` (True, or a test of its answer for an op
+    whose call changes state only sometimes) queues its receipts after the answer
     whatever `audit_reads_required` says, since refusing the reply would not undo the
     change; a dry run (`dry_run`) writes nothing and is a read like any other
     (`_commits_first`)."""
@@ -503,7 +503,7 @@ def records_receipts(
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
         async def handle(input: I) -> O:
-            required = _commits_first(input, required_from, writes=writes)
+            required = _commits_first(input, required_from, writes=writes is True)
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
             if _notes.get() is not None or not (settings.read_receipts_enabled or required):
@@ -517,6 +517,8 @@ def records_receipts(
                 out = await handle.__wrapped__(input)
             finally:
                 _notes.reset(token)
+            if callable(writes) and writes(out):
+                required = False
             # No await from here to the built rows or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
             scope = _deferred.get()
@@ -542,19 +544,17 @@ def records_receipts(
     return wrap
 
 
-def _commits_first(
-    input: Any, required_from: int | None, *, writes: bool | Callable[[Any], bool]
-) -> bool:
+def _commits_first(input: Any, required_from: int | None, *, writes: bool) -> bool:
     """Whether a call commits its receipts before its reply (`receipt_commit`): its caller
     is one `audit_reads_required` covers, the call reads (a write's answer queues its
     receipts, a dry run's commits them), and no live process is known to run a release
     older than `required_from`, which would serve the op with no receipt. With no read of
     the live processes the call commits, and `_commit_answer` refuses it as it refuses
-    any covered read then."""
+    any covered read then. An op whose answer says whether it wrote is asked again once
+    it answers (`records_receipts`)."""
     if not receipt_commit.receipt_required(auth_context.current_auth()):
         return False
-    writing = writes(input) if callable(writes) else writes
-    if writing and not getattr(input, "dry_run", False):
+    if writes and not getattr(input, "dry_run", False):
         return False
     if required_from is None or not (live := instances.live_rows()):
         return True
@@ -1258,13 +1258,18 @@ def keyed_items(pairs: Iterable[tuple[str, str]]) -> list[Item]:
 
 
 def run_decision_items(runs: Iterable[Any]) -> list[Item]:
-    """The decisions linked runs list (`LinkedRun.decisions`), each the row under its key
-    at the version of the head its record was read with, not recorded where it has none."""
+    """The decisions linked runs list (`LinkedRun.decisions`, `decision_items`)."""
+    return [item for run in runs for item in decision_items(run.namespace, run.decisions)]
+
+
+def decision_items(namespace: str, decisions: Iterable[Any] | None) -> list[Item]:
+    """The decisions a run lists, each the row under its key in its own namespace or the
+    run's (`namespace`), at the version of the head its record was read with, not recorded
+    where it has none."""
     return [
-        Item(MEMORY, d.namespace or run.namespace, d.memory_key, d.version or 0)
-        for run in runs
-        for d in run.decisions or ()
-        if d.memory_key and (d.namespace or run.namespace)
+        Item(MEMORY, d.namespace or namespace, d.memory_key, d.version or 0)
+        for d in decisions or ()
+        if d.memory_key and (d.namespace or namespace)
     ]
 
 

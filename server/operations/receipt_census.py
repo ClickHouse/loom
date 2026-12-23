@@ -24,7 +24,7 @@ CONFIG = (
 )
 DIRECTORY = (
     "a directory listing: the names, descriptions and summaries of namespaces, skills, "
-    "collections or inboxes"
+    "procedures, collections or inboxes"
 )
 OTHER_RECORD = (
     "a record of a kind the receipt store does not model (a task, run, question, "
@@ -116,7 +116,7 @@ _CONFIG_OPS: Final = (
 _DIRECTORY_OPS: Final = (
     "collection.list", "inbox.list", "namespace.browse", "namespace.get", "namespace.list",
     "namespace.list_categories", "namespace.list_mine", "namespace.search_categories",
-    "namespace.summary", "namespace.taxonomy", "skill.list",
+    "namespace.summary", "namespace.taxonomy", "procedure.list", "skill.list",
 )  # fmt: skip
 
 _OTHER_RECORD_OPS: Final = (
@@ -165,7 +165,7 @@ _INSPECT_OPS: Final = (
     "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.definitions.disputes",
     "memory.lineage", "memory.proposals", "memory.provenance", "memory.search_trace",
     "memory.search_trace_log", "memory.suggestions", "memory.user_corrections.list",
-    "namespace.worklist", "procedure.list", "run.reliance",
+    "namespace.worklist", "run.reliance",
 )  # fmt: skip
 
 _EVIDENCE_OPS: Final = ("memory.evidence",)

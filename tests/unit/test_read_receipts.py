@@ -555,19 +555,22 @@ def test_the_run_is_the_one_every_ledger_files_the_request_under(
 
 
 @pytest.mark.parametrize("bound", ["session-run", ""])
+@pytest.mark.parametrize("name", ["run.get", "decision.pr_block"])
 def test_a_read_of_a_run_files_its_receipts_under_the_readers_run(
-    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], bound: str
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str, bound: str
 ) -> None:
-    """run.get names in its `run_id` the run it reads, not the run the call is made in, so
-    its receipts take the run the request is bound to, `-` with none: a run read on the
-    dashboard, or from another session, is not served its own decisions. The rule keys
-    on the op the transport stamped (`RUN_ID_NAMES_RUN_READ`)."""
+    """run.get and decision.pr_block name in their `run_id` (`r` here) the run they read,
+    not the run the call is made in, so their receipts take the run the request is bound
+    to, `-` with none: a run read on the dashboard, or a block rendered for another
+    session's run, is not served its own decisions. The rule keys on the op the transport
+    stamped (`RUN_ID_NAMES_RUN_READ`)."""
     from server.observability import genai, run_context
 
-    assert "run.get" in run_context.RUN_ID_NAMES_RUN_READ
-    monkeypatch.setattr(genai, "current_operation", lambda: "run.get")
+    assert name in run_context.RUN_ID_NAMES_RUN_READ
+    assert _answers()[name][0].run_id == "r"
+    monkeypatch.setattr(genai, "current_operation", lambda: name)
     monkeypatch.setattr(run_context, "current_ledger_run", lambda: bound)
-    _serve(monkeypatch, "run.get")
+    _serve(monkeypatch, name)
     assert written and {row["run_id"] for rows in written for row in rows} == {bound or "-"}
 
 
@@ -2746,6 +2749,8 @@ def _content_answers(
     lines = [GrepLine(namespace="n", source_uri="doc://a", line=n, text="x") for n in (1, 9)]
     live = LiveQueryOutput(request_id="r", calls=[])
     live._live_legs = (_live_leg(),)
+    ask = CodeAskOutput(citations=[{"unit_id": "u1", "path": "a.py"}], source="synthesized")
+    ask._cited_namespace = "n"
     return {
         "code.search": (
             CodeSearchInput(**code, query="q"),
@@ -2764,7 +2769,7 @@ def _content_answers(
         # A citation carries the unit's id alone.
         "code.ask": (
             CodeAskInput(**code, question="q"),
-            CodeAskOutput(citations=[{"unit_id": "u1", "path": "a.py"}], source="synthesized"),
+            ask,
             note_row,
             [_receipt(CODE_UNIT, "n", "u1", 0)],
         ),
@@ -2909,7 +2914,7 @@ def _record_answers(
             linked,
         ),
         "decision.pr_block": (
-            DecisionPrBlockInput(org="o", namespace="n"),
+            DecisionPrBlockInput(org="o", namespace="n", run_id="r"),
             DecisionPrBlockOutput(
                 decisions=[{"key": "k", "namespace": "n", "stage": "decided", "line": "- k"}]
             ),

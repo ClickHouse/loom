@@ -205,25 +205,32 @@ def test_a_write_queues_the_receipts_of_its_check_and_a_dry_run_commits_them(
 def test_a_catch_up_that_moves_the_position_queues_its_receipts(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a bot's code.catch_up with `remember` waits on its receipts: its handler
-    has moved the caller's position by then, so a refusal would leave the list unserved
-    and a retry from the position would skip it. The same call without `remember` reads
-    and commits them first."""
+    """Fails when a bot's code.catch_up that kept its position (`remembered`) waits on its
+    receipts: its handler has moved the caller's position by then, so a refusal would
+    leave the list unserved and a retry from the position would skip it. Fails too when a
+    call that asked with `remember` and kept nothing queues them: it moved nothing, so it
+    is a read and commits them first, as the call without `remember` does."""
     from server.code.api.models_history import CodeCatchUpInput, CodeCatchUpOutput
 
     ref = {"memory_key": "k", "namespace": "n"}
-    answer = CodeCatchUpOutput(
-        groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
+    kept = CodeCatchUpOutput(
+        groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}],
+        remembered=True,
     )
-    op = _registered(monkeypatch, "code.catch_up", answer)
+    unkept = kept.model_copy(update={"remembered": False, "remember_cause": "already_past"})
+    op = _registered(monkeypatch, "code.catch_up", kept)
     catch_up = CodeCatchUpInput(org="o", namespace="n", remember=True)
     bot = auth_shapes("b1")["own"]
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
-    assert _read(bot, op, catch_up) is answer
+    assert _read(bot, op, catch_up) is kept
     assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
-    _read(bot, op, catch_up.model_copy(update={"remember": False}))
+    op = _registered(monkeypatch, "code.catch_up", unkept)
+    assert _read(bot, op, catch_up) is unkept
     assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    _read(bot, op, catch_up.model_copy(update={"remember": False}))
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"], ["k"]]
+    assert len(stored.queued) == 1
 
 
 @pytest.mark.parametrize("table", [store.TABLE, store.PRIVATE_TABLE])

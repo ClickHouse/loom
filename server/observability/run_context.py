@@ -70,10 +70,11 @@ def reset_ledger_run(token: Token[str]) -> None:
 
 
 # Ops whose `run_id` names the run they read, never the run the call is made in: a read of
-# run X from the dashboard or another session is not X's own read. The receipt reader
+# run X from the dashboard or another session, or a pull request block rendered from X's
+# decisions, is not X's own read. The receipt reader
 # (`server.memory.app.read_receipts.receipt_reader`) and the MCP claim step
 # (`mcp_call._held_claim`) treat that `run_id` as naming no run of the caller's.
-RUN_ID_NAMES_RUN_READ: Final = frozenset({"run.get"})
+RUN_ID_NAMES_RUN_READ: Final = frozenset({"run.get", "decision.pr_block"})
 
 
 def ledger_run_for(explicit: object) -> str:

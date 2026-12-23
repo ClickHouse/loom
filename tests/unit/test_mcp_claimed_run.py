@@ -2,14 +2,15 @@
 claims, when that run is an active run of the caller in the connection's default
 namespace; any other claim, any other op and a named run keep what the session stamp
 left. A call of an SDK connection (`x-loom-caller-type: sdk`) that names no run of its own
-(the `run_id` of `run.get` is the run it reads), or names the claimed one, is filed under
-the claimed run, and a write the session run was stamped into carries it instead; another
-caller type keeps the session run. A call that takes its claim begins no session run.
-The check runs once the call is admitted and its answer is kept for the caller's MCP
-session, but for a negative one a decision checks again. A `run.complete` that names no
-run takes the claim unchecked, before validation, and its handler answers for it, which
-leaves the run open. Handlers, the run read and `run.begin` are stubbed; no
-ClickHouse."""
+(the `run_id` of `run.get` or `decision.pr_block` is the run it reads), or names the
+claimed one, is filed under the claimed run, and a write the session run was stamped
+into carries it instead; another caller type keeps the session run, which a code read
+of a session with no claim begins and files its receipts under. A call that takes its
+claim begins no session run. The check runs once the call is admitted and its answer
+is kept for the caller's MCP session, but for a negative one a decision checks again. A
+`run.complete` that names no run takes the claim unchecked, before validation, and its
+handler answers for it, which leaves the run open. Handlers, the run read and
+`run.begin` are stubbed; no ClickHouse."""
 
 from __future__ import annotations
 
@@ -251,14 +252,16 @@ def test_an_sdk_read_is_filed_under_the_claimed_run(
     assert begun == []
 
 
+@pytest.mark.parametrize("op_name", ["run.get", "decision.pr_block"])
 def test_an_sdk_read_of_another_run_is_filed_under_the_claimed_run(
-    monkeypatch: pytest.MonkeyPatch, begun: list[str]
+    monkeypatch: pytest.MonkeyPatch, begun: list[str], op_name: str
 ) -> None:
-    """`run.get` names in its `run_id` the run it reads, which is no run of the caller's:
-    on an SDK connection whose claim holds it is filed under the claimed run, as over
-    HTTP, and no session run begins. The run it reads stays in its input."""
+    """`run.get` and `decision.pr_block` name in their `run_id` the run they read, which
+    is no run of the caller's: on an SDK connection whose claim holds the call is filed
+    under the claimed run, as over HTTP, and no session run begins. The run it reads
+    stays in its input."""
     checks = _checks(monkeypatch, True)
-    call, ledger_run = _claimed("run.get", {"run_id": "cx-7"}, session_stamps=False, caller="sdk")
+    call, ledger_run = _claimed(op_name, {"run_id": "cx-7"}, session_stamps=False, caller="sdk")
     assert ledger_run == CLAIM
     assert call.input_obj.run_id == call.arguments["run_id"] == "cx-7"
     assert not call.stamped_run
@@ -323,6 +326,66 @@ def test_a_run_read_over_mcp_files_its_receipts_under_the_callers_run(
         [session_run] = begun
         assert session_run.startswith("mcp-")
         assert filed == {("run.get", "decision:cache", session_run)}
+
+
+def test_a_code_only_sessions_reads_file_their_receipts_under_the_sessions_run(
+    monkeypatch: pytest.MonkeyPatch, begun: list[str]
+) -> None:
+    """Through `_call_tool`: a session whose only calls are `code.search` and
+    `code.symbol`, whose inputs take no run, begins the session's run on its first call,
+    and both reads file their receipts under that run."""
+    from server.code.api.models_search import CodeSearchOutput
+    from server.code.api.models_symbol import CodeSymbolOutput
+    from server.core import instances
+    from server.memory.app import after_write, read_receipts
+    from server.memory.store import read_receipts as receipts_store
+    from server.settings import settings
+    from tests.unit.receipt_fakes import code_unit
+    from tests.unit.test_read_receipts import _receipts_wrapper
+
+    probe = serve_probe(monkeypatch)
+    answers = {
+        "code.search": CodeSearchOutput(results=[code_unit(lessons=[])], route="hybrid"),
+        "code.symbol": CodeSymbolOutput(definitions=[code_unit(unit_id="u2", lessons=[])]),
+    }
+    for name, answer in answers.items():
+
+        async def _read(_input: Any, answer: Any = answer) -> Any:
+            return answer
+
+        handler = _receipts_wrapper(OPERATIONS_BY_NAME[name].handler)
+        monkeypatch.setattr(handler, "__wrapped__", _read)
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return DEFAULTS
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    receipts: list[dict[str, Any]] = []
+    monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", receipts.extend)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    live = [{"schema_version": receipts_store.MIGRATION_V2}]
+    monkeypatch.setattr(instances, "live_rows", lambda: live)
+    calls = [("code.search", {"query": "q"}), ("code.symbol", {"name": "f"})]
+
+    async def _go() -> None:
+        for name, arguments in calls:
+            op = OPERATIONS_BY_NAME[name]
+            params = {"name": op.mcp_tool_name, "arguments": {"namespace": "home", **arguments}}
+            with invocation.mcp_call(params, {}, op.name, toolset="full"):
+                out = await mcp_call._call_tool(
+                    1, params, auth=probe["tokens"]["alice"], mcp_session_id="s"
+                )
+            assert out["result"]["isError"] is False, out
+        await mcp_runs.drain_ledger_writes()
+        await after_write.drain()
+
+    asyncio.run(_go())
+    [session_run] = begun
+    assert session_run.startswith("mcp-")
+    assert {(r["operation"], r["item_key"], r["run_id"]) for r in receipts} == {
+        ("code.search", "u1", session_run),
+        ("code.symbol", "u2", session_run),
+    }
 
 
 def test_an_sdk_write_carries_the_claimed_run(

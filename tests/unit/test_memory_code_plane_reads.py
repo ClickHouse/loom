@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,9 +22,12 @@ from server.identity.domain.read_scope import (
     ReadFilters,
     bind_request_read_filters,
 )
-from server.memory.app import code_plane_reads
+from server.memory.app import after_write, code_plane_reads
+from server.memory.app.read_receipts import records_receipts
+from server.memory.domain.read_receipts import MEMORY
 from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
+from tests.unit import receipt_fakes
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
@@ -314,22 +318,32 @@ async def test_symbol_lessons_keep_whole_values_and_honor_an_opt_in_budget(monke
     assert [row["memory_key"] for row in bounded] == ["short"]
 
 
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
 @pytest.mark.asyncio
-async def test_a_symbol_lessons_rows_are_noted_at_their_version_with_no_hash(monkeypatch) -> None:
+async def test_a_symbol_lessons_rows_are_receipted_at_their_version_with_no_hash(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
     """A code answer's lesson is receipted at the version this read noted. The statement
     selects no redaction time, so no hash is noted: a redacted row's stored hash is the
     removed text's."""
-    noted: list[tuple[str, str, int, dict[str, Any]]] = []
-
-    def note(namespace: str, key: str, *, version: int, **rest: Any) -> None:
-        noted.append((namespace, key, version, rest))
-
-    monkeypatch.setattr(code_plane_reads, "note_memory", note)
     excerpts = [_excerpt("m1", "first") | {"version": 4}, _excerpt("m2", "second")]
     definitions = [("src/a.py", "src.a::Reader::read", "h1")]
-    served = await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+
+    @records_receipts()
+    async def read(_input: Any) -> list[dict[str, Any]]:
+        return await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
+
+    served = await read(receipt_fakes.INPUT)
+    await after_write.drain()
     assert {row["memory_key"] for row in served} == {"first", "second"}
-    assert sorted(noted) == [("agent-a", "first", 4, {}), ("agent-a", "second", 0, {})]
+    assert sorted(receipt_fakes.receipts_of(written)) == [
+        receipt_fakes.receipt(MEMORY, "agent-a", "first", 4),
+        receipt_fakes.receipt(MEMORY, "agent-a", "second", 0),
+    ]
 
 
 @pytest.mark.asyncio

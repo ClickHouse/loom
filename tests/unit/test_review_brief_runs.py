@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -26,13 +27,16 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
 )
 from server.memory.api.models_for_file import MemoryForFileOutput, _MemoryForFileHit
-from server.memory.app import code_plane_reads
+from server.memory.app import after_write, code_plane_reads
+from server.memory.app.read_receipts import note_memory
+from server.memory.domain.read_receipts import MEMORY
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.tasks.app import linked_runs
 from server.transport import gates
 from server.transport.arg_check import response_body
+from tests.unit import receipt_fakes
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_linked_runs import Reads, _head, _link
 from tests.unit.test_review_brief_rationale import DECISION, DIFF, _listing
@@ -528,3 +532,34 @@ async def test_the_runs_are_read_beside_the_rationale(
     out, body = await asyncio.wait_for(_brief(order=order), timeout=10)
     assert [r["run_id"] for r in body["runs"]] == ["r1", "r2"]
     assert out.sections["rationale"]["run_rows"]
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_the_rationale_rows_are_receipted_in_the_trunk_at_the_version_read(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Through the registered op: the rationale's rows name their keys alone, and their
+    receipts are filed in the trunk they were read from (`_rationale_namespace`), at the
+    version that read noted, not in the branch the call names."""
+    from server.code.app import memory_links
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: "code-trunk")
+    wired["links"] = []
+
+    async def _paths(org: str, trunk: str, paths: Any, **kw: Any) -> Any:
+        note_memory(trunk, "design/a", version=3)
+        return code_plane_reads.DecisionRows(wired["path_rows"], [])
+
+    monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _paths)
+    brief = CodeReviewBriefInput(org=ORG, namespace=NS, pr_number=7, tier="standard")
+    out = await OP.handler(brief)
+    await after_write.drain()
+    assert [r["memory_key"] for r in out.sections["rationale"]["rows"]] == ["design/a"]
+    assert receipt_fakes.receipts_of(written) == [
+        receipt_fakes.receipt(MEMORY, "code-trunk", "design/a", 3)
+    ]

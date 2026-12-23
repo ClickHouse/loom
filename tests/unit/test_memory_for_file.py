@@ -9,15 +9,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.memory.api.models_for_file import MemoryForFileInput
+from server.memory.app import after_write
 from server.memory.app import for_file as mff
+from server.memory.app.read_receipts import records_receipts
 from server.memory.domain import code_change, prompt_fence, served_label
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.read_receipts import MEMORY
+from tests.unit import receipt_fakes
 
 
 class _CH:
@@ -1749,21 +1754,31 @@ async def test_listing_rows_carry_what_each_row_supersedes(monkeypatch: pytest.M
     assert rows[0]["supersedes_ids"] == [older["memory_id"]] and rows[1]["supersedes_ids"] == []
 
 
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
 @pytest.mark.asyncio
 async def test_listing_rows_note_the_rows_a_code_answers_lessons_print(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
     """A code answer prints its lessons from the listing: the rows it lists are noted, so a
-    lesson's receipt takes the revision read here."""
-    noted: list[tuple[str, list[str]]] = []
+    lesson's receipt takes the revision and hash read here."""
     row = _row("rules/x", json.dumps("Keep 32."), version=5, content_sha256="a" * 64)
     monkeypatch.setattr(mff, "get_client", lambda: _CH([row]))
-    monkeypatch.setattr(
-        mff, "note_selected", lambda ns, rows: noted.append((ns, [r["memory_key"] for r in rows]))
-    )
-    rows, _ = await mff.listing_rows(MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp"))
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+
+    @records_receipts()
+    async def read(_input: Any) -> list[dict[str, Any]]:
+        return (await mff.listing_rows(request))[0]
+
+    rows = await read(receipt_fakes.INPUT)
+    await after_write.drain()
     assert [r["memory_key"] for r in rows] == ["rules/x"]
-    assert noted == [("ns", ["rules/x"])]
+    assert receipt_fakes.receipts_of(written) == [
+        receipt_fakes.receipt(MEMORY, "ns", "rules/x", 5, "a" * 64)
+    ]
 
 
 @pytest.mark.asyncio

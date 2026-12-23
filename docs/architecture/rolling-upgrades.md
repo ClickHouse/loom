@@ -16669,8 +16669,9 @@ in ClickHouse as before.
      `memory` receipt for each version `memory.history` lists, each event, related row
      and listed row of `memory.timeline`, `memory.related` and `memory.inspect`, each
      decision `decision.pr_block`, `code.why`, `code.catch_up` and `code.review_brief`
-     print and `run.get` lists, filing those of `run.get` under the run the call is made
-     in rather than the run it reads, and each close row the conflict check of
+     print and `run.get` lists, filing those of `run.get` and `decision.pr_block` under
+     the run the call is made in rather than the run their `run_id` names, and each close
+     row the conflict check of
      `memory.set`, `memory.pin`, `memory.bulk_set` and `memory.set_from_messages` serves
      as `peers`; a `document` receipt for each document a `knowledge.grep` line was
      served from; `live_op` and `live_item` receipts for the legs `live.query` served,

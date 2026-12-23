@@ -114,6 +114,7 @@ def test_a_cached_copy_of_the_trunks_answer_cites_the_trunks_units() -> None:
     copy._cited_namespace = "trunk"
     assert code_receipts.cited_items(ask, copy) == [Item(CODE_UNIT, "trunk", "u1", 0)]
     own = CodeAskOutput(citations=citations, source="cached", cache="hit")
+    own._cited_namespace = "release"
     assert code_receipts.cited_items(ask, own) == [Item(CODE_UNIT, "release", "u1", 0)]
 
 

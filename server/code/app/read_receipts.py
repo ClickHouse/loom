@@ -76,9 +76,8 @@ def cited_items(input: Any, out: Any) -> list[Item]:
     trunk a release branch's cached copy was synthesized on, whose units it cites, when
     the caller reads that trunk, else the namespace read. A citation carries no body
     hash."""
-    namespace = out._cited_namespace or input.namespace
     return [
-        Item(CODE_UNIT, namespace, str(cited["unit_id"]), 0)
+        Item(CODE_UNIT, out._cited_namespace, str(cited["unit_id"]), 0)
         for cited in out.citations
         if cited.get("unit_id")
     ]
@@ -88,8 +87,8 @@ def _refs(refs: Iterable[Any]) -> list[tuple[str, str]]:
     """(namespace, key) of each `CodeDecisionRef`, a model or its dump."""
     pairs = []
     for ref in refs:
-        get = ref.get if isinstance(ref, Mapping) else lambda name, r=ref: getattr(r, name, "")
-        pairs.append((str(get("namespace") or ""), str(get("memory_key") or "")))
+        fields = ref if isinstance(ref, Mapping) else ref.model_dump()
+        pairs.append((str(fields.get("namespace") or ""), str(fields.get("memory_key") or "")))
     return pairs
 
 
@@ -142,10 +141,11 @@ receipted_code_edit_context = _receipted(unit_items)(handle_code_edit_context)
 receipted_code_trace = _receipted(unit_items)(handle_code_trace)
 receipted_code_ask = _receipted(cited_items)(handle_code_ask)
 receipted_code_why = _receipted(why_items)(handle_code_why)
-# A call with `remember` moves the caller's position before its answer's receipts are
-# built, so it queues them as a write does: a refusal would leave the position moved and
-# the list unserved, and a retry from it would skip the pull requests.
-receipted_code_catch_up = _receipted(catch_up_items, writes=lambda input: input.remember)(
+# An answer that kept the caller's position (`remembered`) moved it before its receipts
+# are built, so it queues them as a write does: a refusal would leave the position moved
+# and the list unserved, and a retry from it would skip the pull requests. A call that
+# asked and kept nothing is a read, and commits first as one.
+receipted_code_catch_up = _receipted(catch_up_items, writes=lambda out: out.remembered)(
     handle_code_catch_up
 )
 receipted_code_review_brief = _receipted(brief_items)(handle_code_review_brief)
