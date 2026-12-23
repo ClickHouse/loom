@@ -23,7 +23,7 @@ from starlette.requests import ClientDisconnect
 from server.auth.jwt import AuthInfo
 from server.core import leases
 from server.core.errors import BackendUnavailableError, OverloadedError, PreconditionFailedError
-from server.insights.api.models_compliance import ComplianceExportInput
+from server.insights.api.models_compliance import CompliancePackBody
 from server.insights.app import admin_routes
 from server.insights.app import compliance_routes as routes
 from server.insights.store import compliance as store
@@ -116,7 +116,7 @@ class World:
         fake_audit_key(monkeypatch)
 
     async def post(self, info: AuthInfo | None = None) -> Any:
-        body = ComplianceExportInput(org="acme", since=SINCE, until=UNTIL)
+        body = CompliancePackBody(org="acme", since=SINCE, until=UNTIL)
         return await routes.compliance_pack(Request(), body, info)  # type: ignore[arg-type]
 
 
