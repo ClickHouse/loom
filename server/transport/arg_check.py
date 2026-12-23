@@ -115,11 +115,12 @@ def unservable_name(args: Any) -> ValidationError | None:
 CLOSE_MATCH_CUTOFF = 0.8
 
 
-def _unknown(model: type[BaseModel], args: Any) -> Iterator[str]:
-    """The top-level keys of `args` that `model` would silently drop, in the call's order."""
+def _unknown(model: type[BaseModel], args: Any, *, refused: bool = False) -> Iterator[str]:
+    """The top-level keys of `args` that `model` would silently drop, in the call's order.
+    With `refused`, those a model that takes no unknown key refuses by name are among them."""
     if not isinstance(args, dict) or not args:
         return
-    known = known_fields(model)
+    known = known_fields(model, include_forbidden=refused)
     if known is None:
         return
     skip = TRANSPORT_KEYS | IDENTITY_KEYS
@@ -140,8 +141,9 @@ UNLISTED_NAMES_ERROR = (
 def unlisted_names_refusal(op: Any, args: Any) -> dict[str, Any] | None:
     """The 422 detail for a call whose unread argument names cannot all be listed
     (`names_fit`), else None. Every op, read or write. It names no key: `ignored_args`
-    and `X-Loom-Ignored-Args` list every unread name of a call that is served."""
-    if names_fit(_unknown(op.input_model, args)):
+    and `X-Loom-Ignored-Args` list every unread name of a call that is served, and the
+    validation error of an op whose input takes no unknown key names each one."""
+    if names_fit(_unknown(op.input_model, args, refused=True)):
         return None
     return ValidationError(UNLISTED_NAMES_ERROR).to_detail()
 

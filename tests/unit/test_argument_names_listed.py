@@ -13,6 +13,7 @@ from urllib.parse import quote, unquote
 
 import pytest
 from pydantic import BaseModel
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core import request_work
 from server.core.errors import ValidationError, register_exception_handler
@@ -582,9 +583,8 @@ def test_a_nested_objects_unknown_keys_are_listed_whole_or_left_out(
 
 @pytest.mark.parametrize("names", ["empty", "lone-surrogate", "long", "many"])
 def test_every_op_refuses_names_that_cannot_be_listed(names: str) -> None:
-    """Fails, naming the op, when an op's input keeps or forbids extra keys, so its
-    unread names are not the ones this bound reads: decide then how that op's names are
-    bounded."""
+    """Fails, naming the op, when an op's input keeps extra keys, so its unread names
+    are not the ones this bound reads: decide then how that op's names are bounded."""
     served = [
         op.name
         for op in ALL_OPERATIONS
@@ -592,6 +592,23 @@ def test_every_op_refuses_names_that_cannot_be_listed(names: str) -> None:
         or refused.error_detail() != _refusal()
     ]
     assert served == []
+
+
+def test_an_input_that_takes_no_unknown_key_names_only_keys_that_can_be_listed() -> None:
+    """Fails when an op whose input takes no unknown key hands a name that cannot be
+    listed on to validation, whose error names each unknown key, or refuses before
+    validation a name that can be listed, which that error is to name."""
+    closed = [op for op in ALL_OPERATIONS if op.input_model.model_config.get("extra") == "forbid"]
+    assert closed, "no op's input takes no unknown key: remove this case"
+    for op in closed:
+        for sent in _UNLISTED.values():
+            refused = arg_check.named_argument_error(op, dict(sent))
+            assert refused is not None and refused.error_detail() == _refusal(), op.name
+        assert arg_check.named_argument_error(op, {"unread": 1}) is None, op.name
+        with pytest.raises(PydanticValidationError) as raised:
+            op.input_model.model_validate({"unread": 1})
+        named = [e["loc"] for e in raised.value.errors() if e["type"] == "extra_forbidden"]
+        assert named == [("unread",)], op.name
 
 
 # Each function that reads or echoes a call's unknown keys, with why the keys it reads
