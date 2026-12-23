@@ -673,16 +673,45 @@ async def test_only_the_newest_changed_callees_are_named_and_the_rest_counted(wo
     await world.link(base, USE, "apply")
     first = world.repo.commit(dict.fromkeys(names, TWO))
     await world.follow(first)
-    assert [m["path"] for m in world.links[0]["deps_changed"]] == names[:5]
+    named = world.links[0]["deps_changed"]
+    assert [(m["path"], m["commit"]) for m in named] == [(name, first) for name in names[:5]]
     assert world.links[0]["deps_more"] == 2
     # a callee that is only counted counts once however often it changes, and leaves the
-    # count with its change; one named keeps its commit
+    # count with its change; one named keeps its place, its commit and its time
     await world.follow(world.repo.commit({names[6]: THREE}))
-    assert (world.links[0]["deps_more"], world.marks()) == (2, [("limit", first)] * 5)
-    named = {m["path"] for m in world.links[0]["deps_changed"]}
-    counted = next(name for name in names if name not in named)
-    await world.follow(world.repo.commit({counted: ONE}))
-    assert (world.links[0]["deps_more"], world.marks()) == (1, [("limit", first)] * 5)
+    assert (world.links[0]["deps_more"], world.links[0]["deps_changed"]) == (2, named)
+    await world.follow(world.repo.commit({names[6]: ONE}))
+    assert (world.links[0]["deps_more"], world.links[0]["deps_changed"]) == (1, named)
+
+
+async def test_one_more_changed_callee_takes_one_place_and_those_only_counted_none(world):
+    names = [f"pkg/r{i}.py" for i in range(7)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | {USE: CALLER})
+    await world.follow(base)
+    for name in names:
+        await world.calls(base, (USE, "apply"), (name, "limit"))
+    await world.link(base, USE, "apply")
+    await world.follow(world.repo.commit(dict.fromkeys(names[1:], TWO)))
+    named = world.links[0]["deps_changed"]
+    assert ([m["path"] for m in named], world.links[0]["deps_more"]) == (names[1:6], 1)
+    head = world.repo.commit({names[0]: TWO})
+    await world.follow(head)
+    newest, *others = world.links[0]["deps_changed"]
+    assert (newest["path"], newest["commit"]) == (names[0], head)
+    assert (others, world.links[0]["deps_more"]) == (named[:4], 2)
+
+
+async def test_a_link_computed_whole_names_the_callees_with_the_newest_commits(world):
+    names = [f"pkg/r{i}.py" for i in range(6)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | {USE: CALLER})
+    for name in names:
+        await world.calls(base, (USE, "apply"), (name, "limit"))
+    await world.link(base, USE, "apply", computed=False)
+    commits = [world.repo.commit({name: TWO}) for name in names]
+    await world.follow(commits[-1])
+    named = [(m["path"], m["commit"]) for m in world.links[0]["deps_changed"]]
+    assert named == list(zip(names, commits, strict=True))[:0:-1]
+    assert world.links[0]["deps_more"] == 1
 
 
 async def test_a_range_a_cut_pass_reads_again_counts_no_callee_twice(world, monkeypatch):

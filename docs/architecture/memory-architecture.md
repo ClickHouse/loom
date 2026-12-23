@@ -2052,10 +2052,11 @@ leaves those made from the head the authority holds until ClickHouse holds it.
 Code can stand as it was while a function it calls no longer does what the memory says.
 After the links are at the indexed head, the pass records on each link the functions,
 methods and constants its code calls or reads that changed since the memory was written
-(`server/memory/app/code_link_deps.py`): the five newest in `deps_changed`, each with its
-path, its name, the first commit that changed it and the time of the pass that found it,
-and the number of the others in `deps_more`. `deps_checked_commit` is the head they were
-last written at, `''` on a link they are not computed for.
+(`server/memory/app/code_link_deps.py`): up to five in `deps_changed`, each with its path,
+its name, the first commit that changed it and the time of the pass that put it there, and
+the number of the others in `deps_more`. The five are those whose commits are the newest in
+the history, and of one commit those recorded first. `deps_checked_commit` is the head they
+were last written at, `''` on a link they are not computed for.
 
 - **What counts.** One hop, over the calls and `reads` edges the index resolved
   (confidence 0.8 and over), from and to product code: test paths are left out on both

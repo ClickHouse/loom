@@ -15,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from operator import itemgetter
+from math import inf
 from typing import Any, NamedTuple
 
 from server.code.app import memory_links as code
@@ -261,7 +261,7 @@ class _Dependencies:
             if marks != _by_place(a["deps_changed"]):
                 hidden = [m for m in marks.values() if m in answered]
                 others = [m for m in marks.values() if m not in hidden]
-                newest, more = _newest(others, more=shown["deps_more"])
+                newest, more = await self._newest(others, end, more=shown["deps_more"])
                 # an answered mark shows again once the answer is revoked
                 rows.append((a, [*newest, *hidden][:MARKS], more))
         await store.write_deps(rows, end)
@@ -338,7 +338,7 @@ class _Dependencies:
             self.result.deps_marked += len(made)
             shown = _by_place(_shown(a, memory)["deps_changed"])
             self.result.deps_cleared += len(shown.keys() - marks.keys())
-            rows.append((a, *_newest(marks.values())))
+            rows.append((a, *await self._newest(marks.values(), head)))
         await store.write_deps(rows, head)
         return left
 
@@ -428,6 +428,23 @@ class _Dependencies:
         memory's text was revised after a rename: the callee's text at the anchor is then the
         changed one, and says nothing of the mark."""
         return await self.files.is_ancestor(mark["commit"], a["anchored_commit"])
+
+    async def _newest(
+        self, marks: Collection[ChangedCallee], head: str, *, more: int = 0
+    ) -> tuple[list[ChangedCallee], int]:
+        """The `MARKS` of `marks` that a link names, and how many there are past them and
+        `more`: those with the newest commits in the history of `head`, of one commit those
+        marked first. The time alone does not tell: a callee that was only counted is marked
+        anew each time its link is computed whole."""
+        if len(marks) <= MARKS:
+            return list(marks), more
+        refs = {m["commit"]: await self.files.ranked_commit(m["commit"], head) for m in marks}
+
+        def age(m: ChangedCallee) -> tuple[float, datetime, str, str]:
+            ref = refs[m["commit"]]
+            return ref.rank if ref else inf, m["at"], m["path"], m["name"]
+
+        return sorted(marks, key=age)[:MARKS], more + len(marks) - MARKS
 
     async def _heads(self, links: Sequence[LinkRow]) -> dict[str, dict[str, Any]]:
         ids = sorted({a["memory_id"] for a in links})
@@ -575,10 +592,3 @@ def _callees(a: LinkRow, called: Called) -> list[Place]:
         at = called.at.get(symbol_id, set())
         places |= {p for p in at if p[0] == a["path"]} or at
     return sorted(p for p in places if not _holds(a, p))
-
-
-def _newest(marks: Iterable[ChangedCallee], *, more: int = 0) -> tuple[list[ChangedCallee], int]:
-    """The `MARKS` newest of `marks`, and how many there are past them and `more`."""
-    named = sorted(marks, key=itemgetter("path", "name"))
-    named.sort(key=itemgetter("at"), reverse=True)
-    return named[:MARKS], more + max(0, len(named) - MARKS)
