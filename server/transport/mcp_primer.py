@@ -146,6 +146,7 @@ async def _read_resource(
     uri = params.get("uri")
     if uri != _LOOM_PRIMER_RESOURCE_URI:
         return _err(req_id, INVALID_PARAMS, f"Unknown resource: {quoted_name(uri)}")
+    set_current_auth(auth)  # the render reads as the caller, and draws its quota
     primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
     return _ok(
         req_id,
@@ -276,7 +277,9 @@ async def _get_prompt(
         return _err(req_id, INVALID_PARAMS, f"Unknown prompt: {quoted_name(name)}")
 
     if assistant_connection(toolset):
-        # The assistant's primer inlines no profile: rendering it is no profile read.
+        # The assistant's primer inlines no profile: rendering it is no profile read. It
+        # still reads the caller's defaults, as the caller and under its quota.
+        set_current_auth(auth)
         primer = await _loom_primer_text(auth, toolset=toolset)
     else:
         primer = await _render_primer_and_emit(
@@ -1021,8 +1024,8 @@ async def _mentor_line(
         from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
-        # The handshake binds no request, so the token alone answers. A token whose
-        # scope does not resolve raises here and gets no line.
+        # No read scope is bound for the handshake, so the token alone answers. A token
+        # whose scope does not resolve raises here and gets no line.
         token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
         if token_scope.narrowed:
             return ""

@@ -769,6 +769,8 @@ async def _finish_search_output(
     _output._counted_notes = private.counted(ctx, final_hits)
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
+    # What the reads beside this pass add to (`finish_beside`), for `searched`.
+    _output._looked = ctx.looked
     if getattr(input, "_merged_into_parent", False):
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.

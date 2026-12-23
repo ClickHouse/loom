@@ -1143,11 +1143,18 @@ def _used_columns(existing: RunLedgerRow, credit: _UsageCredit) -> RunLedgerRow:
     return {"memories_used": held + new, "used_versions": versions}
 
 
-def _add_reported(meta: dict[str, Any], counts: run_feedback.ReportCounts) -> None:
-    """Add the keys the report added (`record_report`) to the run's stored `meta`."""
+async def _reported_metadata(meta: dict[str, Any], counts: run_feedback.ReportCounts) -> str:
+    """The run's metadata `meta` as its row stores it, with the keys the report added
+    (`record_report`). Only its label says that a key the limit cut was reported, so the
+    row then waits for the labels, and a report sent again counts none of those keys twice.
+    Best effort: labels that do not land in time do not stop the close."""
     for name, keys in ((MISLED, counts.misled_keys), (LIKELY_USED, counts.likely_keys)):
         if keys:
             meta[name] = _key_list(meta, name) + keys
+    text = _metadata_json(meta)
+    if _reported_lists(_parse_metadata(text)) != _reported_lists(meta):
+        await run_feedback.labels_landed("run.complete")
+    return text
 
 
 def _closed_by_client(row: RunLedgerRow) -> bool:
@@ -1257,11 +1264,10 @@ async def _add_report(
     credit, out = await _take_report(ch, input, existing, status=existing["status"], now=_now())
     counts = credit.counts
     if counts.used_keys or counts.misled_keys or counts.likely_keys:
-        meta = _parse_metadata(existing.get("metadata"))
-        _add_reported(meta, counts)
+        metadata = await _reported_metadata(_parse_metadata(existing.get("metadata")), counts)
         row = RunLedgerRow(**existing)
         row.update(_used_columns(existing, credit))
-        row.update({"metadata": _metadata_json(meta), "version": existing["version"] + 1})
+        row.update({"metadata": metadata, "version": existing["version"] + 1})
         await runs_store.insert_runs(ch, [row])
     return out
 
@@ -1313,7 +1319,6 @@ async def _complete(
     retain_mode, retention = await _retain_run_rows(ch, input, now, applied=applied)
 
     _close_metadata(meta, input, closed_by=closed_by, retain_mode=retain_mode, later=later)
-    _add_reported(meta, credit.counts)
     row = RunLedgerRow(**existing)
     row.update(
         {
@@ -1327,7 +1332,7 @@ async def _complete(
             if later
             else float(input.confidence),
             "memories_written": out.memories_written,
-            "metadata": _metadata_json(meta),
+            "metadata": await _reported_metadata(meta, credit.counts),
             "summary": summary,
         }
     )
@@ -1362,7 +1367,7 @@ def _close_metadata(
     # `closed_by` names who wrote the close it sits on: a close that replaces that one
     # carries its own or none. The others are the server's: `session_run`, written at the
     # begin, `closes`, which counts the client's closes, and the reported keys
-    # (`_add_reported`).
+    # (`_reported_metadata`).
     meta.pop(CLOSED_BY, None)
     before = _client_closes(meta) or 1
     meta.pop(CLOSES, None)

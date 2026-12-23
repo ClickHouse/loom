@@ -16771,6 +16771,7 @@ export interface MemoryGetOutput {
   withheld?: "refused" | null;
   found: boolean;
   next?: string;
+  searched?: string;
   namespace?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
@@ -17097,11 +17098,14 @@ export interface MemoryChangeRequestDecideOutput {
 }
 
 export interface MemoryChangeRequestsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   fresh?: boolean;
   limit?: number;
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ChangeRequestCard {
@@ -17136,6 +17140,7 @@ export interface ChangeSuggestion {
 }
 
 export interface MemoryChangeRequestsOutput {
+  audience?: string | null;
   cards?: ChangeRequestCard[];
   total?: number;
   next_cursor?: string;
@@ -20031,6 +20036,7 @@ export interface MemorySearchOutput {
   results: MemorySearchHit[];
   taken_up_results?: MemorySearchHit[];
   private_results?: MemorySearchHit[];
+  searched?: string;
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;
@@ -24978,6 +24984,7 @@ export interface SearchQueryOutput {
   namespaces_unread_count?: number | null;
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
+  searched?: string;
   applied?: Applied[];
   abstain_code?: string | null;
   set_changed?: boolean | null;

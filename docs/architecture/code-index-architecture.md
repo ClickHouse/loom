@@ -680,7 +680,9 @@ no part of its note says why.
 The rows of a renamed file are looked for in the text at its new path. A row found has the new
 path, and the callers and callees that moved with the file have the names of its new module.
 While the calls of the new path are not known, the old path keeps its rows. They are hidden
-when the file became one of another language that has no call list, such as a document.
+when the file became one of another language that has no call list, such as a document. When
+git cannot list the renames (`git_mirror: overlay_paths_unread`), any deleted file can be one
+that moved: each keeps its rows while the calls of a changed file are not known.
 
 A call that still names a definition the pull request removes or renames stays, with
 `resolved: false`. A compiler-tier definition counts as removed only with the parser-tier
