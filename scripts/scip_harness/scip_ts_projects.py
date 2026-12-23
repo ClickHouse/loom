@@ -3095,10 +3095,12 @@ def _resolution_moved(
 
 
 def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
-    """The `root`-relative names a directory link below one of `tops`, or below the
-    directory such a link leads to, resolves through (`_reported_names`), the directory
-    it leads to among them, outside node_modules and dot-directories: a module the window
-    adds there lies below the top as the compiler reads it."""
+    """The `root`-relative names a link below one of `tops`, or below the directory such a
+    link leads to, resolves through (`_reported_names`), the path it leads to among them,
+    outside node_modules and dot-directories: a module the window adds there lies below
+    the top as the compiler reads it, and so did one it deletes there at the base, where
+    the head holds no directory at the link's target and the walk lists the link, which
+    leads nowhere, among the files."""
     names: set[str] = set()
     seen: set[Path] = set()
     todo = [Path(os.path.realpath(top)) for top in tops]
@@ -3106,9 +3108,10 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
         if (top := todo.pop()) in seen or not top.is_relative_to(root):
             continue
         seen.add(top)
-        for at, dirs, _files in os.walk(top):
+        for at, dirs, files in os.walk(top):
             dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
-            for link in (Path(at, d) for d in dirs if os.path.islink(os.path.join(at, d))):
+            entries = (Path(at, n) for n in [*dirs, *files])
+            for link in (p for p in entries if os.path.islink(p)):
                 names |= _reported_names(link, root, root)
                 todo.append(Path(os.path.realpath(link)))
     return names

@@ -5490,6 +5490,42 @@ def test_an_import_through_a_link_back_takes_a_module_a_link_in_the_package_lead
     assert out.returncode == (0 if linked else 1), out.stderr
 
 
+@pytest.mark.parametrize("importer", ["packages/lib", "packages/app"], ids=["own", "other"])
+def test_an_import_through_a_link_takes_a_module_a_link_the_head_leaves_dangling_led_to(
+    tmp_path: Path, importer: str
+) -> None:
+    """`@x/lib` lies in `packages/lib`, names no entry, holds a tracked directory link `x`
+    to `ext/`, outside it, and a `node_modules/@x/lib` leads back to it. `ext/native.ts` is
+    the only file of `ext/`, and the window deletes it, so the head holds no `ext/` and
+    leaves `x` dangling. `src/use.ts` of `lib`, or of `app`, imports `@x/lib` under a
+    config that extends `@x/settings/base`, under `["/x/native", ""]` the check cannot
+    read: through the link the compiler tries the package's own path as a file, each
+    suffix after it, so the import takes `ext/native.ts` through `x` at the base and no
+    file at the head (tsc 5.9.3), which moves it, as where `ext/` keeps another file."""
+    _ranged_settings(tmp_path, ["/x/native", ""])
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    if importer == "packages/app":
+        _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    config = {"extends": "@x/settings/base", "include": ["src"]}
+    _write(tmp_path, f"{importer}/tsconfig.json", json.dumps(config))
+    _write(tmp_path, f"{importer}/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    deleted = "ext/native.ts"
+    _write(tmp_path, deleted, "export const f = 2;\n")
+    (tmp_path / "packages/lib/x").symlink_to("../../ext")
+    base = _commit(tmp_path, "base")
+    (tmp_path / deleted).unlink()
+    (tmp_path / "ext").rmdir()
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [], [deleted], [importer], paths=False)
+    own = importer == "packages/lib"
+    assert moved == (not own, frozenset({importer} if own else ()))
+    out = _run(
+        "has-config", tmp_path, deleted, "--base", base, importer, listed_as="--deleted-file-list"
+    )
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("importer", [False, True], ids=["unlinked", "importer"])
 def test_an_import_of_a_package_under_suffixes_unknown_reads_its_path_as_a_file_by_a_link(
     tmp_path: Path, importer: bool
