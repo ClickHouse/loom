@@ -3,14 +3,13 @@
 // typed is the one sent.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { lockMemory, rejectMemory } from "../api/memoryLifecycle";
+import { rejectMemory } from "../api/memoryLifecycle";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "./MemoryReasonDialogs";
 
 vi.mock("../api/memoryLifecycle", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/memoryLifecycle")>()),
-  lockMemory: vi.fn(),
   rejectMemory: vi.fn(),
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
@@ -23,13 +22,12 @@ const ROW = { org: "acme", namespace: "team", agent: "coder", user_id: "-", sess
 describe("The memory reason dialogs", () => {
   beforeEach(() => {
     vi.mocked(rejectMemory).mockReset();
-    vi.mocked(lockMemory).mockReset();
     vi.mocked(rejectMemory).mockResolvedValue({ rejected: true });
   });
   afterEach(cleanup);
 
-  // Fails if the reject reason takes more than memory.reject's 512 characters, or if the
-  // reason sent is not the one typed.
+  // Fails if the reject reason takes more than memory.reject's 512 characters, if the reason
+  // sent is not the one typed, or if axe finds a violation in the dialog.
   it("holds a reject reason to its op's bound and sends it", async () => {
     const onDone = vi.fn();
     render(<RejectMemoryDialog row={ROW} memoryKey="notes/a" onDone={onDone} onClose={vi.fn()} />);
