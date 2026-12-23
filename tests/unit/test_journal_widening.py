@@ -914,7 +914,8 @@ def test_directory_changes_are_summed_for_a_re_provisioning(
         {"group_id": "eng", "members": "u1, u2"},
         {"id": "u3"},
     ]
-    assert all(e["subject"]["self_service"] for e in store.events)
+    # The org admin re-provisions, not the person each change served.
+    assert not any(e["subject"]["self_service"] for e in store.events)
 
 
 def test_each_kind_of_lost_change_is_counted_and_filed_where_its_change_was(
@@ -1092,13 +1093,18 @@ def test_a_set_of_digests_is_counted_and_a_long_list_cut() -> None:
     }
     # Values: the report counts them too.
     assert journal_widening.members("loom.speaker_suppressions", let_back) == {}
-    many = {
-        "key": {"org": "acme", "group_id": "eng"},
-        "fields": {"members": {"added": [f"person-{i:03}@example.com" for i in range(100)]}},
-    }
+    people = [f"person-{i:03}@example.com" for i in range(100)]
+    many = {"key": {"org": "acme", "group_id": "eng"}, "fields": {"members": {"added": people}}}
     shown = journal_widening.ids(GROUPS, many, ("acme", "-"))["members"]
     assert len(shown) < journal_widening.MEMBERS_SHOWN + 20
     assert re.search(r" and \d+ more$", shown)
+    # The report names every member of a named set the event cut short, and none of one
+    # the event names in full.
+    assert journal_widening.members(GROUPS, many) == {"members": people}
+    for named in (people[:2], ["a" * 400 + "@example.com"]):  # the first is always named
+        few = {**many, "fields": {"members": {"added": named}}}
+        assert journal_widening.ids(GROUPS, few, ("acme", "-"))["members"] == ", ".join(named)
+        assert journal_widening.members(GROUPS, few) == {}
 
 
 def test_an_event_counts_the_members_its_readers_may_not_see(

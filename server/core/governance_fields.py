@@ -1081,7 +1081,7 @@ REDO: Final[Mapping[str, Redo]] = {
         "a namespace admin sets it again in the namespace's settings (`namespace.register`)",
     ),
     "collections": Redo(
-        "collection restored, or moved under a wider parent",
+        "collection restored, or attached under a parent that widens its reach",
         "Documents",
         "a collection admin moves it again (`collection.move`) or restores it "
         "(`collection.create`)",
@@ -1120,13 +1120,11 @@ REDO: Final[Mapping[str, Redo]] = {
         "directory group member added",
         NO_CONTROL,
         f"{_REPROVISION} (`/scim/v2/Groups`)",
-        True,
     ),
     "scim_users": Redo(
         "directory user added or reactivated",
         NO_CONTROL,
         f"{_REPROVISION} (`/scim/v2/Users`)",
-        True,
     ),
     "service_accounts": Redo(
         "token or service account access widened",

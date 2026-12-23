@@ -102,8 +102,8 @@ class NotReapplied(_Out):
     committed_at: datetime
     fields: list[str]  # the fields the change widened
     ids: dict[str, str] = Field(max_length=IDS_KEPT)
-    # The members `ids` counts, by set, which the event's readers may not see: the
-    # operator's to put back.
+    # The members `ids` counts, by set, which the event's readers may not see or a long
+    # list leaves out: the operator's to put back.
     members: dict[str, list[str]] = {}
     label: str = Field(max_length=120)
     control: str = Field(max_length=120)

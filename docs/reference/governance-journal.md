@@ -259,7 +259,7 @@ admin sets. **Control** is the dashboard page, then its tab, that makes the chan
 | `code_repo_audience` | repository audience widened | — | a maintainer sets its audience grants again (`code.repo.set_access`), an org admin for `public`; an operator entry's grants are stored again at the next start while `LOOM_CONFIG_GENERATION` is above the restored row's | no |
 | `code_repo_groups` | repository group widened | — | an org admin sets the group again (`code.repo_group.set`) | no |
 | `code_repos` | repository opened | Repositories → Access | a repository admin sets its access again (`code.repo.set_access`), or adds it again (`code.repo.add`) | no |
-| `collections` | collection restored, or moved under a wider parent | Documents | a collection admin moves it again (`collection.move`) or restores it (`collection.create`) | no |
+| `collections` | collection restored, or attached under a parent that widens its reach | Documents | a collection admin moves it again (`collection.move`) or restores it (`collection.create`) | no |
 | `delegation_consents` | consent to a bot given or widened | — | the person accepts the bot's next consent link (`delegation.grant`) | yes |
 | `delegation_consents.admin_group` | group consent to a bot given or widened | — | an org admin sets the group consent again (`delegation.admin_consent.set`) | no |
 | `knowledge_group_members` | source group member added | Document sources | the source's next sync lists the members again; a namespace admin can sync now (`knowledge.source.sync_now`) | no |
@@ -272,12 +272,12 @@ admin sets. **Control** is the dashboard page, then its tab, that makes the chan
 | `namespaces` | namespace opened, or a limit of it raised | — | a namespace admin sets it again in the namespace's settings (`namespace.register`) | no |
 | `org_admins` | org admin added | — | an org admin adds the admin again (`org.admin.add`) | no |
 | `org_retention` | org retention lengthened | — | an org admin sets it again (`org.set_retention`) | no |
-| `principal_groups` | directory group member added | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Groups`) | yes |
+| `principal_groups` | directory group member added | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Groups`) | no |
 | `ratelimit.namespace` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `ratelimit.org` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `ratelimit.subject` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `revoked_tokens` | token revocation lifted | — | none: no op lifts a revocation or lowers its cutoff, and one past its token's expiry needs nothing | no |
-| `scim_users` | directory user added or reactivated | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Users`) | yes |
+| `scim_users` | directory user added or reactivated | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Users`) | no |
 | `service_accounts` | token or service account access widened | Settings → Tokens | its owner creates it again (`/v1/me/service_accounts.create`) | yes |
 | `setting` | deployment setting widened | Deployment settings | a platform admin sets it again (`/v1/admin/settings.set`) | no |
 | `speaker_suppressions` | words-kept-out entry removed, or a document let back in | Holds and erasures → Erasures | an admin of the namespace removes the entry again, or lets the document back in with its link (`erasure.suppressions_remove`, with `address` for one document) | no |

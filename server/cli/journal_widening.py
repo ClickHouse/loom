@@ -28,7 +28,8 @@ The subject names ids only (`ids`): the row's key but the scope the event is fil
 record and its change, the parent a collection was moved under, and the members whose
 change widened a set where every reader of the event's scope sees them (`_NAMED`). Any
 other set's members are counted in the event, and named in the operator's report alone
-(`members`) unless they are values (`_VALUES`).
+(`members`) unless they are values (`_VALUES`), as are a named set's members when the
+event names only the first of them.
 
 A change the deployment's configuration made (its record carries the configuration
 generation, `governance_journal.configuration`) gets no event: the configuration writes it
@@ -83,7 +84,7 @@ if TYPE_CHECKING:
     from server.cli.journal_replay import JournalRun
 
 EVENT: Final = "governance.restore_not_reapplied"
-# not a setting: the keys one head read of this command names, per table
+# not a setting: it bounds the key list of one statement of a one-shot command, not serving
 HEADS_BATCH: Final = 1_000
 # The most characters of a set's members one event names; the rest are counted.
 MEMBERS_SHOWN: Final = 300
@@ -238,13 +239,21 @@ def filing(record: Opened, restored: set[tuple[str, str]]) -> tuple[str, str, st
     return record.org, record.namespace, ""
 
 
-def _shown(members: Sequence[str]) -> str:
-    out: list[str] = []
+def _named_count(members: Sequence[str]) -> int:
+    """How many of `members` an event names before it counts the rest: the first, and each
+    after it that keeps the list within `MEMBERS_SHOWN` characters."""
+    size = 0
     for i, m in enumerate(members):
-        if out and len(", ".join([*out, m])) > MEMBERS_SHOWN:
-            return f"{', '.join(out)} and {len(members) - i} more"
-        out.append(m)
-    return ", ".join(out)
+        size += len(m) + 2 * bool(i)  # ", " before every member but the first
+        if i and size > MEMBERS_SHOWN:
+            return i
+    return len(members)
+
+
+def _shown(members: Sequence[str]) -> str:
+    n = _named_count(members)
+    shown = ", ".join(members[:n])
+    return shown if n == len(members) else f"{shown} and {len(members) - n} more"
 
 
 def _fragments(
@@ -271,8 +280,8 @@ def _widened_sets(
 def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[str, str]:
     """The ids an event filed on `filed` (org, namespace) names: the row's key but the org
     and namespace it is filed on, the parent a collection was moved under, which its
-    readers see as its parent (`collection.list`), and the members whose change widened
-    each set, counted unless `_NAMED` lists the set."""
+    readers saw as its parent once it was moved (`collection.list`), and the members whose
+    change widened each set, counted unless `_NAMED` lists the set."""
     org, namespace = filed
     key = entry.get("key")
     out = {
@@ -289,12 +298,15 @@ def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[st
 
 
 def members(table: str, entry: Mapping[str, Any]) -> dict[str, list[str]]:
-    """The members `ids` counts, by set, for the operator's report alone: the event's
-    readers may not see them. A set whose members are values (`_VALUES`) stays counted."""
+    """The members `ids` does not name in full, by set, for the operator's report alone:
+    those of a set it counts, which the event's readers may not see, and those of a set it
+    names past `MEMBERS_SHOWN` characters. A set whose members are values (`_VALUES`)
+    stays counted."""
     return {
         name: listed
         for name, _, listed in _widened_sets(table, entry)
-        if (table, name) not in _NAMED | _VALUES
+        if (table, name) not in _VALUES
+        and ((table, name) not in _NAMED or _named_count(listed) < len(listed))
     }
 
 

@@ -19565,9 +19565,11 @@ def test_a_restores_widening_events_read_only_where_their_changes_were_filed(
     change's own record was filed (`server/cli/journal_widening.py`): here one on a
     restricted namespace P, one on a standard namespace N, one on the org and one on the
     deployment. A reader of P reads P's, by name and org-wide; a reader of N alone reads N's
-    and neither P's nor the org's; an org admin with no grant on P reads N's and the org's
-    and none of P's; no token of the org, a platform admin's included, reads the
-    deployment's. Each subject holds ids and the redo, never a value."""
+    and neither P's nor the org's; a viewer of the org that claims `*` reads none of P's and
+    the org's; an org admin with no grant on P reads N's and the org's and none of P's. A
+    token of the org that names org `-` reads its own org, so the deployment's is read only
+    by a platform admin's org-wide (`*`) token naming `-`, and an org-wide org admin's reads
+    none of it. Each subject holds ids and the redo, never a value."""
     from server.cli.journal_widening import EVENT
     from server.cli.restore_report import NotReapplied
     from server.core.governance_fields import REDO
@@ -19627,23 +19629,33 @@ def test_a_restores_widening_events_read_only_where_their_changes_were_filed(
             is_service_account=False,
         )
 
-    def read(token: str, namespace: str | None = None) -> set[str]:
-        body = {"org": org, "event_type": EVENT, "limit": 100}
-        r = _post(control_plane_url, token, "audit.list", {**body, "namespace": namespace})
+    def read(token: str, namespace: str | None = None, *, in_org: str = org) -> set[str]:
+        body = {"org": in_org, "event_type": EVENT, "limit": 100, "namespace": namespace}
+        r = _post(control_plane_url, token, "audit.list", body)
         assert r.status_code == 200, r.text[:300]
-        assert marks["deployment"] not in r.text, r.text[:300]
-        rows = r.json()["rows"]
-        for row in rows:
+        seen: set[str] = set()
+        for row in r.json()["rows"]:
             got = json.loads(row["subject"])
-            assert set(got) == set(subject("p")), sorted(got)
-            assert got["ids"] == {"subject": "public"}, got
-        return {w for w, m in marks.items() if any(m in row["subject"] for row in rows)}
+            # Under the deployment, other cases' events are listed beside these.
+            where = next((w for w, m in marks.items() if got.get("record_id") == m), None)
+            if where is not None:
+                assert set(got) == set(subject(where)), sorted(got)
+                assert got["ids"] == {"subject": "public"}, got
+                seen.add(where)
+        return seen
 
     tokens = {
         "reader_p": person(reader_p, [p], ["viewer"]),
         "reader_n": person("nina", [n], ["viewer"]),
+        "viewer": person("val", ["*"], ["viewer"]),
         "org_admin": person("boss", ["*"], ["org_admin"]),
         "platform_admin": person("pat", ["*"], ["platform_admin"]),
+        "wide_org_admin": mint_test_token(
+            org="*", namespaces=["*"], roles=["org_admin"], subject=f"olga-{tag}"
+        ),
+        "wide_platform_admin": mint_test_token(
+            org="*", namespaces=["*"], roles=["platform_admin"], subject=f"paula-{tag}"
+        ),
     }
     # The positive control: the events were written and the reader of P reads P's.
     wait_until(
@@ -19651,20 +19663,32 @@ def test_a_restores_widening_events_read_only_where_their_changes_were_filed(
         max_wait=15,
         description="the reader of P reads P's event",
     )
-    # A call naming `-` names no namespace: it reads as the org-wide read does.
+    # A call naming namespace `-` names no namespace: it reads as the org-wide read does. A
+    # token of the org naming org `-` reads its own org.
     expected = {
-        ("reader_p", None): {"p"},
-        ("reader_p", p): {"p"},
-        ("reader_n", None): {"n"},
-        ("reader_n", p): set(),
-        ("reader_n", "-"): {"n"},
-        ("org_admin", None): {"n", "org"},
-        ("org_admin", p): set(),
-        ("platform_admin", None): {"n", "org"},
-        ("platform_admin", p): set(),
+        ("reader_p", None, org): {"p"},
+        ("reader_p", p, org): {"p"},
+        ("reader_n", None, org): {"n"},
+        ("reader_n", p, org): set(),
+        ("reader_n", "-", org): {"n"},
+        ("reader_n", None, "-"): {"n"},
+        ("org_admin", None, org): {"n", "org"},
+        ("org_admin", p, org): set(),
+        ("org_admin", None, "-"): {"n", "org"},
+        ("platform_admin", None, org): {"n", "org"},
+        ("platform_admin", p, org): set(),
+        ("platform_admin", None, "-"): {"n", "org"},
+        ("wide_platform_admin", None, "-"): {"deployment"},
     }
-    for (who, namespace), shown in expected.items():
-        assert read(tokens[who], namespace) == shown, (who, namespace)
+    for (who, namespace, in_org), shown in expected.items():
+        assert read(tokens[who], namespace, in_org=in_org) == shown, (who, namespace, in_org)
+    # A viewer that claims `*` is no admin of the org, and an org-wide org admin administers
+    # no org: neither reads the org's event nor the deployment's.
+    for namespace in (None, "-"):
+        assert not read(tokens["viewer"], namespace) & {"p", "org"}, namespace
+    deployment = {"org": "-", "event_type": EVENT, "limit": 100}
+    r = _post(control_plane_url, tokens["wide_org_admin"], "audit.list", deployment)
+    assert r.status_code in _OK_STATUSES and marks["deployment"] not in r.text, r.text[:300]
 
 
 def test_a_viewer_reads_a_hold_narrowings_restore_event_without_its_targets(

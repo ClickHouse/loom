@@ -1681,37 +1681,39 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   restored outbox row says nothing about the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
-  namespace's readers and an org's event to the org's admins. No token's `audit.list` reads
-  a deployment's event (a revocation lifted, a rate limit, budget or setting raised), as
-  for every event filed on the deployment: the report of each run of the restore lists it
-  for the operator who ran it. A change filed on a namespace the restore lacks is filed on
-  its org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id`
-  (a request id may name the namespace): that namespace's readers went with it, and the
-  org's admins may not read the namespace or what it holds. The report names the
-  namespace, the key and the change for the operator. A sign-in link's event is
-  filed on its org and names its account's namespace, as the link's own `auth.sso_linked`
-  event does.
+  namespace's readers and an org's event to the org's admins and to platform admins. A
+  deployment's event (a revocation lifted, a rate limit, budget or setting raised) is read
+  by a platform admin whose token spans orgs (`*`), naming org `-`; a token of one org that
+  names `-` reads its own org. The report of each run of the restore lists every event for
+  the operator who ran it. A change filed on a namespace the restore lacks is filed on its
+  org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id` (a
+  request id may name the namespace): that namespace's readers went with it, and the org's
+  admins may not read the namespace or what it holds. The report names the namespace, the
+  key and the change for the operator. A sign-in link's event is filed on its org and names
+  its account's namespace, as the link's own `auth.sso_linked` event does.
 - Its subject names ids: the row's key without the org and namespace it is filed on, the
   record and its change, the parent a collection was moved under, which the collection's
-  readers see as its parent, and the set members the change added or removed to widen
-  access, never a value. Members are named only where every reader of the org sees them: a
-  directory group's members, a directory user's subjects and a service account's roles.
-  Any other set's members are counted (`2 removed`): a bot's, service account's or
-  consent's namespaces, a hold's targets, a repository's audience grants, a repository
-  group's members, a source group's members, keys and URIs. The report names the counted
-  members under `members` for the operator to put back, but keys, URIs, label mappings and
-  document digests, which are values. It names the change in plain words (`label`), the dashboard
-  control that makes it again (`control`, `—` where none does) and how (`redo`). Audit
-  log → Events prints it as "Not re-applied after a restore", with how to redo it. A change
-  whose restored row cannot be read by its key (a Postgres head keyed apart from its
-  record) has `checked` false, and both say "not checked: confirm before redoing": the
-  restored store may hold it.
+  readers saw as its parent once it was moved, and the set members the change added or
+  removed to widen access, never a value. Members are named only where every reader of the
+  org sees them: a directory group's members, a directory user's subjects and a service
+  account's roles. A list of them longer than 300 characters names its first members and
+  counts the rest. Any other set's members are counted (`2 removed`): a bot's, service
+  account's or consent's namespaces, a hold's targets, a repository's audience grants, a
+  repository group's members, a source group's members, keys and URIs. The report names
+  every member an event counts under `members` for the operator to put back, except keys,
+  URIs, label mappings and document digests, which are values. It names the change in
+  plain words (`label`), the dashboard control that makes it again (`control`, `—` where
+  none does) and how (`redo`). Audit log → Events prints it as "Not re-applied after a
+  restore", with how to redo it. A change whose restored row cannot be read by its key (a
+  Postgres head keyed apart from its record) has `checked` false, and both say "not
+  checked: confirm before redoing": the restored store may hold it.
 - The widening part of a change that also restricted is `widening part`: a bot whose
   ceiling lost one namespace and gained another has its loss made again and its gain
   listed, and a collection moved to a parent some subjects reach less and others more is
-  detached, with its attach under the new parent listed. A change that releases an earlier restriction of the same row and field names it
-  in `reverses`. A change a later restriction of the same row and field overrides names it
-  in `superseded_by`, and the report marks it `do not redo`.
+  detached, with its attach under the new parent listed. A change that releases an earlier
+  restriction of the same row and field names it in `reverses`. A change a later
+  restriction of the same row and field overrides names it in `superseded_by`, and the
+  report marks it `do not redo`.
 - A change the deployment's configuration made, such as a repository's audience grants an
   operator entry sets, is journalled with the configuration generation that made it. It
   gets no event: the configuration writes it again at the next start, while
