@@ -862,3 +862,35 @@ def test_the_check_after_the_record_reads_this_postgres_alone(
     down = instance_absorb._PgSide("postgres://there/loom", None, "postgres://down/loom")
     with pytest.raises(instance_absorb.AbsorbRefused, match="this deployment's Postgres could"):
         down.refuse_held(["acme"])
+
+
+def test_the_check_of_this_deployment_s_version_reads_its_own_postgres_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_check_here_version` runs before the source is judged, so it reads this
+    deployment's Postgres ledger and never the source's, which may be one a move left
+    behind, or down. An older ledger here is refused. Fails when the check reads both
+    sides' ledgers."""
+    from server.cli import deployment_version as dv
+    from server.core.schema.pg_migrate import migration_files
+    from server.core.schema.status import repo_migrations
+
+    files = [f.name for f in migration_files()]
+    ledger = list(files)
+    read: list[str] = []
+
+    def on_one(dsn: str, password: str | None, whose: str, work: Any) -> list[str]:
+        read.append(whose)
+        assert (dsn, work) == ("postgresql://here/loom", dv.postgres_ledger)
+        return ledger
+
+    monkeypatch.setattr(instance_absorb, "_on_one", on_one)
+    monkeypatch.setattr(dv, "clickhouse_ledger", lambda client, database: repo_migrations())
+    side = instance_absorb._PgSide("postgresql://source/loom", None, "postgresql://here/loom")
+    instance_absorb._check_here_version(object(), "loom", side)
+    assert read == ["this deployment's Postgres"]
+    ledger = files[:-1]
+    with pytest.raises(
+        instance_absorb.AbsorbRefused, match="this deployment is not at this command's Loom"
+    ):
+        instance_absorb._check_here_version(object(), "loom", side)

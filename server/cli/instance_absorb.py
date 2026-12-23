@@ -1526,14 +1526,18 @@ class _PgSide:
         n: int = self._on_here(lambda here: cp.drop_worker_state(here, orgs))
         return n
 
-    def ledgers(self) -> tuple[list[str], list[str]]:
-        """The migration files the source's Postgres and this one applied."""
+    def source_ledger(self) -> list[str]:
+        """The migration files the source's Postgres applied."""
         from server.cli.deployment_version import postgres_ledger
 
-        async def work(src: Any, here: Any) -> tuple[list[str], list[str]]:
-            return await postgres_ledger(src), await postgres_ledger(here)
+        got: list[str] = self._on_source(postgres_ledger)
+        return got
 
-        got: tuple[list[str], list[str]] = self._run(work)
+    def here_ledger(self) -> list[str]:
+        """The migration files this deployment's Postgres applied."""
+        from server.cli.deployment_version import postgres_ledger
+
+        got: list[str] = self._on_here(postgres_ledger)
         return got
 
     def check(self, orgs: list[str], fresh: list[str]) -> tuple[int, dict[str, str]]:
@@ -1781,26 +1785,29 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
 
 
 def _check_here_version(dst: Any, database: str, side: _PgSide | None) -> None:
-    """This deployment's stores are at this build's version."""
-    if why := rules.here_refusal(_standings(dst, database, side, here=True)):
+    """This deployment's stores are at this build's version. It reads this deployment's
+    stores alone: it runs before the source is judged, whose Postgres may be one a move
+    left behind, or down."""
+    ledger = side.here_ledger if side is not None else None
+    if why := rules.here_refusal(_standings(dst, database, ledger)):
         raise AbsorbRefused(why)
 
 
 def _check_source_version(src: Any, database: str, side: _PgSide | None) -> None:
     """The source's stores are at this build's version."""
-    if why := rules.source_refusal(_standings(src, database, side, here=False)):
+    ledger = side.source_ledger if side is not None else None
+    if why := rules.source_refusal(_standings(src, database, ledger)):
         raise AbsorbRefused(why)
 
 
-def _standings(client: Any, database: str, side: _PgSide | None, *, here: bool) -> list[Any]:
+def _standings(client: Any, database: str, pg_ledger: Callable[[], list[str]] | None) -> list[Any]:
     """The version standing of one side's stores: its ClickHouse, and under the Postgres
-    authority its Postgres."""
+    authority its Postgres, whose ledger `pg_ledger` reads."""
     from server.cli import deployment_version as dv
 
     standing = [dv.clickhouse_standing(dv.clickhouse_ledger(client, database))]
-    if side is not None:
-        pg_there, pg_here = side.ledgers()
-        standing.append(dv.postgres_standing(pg_here if here else pg_there))
+    if pg_ledger is not None:
+        standing.append(dv.postgres_standing(pg_ledger()))
     return standing
 
 
