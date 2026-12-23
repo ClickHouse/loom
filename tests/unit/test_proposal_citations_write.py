@@ -158,15 +158,21 @@ async def test_a_namespace_wide_write_cites_only_its_own_shared_documents(
     document is refused instead of counted as missed."""
     heads: dict[str, Any] = {}
 
-    async def document_heads(org: str, namespace: str, keys: list[str]) -> dict[str, Any]:
+    async def document_heads(
+        org: str, namespace: str, keys: list[str], **_k: Any
+    ) -> dict[str, Any]:
         assert (org, namespace) == ("o", "kb")
         return {k: heads[k] for k in keys if k in heads}
+
+    async def served(org: str, namespace: str, keys: Any, **_k: Any) -> list[str]:
+        return list(keys)
 
     async def check_citations(org: str, namespace: str, cited: Any) -> Any:
         answers = [CitationAnswer(verdict="unchecked", reason="missing") for _ in cited]
         return type("Out", (), {"citations": answers})()
 
-    monkeypatch.setattr(citations, "document_heads", document_heads)
+    monkeypatch.setattr(citations.documents_repo, "document_heads", document_heads)
+    monkeypatch.setattr(citations.copy_freshness, "served", served)
     monkeypatch.setattr(citations, "check_citations", check_citations)
     monkeypatch.setattr(citations, "current_auth", lambda: None)
     here = {"ref": {"key": "handbook", "version": 1}, "quote": QUOTE}

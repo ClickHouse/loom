@@ -4,6 +4,7 @@ the answer that never tells a consent the caller may not reach from a missing on
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -239,6 +240,76 @@ async def test_an_uncut_row_answers_its_last_use_and_whether_renewal_is_due(
     world.used = None
     out = await _list(_person())
     assert out.last_use_unread is True and out.delegations[0].last_used_at is None
+
+
+async def test_each_audience_is_listed_in_the_consent_pages_words_read_once_a_page(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    async def group_names(org: str, ids: list[str]) -> dict[str, str]:
+        asked.append(list(ids))
+        return {"eng": "Engineering", "g7": ""}
+
+    monkeypatch.setattr(sharing, "group_names", group_names)
+    world.consents = [
+        _consent(audiences=("everyone", "group:eng", "group:gone")),
+        _consent(consent_id="b" * 32, audiences=("group:eng", "group:g7", "public")),
+    ]
+    first, second = (await _list(_person())).delegations
+    assert first.audiences == ["everyone", "group:eng", "group:gone"]
+    assert first.audience_names == [
+        "everyone in the org",
+        "group Engineering",
+        "a group no longer in the org",
+    ]
+    # A group with no display name is named in words too, never by its id.
+    assert second.audience_names == [
+        "group Engineering",
+        "a group with no name",
+        "anyone outside the org",
+    ]
+    assert asked == [["eng", "g7", "gone"]]
+    world.consents = [_consent(audiences=("everyone",))]
+    assert (await _list(_person())).delegations[0].audience_names == ["everyone in the org"]
+    assert len(asked) == 1  # no group, no read
+
+
+async def test_the_last_uses_and_the_group_names_are_read_together(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names_read = asyncio.Event()
+
+    async def last_used(org: str, ids: list[str]) -> dict[str, datetime]:
+        # Read one after the other, the names' read would start only once this one ended.
+        await asyncio.wait_for(names_read.wait(), timeout=5)
+        return {}
+
+    async def group_names(org: str, ids: list[str]) -> dict[str, str]:
+        names_read.set()
+        return {"eng": "Engineering"}
+
+    monkeypatch.setattr(consent, "last_used", last_used)
+    monkeypatch.setattr(sharing, "group_names", group_names)
+    world.consents = [_consent(audiences=("group:eng",))]
+    [row] = (await _list(_person())).delegations
+    assert row.audience_names == ["group Engineering"]
+
+
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("store away"), BackendUnavailableError("groups away")]
+)
+async def test_unreadable_groups_still_list_each_consent_naming_its_groups_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    async def away(org: str, ids: list[str]) -> dict[str, str]:
+        raise failure
+
+    monkeypatch.setattr(sharing, "group_names", away)
+    world.consents = [_consent(audiences=("everyone", "group:eng"))]
+    [row] = (await _list(_person())).delegations
+    assert row.consent_id == CID and row.audiences == ["everyone", "group:eng"]
+    assert row.audience_names == ["everyone in the org", consent.UNREAD_GROUP]
 
 
 async def test_the_next_page_starts_after_the_last_rows_key(world: World) -> None:

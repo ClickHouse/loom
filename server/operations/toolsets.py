@@ -63,6 +63,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "knowledge.draft_decide",
         # A collection's document rules hold agents' writes: a person sets them.
         "collection.document_rules_set",
+        # Deleting a collection erases the namespace it removes, and over MCP an erasure
+        # reaches one session at most (erasure.request there serves that scope alone).
+        "collection.delete",
         # A person lets held documents go: a release runs deferred deletions.
         "knowledge.legal_hold.update",
         "knowledge.legal_hold.release",
@@ -279,7 +282,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
-        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        # Nor retire a branch index or a whole repository: each erases the namespaces it
+        # removes, which a person does in the dashboard.
+        "code.repo.remove",
         "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.

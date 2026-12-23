@@ -1054,6 +1054,10 @@ class AuthSettings(BaseModel):
     # across server copies (at least one each); past it 429. An unreadable limiter refuses.
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
+    # Removal entries of one org a read loads to decide which labelled rows to hide. Past
+    # it every row that carries a removal is hidden from every reader (fails closed).
+    label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
+
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
     auth_machine_discovery_ttl_s: Annotated[int, LIVE] = Field(default=3600, gt=0)

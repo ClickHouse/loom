@@ -255,6 +255,7 @@
  "knowledge_window_tokens_prose",
  "knowledge_window_tokens_tables",
  "knowledge_window_tokens_transcript",
+ "label_removals_max",
  "langfuse_timeout_s",
  "live_breaker_cooldown_s",
  "live_breaker_failures",

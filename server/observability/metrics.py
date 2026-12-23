@@ -1150,12 +1150,17 @@ def _init_auth_instruments(meter: Any) -> None:
             " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
             " (the link was opened by another account than the one it was made for),"
             " issued (a code redemption or an exchange minted a"
-            " token), member_issued (an exchange for a group consent's member did),"
-            " refused (the consent, code or grant does not hold), person_unknown,"
-            " not_member and opted_out (a person assertion named no person, one no group"
-            " consent of the bot holds, or one who opted out), inactive"
-            " (delegation off, the bot or the person not active, or the person left the"
-            " group) or unavailable (what decides it could not be read)"
+            " token), member_issued (an exchange for a group consent's member did), bound"
+            " (that token is bound to an audience the person consented to), refused (the"
+            " consent, code or grant does not hold), audience_not_permitted (the bot asked"
+            " for an audience the consent does not bind, or a group consent's token for a"
+            " person whose own consent binds audiences), audience_ambiguous (it asked for"
+            " none of the several the consent binds), person_unknown, not_member and"
+            " opted_out (a person assertion named no person, one no group consent of the"
+            " bot holds, or one who opted out), inactive (delegation off, the bot or the"
+            " person not active, or the person left the group) or unavailable (what decides"
+            " it could not be read). A redemption or exchange that waits for every replica"
+            " to run the build that serves it is not counted"
         ),
         unit="1",
     )
@@ -1707,8 +1712,9 @@ def record_agent_provisioned(*, outcome: str) -> None:
 @public_only
 def record_delegation(*, outcome: str) -> None:
     """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
-    denied, hint_mismatch, issued, member_issued, refused, not_member, opted_out,
-    person_unknown, inactive or unavailable. Never raises."""
+    denied, hint_mismatch, issued, member_issued, bound (beside issued), refused,
+    audience_not_permitted, audience_ambiguous, not_member, opted_out, person_unknown,
+    inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:

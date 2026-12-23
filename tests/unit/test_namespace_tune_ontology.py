@@ -223,10 +223,11 @@ async def test_no_draft_reads_no_writers(world: World) -> None:
 @pytest.mark.parametrize(
     ("registered", "stored"),
     [
-        # Rejected as drafted, from a point write's stem or an extraction's double stem.
+        # Rejected as drafted, from the stem triples store or a double stem stored triples
+        # can also hold.
         ("found_by", "found_by"),
         ("find_by", "find_by"),
-        # Registered by hand: blocks both the point write's and the extraction's form.
+        # Registered by hand: blocks both the stem and the double stem.
         ("founded_by", "found_by"),
         ("founded_by", "find_by"),
         # A seed relation's name, stored by retiring the relation: an entry of the

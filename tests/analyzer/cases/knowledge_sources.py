@@ -75,7 +75,7 @@ async def _candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
         tags_every=c["filtered"],
         dated=DateRange(_DATED, _DATED) if c["filtered"] else None,
     )
-    where, params = _common_where(query)
+    where, params = await _common_where(query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(source_tags=["source-id:" + _SOURCE], toks=query.tokens, keys=query.keys)
     coarse = ["owner:reader"] if c["coarse"] else None

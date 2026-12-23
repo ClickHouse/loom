@@ -872,6 +872,7 @@
  "knowledge_window_tokens_prose": 400,
  "knowledge_window_tokens_tables": 400,
  "knowledge_window_tokens_transcript": 400,
+ "label_removals_max": 10000,
  "langfuse_capture_io_level": "off",
  "langfuse_circuit_cooldown_s": 30.0,
  "langfuse_circuit_failure_threshold": 5,

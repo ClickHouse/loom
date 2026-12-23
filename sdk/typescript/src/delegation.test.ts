@@ -11,7 +11,7 @@ import {
   MemoryGrantStore,
   type TokenForOptions,
 } from "./delegation.js";
-import { AuthError, BackendUnavailable, DelegationRequired } from "./errors.js";
+import { AuthError, BackendUnavailable, DelegationRequired, NotAppliedError } from "./errors.js";
 import { MachineLogin } from "./machine.js";
 import type { FetchLike } from "./transport.js";
 
@@ -37,8 +37,11 @@ function requiredAnswer(link = ""): Answer {
 
 type Answer = { status: number; body: Record<string, unknown> };
 
-/** The token endpoint and `delegation.consent_link`: every request is recorded. */
-function server(token: Answer[] = []) {
+/**
+ * The token endpoint and `delegation.consent_link`, which echoes the audiences it signed unless
+ * `older`, a server a release behind: every request is recorded.
+ */
+function server(token: Answer[] = [], older = false) {
   const forms: Record<string, string>[] = [];
   const links: Record<string, unknown>[] = [];
   const fetch = vi.fn(async (url: string, init: RequestInit) => {
@@ -48,8 +51,10 @@ function server(token: Answer[] = []) {
       return new Response(JSON.stringify(a.body), { status: a.status });
     }
     expect(url).toBe(`${BASE}/v1/delegation.consent_link`);
-    links.push(JSON.parse(String(init.body)));
-    return Response.json({ url: `${BASE}/oauth/delegate?state=s${links.length}`, expires_at: "-" });
+    const sent = JSON.parse(String(init.body));
+    links.push(sent);
+    const echo = older ? {} : { audiences: sent.audiences ?? [] };
+    return Response.json({ url: `${BASE}/oauth/delegate?state=s${links.length}`, expires_at: "-", ...echo });
   });
   return { forms, links, fetch };
 }
@@ -254,6 +259,115 @@ describe("Delegation.tokenFor", () => {
       DelegationRequired,
     );
     expect(s.links[0]?.return_url).toBe(RETURN);
+  });
+});
+
+describe("Delegation audiences", () => {
+  it("asks for the audiences given and binds each token to one", async () => {
+    const s = server([
+      issued("at-eng", { aud_principal: "group:eng" }),
+      issued("at-all", { aud_principal: "everyone" }),
+    ]);
+    const store = new MemoryGrantStore();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    const link = await d.consentLink({ person: PERSON, audiences: ["group:eng", "everyone"] });
+    expect(link).toBe(`${BASE}/oauth/delegate?state=s1`);
+    expect(s.links[0]).toMatchObject({ platform_user_hint: PERSON, audiences: ["group:eng", "everyone"] });
+    await expect(d.consentLink({ person: PERSON })).resolves.toMatch(/state=s2$/);
+    expect(s.links[1]).not.toHaveProperty("audiences");
+
+    store.put(`grant:${PERSON}`, "grant-1");
+    const eng = await d.tokenFor({ person: PERSON, audience: "group:eng" });
+    const all = await d.tokenFor({ person: PERSON, audience: "everyone" });
+    expect(s.forms.map((f) => f.aud_principal)).toEqual(["group:eng", "everyone"]);
+    expect([eng.audPrincipal, all.audPrincipal]).toEqual(["group:eng", "everyone"]);
+    expect(await d.tokenFor({ person: PERSON, audience: "group:eng" })).toBe(eng);
+    expect(s.forms).toHaveLength(2);
+    expect(JSON.stringify(eng)).toMatch(/"audPrincipal":"group:eng"/);
+  });
+
+  it("shares one cached token among the spellings of one audience", async () => {
+    const s = server([issued("at-eng", { aud_principal: "group:eng" })]);
+    const d = new Delegation(bot(s.fetch), { store: withGrant(), returnUrl: RETURN, fetch: s.fetch });
+    const eng = await d.tokenFor({ person: PERSON, audience: " Group:ENG " });
+    expect(await d.tokenFor({ person: PERSON, audience: "group:eng" })).toBe(eng);
+    expect(s.forms.map((f) => f.aud_principal)).toEqual(["group:eng"]);
+  });
+
+  it("asks a person with no grant for the token's audience", async () => {
+    const s = server();
+    const d = new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch });
+    await expect(d.tokenFor({ person: PERSON, audience: "group:eng" })).rejects.toBeInstanceOf(DelegationRequired);
+    expect(s.links[0]?.audiences).toEqual(["group:eng"]);
+    // A group consent binds no audience: no person assertion is exchanged for one asked.
+    expect(s.forms).toEqual([]);
+  });
+
+  it("drops the person's token for every audience when the consent no longer holds", async () => {
+    const s = server([
+      issued("at-eng", { aud_principal: "group:eng" }),
+      { status: 400, body: { error: "invalid_grant", reason: "delegation_required", consent_link: "l" } },
+      issued("at-eng-2", { aud_principal: "group:eng" }),
+    ]);
+    const store = withGrant();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    await d.tokenFor({ person: PERSON, audience: "group:eng" });
+    await expect(d.tokenFor({ person: PERSON, audience: "everyone" })).rejects.toBeInstanceOf(DelegationRequired);
+    store.put(`grant:${PERSON}`, "grant-2");
+    expect((await d.tokenFor({ person: PERSON, audience: "group:eng" })).accessToken).toBe("at-eng-2");
+    expect(s.forms).toHaveLength(3);
+  });
+
+  it("refuses a link and a token a server a release behind does not bind", async () => {
+    const s = server(
+      [
+        issued("at-any", { refresh_token: "grant-2" }),
+        issued("at-all", { aud_principal: "everyone" }),
+        issued("at-eng", { aud_principal: "group:eng" }),
+      ],
+      true,
+    );
+    const store = withGrant();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    const link = d.consentLink({ person: PERSON, audiences: ["group:eng"] });
+    await expect(link).rejects.toMatchObject({ name: "NotAppliedError", fields: ["audiences"] });
+    await expect(d.consentLink({ person: PERSON })).resolves.toMatch(/state=s2$/);
+
+    for (const bound of ["no audience", "everyone"]) {
+      const token = d.tokenFor({ person: PERSON, audience: "group:eng" });
+      await expect(token).rejects.toBeInstanceOf(NotAppliedError);
+      await expect(token).rejects.toThrow(`bound to ${bound}, not group:eng`);
+    }
+    // The re-signed grant is kept; neither unbound token is: the next call exchanges again.
+    expect(store.get(`grant:${PERSON}`)).toBe("grant-2");
+    const eng = await d.tokenFor({ person: PERSON, audience: " Group:ENG " });
+    expect([eng.accessToken, eng.audPrincipal]).toEqual(["at-eng", "group:eng"]);
+    expect(s.forms).toHaveLength(3);
+  });
+
+  it("asks for the audience asked when a lapsed consent's refusal carries no link", async () => {
+    const s = server([requiredAnswer()]);
+    const store = withGrant();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    const err = await d
+      .tokenFor({ person: PERSON, audience: " Group:ENG ", clientState: "t-1" })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DelegationRequired);
+    expect((err as DelegationRequired).consentLink).toBe(`${BASE}/oauth/delegate?state=s1`);
+    expect(s.links[0]).toMatchObject({ audiences: ["group:eng"], client_state: "t-1" });
+    expect(s.forms.map((f) => f.subject_token_type)).toEqual([REFRESH]);
+    expect(store.get(`grant:${PERSON}`)).toBeUndefined();
+  });
+
+  it("binds the first token of a redeemed code to the audience given", async () => {
+    const s = server([issued("at1", { refresh_token: "grant-1", aud_principal: "everyone" })]);
+    const store = new MemoryGrantStore();
+    store.put(`verifier:${PERSON}`, "v".repeat(64));
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    await d.redeem({ code: "code-1", person: PERSON, audience: "everyone" });
+    expect(s.forms[0]?.aud_principal).toBe("everyone");
+    expect((await d.tokenFor({ person: PERSON, audience: "everyone" })).accessToken).toBe("at1");
+    expect(s.forms).toHaveLength(1);
   });
 });
 

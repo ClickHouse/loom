@@ -1994,7 +1994,7 @@ What a Git remote shows before anything is written — every branch with its hea
 
 Retire a repository index.
 
-`POST /v1/code.repo.remove` · MCP `loom_code_repo_remove` · role `admin` · idempotent · audited · stable
+`POST /v1/code.repo.remove` · not served over MCP · role `admin` · idempotent · audited · stable
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
