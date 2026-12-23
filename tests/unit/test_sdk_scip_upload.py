@@ -346,6 +346,89 @@ def test_a_doubled_package_the_index_only_calls_into_is_refused(
     assert code == 2 and package in err and server.parts == []
 
 
+_REL_A_SRC = """import { Derived } from "../../c/src/index.js";
+export class Child extends Derived {
+  f(): void {}
+}
+"""
+_REL_C_SRC = """import { Base } from "../../b/src/index.js";
+export class Derived extends Base {}
+"""
+_REL_B_SRC = """export class Base {
+  f(): void {}
+}
+"""
+
+
+def _relationship_only_index(root: Path) -> Path:
+    """An index of member `a` alone: `Child` extends c's `Derived`, which inherits `f`
+    from b's `Base`. b appears only as a relationship target in `doc.symbols`
+    (`Child` and `Child.f` are implementations of `Base` and `Base.f`), in no occurrence."""
+    from tests.unit.test_scip_ts_kind_prepass import _occ, _pb
+
+    for name, src in (("a", _REL_A_SRC), ("b", _REL_B_SRC), ("c", _REL_C_SRC)):
+        (root / name / "src").mkdir(parents=True)
+        (root / name / "package.json").write_text(f'{{"name": "{name}", "version": "1.0.0"}}')
+        (root / name / "src" / "index.ts").write_text(src)
+    (root / "package.json").write_text('{"name": "syn", "private": true}')
+    a, b, c = (f"scip-typescript npm {n} 1.0.0 src/`index.ts`/" for n in "abc")
+    index = _pb().Index()
+    index.metadata.project_root = root.as_uri()
+    doc = index.documents.add()
+    doc.relative_path = "a/src/index.ts"
+    _occ(doc, c + "Derived#", [0, 9, 16])  # the import
+    _occ(doc, a + "Child#", [1, 13, 18], [1, 0, 3, 1])
+    _occ(doc, c + "Derived#", [1, 27, 34])
+    _occ(doc, a + "Child#f().", [2, 2, 3], [2, 2, 2, 14])
+    for symbol, targets in (
+        (a + "Child#", [c + "Derived#", b + "Base#"]),
+        (a + "Child#f().", [b + "Base#f()."]),
+    ):
+        si = doc.symbols.add()
+        si.symbol = symbol
+        for target in targets:
+            rel = si.relationships.add()
+            rel.symbol = target
+            rel.is_implementation = True
+    out = root / "rel.scip"
+    out.write_bytes(index.SerializeToString())
+    return out
+
+
+@pytest.mark.parametrize("window", [["a/src/index.ts"], None])
+def test_a_doubled_package_named_only_by_a_relationship_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    window: list[str] | None,
+) -> None:
+    """The reviewer's repro: an index of `a` alone names b only as the target of
+    `Child.f`'s `is_implementation` relationship. The intact checkout converts with the
+    override on `b.src.index::Base::f`; with b's package.json copied to aa/, the
+    conversion is refused, naming b, with and without the changed-files window, and
+    `loom scip-upload` exits 2 with nothing sent."""
+    root = tmp_path / "ts"
+    root.mkdir()
+    index = _relationship_only_index(root)
+    whole = tmp_path / "intact.json"
+    write_delta_file(index, whole, commit=SHA, producer="scip-typescript", changed_files=window)
+    edges = [e for f in json.loads(whole.read_text())["files"] for e in f["edges"]]
+    assert ("overrides", "b.src.index::Base::f") in {
+        (e["edge_kind"], e["to_qualified_name"]) for e in edges
+    }
+    _copy_b_to_aa(root)
+    out = tmp_path / "d.json"
+    package = "package b is referred to in the index and at aa, b in the checkout"
+    with pytest.raises(ValueError, match=re.escape(package)):
+        write_delta_file(index, out, commit=SHA, producer="scip-typescript", changed_files=window)
+    assert not out.exists()
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = [*_args(index)]
+    argv[argv.index("clang")] = "typescript"
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and package in err and server.parts == []
+
+
 def test_the_server_tier_still_converts_a_checkout_without_one_package(
     tmp_path: Path,
 ) -> None:

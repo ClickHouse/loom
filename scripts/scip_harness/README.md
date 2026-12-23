@@ -251,8 +251,9 @@ What the converter makes of a scip-typescript symbol
   reads merge the tiers by qualified name; `loom scip-upload` (the SDK's
   `write_delta_file`) refuses the whole conversion, naming the package, when
   the checkout does not declare each package the index defines files of
-  exactly once, at the index's own directory, or declares a package the index
-  only refers to more than once;
+  exactly once, at the index's own directory, or declares more than once a
+  package any other symbol it reads names (an occurrence, a
+  `SymbolInformation` or a relationship target);
 - `Name#` is a class / interface / type alias / enum (the keyword on the
   definition's line decides), `f().` a function or method, `x.` a
   const — or a function when its definition has a body span (a const-bound

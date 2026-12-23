@@ -150,7 +150,7 @@ class _TsContext:
         # {package: the directories the index defines its own files in}, read
         # index-wide before any window is cut (`_ts_prepass`)
         self.indexed: dict[str, set[str]] = {}
-        # every package a document refers to, defined in the index or not
+        # every package a symbol of a document names, defined in the index or not
         self.named: set[str] = set()
 
 
@@ -355,17 +355,31 @@ def _ts_symbol_file(symbol: str) -> str | None:
     return f"{pkg_dir}/{found[1]}" if pkg_dir else found[1]
 
 
+def _doc_symbols_read(doc: Any) -> Iterator[str]:
+    """Every symbol a document carries that the converter reads: its occurrences, its
+    `SymbolInformation` and their relationship targets."""
+    for occ in doc.occurrences:
+        yield occ.symbol
+    for si in doc.symbols:
+        yield si.symbol
+        for rel in si.relationships:
+            yield rel.symbol
+
+
 def _ts_note_package_dirs(doc: Any, indexed: dict[str, set[str]], named: set[str]) -> None:
-    """Note each package `doc` refers to, and the directory of each package it defines
-    symbols of its own file in: the document's path less the symbol's path inside the
-    package."""
+    """Note each package any symbol of `doc` names, and the directory of each package it
+    defines symbols of its own file in: the document's path less the symbol's path
+    inside the package."""
+    for symbol in _doc_symbols_read(doc):
+        found = _ts_symbol_package_file(symbol)
+        if found is not None:
+            named.add(found[0])
     rel = doc.relative_path
     for occ in doc.occurrences:
+        if not occ.symbol_roles & 0x1:
+            continue
         found = _ts_symbol_package_file(occ.symbol)
         if found is None:
-            continue
-        named.add(found[0])
-        if not occ.symbol_roles & 0x1:
             continue
         if rel == found[1] or rel.endswith("/" + found[1]):
             indexed.setdefault(found[0], set()).add(rel[: len(rel) - len(found[1])].rstrip("/"))
@@ -376,9 +390,10 @@ def _ts_checkout_mismatch(
 ) -> str:
     """Why the checkout cannot convert the index: the first package the index defines
     files of that the workspace does not declare exactly once, at the index's own
-    directory, or the first package it only refers to that the workspace declares more
-    than once; '' when every package maps. A symbol of a missing package would read as
-    an external, and one of a moved or doubled package would land in another directory."""
+    directory, or the first package only another symbol names (`_doc_symbols_read`) that
+    the workspace declares more than once; '' when every package maps. A symbol of a
+    missing package would read as an external, and one of a moved or doubled package
+    would land in another directory."""
     for name in sorted(indexed):
         at = sorted(indexed[name])
         found = workspace.get(name, [])
