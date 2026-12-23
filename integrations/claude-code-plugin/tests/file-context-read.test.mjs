@@ -429,6 +429,30 @@ test("a repository named too late to ask its status is kept: the next read asks 
   }
 });
 
+test("a read asks again for a repository whose lookup had less time than this one has", async () => {
+  const box = sandbox();
+  const row = { org: "o", namespace: "code-x-1", repo: "o/x", branch: "main", primary_namespace: "code-x" };
+  const srv = await loom("ok", { repos: { repos: [row] } });
+  addRemote(box);
+  const unanswered = (boundMs) => {
+    const entry = { ts: Date.now(), indexed: false, unresolved: true, by: "test", boundMs };
+    writeCache(box.dir, entry, box.tmp, { serverUrl: srv.url, token: TOKEN });
+  };
+  const next = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, { LOOM_ORG: "o" });
+  try {
+    unanswered(READ_LOOKUP_TIMEOUT_MS);
+    await next("src/a.py");
+    assert.deepEqual(srv.urls.splice(0), ["/v1/memory.for_file"], "one that had as long stands for its minute");
+    unanswered(READ_LOOKUP_TIMEOUT_MS / 2);
+    await next("src/b.py");
+    assert.deepEqual(srv.urls, ["/v1/code.repos", "/v1/code.index_status", "/v1/memory.for_file"]);
+    assert.deepEqual(srv.teams, [undefined, ["code-x"]]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
 test("an error from the repository lookup is no miss when git uses up the rest of the time", SLOW_GIT, async () => {
   const box = sandbox();
   const srv = await loom("error");

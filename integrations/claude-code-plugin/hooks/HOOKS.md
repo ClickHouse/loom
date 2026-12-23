@@ -1338,7 +1338,8 @@ in.
   server did not answer: the request then lacks the id of a fork's parent
   that only the server names, so the file's next read or edit asks again.
   Where the mode runs the code index, a read or an edit that asks renews
-  first a repository lookup that is ten minutes old, since the team-rules
+  first a repository lookup that is ten minutes old, or that went unanswered
+  in less time than this one has, since the team-rules
   namespace comes from it and under Claude Code only a shell read, search or
   issue search the code hook judges looks the checkout up before a shell
   command: 1 s for its first request and what is left of it, 0.5 s at

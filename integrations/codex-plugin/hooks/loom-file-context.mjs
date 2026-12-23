@@ -304,8 +304,9 @@ function diskPath(abs) {
   return link ? path.join(realPath(path.dirname(abs)), path.basename(abs)) : realPath(abs);
 }
 
-/** Renew the checkout's repository entry when it has lapsed, where the mode
- *  runs the code index it comes from. Under Claude Code only a shell read,
+/** Renew the checkout's repository entry, where the mode runs the code index
+ *  it comes from, when it has lapsed or its lookup went unanswered in less
+ *  time than this one has (`standsFor`). Under Claude Code only a shell read,
  *  search or issue search the code hook judges looks the checkout up before a
  *  shell command, so a session that works through other shell commands lets
  *  the shared entry lapse, and with it the team namespace of this request. The
@@ -322,7 +323,7 @@ function diskPath(abs) {
  *  entry is unresolved after it too. */
 async function renewRepoEntry(root, deadline = Infinity) {
   const leftMs = () => deadline - Date.now();
-  if (!CODE || !root || leftMs() < READ_LEAST_MS || readCache(root)) return false;
+  if (!CODE || !root || leftMs() < READ_LEAST_MS) return false;
   const ends = [];
   const notSent = new Error("no time left for the repository lookup");
   const post = async (op, body, bound) => {
