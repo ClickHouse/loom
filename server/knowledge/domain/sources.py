@@ -184,7 +184,7 @@ SLACK_NAME_RULES_MIGRATION = 352
 # The migration whose build first keeps a source's recheck age (RECHECK_AFTER_S) in its
 # options: a source stores one only once every live process runs it, since an older
 # build rewrites a native row's options from the keys it knows and would drop it.
-RECHECK_AGE_MIGRATION = 355
+RECHECK_AGE_MIGRATION = 356
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
