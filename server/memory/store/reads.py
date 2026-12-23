@@ -513,13 +513,13 @@ async def live_heads(
     rejected and redacted heads included: a namespace that holds an id under two keys
     answers two. `namespaces`: only heads in these and their readable shadows, the same
     names under either authority, judged by the request's label scope of them; None reads
-    every namespace of `org`, under the request's org-wide scope: while it leaves rows
-    out, the heads carry their label columns and each is judged by its own namespace's
-    scope (`_readable`); an empty list none. A head its scope leaves out is absent. An id
-    that is no UUID holds no head. `strong`: read with sequential consistency. More than
-    `LIVE_HEADS_IDS_MAX` ids is a ValueError. On ClickHouse the namespaces go a form field
-    a statement, and each head is judged after its version is resolved
-    (`label_scope.admits`)."""
+    every namespace of `org` but the shadows, under the request's org-wide scope: while
+    it leaves rows out, the heads carry their label columns and each is judged by its own
+    namespace's scope (`_readable`); an empty list none. A head its scope leaves out is
+    absent. An id that is no UUID holds no head. `strong`: read with sequential
+    consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError. On ClickHouse the
+    namespaces go a form field a statement, and each head is judged after its version is
+    resolved (`label_scope.admits`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     wanted: set[str] = set()
@@ -560,16 +560,15 @@ async def live_heads(
 
 
 async def _readable(org: str, heads: list[IdHead], label: LabelScope) -> list[IdHead]:
-    """The heads the request may read, each judged by its namespace's label scope
-    (`label_scope.admits`), as a read by id of that namespace judges its row. While the
-    org-wide `label` the heads were read under leaves no row out, they carry no label
-    column and that one scope decides: only a shadow's head, which an org-wide read never
-    serves, is left out."""
+    """The heads the request may read under the org-wide `label` they were read under.
+    An org-wide read serves no shadow row, so a shadow's head is left out whatever its
+    label set. While `label` leaves rows out, each other head is judged by its namespace's
+    label scope (`label_scope.admits`), as a read by id of that namespace judges its row;
+    otherwise the heads carry no label column and that one scope keeps them all."""
+    heads = [h for h in heads if not is_shadow(h.namespace)]
     if not label.reads_labels:
-        return [h for h in heads if not is_shadow(h.namespace)]
-    scopes = {
-        ns: await label_scope.scope(org, [target_of(ns)]) for ns in {h.namespace for h in heads}
-    }
+        return heads
+    scopes = {ns: await label_scope.scope(org, [ns]) for ns in {h.namespace for h in heads}}
     return [h for h in heads if label_scope.admits(h, scopes[h.namespace])]
 
 

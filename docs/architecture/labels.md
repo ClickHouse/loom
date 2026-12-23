@@ -162,7 +162,11 @@ admits it to the removed namespace now (`authz.row_reach`) at the incarnation th
 names. For each target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
-an org-wide read), so a read in an org with no removal entry tests no label column.
+an org-wide read), so a read in an org with no removal entry tests no label column. One
+read selects a label column all the same: the rows a hypothesis's status is derived from
+(`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
+experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
+the status is the same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
@@ -204,32 +208,36 @@ each rewrite carries the row's label columns and no refusal is skipped; so do a 
 draft limits and its check that a row every reader of the namespace reads cites no one
 user's document.
 
-A keyed or by-id memory read takes the condition the same way. `get_by_key` and
-`get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and the whole
-condition in the `WHERE` after `FINAL`; a fetch by exact `(memory_id, version)` after a
-locate names the namespaces alone, since the located versions already passed the
+A keyed or by-id memory read without a time field takes the condition the same way.
+`get_by_key` and `get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and
+the whole condition in the `WHERE` after `FINAL`; a fetch by exact `(memory_id, version)`
+after a locate names the namespaces alone, since the located versions already passed the
 condition. A read that resolves versions with `argMax` tests the condition in its
 `HAVING`, and selects the newest version's label columns under their own names only while
 the condition reads them (`LabelScope.reads_labels`), so a scope with nothing to leave out
 renders no label column. A history reads each version under the condition, so a hidden
-version is absent from it. A statement kept as text marks the whole condition `/*label*/`,
-the names alone `/*key*/` and those label columns `/*newest_label*/`, and
-`server.memory.store.sql.with_label` renders them. A Postgres head read puts `where_pg`
-beside its other terms, the search reads of the heads (`live_versions`, `chunk_heads`,
-`parent_heads`, `duplicate_status`, `usage_rows`) included; a read that loads heads by id
-or by key and filters them in Python (`heads_by_ids`, the conflict check's peer heads)
-applies `admits` to each head. `live_heads` judges the heads of the namespaces it is given
-under their scope: in the `WHERE` of the Postgres heads, and with `admits` after
-ClickHouse resolves each key's head in the namespaces `key_sql` names. Read for every
-namespace, as an id's holders are, it reads the heads' label columns and judges each head
-by its own namespace's scope only while the request's org-wide scope leaves rows out.
-Otherwise that one scope decides and leaves out only a shadow's heads, so a caller with
-nothing to leave out in its org sends no label column and loads no other scope. The
-conflict check, the dedupe reads and the pinned-peer statement take the condition too, so
-a write is judged only against the rows its caller may read, and a hidden row reads as
-absent to the request; a dedupe read of the rows a search pooled, or of the ids they name,
-scopes each namespace by its target. A `memory.bulk_set` entry folds into a keeper of its
-bytes only when the caller may read the keeper's newest version
+version is absent from it. A read at another time (`as_of` or `known_as_of`, as
+`memory.get`, `memory.get_by_id` and `memory.list` take them) reads the version history
+(`server.memory.store.past_time`) under the plain namespace filter, so it serves a version
+that the same read with no time field answers as missing. A statement kept as text marks
+the whole condition `/*label*/`, the names alone `/*key*/` and those label columns
+`/*newest_label*/`, and `server.memory.store.sql.with_label` renders them. A Postgres head
+read puts `where_pg` beside its other terms, the search reads of the heads
+(`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
+included; a read that loads heads by id or by key and filters them in Python
+(`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
+`live_heads` judges the heads of the namespaces it is given under their scope: in the
+`WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
+in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it
+leaves out every shadow's head, since an org-wide read serves no shadow row. It reads the
+other heads' label columns and judges each by its own namespace's scope only while the
+request's org-wide scope leaves rows out; otherwise that one scope keeps them all, so a
+caller with nothing to leave out in its org sends no label column and loads no other
+scope. The conflict check, the dedupe reads and the pinned-peer statement take the
+condition too, so a write is judged only against the rows its caller may read, and a
+hidden row reads as absent to the request; a dedupe read of the rows a search pooled, or
+of the ids they name, scopes each namespace by its target. A `memory.bulk_set` entry folds
+into a keeper of its bytes only when the caller may read the keeper's newest version
 (`bulk_set._bulk_identity_dupes`, and `admits` on the Postgres keepers' heads), and only
 into a row of the batch's own namespace, where the entry is reinforced.
 

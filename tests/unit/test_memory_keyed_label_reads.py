@@ -227,6 +227,32 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
     assert asked == [None, None]
 
 
+@pytest.mark.parametrize("unheld", [{}, {"other": (ENTRY,)}], ids=["plain", "narrowed"])
+async def test_an_id_resolution_serves_no_shadow_head(
+    unheld: dict[str, tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the id resolution behind a read by id resolves an id to a shadow whose
+    label set its target's scope may read, in an org that holds a removal the caller
+    lacks or in one that holds none: an org-wide read serves no shadow row, so the answer
+    must not hang on an unrelated removal."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if targets is None:
+            return LabelScope(targets=None, unheld=unheld)
+        mine = {t: e for t, e in unheld.items() if t in targets}
+        return LabelScope(targets=targets, unheld=mine, shadows={shadow: (5,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    heads = [
+        {"namespace": ns, "id": MID, "deleted_at": None, "head_status": "active"}
+        | {"redacted": False, "reach_removed": [], "label_set_id": 5}
+        for ns in (NS, shadow)
+    ]
+    ch = RecordingCH().on("argMax(memory_id", heads)
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+
+
 async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -551,14 +577,6 @@ async def test_a_postgres_key_read_binds_the_condition_beside_its_terms(
     for sql, args in calls:
         assert "?|" in sql and "namespace = $" not in sql.replace("namespace = ANY", "")
         assert [ENTRY] in args and [NS] in args
-
-
-async def test_a_postgres_key_read_takes_no_scope_of_another_namespace() -> None:
-    """Fails when a key's head is read under a label scope built for another namespace,
-    which would read that namespace's head of the key."""
-    other = LabelScope(targets=("other",))
-    with pytest.raises(ValueError, match="other"):
-        await pg_memory.head_by_key((ORG, NS, "bot", "-", "-", "k"), label=other, scope=None)
 
 
 async def test_a_write_reads_the_head_whatever_its_caller_may_read(

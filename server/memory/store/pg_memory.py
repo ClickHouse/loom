@@ -3118,12 +3118,10 @@ async def head_by_key(
 ) -> dict[str, Any] | None:
     """The head of one key, or None. An agent of '*' reads the key under any agent, of a
     named user and session, a served head first and then the newest
-    (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does. A head `label` leaves out
-    is not read. `label` is a scope of the key's namespace alone, whose condition names
-    it: a scope of another namespace raises ValueError rather than read that one."""
-    org, namespace, agent, uid, sid, memory_key = key
-    if label.targets != (namespace,):
-        raise ValueError(f"a label scope of {label.targets} reads no key of {namespace!r}")
+    (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does. `label` is the scope of
+    the key's namespace the caller reads under, and its condition names that namespace:
+    a head it leaves out is not read."""
+    org, _, agent, uid, sid, memory_key = key
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
     args: list[Any] = [org, memory_key]
