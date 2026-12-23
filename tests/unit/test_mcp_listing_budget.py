@@ -48,6 +48,7 @@ from server.transport.mcp_schemas import (
     set_tool_loading,
 )
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses, marked
+from tests.unit.mcp_listing import budget_tokens as _tok
 from tests.unit.mcp_listing import listed_tools
 
 OPS = {op.name: op for op in ALL_OPERATIONS}
@@ -56,10 +57,6 @@ TOOL_TO_OP = {op.mcp_tool_name: op.name for op in ALL_OPERATIONS}
 
 def _listing(toolset: str, code: bool, profile: str | None = None) -> list[dict]:
     return list(listed_tools(toolset, profile, code=code).values())
-
-
-def _tok(obj) -> int:
-    return len(json.dumps(obj, separators=(",", ":"))) // 4
 
 
 # ---------------------------------------------------------------- profiles

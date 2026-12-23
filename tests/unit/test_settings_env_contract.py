@@ -131,6 +131,12 @@ _VALID = {
     # ClickHouse identifiers.
     "ch_profile_analyst": "analyst_work",
     "ch_profile_live": "live_work",
+    # s3:<named collection> or disk:<backup disk>.
+    "backup_destination": "s3:loom_backups",
+    # Exactly two distinct ordinary namespace names.
+    "security_canary_namespaces": '["probe-canary-a", "probe-canary-b"]',
+    # Absolute directories or ones under ~/.
+    "code_local_roots": "/srv/probe-code",
 }
 
 

@@ -100,6 +100,7 @@ _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
 _ontology_refs_owed: Any = None
+_ontology_lease_wait: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -119,6 +120,7 @@ _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
+_names_replaced_cut: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -192,6 +194,8 @@ _upstream_headers_unparsed: Any = None
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
+# The buckets of `loom.ontology.lease_wait`, from 10 ms to the register's 5 s wait.
+_LEASE_WAIT_BOUNDS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0)
 # A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
 # a few days.
 _CLOCK_LAG_BOUNDS = (
@@ -256,7 +260,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
-        _init_ontology_refs_instruments(meter)
+        _init_ontology_instruments(meter)
         _init_lineage_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -401,6 +405,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
+    global _names_replaced_cut
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
     global _extractor_matches
@@ -535,6 +540,17 @@ def _init_memory_instruments(meter: Any) -> None:
             "Hops of facts.traverse, frontiers of facts.path, pages of facts.list, "
             "neighbour reads of facts.related and entity tests of namespace.summary and "
             "memory.outline read a second time under the support test, by operation"
+        ),
+        unit="1",
+    )
+
+    # A namespace with more replaced decisions than one list holds: the oldest mark no
+    # memory that names what they were about.
+    _names_replaced_cut = meter.create_counter(
+        name="loom.memory.names_replaced.cut",
+        description=(
+            "Lists of a namespace's replaced decisions that left the oldest out at a cap, "
+            "one a refresh"
         ),
         unit="1",
     )
@@ -754,16 +770,23 @@ def _init_rolling_instruments(meter: Any) -> None:
     )
 
 
-def _init_ontology_refs_instruments(meter: Any) -> None:
-    """The instrument of the code-ref rows a register could not write under the refs
-    lease and left to the follow."""
-    global _ontology_refs_owed
+def _init_ontology_instruments(meter: Any) -> None:
+    """The instruments of a vocabulary register: the code-ref rows it could not write under
+    the refs lease and left to the follow, and its wait for the namespace's claim."""
+    global _ontology_refs_owed, _ontology_lease_wait
     _ontology_refs_owed = meter.create_counter(
         name="loom.ontology_refs.owed",
         description="Vocabulary entries whose code-ref rows a register left owed, by result: "
         "written (its owed item stored), failed (not stored: the hourly reconcile writes "
         "the rows), settled (a follow pass wrote the rows)",
         unit="1",
+    )
+    _ontology_lease_wait = meter.create_histogram(
+        name="loom.ontology.lease_wait",
+        description="Seconds a vocabulary register waited for its namespace's claim, by "
+        "outcome: held (it went on) or busy (it answered 503 after the wait)",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
     )
 
 
@@ -3056,6 +3079,18 @@ def record_ontology_refs_owed(result: str, n: int = 1) -> None:
         pass
 
 
+def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
+    """Record a register's wait for its namespace's claim, by whether it got it. Never
+    raises."""
+    if _ontology_lease_wait is None:
+        return
+    try:
+        outcome = "held" if held else "busy"
+        _ontology_lease_wait.record(float(seconds), attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_decision_cascade(action: str, n: int) -> None:
     """Count `n` decisions the cascade acted on with `action`. Never raises."""
     if _decision_cascade is None or n <= 0:
@@ -3154,6 +3189,18 @@ def record_graph_support_reread(*, op: str) -> None:
         return
     try:
         _graph_support_rereads.add(1, attributes={"loom.operation": str(op)[:64]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_names_replaced_cut() -> None:
+    """Count one list of a namespace's replaced decisions that left the oldest out
+    (`server.memory.app.names_replaced`)."""
+    if _names_replaced_cut is None:
+        return
+    try:
+        _names_replaced_cut.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

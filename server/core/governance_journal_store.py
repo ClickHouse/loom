@@ -559,7 +559,7 @@ class JournalStore(Protocol):
     # chain's end; None when it shows none.
     async def overwritten(self, first: int) -> Fault | None: ...
     async def genesis(self) -> StoredRecord | None: ...
-    async def key_history(self) -> KeyHistory: ...
+    async def key_history(self, *, fresh: bool = False) -> KeyHistory: ...
     async def coverage(self) -> list[StoredRecord]: ...
     async def data_key_for_seal(self, period: str) -> bytes: ...
     async def existing_data_key(self, period: str) -> bytes | None: ...
@@ -1111,11 +1111,12 @@ class BucketStore:
             found += [r for r in obj.records if r.seq == seq] if obj else []
         return found
 
-    async def key_history(self) -> KeyHistory:
+    async def key_history(self, *, fresh: bool = False) -> KeyHistory:
         # A writer's history changes only through its own appends and repairs; a reader
-        # reads it again after HISTORY_TTL_S, so it sees another process's rotation.
+        # reads it again after HISTORY_TTL_S, so it sees another process's rotation, and
+        # whenever it asks `fresh`, as a reader that keeps its own copy does.
         stale = self.read_only and time.monotonic() - self._history_at > HISTORY_TTL_S
-        if self._history is None or stale:
+        if self._history is None or stale or fresh:
             self._history_at = time.monotonic()
             history = history_of(await self._control())
             self._kids = {audit_keys.key_hash(e.public_key): e.kid for e in history.entries}
@@ -1446,8 +1447,8 @@ class PostgresStore:
     async def _control(self) -> list[StoredRecord]:
         return [self._record(r) for r in await self._call(pg.fetch, PG_CONTROL)]
 
-    async def key_history(self) -> KeyHistory:
-        return history_of(await self._control())
+    async def key_history(self, *, fresh: bool = False) -> KeyHistory:
+        return history_of(await self._control())  # every read is fresh
 
     async def coverage(self) -> list[StoredRecord]:
         return [r for r in await self._control() if r.kind == "coverage"]
@@ -1631,6 +1632,7 @@ async def verify_range(
     first: int = 1,
     last: int | None = None,
     on_page: Callable[[Sequence[StoredRecord]], None] | None = None,
+    history: KeyHistory | None = None,
 ) -> Verification:
     """The key history whole, then whether the store shows a record of the range written
     over or removed (`overwritten`), then records first..last in pages of VERIFY_PAGE, with
@@ -1639,7 +1641,9 @@ async def verify_range(
     checked. An empty journal verifies only while the store shows no fault and holds no
     genesis: a delete marker over the bucket's first object hides every record. Stops at
     the first fault. `on_page` is given each page once it verified, so a reader keeps what
-    it needs of the range without holding all of it."""
+    it needs of the range without holding all of it. `history` is the store's key history
+    as its caller read it, so the caller checks its own notes under the same read; the
+    store's when None."""
     head = await st.head()
     if head is None:
         if (fault := await st.overwritten(first)) is not None:
@@ -1647,7 +1651,7 @@ async def verify_range(
         if await st.holds([genesis_id()]):
             return Verification(False, first, first - 1, 1, genesis_id(), "gap")
         return Verification(True, first, first - 1)
-    history = await st.key_history()
+    history = history if history is not None else await st.key_history()
     checked = verify_history(history)
     if not checked.ok:
         return checked

@@ -34,8 +34,9 @@ async function inTmp(t, fn) {
 test("the labelled failures: at least 98% of those with no fitting note bring none, and 90% of the others bring it", (t) => {
   const rows = JSON.parse(fs.readFileSync(new URL("./fixtures/error-recall.json", import.meta.url), "utf8"));
   const wrong = { true: [], false: [] };
-  for (const { command, output, note, shown } of rows) {
-    const ask = errorAsk({ tool_name: "Bash", tool_input: { command }, error: `Exit code 1\n${output}` });
+  for (const { command, output, is_interrupt, note, shown } of rows) {
+    const error = `Exit code 1\n${output}`;
+    const ask = errorAsk({ tool_name: "Bash", tool_input: { command }, error, is_interrupt });
     const line = `- [memory:acme/note by=human:dana date=2026-11-20] ${JSON.stringify(note)}`;
     if (Boolean(ask && note && record(pack([line]), { ask })) !== shown) wrong[shown].push(`${command}: ${note}`);
   }

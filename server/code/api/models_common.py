@@ -23,9 +23,18 @@ from server.operations.base import MCP_HIDDEN
 
 # The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed, characters
 # of diff. A file over `code_ingest_max_file_bytes` is accepted and not parsed
-# (`pr_overlay._capped_read`).
+# (`pr_overlay.capped_read`).
 PR_FILES_MAX = 50
 PR_DIFF_MAX_CHARS = 1_500_000
+# not a setting: a bound of the request's `working_files`, which a client reads from the op's
+# schema
+WORKING_FILES_MAX = 50
+# not a setting: a bound of the request's `working_deleted`, which a client reads from the
+# op's schema
+WORKING_DELETED_MAX = 200
+# not a setting: a bound of the answer's `overlay_changes`, which a client reads from the op's
+# output schema; `overlay_changes_more` counts the rest
+CHANGES_MAX = 200
 
 
 class _CodeIdentity(BaseModel):
@@ -179,6 +188,57 @@ class _PrPostImage(BaseModel):
         return self
 
 
+# What describes a commit the server holds, or a pull request: not with a working tree.
+_NOT_A_WORKING_TREE = ("pr_number", "pr_files", "pr_diff", "merge_sha", "at_commit")
+
+
+class _WorkingTree(BaseModel):
+    """Edited files of the caller's checkout, committed or not, that the answer describes in
+    place of their indexed text. Read for this request only: the text is not written to the
+    index, stored or logged. Refused with 403 `WRONG_REPOSITORY` when the namespace indexes
+    another repository, or not the path of a file sent."""
+
+    # Repo-relative path -> the file's full text as the checkout holds it, for each edited or
+    # new file (at most 50, within the request body cap). A file the answer could not use is
+    # in `overlay_unused` and is answered from the index. Not with `pr_number`, `merge_sha`
+    # or `at_commit`.
+    working_files: dict[str, str] = Field(
+        default_factory=dict,
+        max_length=WORKING_FILES_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        fail_fast=True,
+    )
+    # Repo-relative paths the checkout no longer holds, a renamed file's old path included
+    # (at most 200): their index rows are left out of the answer.
+    working_deleted: list[str] = Field(
+        default_factory=list,
+        max_length=WORKING_DELETED_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        fail_fast=True,
+    )
+    # The unified diff of the same edits (at most 1,500,000 characters): its hunks say which
+    # functions were modified. Needs the files it changes; `code.review_brief` needs it.
+    working_diff: str = Field(
+        default="", max_length=PR_DIFF_MAX_CHARS, json_schema_extra=MCP_HIDDEN
+    )
+
+    @model_validator(mode="after")
+    def _check_working_tree(self) -> Self:
+        if not (self.working_files or self.working_deleted or self.working_diff):
+            return self
+        for name in _NOT_A_WORKING_TREE:
+            if getattr(self, name, None):
+                raise ValueError(f"working_files describe the checkout; leave out {name}")
+        if not (self.working_files or self.working_deleted):
+            raise ValueError("working_diff needs its files: send the files the diff changes")
+        for path in (*self.working_files, *self.working_deleted):
+            if not _safe_path(path):
+                raise ValueError(f"working tree path {path!r} is not a repo-relative path")
+        if both := self.working_files.keys() & set(self.working_deleted):
+            raise ValueError(f"{min(both)!r} is in both working_files and working_deleted")
+        return self
+
+
 def _safe_path(path: str) -> bool:
     parts = path.split("/")
     return bool(path) and not path.startswith("/") and ".." not in parts and "" not in parts
@@ -275,14 +335,63 @@ def _drop_unset_resolved_by(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+class OverlayUnused(BaseModel):
+    """A changed file the answer did not use: its index rows answer for it."""
+
+    path: Annotated[str, CONTENT]
+    # too_large (over `code_ingest_max_file_bytes`) | not_parsed (its parse failed, or no
+    # text was sent for a file the diff changes) | over_cap (past the files one request
+    # reads) | language (the index reads no symbols, or no calls, of its language) | busy
+    # (it was not read to its end in the request's time: ask again)
+    reason: str
+
+
+class OverlayChangeWire(BaseModel):
+    """One call, or one citation of `code.verify_citations`, that the edits changed."""
+
+    # added | removed | moved (it is at another line now, a citation also in another file) |
+    # unresolved (it names a definition or a file the edits remove)
+    change: str
+    path: Annotated[str, CONTENT]
+    # The line in the sent text; for `removed` and `unresolved` the indexed line. 0 for a
+    # citation that names no line: of a path, an error code or a registration string.
+    line: int
+    # The indexed line; 0 for `added`, and where `line` is 0.
+    was_line: int = 0
+    # The calling function's qualified name; "" for a citation.
+    caller: Annotated[str, CONTENT] = ""
+    # The called function's qualified name; for a citation, its text.
+    callee: Annotated[str, CONTENT] = ""
+
+
+class _WorkingTreeOut(BaseModel):
+    # On the wire only for a request that sent a working tree, each field only when it says
+    # something: an output that inherits this passes its payload through
+    # `_drop_unset_overlay`.
+
+    # The changed files the answer did not use, each with the reason.
+    overlay_unused: list[OverlayUnused] = Field(default_factory=list)
+    # What the edits changed among the rows this answer read (at most 200).
+    overlay_changes: list[OverlayChangeWire] = Field(default_factory=list, max_length=CHANGES_MAX)
+    # How many changes `overlay_changes` leaves out.
+    overlay_changes_more: int = 0
+    # True when the sent text was compared with the index. Without it, no
+    # `overlay_changes` means "not compared", never "no difference".
+    overlay_changes_known: bool = False
+
+
 _OVERLAY_KEYS = ("overlay", "overlay_head_sha", "overlay_added", "overlay_note")
 
 
 def _drop_unset_overlay(data: dict[str, Any]) -> dict[str, Any]:
-    """The overlay disclosure rides only when the request named a PR
-    (`pr_number`): `overlay: true` with the head the post-image came from, or
-    `overlay: false` with the reason. A request without one omits the keys."""
+    """The overlay disclosure rides only when the request named a PR (`pr_number`) or sent a
+    working tree: `overlay: true` with the head the post-image came from, or
+    `overlay: false` with the reason. A request without one omits the keys, and an empty key
+    of `_WorkingTreeOut` is omitted."""
     if not data.get("overlay") and not data.get("overlay_note"):
         for k in _OVERLAY_KEYS:
+            data.pop(k, None)
+    for k in _WorkingTreeOut.model_fields:
+        if not data.get(k):
             data.pop(k, None)
     return data

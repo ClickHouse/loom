@@ -1,5 +1,5 @@
 {
-  "description": "Reviewed exceptions to automatic content classification. Module and body-builder hashes require a provenance review when an exemption changes. This is a conservative source-change detector, not general dataflow analysis. Session content no agent chose (a prompt, transcript, files or a figure derived from them) goes only to an op marked session_content (server/operations/base.py), or is not sent; each entry's reason says why its send carries none or, for a delivery entry, which scanned sends build what it forwards.",
+  "description": "Reviewed exceptions to automatic content classification. Module and body-builder hashes require a provenance review when an exemption changes. This is a conservative source-change detector, not general dataflow analysis. Session content no agent chose (a prompt, transcript, files or a figure derived from them) goes only to an op marked session_content (server/operations/base.py) or in one of an op's session_content_fields, or is not sent; each entry's reason says why its send carries none or, for a delivery entry, which scanned sends build what it forwards.",
   "sites": {
     "integrations/claude-code-plugin/hooks/loom-file-context.mjs:<dynamic>:189fed4059d30c4ce851:1": {
       "category": "delivery",

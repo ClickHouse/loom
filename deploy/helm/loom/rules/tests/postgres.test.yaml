@@ -103,6 +103,34 @@ tests:
       - eval_time: 30m
         alertname: LoomSweepBehind
         exp_alerts: []
+  - name: content key retirement work a day and an hour past due for 30 minutes
+    interval: 1m
+    input_series:
+      - series: loom_pg_content_keys_overdue_s_seconds{job="loom/loom.loom",instance="web-1"}
+        values: 90000x45
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomContentKeyRetireBehind
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoomContentKeyRetireBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Content key retirements are behind
+              description: "Retirement work that key deletes made owed has been past due for longer than the chart's contentKeyRetireBehindSeconds for 30 minutes: the deleted keys stay readable in Postgres's files until it is done."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcontentkeyretirebehind
+  - name: content key retirement work an hour past due
+    interval: 1m
+    input_series:
+      - series: loom_pg_content_keys_overdue_s_seconds{job="loom/loom.loom",instance="web-1"}
+        values: 3600x45
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LoomContentKeyRetireBehind
+        exp_alerts: []
   - name: no rescan completed for 1,300 s
     interval: 1m
     input_series:

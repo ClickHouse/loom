@@ -93,28 +93,35 @@ async def mark_step(conn: Any, org: str, erasure_id: str, step: str) -> None:
     )
 
 
-async def mark_keys_deleted(conn: Any, org: str, erasure_id: str) -> None:
-    """Record on `conn`, in the transaction that deleted them, that saga `erasure_id`
-    deleted content keys: its `content_keys.rewrite` then rewrites their partition."""
-    await conn.execute(
-        "UPDATE loom.erasure_ledger SET keys_deleted = true "
-        "WHERE org = $1 AND id = $2 AND NOT keys_deleted",
-        org,
-        UUID(erasure_id),
-    )
+# Whether saga $2's deletes in org $1 are out of Postgres's files: every content key it
+# deleted sits under a wrap its org has retired and rewritten out of the wraps table
+# (`cleared_through`), every answer key its fence deleted is out of a rewrite of their table
+# (`covered`), and `pg_statistic` owes no rewrite where it deleted either or was requested
+# before migration 154 marked the catalog owed (`owed_since`, kept until the one rewrite),
+# whose keys were stored plain. NULL without a ledger row, and for keys of an org whose
+# deletion deleted its retirement row, wraps and all.
+_KEYS_RETIRED = """
+SELECT CASE WHEN l.key_generation IS NOT NULL AND r.org IS NULL THEN NULL ELSE
+       (l.key_generation IS NULL OR l.key_generation <= r.cleared_through)
+   AND (l.answer_key_seq IS NULL OR l.answer_key_seq <= coalesce(a.covered, 0))
+   AND (s.relation IS NULL OR s.deletes <= s.covered
+        OR l.key_generation IS NULL AND l.answer_key_seq IS NULL
+           AND l.requested_at >= s.owed_since)
+END
+FROM loom.erasure_ledger l
+LEFT JOIN loom.content_key_retirements r ON r.org = l.org
+LEFT JOIN loom.content_key_rewrites a ON a.relation = 'loom.answer_keys'
+LEFT JOIN loom.content_key_rewrites s ON s.relation = 'pg_catalog.pg_statistic'
+WHERE l.org = $1 AND l.id = $2
+"""
 
 
-async def keys_deleted(org: str, erasure_id: str) -> bool:
-    """Whether saga `erasure_id` deleted a content key (`mark_keys_deleted`). A saga with
-    no ledger row may have: it counts as one that did, so its rewrite runs."""
-    return bool(
-        await pg.fetchval(
-            "SELECT coalesce((SELECT keys_deleted FROM loom.erasure_ledger "
-            "WHERE org = $1 AND id = $2), true)",
-            org,
-            UUID(erasure_id),
-        )
-    )
+async def keys_retired(org: str, erasure_id: str) -> bool | None:
+    """Whether the keys saga `erasure_id` deleted can no longer be read from Postgres's
+    files (`erasure.status`'s `keys_retired`); None when it has no ledger row, or its org's
+    deletion took the retirement row of the keys it deleted."""
+    retired = await pg.fetchval(_KEYS_RETIRED, org, UUID(erasure_id))
+    return None if retired is None else bool(retired)
 
 
 async def unmark_steps(org: str, erasure_id: str, steps: Sequence[str]) -> None:
