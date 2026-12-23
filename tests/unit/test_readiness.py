@@ -396,6 +396,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "grant_watermark",
         "tracker_registry",
         "code_registry",
+        "code_audience_config",
         "runtime_overrides",
         "calibration",
         "config_drift",

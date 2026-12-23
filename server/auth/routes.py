@@ -291,7 +291,8 @@ def _consent_expiry(info: AuthInfo, claim: object) -> dict[str, object]:
     expires_at = datetime.fromtimestamp(claim, UTC)
     body: dict[str, object] = {"consent_expires_at": iso_utc_ms(expires_at)}
     now = datetime.now(UTC)
-    if consent.renewal_due(expires_at, now):
+    # A group consent is renewed by its org admin, never through the person's link.
+    if consent.renewal_due(expires_at, now) and not info.delegation_group:
         bot = info.act.removeprefix("sa:")
         # A link too long for a sign-in to carry is left out, as the exchange leaves it.
         with contextlib.suppress(consent.LinkTooLong):

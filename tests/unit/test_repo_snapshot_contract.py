@@ -28,6 +28,10 @@ CONFIG_ENTRY_READERS = {
     "code/app/index/maintainers.py",
     # The restricted namespaces a SQL surface grant may not reach.
     "insights/app/sql_access.py",
+    # Who an audience reads: a repository's entry narrows its stored audience grants.
+    "code/app/repo_audience.py",
+    # Applies the operator entries' audience grants, which the doctor grades.
+    "code/app/index/audience_config.py",
 }
 # The snapshot's internals and the raw configuration: only repos.py reads them.
 INTERNALS = {

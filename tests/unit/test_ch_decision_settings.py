@@ -31,6 +31,7 @@ from server.auth import (
     ceiling_access,
     consent,
     namespace_labels,
+    reader_identity,
     revocation,
     scim,
     scim_people,
@@ -44,15 +45,17 @@ from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
+from server.code.store.index import code_repo_audience
 from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
-from server.erasure.domain.held_scope import include
+from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import (
     census,
     hold_waits,
     speaker_code_rows,
+    steps_held,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -74,6 +77,7 @@ from server.knowledge.app import (
     source_access,
     source_search,
 )
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -372,6 +376,21 @@ async def _hold_release_residue(client: _SettingsRecorder) -> None:
     await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
 
 
+async def _erasable_pages(client: _SettingsRecorder) -> None:
+    """The pages of a held namespace's unheld documents, which an erasure beside a legal
+    hold deletes under include filters: the read of the first page, which lists none."""
+    pages = steps_held.erasable_pages(
+        "acme",
+        "user_id",
+        "ada",
+        HeldScope(namespaces=("legal",)),
+        user_id="ada",
+        spellings=["ada"],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [page async for page in pages] == []
+
+
 async def _held_originals(client: _SettingsRecorder) -> None:
     """A document purge's hold read: the count of the namespace's active holds, sent and
     then answered as one hold, and the originals the stored versions of its held
@@ -492,6 +511,18 @@ async def _scim_deactivation(client: _SettingsRecorder) -> None:
         patch.setattr(scim.pg, "enabled", lambda: False)
         assert await scim.any_deactivated(["ada@example.com"], org="acme")
     assert "loom.scim_users" in client.sent[-1][0]
+
+
+async def _group_consents_covering(client: _SettingsRecorder) -> None:
+    """The group consents of a person's groups and their opt-outs: read only for a person
+    in some group, so the membership read answers one."""
+
+    async def groups_of(org: str, principal: str) -> list[str]:
+        return ["group:support-team"]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.auth.sharing.groups_of", groups_of)
+        await consent.covering("acme", "ada", ["ada"], bot="helpdesk")
 
 
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
@@ -704,6 +735,48 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The reads of the legal holds an erasure works beside (`steps_held._read`), whose
+    # answers say which documents and originals its steps keep. First the two at the
+    # addresses of the held heads committed in Postgres and not yet published: where a
+    # row of the user's is stored, and the originals the versions stored there name.
+    "user rows at unpublished held heads": lambda c: steps_held._users_rows_at(
+        "acme",
+        ["legal"],
+        ["ada"],
+        [("legal", "doc://held")],
+        owners={},
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "versions stored at unpublished held heads": lambda c: steps_held._stored_at(
+        "acme",
+        steps_held.Unpublished([("legal", "doc://held", "", "", "")], []),
+        user=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held namespaces": lambda c: steps_held._holders("acme", ["legal"], ch=c),  # type: ignore[arg-type]
+    "hold targets": lambda c: steps_held.held_sets("acme", ["legal"], owners={}, ch=c),  # type: ignore[arg-type]
+    "held scope": lambda c: steps_held.held_scope(
+        "acme",
+        "user_id",
+        "ada",
+        user_id="ada",
+        spellings=["ada"],
+        holders=(["legal"], {}),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erasable pages beside a hold": _erasable_pages,
+    "hold release keys": lambda c: steps_held.release_keys(
+        "acme",
+        "legal",
+        ["doc://held"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "hold release vectors": lambda c: steps_held.released_have_vectors(
+        "acme",
+        "legal",
+        ["doc://held"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
     "erasure catalog walk": _catalog_walk,
@@ -775,6 +848,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "orgs holding a live consent": lambda c: consent.live_orgs(),
     "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
+    # An org admin's group consents: the live one of a bot and group a set or a revoke
+    # changes, the org's count a set caps, the ones that hold a person (and their opt-out)
+    # an exchange, a person's listing and an opt-out read, and the admin's listing.
+    "group consent of a bot and group": lambda c: consent.admin_live(
+        "acme", "helpdesk", "support-team"
+    ),
+    "group consents of an org": lambda c: consent.admin_count("acme"),
+    "group consents covering a person": _group_consents_covering,
+    "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -793,6 +875,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
+    # Whether an address a bot mapping names is a person's, which drops it from what the bot
+    # reads, and the uncached check that refuses a mapping adding one.
+    "mapped person check": lambda c: reader_identity.check_persons("acme", ["desk@example.com"]),
+    "mapping person refusal": lambda c: source_ops._refuse_persons(
+        "acme", {"desk": ("user:desk@example.com", "group:support")}
+    ),
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
@@ -1142,6 +1230,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The gate's label step decides every request on the first; a label check on the second.
     "namespace label settings": lambda c: load_label_settings("acme"),
     "namespace incarnations": lambda c: namespace_labels._incarnations("acme", ["team"]),
+    # Which repositories an audience reads, the rows a writer of them compares and
+    # replaces, and whether a configuration change is audited already.
+    "repository audience grants": lambda c: code_repo_audience.load_org("acme"),
+    "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
+    "repository audience change audited": lambda c: code_repo_audience.change_audited(
+        "acme", "code-app", "code.repo.audience_grants", "c" * 64
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

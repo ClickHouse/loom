@@ -1042,15 +1042,18 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
     mcp.attach(app)
     monkeypatch.setattr(tools, "_app", app)
 
+    def searched(native: tools.Tools) -> tools.Prepared | tools.CallRecord:
+        return native.prepare(
+            "c1", "loom_memory_search", {"query": "policy"}, origin=origin, wrapped=False
+        )
+
     async def scenario():
         parent = cost_accumulator.begin_op()
         cost_accumulator.report_embed("text-embedding-3-small", 7)
         previous_cost = parent.cost_usd
         native = tools.Tools("acme", "n", "alice", state.run_id)
         if affordable:
-            receipt = await agent._call(
-                native, state, "c1", "loom_memory_search", {"query": "policy"}, origin=origin
-            )
+            (receipt,) = await agent._send_checked(native, state, [searched(native)])
             assert receipt.result == {"ok": True} and receipt.origin == origin
             assert len(sent) == 1 and native.receipts == [receipt.receipt]
             charge = cost_accumulator.embed_cost_usd("text-embedding-3-small", 1000)
@@ -1058,9 +1061,7 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
             assert state.spent >= initial_spent + charge
         else:
             with pytest.raises(AssistantUpstreamError):
-                await agent._call(
-                    native, state, "c1", "loom_memory_search", {"query": "policy"}, origin=origin
-                )
+                await agent._send_checked(native, state, [searched(native)])
             assert sent == [] and native.receipts == []
             assert state.spent == initial_spent and children[0].cost_usd == 0
         assert entered == ["policy"] and children[0] is not parent

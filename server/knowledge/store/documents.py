@@ -286,6 +286,19 @@ async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | No
     return row is not None
 
 
+async def shared_document_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """How many current documents the namespace holds written for no one user (`user_id`
+    is '-')."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND superseded_at IS NULL AND user_id = '-'",
+        params={"org": org, "ns": namespace},
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def current_document_counts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:

@@ -1549,7 +1549,10 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
     its first commit reads; it takes no text written from the bound on and no head first
     committed in the namespace from the bound on with an older text. With no bound a
     user's scope takes every head the user wrote or that names them, and a namespace's
-    every head."""
+    every head. The column that says which heads another writer wrote that name nobody
+    of the user's reads the same under the bound and without it: true of those heads
+    whatever their times, false of every head the user wrote or that names the user,
+    covered or not, and false of every head for a namespace's scope."""
     from datetime import timedelta
 
     from server.core import pg
@@ -1671,6 +1674,23 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
             uri: head[3] == user or uri in named for uri, (head, _, _) in heads.items()
         }
         assert await mine() == dict.fromkeys(heads, True)
+
+        async def theirs(**scope: Any) -> dict[str, bool]:
+            rows = await steps_pg.held_unpublished_heads(
+                org, [ns], [f"source:{_MATTER}"], [], [], **scope
+            )
+            return {str(r["source_uri"]): bool(r["theirs"]) for r in rows}
+
+        nobodys = {uri: head[3] != user and uri not in named for uri, (head, _, _) in heads.items()}
+        assert {uri for uri, of_others in nobodys.items() if of_others} == {
+            "names-nobody",
+            "moved-in",
+            "older-than-the-column",
+        }
+        assert await theirs(spellings=[user], before=bound) == nobodys
+        assert await theirs(spellings=[user]) == nobodys
+        assert await theirs(before=bound) == dict.fromkeys(heads, False)
+        assert await theirs() == dict.fromkeys(heads, False)
     finally:
         # A reconcile republishes every owed row of the database: none of these stays.
         async with pg.transaction() as conn:
@@ -1876,6 +1896,110 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
             )
             == 1
         )
+
+
+def _chunks_of(ch_sync: Any, org: str, ns: str, uri: str, user: str) -> int:
+    """The chunks ClickHouse stores at the address that `user` wrote."""
+    rows = ch_sync.query(
+        "SELECT count() FROM loom.chunks WHERE org = {o:String} AND namespace = {n:String}"
+        " AND source_uri = {u:String} AND user_id = {w:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns, "u": uri, "w": user},
+    ).result_rows
+    return int(rows[0][0])
+
+
+async def test_a_clickhouse_restore_replay_keeps_a_users_rows_at_another_writers_held_head(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A user writes a document under no source before the restore point. After it
+    another writer writes the document's next version under a held source, which names
+    nobody, and the user's erasure completes. The restored ClickHouse stores the user's
+    version alone, under no hold, and the head that holds the document is owed again.
+    The replay keeps the user's chunks at the address and records the document as
+    waiting on the hold; `erasure.status` counts it, and the reconcile publishes the
+    other writer's version. After the release the leg erases the user's rows there and
+    leaves that version served, with its head as the other writer committed it."""
+    from server.core import pg
+    from tests.integration.test_erasure_legal_holds import _admin, _leg, _release
+
+    tag = uuid.uuid4().hex[:6]
+    org, ns = unique_org("restoretheirs"), f"rt-{tag}"
+    user, shared = f"u-{tag}@acme.com", f"doc://shared-{tag}.md"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    author = _author(control_plane_url, mint_test_token, org, ns, user)
+    # Before the point: the user's version, under no source, and the hold over the source.
+    author.ok(
+        "knowledge.add",
+        source_uri=shared,
+        title=shared,
+        content="Planning notes of the launch.\n\nThey name the launch date and its owner.",
+    )
+    _hold_the_source(ch_client, org, ns)
+    first = _versions(ch_client, org, ns, shared)
+    assert _chunks_of(ch_client, org, ns, shared, user) > 0
+    backup = {
+        t: ch_client.query(
+            f"SELECT * FROM loom.{t} WHERE org = {{o:String}}",
+            settings=_SEQUENTIAL,
+            parameters={"o": org},
+        )
+        for t in (*_CH_TABLES, *_ch_document_tables())
+    }
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the next version, at a second's grain
+
+    api.ok(
+        "knowledge.upsert",
+        source_uri=shared,
+        title=shared,
+        content="The plan as revised.\n\nIt names a later launch date and a new owner.",
+        tags=[f"source:{_MATTER}"],
+    )
+    head = await pg.fetchrow(
+        "SELECT user_id, row->'tags' AS tags FROM loom.knowledge_heads "
+        "WHERE org = $1 AND source_uri = $2",
+        org,
+        shared,
+    )
+    assert head["user_id"] != user and f"source:{_MATTER}" in str(head["tags"])
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    assert out["held_skipped"] == 1, out
+
+    # The restore: the org's rows as the backup held them, the user's version alone.
+    for t, rows in backup.items():
+        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": org})
+        if rows.result_rows:
+            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+    assert _versions(ch_client, org, ns, shared) == first
+    assert _chunks_of(ch_client, org, ns, shared, user) > 0
+    assert _waits(ch_client, org) == set()
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert _chunks_of(ch_client, org, ns, shared, user) > 0
+    assert _waits(ch_client, org) == {(shared, "waiting")}
+    status = api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert status["held_skipped"] == 1
+    assert status["waiting_on_holds"] == [
+        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+    ]
+    assert _newer(_versions(ch_client, org, ns, shared), first)  # the next version is published
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 1
+    await stores.connect()  # `_leg` left this process's stores closed
+    assert _waits(ch_client, org) == {(shared, "done")}
+    assert _chunks_of(ch_client, org, ns, shared, user) == 0
+    assert api.live(shared)
+    kept = await pg.fetchrow(
+        "SELECT user_id FROM loom.knowledge_heads WHERE org = $1 AND source_uri = $2 "
+        "AND NOT deleted",
+        org,
+        shared,
+    )
+    assert kept is not None and kept["user_id"] == head["user_id"]
 
 
 async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(

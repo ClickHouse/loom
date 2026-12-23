@@ -2598,25 +2598,36 @@ async def _delegation_code_grant(
 async def _delegation_exchange_grant(
     f: dict[str, str], audiences: list[str], *, jkt: str = ""
 ) -> dict[str, Any]:
-    """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
-    key as `actor_token`, for an access token that reads as the person, bound to `jkt`
-    when given (`consent.exchange`). The optional `consent_code_challenge`,
-    `consent_return_url` and `consent_client_state` let a `delegation_required` refusal
-    carry a consent link."""
+    """A consented bot exchanges, with a proof of its key as `actor_token`, its refresh
+    grant (`subject_token` a refresh_token, `consent.exchange`) or a person assertion
+    naming a member of a group an org admin consented for (`subject_token` a jwt,
+    `consent.exchange_for_member`) for an access token that reads as the person, bound to
+    `jkt` when given. The optional `consent_code_challenge`, `consent_return_url` and
+    `consent_client_state` let a `delegation_required` refusal carry a consent link."""
     from server.auth import consent
 
+    subject_type = f.get("subject_token_type")
     if (
         f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
-        or f.get("subject_token_type") != machines.REFRESH_TOKEN_TYPE
+        or subject_type not in (machines.REFRESH_TOKEN_TYPE, machines.JWT_TOKEN_TYPE)
         or not f.get("subject_token")
     ):
         raise OAuthError(
             "invalid_request",
-            description="send the bot's client assertion as actor_token (a jwt) and its "
-            "refresh grant as subject_token (a refresh_token)",
+            description="send the bot's client assertion as actor_token (a jwt), and as "
+            "subject_token its refresh grant (a refresh_token) or a person assertion (a jwt)",
         )
+    member = subject_type == machines.JWT_TOKEN_TYPE
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
+    # Before either assertion is spent, so the bot resends both while they are fresh.
+    if member and not await machines.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="group-consent tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
     m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
     try:
         params = consent.link_params(f, m)
@@ -2625,6 +2636,10 @@ async def _delegation_exchange_grant(
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
+        if member:
+            return await consent.exchange_for_member(
+                m, f["subject_token"], audiences=audiences, since=since, params=params, jkt=jkt
+            )
         return await consent.exchange(m, f["subject_token"], since=since, params=params, jkt=jkt)
     except machines.Refused as e:
         raise _refused(e) from None

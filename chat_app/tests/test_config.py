@@ -29,6 +29,7 @@ def valid(files: dict[str, str]) -> dict[str, Any]:
             "token_file": files["token"],
         },
         "platform": {"adapter": "testing"},
+        "identity": {"email_domains": ["example.com"]},
     }
 
 
@@ -83,6 +84,80 @@ def test_a_wrong_value_is_refused_by_its_code_and_path(
     for section, values in change.items():
         data[section] = {**data.get(section, {}), **values}
     error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    ("identity", "code", "path"),
+    [
+        (None, "missing_key", "identity"),
+        ({}, "email_domains_empty", "identity.email_domains"),
+        ({"email_domains": []}, "email_domains_empty", "identity.email_domains"),
+        ({"email_domains": ["Example.COM"]}, "invalid_value", "identity.email_domains.0"),
+        ({"email_domains": ["example.com"] * 101}, "out_of_bounds", "identity.email_domains"),
+        (
+            {"email_domains": ["example.com"], "unmapped": "anyone"},
+            "invalid_value",
+            "identity.unmapped",
+        ),
+        (
+            {"email_domains": ["example.com"], "automations": ["bot id"]},
+            "invalid_value",
+            "identity.automations.0",
+        ),
+    ],
+)
+def test_the_identity_section_is_refused_by_its_code_and_path(
+    tmp_path: Path,
+    files: dict[str, str],
+    identity: dict[str, Any] | None,
+    code: str,
+    path: str,
+) -> None:
+    data = valid(files)
+    del data["identity"]
+    if identity is not None:
+        data["identity"] = identity
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+    assert "example" not in str(error).lower()
+
+
+def test_identity_and_limits_load_with_their_defaults(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    cfg = load(write(tmp_path, valid(files)))
+    assert (cfg.identity.required_grant, cfg.identity.unmapped) == (True, "refuse")
+    assert cfg.identity.email_domains == ["example.com"] and cfg.identity.automations == []
+    per_person = cfg.limits.per_person
+    assert (cfg.limits.queue_wait_s, per_person.questions, per_person.window_s) == (30, 6, 60)
+    assert cfg.ui.marks.limited == "hourglass"
+    # Asking for the unmapped as the app needs no domain list.
+    data = {**valid(files), "identity": {"unmapped": "service"}}
+    assert load(write(tmp_path, data)).identity.email_domains == []
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "path"),
+    [
+        (
+            {"limits": {"per_person": {"questions": 0}}},
+            "out_of_bounds",
+            "limits.per_person.questions",
+        ),
+        (
+            {"limits": {"per_person": {"window_s": 5}}},
+            "out_of_bounds",
+            "limits.per_person.window_s",
+        ),
+        ({"limits": {"queue_wait_s": 601}}, "out_of_bounds", "limits.queue_wait_s"),
+        ({"ui": {"marks": {"limited": "Hour Glass"}}}, "invalid_value", "ui.marks.limited"),
+    ],
+)
+def test_a_limit_out_of_its_bounds_is_refused(
+    tmp_path: Path, files: dict[str, str], change: dict[str, Any], code: str, path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), **change})
     assert (error.code, error.path) == (code, path)
 
 

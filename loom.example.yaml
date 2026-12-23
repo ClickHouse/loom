@@ -1446,6 +1446,20 @@ settings:
   # in UTF-8 bytes; a request's history_budget_chars may only lower it. [live]
   # assistant_history_share: 0.3
 
+  # Tool calls of one model turn sent at once; they share the answer's cost allowance
+  # and are kept in call order. 1 sends them one at a time. [live]
+  # assistant_parallel_tool_calls: 4
+
+  # Reasoning effort of an answer whose request names none ("" sends none), a default
+  # and not a limit; refused as effort_unsupported on any provider but anthropic or
+  # openai. [restart]
+  # assistant_reasoning_effort: ""
+
+  # Let the anthropic provider clear old tool results once a request's input tokens pass
+  # an eighth of assistant_max_context_bytes; citations still verify against Loom's
+  # receipts. [live]
+  # assistant_provider_compaction: false
+
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000
@@ -1628,6 +1642,13 @@ settings:
   # Seconds between re-reads of loom.code_repos; under the Postgres authority each
   # re-read reads only the orgs whose repository entries changed. [restart]
   # code_repos_refresh_seconds: 30
+
+  # The generation of this deployment's configuration (Helm: configGeneration, or the
+  # release revision with configGenerationFromRevision), ordered across replicas: a
+  # replica applies an operator entry's audience_grants only when its generation is
+  # newer than the one stored, and an equal one only as a narrowing. 0 = unversioned.
+  # [restart]
+  # config_generation: 0
 
   # Seconds a bare clone may take before the worker gives up for the pass and retries
   # next pass. [restart]
@@ -4492,13 +4513,22 @@ settings:
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10
 
-  # The channels one Slack follow item reads or waits on; past it the rest are named
-  # (follow_capped) and not read, the copies of one read before kept. [live]
+  # The channels one Slack source's follow and propose items read, wait on or offer
+  # together. The follow item's read channels take their places first, then the ones
+  # read from offers, then the follow item's waiting ones: past it the rest are named
+  # (follow_capped) and not read, the copies of one read before kept. Offers take what
+  # is left: the rest are counted and not offered, and a confirmed one waits for a
+  # place. [live]
   # knowledge_source_follow_max_channels: 500
 
   # Days a followed Slack channel may wait for its notice before ops.incidents names its
   # source and the Slack follow gauge's notice_overdue check rises above 0. [live]
   # knowledge_source_pending_notice_incident_days: 3
+
+  # Rows of loom.documents one reads_as dry run may read to count a mirror's copies;
+  # past it that mirror's counts answer null and the dry run's hash still confirms.
+  # [live]
+  # knowledge_source_reads_as_count_max_rows_to_read: 5000000
 
   # Phrases a source or item description on a source card may not contain,
   # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an

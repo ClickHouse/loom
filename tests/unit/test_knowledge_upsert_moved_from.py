@@ -48,6 +48,14 @@ _SETTINGS: dict[str, dict[str, Any]] = {
         "hidden_visible_at": _SET_AT,
         "hidden_reviewed": [_PASSAGE],
     },
+    # Not a setting but the row's label (`label_scope.HEAD_COLUMNS`), which a write keeps
+    # from the row it replaces as it keeps the settings.
+    "label": {
+        "input_namespaces": ["n#1", "user:alice@example.com"],
+        "label_set_id": 7,
+        "reach_removed": ["n#1:pii"],
+        "derived_from_run": "run-1",
+    },
 }
 _EVERY = {column: value for columns in _SETTINGS.values() for column, value in columns.items()}
 assert set(_EVERY) == set(STICKY_COLUMNS)

@@ -185,6 +185,9 @@ OpName = Literal[
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.admin_consent.list",
+    "delegation.admin_consent.revoke",
+    "delegation.admin_consent.set",
     "delegation.consent_link",
     "delegation.grant",
     "delegation.list",
@@ -770,6 +773,9 @@ OP_NAMES: tuple[str, ...] = (
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.admin_consent.list",
+    "delegation.admin_consent.revoke",
+    "delegation.admin_consent.set",
     "delegation.consent_link",
     "delegation.grant",
     "delegation.list",
@@ -2824,6 +2830,42 @@ OPS: dict[str, OpSpec] = {
         2000,
         False,
         True,
+    ),
+    "delegation.admin_consent.list": OpSpec(
+        "delegation.admin_consent.list",
+        "DelegationAdminConsentListInput",
+        "DelegationAdminConsentListBody",
+        "DelegationAdminConsentListOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
+    "delegation.admin_consent.revoke": OpSpec(
+        "delegation.admin_consent.revoke",
+        "DelegationAdminConsentRevokeInput",
+        "DelegationAdminConsentRevokeBody",
+        "DelegationAdminConsentRevokeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        False,
+        False,
+    ),
+    "delegation.admin_consent.set": OpSpec(
+        "delegation.admin_consent.set",
+        "DelegationAdminConsentSetInput",
+        "DelegationAdminConsentSetBody",
+        "DelegationAdminConsentSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        False,
+        False,
     ),
     "delegation.consent_link": OpSpec(
         "delegation.consent_link",
@@ -8462,6 +8504,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "dry_run": "",
         "audience": "audience",
     },
     "knowledge.source.list_org": {"kinds": "", "states": ""},
@@ -9052,6 +9095,7 @@ class AssistantAskInput(TypedDict, total=False):
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
     history_budget_chars: NotRequired[Optional[int]]
+    effort: NotRequired[Literal["", "low", "medium", "high"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9071,6 +9115,7 @@ class AssistantAskBody(TypedDict, total=False):
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
     history_budget_chars: NotRequired[Optional[int]]
+    effort: NotRequired[Literal["", "low", "medium", "high"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9354,6 +9399,7 @@ class AssistantCompletion(TypedDict, total=False):
     model: Required[str]
     request_id: Required[str]
     turn_key_checked: NotRequired[Optional[bool]]
+    effort_applied: NotRequired[bool]
     outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
 
 
@@ -13296,6 +13342,7 @@ class CodeRepoSetAccessInput(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13309,6 +13356,7 @@ class CodeRepoSetAccessBody(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13328,6 +13376,11 @@ class CodeRepoSetAccessOutput(TypedDict, total=False):
     applied_to: NotRequired[list[str]]
     left_unchanged: NotRequired[list[str]]
     preview: NotRequired[Optional["InheritancePreview"]]
+    audience_grants: NotRequired[list[str]]
+    previous_audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
+    audience_preview: NotRequired[Optional["RepoAudiencePreview"]]
+    audience_applied: NotRequired[Optional["RepoAudienceCounts"]]
 
 
 class InheritancePreview(TypedDict, total=False):
@@ -13336,6 +13389,25 @@ class InheritancePreview(TypedDict, total=False):
     trunk: Required[str]
     direct_grant_holders: Required[int]
     preview_sha256: Required[str]
+
+
+class RepoAudiencePreview(TypedDict, total=False):
+    "An audience grants change's dry run: its counts, and the hash that confirms it."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
+    preview_sha256: Required[str]
+
+
+class RepoAudienceCounts(TypedDict, total=False):
+    "What a repository's audience grants reach: its namespaces, code and shared rows."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
 
 
 class CodeRepoSetDocumentsInput(TypedDict, total=False):
@@ -13712,6 +13784,8 @@ class CodeRepoSummary(TypedDict, total=False):
         ]
     ]
     may_turn_on_inheritance: NotRequired[bool]
+    audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
     trunk_namespace: NotRequired[str]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
@@ -14088,6 +14162,7 @@ class CodeSearchOutput(TypedDict, total=False):
     top_similarity: NotRequired[float]
     tracked: NotRequired[dict[str, Any]]
     fanout: NotRequired[dict[str, Any]]
+    coverage: NotRequired[Optional["Coverage"]]
     note: NotRequired[str]
     legs_timed_out: NotRequired[list[str]]
     epistemic: NotRequired[Literal["", "partial"]]
@@ -17867,6 +17942,87 @@ class QueueQuote(TypedDict, total=False):
     turn_after: NotRequired[str]
 
 
+class DelegationAdminConsentListInput(TypedDict, total=False):
+    "List the org's live group consents, each cut to your view of the org."
+
+    org: Required[str]
+    bot: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationAdminConsentListBody(TypedDict, total=False):
+    "List the org's live group consents, each cut to your view of the org."
+
+    org: NotRequired[str]
+    bot: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationAdminConsentListOutput(TypedDict, total=False):
+    org: Required[str]
+    consents: Required[list["AdminConsent"]]
+    next_cursor: NotRequired[str]
+    max_days: Required[int]
+
+
+class AdminConsent(TypedDict, total=False):
+    consent_id: Required[str]
+    bot: Required[str]
+    group: Required[str]
+    namespaces: Required[list[str]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationAdminConsentRevokeInput(TypedDict, total=False):
+    "End a bot's group consent for every member of the group."
+
+    org: Required[str]
+    bot: Required[str]
+    group: Required[str]
+
+
+class DelegationAdminConsentRevokeBody(TypedDict, total=False):
+    "End a bot's group consent for every member of the group."
+
+    org: NotRequired[str]
+    bot: Required[str]
+    group: Required[str]
+
+
+class DelegationAdminConsentRevokeOutput(TypedDict, total=False):
+    bot: Required[str]
+    group: Required[str]
+    revoked: Required[bool]
+    effective_within_s: Required[int]
+
+
+class DelegationAdminConsentSetInput(TypedDict, total=False):
+    "Let a consented bot read as any member of one group, with no approval of theirs,"
+
+    org: Required[str]
+    bot: Required[str]
+    group: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationAdminConsentSetBody(TypedDict, total=False):
+    "Let a consented bot read as any member of one group, with no approval of theirs,"
+
+    org: NotRequired[str]
+    bot: Required[str]
+    group: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationAdminConsentSetOutput(TypedDict, total=False):
+    consent: Required["AdminConsent"]
+    created: Required[bool]
+
+
 class DelegationConsentLinkInput(TypedDict, total=False):
     "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
 
@@ -17953,6 +18109,9 @@ class DelegationRow(TypedDict, total=False):
     consent_id: Required[str]
     bot: Required[str]
     person: Required[str]
+    kind: NotRequired[Literal["person", "admin_group"]]
+    group: NotRequired[str]
+    opted_out: NotRequired[bool]
     namespaces: Required[list[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
@@ -17961,14 +18120,14 @@ class DelegationRow(TypedDict, total=False):
 
 
 class DelegationRevokeInput(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it."
+    "End a consent: the bot no longer reads as the person under it. On a group consent"
 
     org: Required[str]
     consent_id: Required[str]
 
 
 class DelegationRevokeBody(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it."
+    "End a consent: the bot no longer reads as the person under it. On a group consent"
 
     org: NotRequired[str]
     consent_id: Required[str]
@@ -17978,6 +18137,7 @@ class DelegationRevokeOutput(TypedDict, total=False):
     consent_id: Required[str]
     revoked: Required[bool]
     effective_within_s: Required[int]
+    opted_out: NotRequired[bool]
 
 
 class EntityDecideInput(TypedDict, total=False):
@@ -25184,6 +25344,9 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     followed_since: NotRequired[str]
     pending_since: NotRequired[str]
     confirmed_at: NotRequired[str]
+    origin: NotRequired[str]
+    proposed_since: NotRequired[str]
+    hint: NotRequired[str]
     documents: NotRequired[Optional[int]]
     listing_state: NotRequired[str]
     acl_state: NotRequired[str]
@@ -25465,6 +25628,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     mine_decisions: NotRequired[bool]
     discover_org_wide: NotRequired[bool]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    reads_as_person: NotRequired[Optional[list[str]]]
+    reads_as_unchecked: NotRequired[Optional[list[str]]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -25478,6 +25643,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     follow: NotRequired[Optional["KnowledgeSourceFollow"]]
+    propose: NotRequired[Optional["KnowledgeSourcePropose"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -25738,6 +25904,19 @@ class KnowledgeSourceFollow(TypedDict, total=False):
     overlap: NotRequired[list[str]]
 
 
+class KnowledgeSourcePropose(TypedDict, total=False):
+    "A Slack source's propose item, its last public channel listing and its offers."
+
+    include: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    listed_at: NotRequired[str]
+    read: NotRequired[str]
+    proposed: NotRequired[int]
+    awaiting: NotRequired[int]
+    awaiting_place: NotRequired[int]
+    skipped_count: NotRequired[int]
+
+
 class SourceRetirements(TypedDict, total=False):
     "How a source's documents were retired and removed over a window of days."
 
@@ -25901,6 +26080,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     follow: NotRequired[Optional["KnowledgeSourceFollow"]]
+    propose: NotRequired[Optional["KnowledgeSourcePropose"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -26477,6 +26657,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26551,6 +26733,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26564,6 +26748,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     confirmed: NotRequired[list[str]]
+    proposed_channels: NotRequired[list[str]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -26581,6 +26766,19 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     labels_without_bot: NotRequired[Optional[list[str]]]
+    reads_as_preview: NotRequired[Optional[list["ReadsAsLabel"]]]
+    preview_sha256: NotRequired[str]
+
+
+class ReadsAsLabel(TypedDict, total=False):
+    label: Required[str]
+    targets: Required[list["ReadsAsTarget"]]
+
+
+class ReadsAsTarget(TypedDict, total=False):
+    target: Required[str]
+    items: Required[Optional[int]]
+    refused: NotRequired[Optional[Literal["reads_as_person", "unchecked"]]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

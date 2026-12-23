@@ -180,6 +180,7 @@
           "answer_chars",
           "turn_key",
           "history_budget_chars",
+          "effort",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -192,6 +193,7 @@
           "answer_chars",
           "turn_key",
           "history_budget_chars",
+          "effort",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -933,6 +935,18 @@
         "delegation": {
           "class": "DelegationOps",
           "methods": {
+            "admin_consent_list": [
+              "body",
+              "options"
+            ],
+            "admin_consent_revoke": [
+              "body",
+              "options"
+            ],
+            "admin_consent_set": [
+              "body",
+              "options"
+            ],
             "consent_link": [
               "body",
               "options"
