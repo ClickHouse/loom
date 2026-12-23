@@ -29,3 +29,9 @@ class OrgAdminChangeOutput(BaseModel):
         "from its next sign-in; a removal ends its tokens that carry it, on every server "
         "process within the revocation refresh (LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS)."
     )
+    changed: bool | None = Field(
+        default=None,
+        description="Whether this call changed that: false when the account already was "
+        "an org admin of the org (org.admin.add), or an earlier call had removed it "
+        "(org.admin.remove). Null from a server one release behind, which does not say.",
+    )

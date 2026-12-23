@@ -21878,6 +21878,8 @@ export interface OrgAdminChangeOutput {
   subject: string;
   /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it, on every server process  */
   is_org_admin: boolean;
+  /** Whether this call changed that: false when the account already was an org admin of the org (org.admin.add), or an earlier call had removed it (org.admin.remove) */
+  changed?: boolean | null;
 }
 
 export interface OrgCreateInput {
@@ -22146,6 +22148,8 @@ export interface OrgRetentionOutput {
   updated_by?: string;
   retention_changed_at?: string | null;
   retention_applies_by?: string | null;
+  /** Whether this org.set_retention call changed the org's stored default: false when the days it sent are the days already stored, and nothing is written. Null from */
+  changed?: boolean | null;
 }
 
 export interface OrgScimIssueInput {

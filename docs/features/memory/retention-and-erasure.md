@@ -335,6 +335,8 @@ directory; the clause then has the same size for any number of namespaces. There
   namespace of the org without its own `retention_days`; `org.retention` reads it. It
   answers 409 on a ClickHouse-only deployment and while a process of an older build is
   live. A table whose backfill still runs applies the default at the next reconcile pass.
+  Its answer and its audit row carry `changed`: false when the days sent are the days the
+  org already stored, a call that writes nothing.
 - **A lengthening holds at the next pass.** The TTL holds the rows of a lengthened
   namespace, or of a lengthened org default's namespaces, at the new value until their
   restamp. The hold list is bounded: past `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` namespaces

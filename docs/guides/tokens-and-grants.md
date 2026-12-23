@@ -259,7 +259,9 @@ others at their next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`
 default). Its next sign-in carries only its own grants.
 `org.admin.remove` refuses the org's last org admin (409 `PRECONDITION_FAILED`,
 `reason: "last_org_admin"`); a platform admin's `remove_org_admin` does not. Each change is
-audited.
+audited. `org.admin.add` and `org.admin.remove` answer `changed`, which the audit row
+records: false when the account already was an org admin, or an earlier call had removed
+it.
 
 The reach holds on the token its principal uses itself: a password, dashboard or
 `loom login` sign-in. A delegated or scoped token minted from it, a token used for another

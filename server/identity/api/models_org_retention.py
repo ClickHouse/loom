@@ -38,3 +38,10 @@ class OrgRetentionOutput(BaseModel):
     # after their restamp and the TTL merge it schedules. Set only by org.set_retention
     # when it changes the value, and null when the estimate could not be read.
     retention_applies_by: datetime | None = None
+    changed: bool | None = Field(
+        default=None,
+        description="Whether this org.set_retention call changed the org's stored default: "
+        "false when the days it sent are the days already stored, and nothing is written. "
+        "Null from org.retention, which changes nothing, and from a server one release "
+        "behind, which does not say.",
+    )

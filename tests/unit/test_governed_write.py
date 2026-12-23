@@ -520,34 +520,47 @@ def _quota(limit: int) -> dict[str, Any]:
 # -- the Postgres transaction and the org admin rule --------------------------------------
 
 
+_ADA = {"org": "acme", "subject": "user:ada", "granted_at": NOW, "revoked_at": None}
+
+
 class _Conn:
-    def __init__(self, live: list[str]) -> None:
+    """A cell's Postgres: the org's live admins, and what the revocation's statement and
+    the grant's answer."""
+
+    def __init__(self, live: list[str], *, revoked: bool, held: bool, granted: bool) -> None:
         self.live = live
+        self.revoked, self.held, self.granted = revoked, held, granted
         self.statements: list[str] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         return [{"subject": s} for s in self.live]
 
-    async def fetchval(self, sql: str, *args: Any) -> datetime:
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, bool]:
         self.statements.append(sql)
-        return NOW
+        return {"revoked": self.revoked, "held": self.held}
+
+    async def fetchval(self, sql: str, *args: Any) -> bool | None:
+        self.statements.append(sql)
+        return True if self.granted else None  # the row the grant wrote, or none
 
 
 @pytest.fixture
 def postgres_admins(journal: Journal, monkeypatch: pytest.MonkeyPatch) -> Any:
     """org_admins under the Postgres authority, its transaction's connection returned."""
-    stored = {"org": "acme", "subject": "user:ada", "granted_at": NOW, "revoked_at": None}
-    monkeypatch.setattr(governance_journal, "_stored", journal.stored([stored]))
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_ADA]))
     monkeypatch.setattr(org_admins, "local", lambda: False)
 
-    def use(live: list[str]) -> _Conn:
-        conn = _Conn(live)
+    def use(
+        live: list[str], *, revoked: bool = True, held: bool = True, granted: bool = True
+    ) -> _Conn:
+        conn = _Conn(live, revoked=revoked, held=held, granted=granted)
 
         @contextlib.asynccontextmanager
         async def transaction() -> AsyncIterator[_Conn]:
             yield conn
 
         monkeypatch.setattr(org_admins.pg, "transaction", transaction)
+        monkeypatch.setattr(org_admins.pg, "fetchval_in_transaction", conn.fetchval)
         return conn
 
     return use
@@ -558,11 +571,71 @@ async def test_a_revocation_is_recorded_in_its_transaction(
     journal: Journal, postgres_admins: Any, keep_one: bool
 ) -> None:
     conn = postgres_admins(["user:ada", "user:bo"])
-    assert await org_admins.revoke("acme", "user:ada", keep_one=keep_one) == NOW
+    assert await org_admins.revoke("acme", "user:ada", keep_one=keep_one) is True
     assert journal.reads == [conn] and journal.conns == [conn]
     (change,) = journal.changes("restrictive")
     assert _entry(change)["fields"] == {"revoked_at": {"set": True}}
-    assert len(conn.statements) == 1
+    assert conn.statements == [org_admins._REVOKE]
+
+
+@pytest.mark.parametrize(
+    ("revoked", "held", "said"),
+    [(True, True, True), (False, True, False), (False, False, None)],
+    ids=["revoked by this call", "revoked by an earlier call", "never held"],
+)
+@pytest.mark.parametrize("keep_one", [False, True])
+async def test_a_postgres_revocation_answers_what_its_one_statement_did(
+    postgres_admins: Any, revoked: bool, held: bool, said: bool | None, keep_one: bool
+) -> None:
+    conn = postgres_admins(["user:ada", "user:bo"], revoked=revoked, held=held)
+    assert await org_admins.revoke("acme", "user:ada", keep_one=keep_one) is said
+    assert conn.statements == [org_admins._REVOKE]
+
+
+@pytest.mark.parametrize(
+    ("stored", "granted", "recorded"),
+    [
+        ([], True, ["widening"]),
+        ([{**_ADA, "revoked_at": NOW}], True, ["widening"]),
+        ([_ADA], False, []),
+        # Read as revoked, and live by the time the statement ran: another call's grant.
+        ([{**_ADA, "revoked_at": NOW}], False, []),
+    ],
+    ids=["a new row", "a revoked row made live", "a live row", "a row another call made live"],
+)
+async def test_a_postgres_grant_answers_and_records_a_change_only_when_its_statement_wrote(
+    journal: Journal,
+    postgres_admins: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    stored: list[dict[str, Any]],
+    granted: bool,
+    recorded: list[str],
+) -> None:
+    conn = postgres_admins([], granted=granted)
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored(stored))
+    assert await org_admins.grant("acme", "user:ada") is granted
+    assert conn.statements == [org_admins._GRANT] and journal.effects() == recorded
+
+
+def test_the_postgres_statements_change_a_row_and_report_it_only_where_it_was_not_so() -> None:
+    """Their text, which no Postgres runs here: a grant's conflict arm writes over a revoked
+    row alone and returns what the statement wrote, and a revocation updates a live row
+    alone, reports that update, and reads beside it whether the subject holds a row."""
+    grant = " ".join(org_admins._GRANT.split())
+    assert grant.endswith(
+        "ON CONFLICT (org, subject) DO UPDATE SET granted_at = now(), revoked_at = NULL "
+        "WHERE held.revoked_at IS NOT NULL RETURNING true"
+    )
+    assert grant.startswith("INSERT INTO loom.org_admins AS held (org, subject, granted_at) ")
+    revoke = " ".join(org_admins._REVOKE.split())
+    assert revoke.startswith(
+        "WITH done AS (UPDATE loom.org_admins SET revoked_at = now() "
+        "WHERE org = $1 AND subject = $2 AND revoked_at IS NULL RETURNING 1) "
+    )
+    assert revoke.endswith(
+        "SELECT EXISTS (SELECT 1 FROM done) AS revoked, EXISTS (SELECT 1 FROM "
+        "loom.org_admins WHERE org = $1 AND subject = $2) AS held"
+    )
 
 
 async def test_a_refused_last_admin_revocation_leaves_no_record(

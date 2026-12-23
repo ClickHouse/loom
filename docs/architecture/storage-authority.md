@@ -3299,9 +3299,10 @@ with the same idempotency key too, and a call that answers writes its audit row.
 
 - `org.issuers.set`, `org.set_model_calls` and a change of a sign-in connection write the
   same values again.
-- `org.set_retention` finds the value stored and answers the stored row without writing. A
-  lengthening whose first send landed leaves no widening record in the
-  [governance journal](governance-journal.md).
+- `org.set_retention` finds the value stored and answers the stored row without writing,
+  with `changed: false`, which its audit row records: the send whose answer was lost made
+  the change and wrote no row. A lengthening whose first send landed leaves no widening
+  record in the [governance journal](governance-journal.md).
 - A new sign-in connection whose first send landed answers 409, since the org has a
   connection for that issuer, and a 409 writes no audit row. `org.sso.get` lists the
   connection; an `org.sso.set` naming its `connection_id` answers, and its audit row
@@ -3323,7 +3324,9 @@ written outside its change's transaction, a namespace's vector search method, a 
 invite, a namespace's mirrors, a source's registration, exclusions, push registration and
 crawl approvals, and a record schema. The op behind one answers a lost commit with 503
 `POSTGRES_UNAVAILABLE` and `outcome_unknown: true`. Read what the op writes and send the call
-again: most of them write the same row in place, or find it and write nothing. These do not:
+again: most of them write the same row in place, or find it and write nothing. An
+`org.admin.add` or `org.admin.remove` sent again finds the row as the first send left it
+and answers `changed: false`, which its audit row records. These do not:
 
 - `loom signing-key rotate` and `POST /v1/admin/cell.signing_keys_rotate` make a new key at
   each run, so a rotation whose first run landed leaves two. `loom signing-key list` shows
@@ -3343,9 +3346,10 @@ These answer in a form of their own, which carries no `outcome_unknown: true`:
 - `loom revoke-token` says that the revocation may be recorded. Run again, it finds the
   revocation or writes it again in place.
 - The org claim page, for an owner claim redeemed through the identity provider, answers a
-  503 page saying that the claim is spent and that the person may be the org's admin. Signing
-  in shows whether the grant landed. Where it did not, a platform admin reissues the claim,
-  and its redeem binds the account again.
+  503 page saying that the claim is spent and that the person may be the org's admin, and
+  writes an `auth.org_owner_grant_unconfirmed` audit row naming the org and the account.
+  Signing in shows whether the grant landed. Where it did not, a platform admin reissues
+  the claim, and its redeem binds the account again.
 - The OAuth token endpoint answers `temporarily_unavailable` for any failure and puts the
   spent code, device grant or refresh token back. The client's retry mints another token; a
   grant that landed names a token nobody was shown, and expires.
