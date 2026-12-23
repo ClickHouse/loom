@@ -4415,7 +4415,8 @@
           "known_as_of",
           "stated_dates_only",
           "cursor",
-          "include_per_item"
+          "include_per_item",
+          "private_to"
         ],
         "lock": [
           "memory_key",

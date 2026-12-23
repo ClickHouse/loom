@@ -270,6 +270,7 @@ CACHE_NAMES = frozenset(
         "memory.namespace_health",
         "memory.own_namespace",
         "memory.pending_extraction",
+        "memory.private_held",
         "memory.private_homes",
         "memory.proposal_policies",
         "memory.protection_rule",

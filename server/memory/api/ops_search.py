@@ -42,6 +42,7 @@ memory_search = Operation(
         narrow=("top_k", "bodies"),
         # `render: "reader"`'s block repeats the hits' excerpts.
         derived=(("results", ("reader_block", "reader_instructions")),),
+        spare=("private_results",),
     ),
 )
 

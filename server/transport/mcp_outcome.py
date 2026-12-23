@@ -127,10 +127,10 @@ def found_nothing_usable(answer: Any) -> bool:
     result shows the request id of the call: a report with no target names that id
     (`knowledge.reports.submit`, `search`), and an MCP client reads no response header.
 
-    Neither the memory section (no hit, or it abstains) nor the knowledge section holds a
-    usable hit; or the memory section's retrieval risk is high; or the answer is
-    degraded. An answer whose shape is not the search's is false: a result with usable
-    hits pays no token for it."""
+    Neither the memory section (no hit, or it abstains, and no private note) nor the
+    knowledge section holds a usable hit; or the memory section's retrieval risk is high;
+    or the answer is degraded. An answer whose shape is not the search's is false: a result
+    with usable hits pays no token for it."""
     if not isinstance(answer, dict):
         return False
     memory = answer.get("memory")
@@ -140,7 +140,8 @@ def found_nothing_usable(answer: Any) -> bool:
     degraded = answer.get("degraded")
     if memory.get("retrieval_risk") == "high" or (isinstance(degraded, list) and degraded):
         return True
-    return (not memory_hits or memory.get("abstain") is True) and not knowledge_hits
+    used = memory_hits and memory.get("abstain") is not True
+    return not (used or memory.get("private_results") or knowledge_hits)
 
 
 # The code a search answers a page handle with that is unknown, expired, of a version
@@ -365,9 +366,18 @@ def _kept_hits(
     own lines and no excerpt of a hit the reply does not carry, and so is a continuation
     the reply left out for the cut's `next` (`ReplyShape.replaced_by_next`). The text
     names the notes the reply does (`degraded`), the cut's own among them. An answer the
-    fit did not cut is `full` as it is."""
+    fit did not cut is `full`, less what of its spare list (`ReplyShape.spare`) the reply
+    had no room for."""
+    if shape is None:
+        return full, None
+    for path, held in lists_at(full, shape.spare):
+        served = value_at(fitted, path) or []
+        if len(served) < len(held):
+            full = with_values(full, {path: held[: len(served)]})
+            if "degraded" in fitted:
+                full["degraded"] = fitted["degraded"]
     cut = fitted.get("cut")
-    if shape is None or not isinstance(cut, dict):
+    if not isinstance(cut, dict):
         return full, None
     kept: dict[str, list[Any]] = {}
     left_out: dict[str, int] = {}
