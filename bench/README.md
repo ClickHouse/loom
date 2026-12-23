@@ -468,7 +468,7 @@ Access patterns where vector-only memory falls down.
 - Grep: `code_grep_replay.py`
   (wrong-abstain replay), `code_grep_handler.py`.
 - Edges and oracles: `code_python_layouts.py`, `go_scip_gold.py`,
-  `code_dependents_replay.py`.
+  `code_dependents_replay.py`, `registration_links.py`.
 - History and impact: `owners_precision.py`, `regression_record_grade.py` (a review
   brief's regression record scored against confirmed bugs).
 - Ingest: `code_search_stage_latency.py`.

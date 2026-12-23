@@ -5357,6 +5357,9 @@ type ReferenceRule = wire.ReferenceRule
 // RefusedFact is a model used by Loom operations.
 type RefusedFact = wire.RefusedFact
 
+// RegistrationWire is a model used by Loom operations.
+type RegistrationWire = wire.RegistrationWire
+
 // RelatedEntity is a model used by Loom operations.
 type RelatedEntity = wire.RelatedEntity
 

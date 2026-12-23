@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +27,7 @@ from server.code.app.common import (
 )
 from server.code.app.index.pr_overlay import NO_GIT_MIRROR, has_working, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
+from server.code.app.registrations import LINKED, SeedRegistrations, seed_registrations
 from server.code.app.spans import (
     code_span,
     current_stage_ms,
@@ -65,13 +66,20 @@ from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN
 from server.settings import settings
 
+# of an answer without an edge
+_REGISTERED_NOTE = (
+    "No direct call is indexed. The function is registered, so it can be called indirectly: "
+    "see `registrations`."
+)
+
 
 @reads_post_image
 async def handle_code_callers(
     input: CodeCallersInput, *, check_unsearched: bool = True
 ) -> CodeCallersOutput:
     """code.callers. `check_unsearched=False` (code.symbol's lead block, whose compact entry
-    carries no cause) runs no check for the groups not searched."""
+    carries no cause) runs no check for the groups not searched, and reads no registrations,
+    which code.symbol gives beside the lead."""
     return await _graph_hop(input, direction="callers", check_unsearched=check_unsearched)
 
 
@@ -97,7 +105,9 @@ async def _graph_hop(
         input.repo_group, org, ns, op=f"code.{direction}", check_unsearched=check_unsearched
     )
     try:
-        return await _hop(input, org, ns, side, started, direction=direction)
+        return await _hop(
+            input, org, ns, side, started, direction=direction, registered=check_unsearched
+        )
     finally:
         side.cancel()
 
@@ -110,9 +120,10 @@ async def _hop(
     started: float,
     *,
     direction: str,
+    registered: bool,
 ) -> CodeCallersOutput:
     """The hop once its cross-repository side is known, which `_graph_hop` cancels on
-    every exit."""
+    every exit. `registered`: whether it reads where the seeds are registered."""
     repo = CodeRepo()
     route = f"graph_{direction}"
     query = input.name or input.symbol_id
@@ -162,10 +173,24 @@ async def _hop(
     edges_out, env = walk.edges, walk.env
     walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
     widen, min_conf = _widening(input)
-    # the candidate sites never read `env`: they run while the leg finishes
-    cross, candidate_block = await asyncio.gather(
-        side.merge(env),
-        _spanned_candidates(
+
+    async def indirect() -> tuple[SeedRegistrations, Any]:
+        """Where the seeds are registered, and the candidate sites of a widened walk."""
+        found = SeedRegistrations()
+        if registered:
+            found = await seed_registrations(
+                repo,
+                org,
+                ns,
+                seeds,
+                asked=input.name,
+                up=direction == "callers",
+                sent=overlay.registrations if overlay is not None else {},
+                linked=LINKED if widen else (),
+            )
+        if not widen:
+            return found, None
+        return found, await _spanned_candidates(
             repo,
             org,
             ns,
@@ -176,10 +201,14 @@ async def _hop(
             virtual=bool(walk.via_for),
             overlay=overlay,
             min_confidence=min_conf,
+            linked=found.sites,
         )
-        if widen
-        else _no_candidates(),
-    )
+
+    # `indirect` never reads `env`: it runs while the leg finishes
+    cross, (found, candidate_block) = await asyncio.gather(side.merge(env), indirect())
+    note = _joined_note(walk.note, found.note)
+    if found.sure and not (edges_out or input.edge_kinds or input.min_confidence):
+        note = _joined_note(note, _REGISTERED_NOTE)
     trace_run_id = _trace(
         ids=_far_ends(edges_out, direction),
         paths=list(dict.fromkeys(e.path for e in edges_out)),
@@ -218,9 +247,11 @@ async def _hop(
         edges=edges_out,
         seed_symbols=[str(r["qualified_name"]) for r in seeds],
         dispatch_seeds=walk.dispatch,
-        note=walk.note,
+        note=note,
         truncated=walk.truncated,
         candidate_sites=candidate_block,
+        registrations=list(found.facts),
+        registrations_more=found.more,
         unresolved_calls=walk.unresolved,
         ambiguous_calls=walk.ambiguous_calls,
         by_hop_counts=walk.by_hop_counts,
@@ -473,8 +504,10 @@ async def _spanned_candidates(
     virtual: bool,
     overlay: Any,
     min_confidence: float,
+    linked: Sequence[dict[str, Any]],
 ) -> Any:
-    """The candidate-sites block of a widened walk, under its own span."""
+    """The candidate-sites block of a widened walk, under its own span; `linked` are its
+    sites through a registration."""
     with code_span(f"{direction}.candidates", seeds=len(seeds)) as sp:
         block = await _candidate_block(
             repo,
@@ -487,14 +520,10 @@ async def _spanned_candidates(
             virtual=virtual,
             overlay=overlay,
             min_confidence=min_confidence,
+            linked=linked,
         )
         span_attrs(sp, results=block.returned)
     return block
-
-
-async def _no_candidates() -> None:
-    """The candidate-sites block of a walk that is not widened: none."""
-    return None
 
 
 async def _floor_reads(
@@ -591,6 +620,7 @@ async def _candidate_block(
     virtual: bool,
     overlay: Any,
     min_confidence: float,
+    linked: Sequence[dict[str, Any]],
 ) -> Any:
     if direction == "callers":
         return await caller_candidates(
@@ -603,6 +633,7 @@ async def _candidate_block(
             virtual=virtual,
             overlay=overlay,
             min_confidence=min_confidence,
+            linked=linked,
         )
     return await callee_candidates(
         repo,
@@ -612,6 +643,7 @@ async def _candidate_block(
         max_nodes=max_nodes,
         overlay=overlay,
         min_confidence=min_confidence,
+        linked=linked,
     )
 
 

@@ -106,6 +106,32 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
     token_budget: int = Field(default=0, ge=0, json_schema_extra=MCP_HIDDEN)
 
 
+class RegistrationWire(BaseModel):
+    """One place that puts a function in a table, an event emitter or a list."""
+
+    # The registration as a sentence, with its place.
+    text: Annotated[str, CONTENT]
+    # table: an entry of a C or C++ table, or an argument of a macro | on: a handler of an
+    # event, of a signal or of an observer's method | list_add: an element of a list
+    role: str
+    # What it is found by: `T.f` or `T#i` (a member of a struct, by name or by position),
+    # `name[]` (an array), `MACRO()`, the event's name, `signal:name`, `method()`,
+    # `Class.field` or `[]name` (a list).
+    key: Annotated[str, CONTENT]
+    # The table's variable, or the event emitter as the source writes it.
+    container: Annotated[str, CONTENT] = ""
+    path: Annotated[str, CONTENT]
+    line: int
+
+
+def _drop_no_registrations(data: dict[str, Any]) -> dict[str, Any]:
+    """`registrations` and `registrations_more` stay off the wire until they say something."""
+    for key in ("registrations", "registrations_more"):
+        if not data.get(key):
+            data.pop(key, None)
+    return data
+
+
 # ============================================================
 # code.symbol
 # ============================================================
@@ -321,7 +347,7 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
             data.pop("names_not_read", None)
         if not data.get("names_not_listed"):
             data.pop("names_not_listed", None)
-        return _lead_first(_drop_unset_overlay(data))
+        return _lead_first(_drop_unset_overlay(_drop_no_registrations(data)))
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
     # first function, method, class or type definition outside test files and documents,
@@ -356,6 +382,13 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
     # edge.
     hierarchy: Annotated[dict[str, list[dict[str, Any]]], CONTENT] = Field(default_factory=dict)
+    # Where the first definition, a function, is put in a table, an event emitter or a list, at
+    # most 20: what calls through those can call it, so it is not dead code when it has no
+    # caller. In no count and no verdict. Absent when it is registered nowhere the index
+    # knows of.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations are not listed; off the wire when 0.
+    registrations_more: int = 0
     # Source pointers when nothing resolved, or other hits outside a file-clue target. With
     # `working_files`, first the definition that stands where the edits removed the one asked.
     candidates: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
@@ -549,24 +582,29 @@ class CodeEdgeWire(BaseModel):
 
 
 class CodeCandidateSiteWire(BaseModel):
-    """One declined call site that MAY call (callers) or MAY be called by
-    (callees) the seed. Not an edge: the resolver did not bind it."""
+    """One call site that MAY call (callers) or MAY be called by (callees) the seed: one the
+    resolver declined, or one that calls what a table, an event or a list holds. Not an
+    edge: nothing binds it."""
 
     path: Annotated[str, CONTENT]
     line: int
-    # the enclosing function of the site (callers) / the callee name as
-    # written at the site (callees)
+    # the enclosing function of the site, and the callee name as written there; of a site
+    # through a registration, the key it calls through (callers) or the function registered
+    # there (callees)
     caller: Annotated[str, CONTENT] = ""
     callee_text: Annotated[str, CONTENT] = ""
-    # ambiguous_overload | virtual_dispatch | unresolved_name
+    # ambiguous_overload | virtual_dispatch | unresolved_name, or through a registration:
+    # same_field (a struct's member) | same_event | same_list
     reason: str
     # 1/|candidates| floored at 0.1 for an ambiguous site; 0.5 for an
     # unresolved name (the index had no definition of the name when the file
     # was indexed — the seed being the one definition now says something
-    # about the table, not about the call)
+    # about the table, not about the call) or for a site through a registration
     confidence: float
+    # ambiguous | unresolved | registration
     disposition: str
-    # how many definitions of the bare name the resolver saw at the site
+    # how many definitions of the bare name the resolver saw at the site; of a site through a
+    # registration, how many functions are registered at its key
     candidates: int = 0
 
 
@@ -584,10 +622,10 @@ class CodeCandidateGroupWire(BaseModel):
 class CodeCandidateSitesWire(BaseModel):
     """The `include_ambiguous` block of code.callers / code.callees. Always `epistemic:
     lower_bound`: these are sites the resolver could not bind, filtered to the seed's
-    language and to the qualification the call was written with, minus the sites `edges`
-    already hold. `total` counts what passed the filters before `max_nodes` cut the list
-    (`truncated`); `read_capped` says the keyed read itself stopped at its row cap, so
-    `total` is a floor too."""
+    language and to the qualification the call was written with, and calls through what the
+    seed is registered in, minus the sites `edges` already hold. `total` counts what passed
+    the filters before `max_nodes` cut the list (`truncated`); `read_capped` says the keyed
+    read itself stopped at its row cap, so `total` is a floor too."""
 
     epistemic: str = "lower_bound"
     total: int = 0
@@ -610,7 +648,8 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
         for key in ("candidate_sites", "cross_repo"):
             if data.get(key) is None:
                 data.pop(key, None)
-        return _drop_empty_lessons(_drop_unset_overlay(_drop_unset_resolved_by(data)))
+        data = _drop_no_registrations(_drop_unset_resolved_by(data))
+        return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*`
     # for callees) is the answer. Empty when the seed is ambiguous or nothing was recorded.
@@ -703,6 +742,13 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # None (and absent from the wire) otherwise. Never merged into `edges`; its own
     # `epistemic` is always lower_bound while the edges block keeps its own label above.
     candidate_sites: CodeCandidateSitesWire | None = None
+    # code.callers: where the seeds are put in a table, an event emitter or a list, at most
+    # 20: what calls through those can call them, so a seed without an edge is not dead code.
+    # In no count and no verdict. Absent when no seed is registered anywhere the index
+    # knows of.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations are not listed; off the wire when 0.
+    registrations_more: int = 0
     # With `repo_group`: callers in the group's other members through HTTP routes, IDL and
     # published packages. Without it, when a group holds the namespace beside another
     # repository and the seed carries a contract: no rows, the

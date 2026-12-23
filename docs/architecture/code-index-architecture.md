@@ -884,7 +884,8 @@ Python an event emitter, a signal, an observer's method, a list of callbacks. A 
 reached only that way has no caller in `code_edges`. The rows are kept apart from the edges
 because an edge counts in callers, impact, test selection and risk, and which function such
 a call reaches is not in the text: two rows that share a key say only that it can be that
-one. Nothing reads the rows yet.
+one. `code.symbol` and `code.callers` read them
+([registrations in an answer](#registrations-in-an-answer)).
 
 C and C++:
 
@@ -1003,6 +1004,57 @@ under a new extractor stamp leaves the facts as they are, so a change of any of 
 raises `FACTS_VERSION` too. A larger version than a build's own counts as read, so two
 builds that serve side by side do not rewrite each other's rows
 ([rolling upgrades](rolling-upgrades.md), rule 718).
+
+#### Registrations in an answer
+
+`code.symbol`, for the first definition it serves, and `code.callers`, for its first five
+seeds, list the `table`, `on` and `list_add` rows that name the function as
+`registrations`, each with a sentence and its place. A row of a file that does not define
+the function names it without its scope: when several functions have that name, the
+sentence says how many and the row is used for nothing else. Registrations are in no
+count, so fan-in, impact, test selection and risk are what they are without them
+(`tests/unit/test_registrations_count_nowhere.py`).
+
+`server/code/app/registrations.py` also has the rules that lead from a registration to the
+calls that can reach the function through it, and back from a call for `code.callees`:
+
+| The function's row    | The calls                                                                                        | `reason`     |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------------ |
+| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
+| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
+| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
+| `on` at an event      | `emit` at the event with a shared token of `receiver`                                            | `same_event` |
+| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
+| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+
+`MACRO()` leads to no call, nor does a key with more than 20 calls. An event with more than
+20 handlers or calls leads to none either, and the `note` says `common event, not linked`.
+Two places that are both in tests are not linked, since what one test registers is gone
+before the next.
+
+A call found this way is a guess, so it is a row of `candidate_sites` with the confidence
+0.5 and the disposition `registration`, never an edge, and only for the pairs of a language
+family and a reason in `LINKED`. A pair is there when a labelled sample has at least 30 rows
+of it and at least 80% of them are right. `bench/registration_links.py` draws the sample
+from checkouts and scores it, and `tests/fixtures/registrations/gate.json` holds the labels,
+which an agent gave from the source without the reason:
+
+| Family                 | `reason`     | Labelled | Right      | Served |
+| ---------------------- | ------------ | -------- | ---------- | ------ |
+| C, C++                 | `same_field` | 88       | 70 (79.5%) | no     |
+| C, C++                 | `same_list`  | 12       | 5 (42%)    | no     |
+| JavaScript, TypeScript | `same_event` | 51       | 48 (94%)   | yes    |
+| Python                 | `same_event` | 100      | 87 (87%)   | yes    |
+
+A function of a pair that is not served has its registrations alone. A change of one of
+these rules needs a new sample.
+
+A function without a registration costs one statement, by the bloom filter on `symbol`; one
+with registrations two or three: the rows at its keys, and the definitions of its name when
+another file registers it. All of them have 0.25 s together, and a read that fails or takes
+longer leaves the block out of the answer (`registrations_unread`). In a file whose text the request sends, the facts are those of
+that text. An entry whose index is shipped has no facts: none are read for it, nor with
+`code_registration_facts` off.
 
 An entry another Loom instance indexes has no registration facts: a shipped index does not
 carry them, and this deployment has no mirror to read them from.
@@ -3093,6 +3145,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
 | `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
 | `server/code/domain/extract/registrations.py`, `registrations_c.py`, `registrations_events.py`; `server/code/app/index/registration_fill.py` | Registration facts and their fill step.                                                       |
+| `server/code/app/registrations.py`                                                                                                           | A function's registrations in an answer, and the calls that can reach it through them.        |
 | `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
 | `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |

@@ -16621,8 +16621,9 @@ in ClickHouse as before.
 718. **Registration facts** (`loom.code_registrations`, `369_code_registrations.sql`): N-1
      neither reads nor writes the table (rule 1). A file N-1 indexes keeps the facts of
      its earlier content, and one it deletes or renames keeps them at a path that is gone.
-     The `file` row of a path names the blob its facts were read from, so a reader takes a
-     path's rows only when that blob is the one in `code_files`. N's ingest pass looks
+     An answer lists the rows as they are, so for such a file it can name a registration
+     that moved or is gone. The `file` row of a path names the blob its facts were read
+     from. N's ingest pass looks
      once in 24 hours for files whose `file` row names another blob and reads them again,
      and tombstones the rows of paths without a live `code_files` row that are older than
      an hour. So a rollback needs no step, and after the next upgrade the rows are right

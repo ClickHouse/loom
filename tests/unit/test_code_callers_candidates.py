@@ -1,7 +1,8 @@
 """On request, code.callers returns the call sites the fast
 tier declined as ranked candidates apart from edges, and a virtual method's
 callers include callers of its overrides (tagged via_override). Off, the
-payload is byte for byte the plain one."""
+payload is byte for byte the plain one. A function that only an event reaches says where
+it is registered, and the calls that send the event are candidates too."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from server.code.app import registrations
 from server.settings import settings
 
 
@@ -89,6 +91,7 @@ class _Repo:
         self.path_misses: dict[str, list[dict[str, Any]]] = {}
         self.miss_reads: list[tuple[list[str], int]] = []
         self.edge_reads: list[tuple[str, list[str] | None, list[str]]] = []
+        self.registrations: list[dict[str, Any]] = []
 
     async def symbols_by_name(self, org, ns, name, *, limit=50):
         s = self.symbols.get(name)
@@ -128,6 +131,12 @@ class _Repo:
     async def live_call_misses_for_path(self, org, ns, path):
         return list(self.path_misses.get(path, []))
 
+    async def registrations_of(self, org, ns, symbols, roles):
+        return [r for r in self.registrations if r["symbol"] in symbols and r["role"] in roles]
+
+    async def registrations_at(self, org, ns, keys):
+        return [r for r in self.registrations if r["key"] in keys]
+
     async def scip_covered_paths(self, org, ns, paths):
         return set(paths)
 
@@ -143,6 +152,7 @@ def intel(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "code_org", "o")
     monkeypatch.setattr(settings, "code_namespace", "n")
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(registrations, "repo_for_namespace", lambda org, ns: None)
 
     async def no_dispatch(*a, **k):
         return []
@@ -154,10 +164,9 @@ def intel(monkeypatch: pytest.MonkeyPatch):
 async def _callers(intel, repo: _Repo, **fields: Any):
     from server.code.api.models_symbol import CodeCallersInput
 
+    fields = {"name": "DB::A::insert", **fields}
     with patch.object(intel, "CodeRepo", return_value=repo):
-        return await intel.handle_code_callers(
-            CodeCallersInput(org="o", namespace="n", name="DB::A::insert", **fields)
-        )
+        return await intel.handle_code_callers(CodeCallersInput(org="o", namespace="n", **fields))
 
 
 def _seed_misses() -> list[dict[str, Any]]:
@@ -386,6 +395,85 @@ async def test_callees_return_the_seeds_own_declined_sites(intel) -> None:
     assert block.groups[0].sites[0].callee_text == "Poco::Logger::get"
     # no overrides read in the callees direction
     assert all(kinds != ["overrides"] for _, kinds, _ in repo.edge_reads)
+
+
+def _event_repo() -> _Repo:
+    """`app.jobs::on_paid` handles the event that `app.pay::pay` sends; no edge names it."""
+    repo = _Repo()
+    repo.symbols["app.jobs::on_paid"] = _sym("app.jobs::on_paid", "sH", path="app/jobs.py")
+    repo.symbols["app.pay::pay"] = _sym("app.pay::pay", "sP", path="app/pay.py")
+    row = {"key": "paid", "container": "bus", "receiver": "module:app/bus#bus"}
+    repo.registrations = [
+        {**row, "role": "on", "symbol": "app.jobs::on_paid", "path": "app/jobs.py", "line": 44},
+        {**row, "role": "emit", "symbol": "app.pay::pay", "path": "app/pay.py", "line": 12},
+    ]
+    return repo
+
+
+async def test_a_function_only_an_event_reaches_says_where_it_is_registered(intel) -> None:
+    out = await _callers(intel, _event_repo(), name="app.jobs::on_paid")
+    wire = out.model_dump()
+    assert wire["edges"] == []
+    assert [r["text"] for r in wire["registrations"]] == [
+        "handles `'paid'` on `bus` at `app/jobs.py:44`"
+    ]
+    assert "registrations_more" not in wire
+    assert out.note.endswith(
+        "No direct call is indexed. The function is registered, so it can be called "
+        "indirectly: see `registrations`."
+    )
+    [group] = wire["candidate_sites"]["groups"]
+    assert (group["kind"], group["key"]) == ("file", "app/pay.py")
+    assert group["sites"] == [
+        {
+            "path": "app/pay.py",
+            "line": 12,
+            "caller": "app.pay::pay",
+            "callee_text": "paid",
+            "reason": "same_event",
+            "confidence": 0.5,
+            "disposition": "registration",
+            "candidates": 1,
+        }
+    ]
+    off = await _callers(intel, _event_repo(), name="app.jobs::on_paid", include_ambiguous=False)
+    assert off.registrations == out.registrations and off.candidate_sites is None
+
+
+async def test_a_call_that_shares_the_event_is_listed_once_and_not_beside_its_edge(intel) -> None:
+    repo = _event_repo()
+    repo.misses = [_miss("app/pay.py", 12, "app.pay::pay", text="on_paid")]
+    out = await _callers(intel, repo, name="app.jobs::on_paid")
+    assert out.candidate_sites.by_reason == {"same_event": 1}
+    repo.callers["sH"] = [_edge("sP", "sH", "app.pay::pay", "app.jobs::on_paid", line=12)]
+    repo.callers["sH"][0]["path"] = "app/pay.py"
+    out = await _callers(intel, repo, name="app.jobs::on_paid")
+    assert len(out.edges) == 1 and out.candidate_sites.total == 0
+    assert out.registrations and "No direct call" not in out.note
+
+
+async def test_a_failed_candidate_read_keeps_the_sites_of_the_registrations(intel) -> None:
+    repo = _event_repo()
+
+    async def boom(org, ns, names, *, limit=2000):
+        raise RuntimeError("table missing")
+
+    repo.live_call_misses_for_names = boom  # type: ignore[method-assign]
+    out = await _callers(intel, repo, name="app.jobs::on_paid")
+    assert out.candidate_sites.by_reason == {"same_event": 1}
+
+
+async def test_callees_list_what_the_event_reaches_and_no_registration(intel) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    with patch.object(intel, "CodeRepo", return_value=_event_repo()):
+        out = await intel.handle_code_callees(
+            CodeCallersInput(org="o", namespace="n", name="app.pay::pay")
+        )
+    assert out.edges == [] and not out.registrations and "registrations" not in out.model_dump()
+    [group] = out.candidate_sites.groups
+    assert (group.kind, group.key, group.n) == ("callee", "on_paid", 1)
+    assert group.sites[0].callee_text == "app.jobs::on_paid" and group.sites[0].line == 12
 
 
 def test_confidence_and_reason_rules() -> None:

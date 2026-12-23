@@ -1,7 +1,9 @@
 """loom.code_registrations on a live ClickHouse: the rows an ingest writes read back whole
 and follow the file through an edit and a delete; the fill step reads the files indexed
 without facts from the mirror, writes the rows an ingest would, and retires the rows of
-paths the index no longer holds; the namespace purge leaves none."""
+paths the index no longer holds; code.symbol and code.callers say where a function is
+registered and what may call it, from those rows or from the text a request sends; the
+namespace purge leaves none."""
 
 from __future__ import annotations
 
@@ -11,12 +13,15 @@ from typing import Any
 
 import pytest
 
+from server.code.api.models_symbol import CodeCallersInput, CodeSymbolInput
+from server.code.app import registrations as served
 from server.code.app.index import registration_fill, retire
 from server.code.app.index.ingest import ingest_file, tombstone_file
 from server.code.app.index.pass_budget import CodeIngestResult
+from server.code.app.symbol import handle_code_callers, handle_code_symbol
 from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES, UNREAD
 from server.code.domain.git_blob import blob_sha
-from server.code.domain.index.repos import RepoConfig
+from server.code.domain.index.repos import RepoConfig, set_registry_repos
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import get_client
 from server.erasure.store import steps_memory
@@ -36,8 +41,9 @@ static struct command commands[] = {
 int call(struct command *cmd) { return cmd->proc(); }
 """
 EDITED = SOURCE.replace(b'    {"set", set_command},\n', b"")
-EVENTS = "tools/a.py"
+EVENTS, HANDLES = "tools/a.py", "tools/b.py"
 EMIT = b'from .bus import bus\nbus.emit("k")\n'
+HANDLER = b'from .bus import bus\ndef handle(e):\n    pass\nbus.on("k", handle)\n'
 
 
 def _text(value: Any) -> str:
@@ -132,6 +138,51 @@ async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: An
     await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
     assert await _facts(repo, org, ns, CMD) == []
     assert await _facts(repo, org, ns, "src/other.c") == first, "another file's rows stay"
+
+
+async def test_the_answers_say_where_a_function_is_registered_and_what_may_call_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = unique_org("registrations"), "code-registrations"
+    await get_client().connect()
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(served, "BOUND_S", 5.0)  # the server of a test run is shared
+    set_registry_repos([_config(org, ns, "")], frozenset())
+    repo = CodeRepo()
+    await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
+    for path, source in ((EVENTS, EMIT), ("tools/gone.py", HANDLER), (HANDLES, HANDLER)):
+        await _ingest(repo, org, ns, path, source, FIRST)
+    await tombstone_file(repo, org, ns, path="tools/gone.py", embedding_model="m")
+
+    async def ask(answer: Any, model: Any, name: str, **sent: Any) -> tuple[list[str], Any]:
+        out = await answer(model(org=org, namespace=ns, name=name, **sent))
+        return [r.text for r in out.registrations], out
+
+    try:
+        table = [
+            "registered in `commands` (field `proc` of `struct command`) at `src/commands.c:4`"
+        ]
+        assert (await ask(handle_code_symbol, CodeSymbolInput, "get_command"))[0] == table
+        texts, out = await ask(handle_code_callers, CodeCallersInput, "get_command")
+        assert texts == table and out.edges == [] and out.candidate_sites.total == 0
+
+        texts, out = await ask(handle_code_callers, CodeCallersInput, "handle")
+        assert texts == ["handles `'k'` on `bus` at `tools/b.py:4`"]
+        [group] = out.candidate_sites.groups
+        assert [(s.path, s.line, s.reason) for s in group.sites] == [(EVENTS, 2, "same_event")]
+
+        moved = {"working_files": {HANDLES: "\n" + HANDLER.decode()}}
+        gone = {"working_deleted": [EVENTS]}
+        for answer, model in (
+            (handle_code_symbol, CodeSymbolInput),
+            (handle_code_callers, CodeCallersInput),
+        ):
+            texts, _ = await ask(answer, model, "handle", **moved)
+            assert texts == ["handles `'k'` on `bus` at `tools/b.py:5`"], "of the text sent"
+        _, out = await ask(handle_code_callers, CodeCallersInput, "handle", **gone)
+        assert out.candidate_sites.total == 0, "the call is in a file that was deleted"
+    finally:
+        set_registry_repos([], frozenset())
 
 
 async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_leaves_none(

@@ -2237,6 +2237,8 @@ type CodeCallersOutput struct {
 	Causes              *[]string                        `json:"causes,omitempty"`
 	ByHopCounts         *map[string]int64                `json:"by_hop_counts,omitempty"`
 	CandidateSites      Optional[CodeCandidateSitesWire] `json:"candidate_sites,omitempty"`
+	Registrations       *[]RegistrationWire              `json:"registrations,omitempty"`
+	RegistrationsMore   *int64                           `json:"registrations_more,omitempty"`
 	CrossRepo           Optional[CrossRepoBlock]         `json:"cross_repo,omitempty"`
 	TraceRunID          *string                          `json:"trace_run_id,omitempty"`
 }
@@ -4697,6 +4699,8 @@ type CodeSymbolOutput struct {
 	LessonsLeftOut      *int64                                   `json:"lessons_left_out,omitempty"`
 	Ambiguous           *bool                                    `json:"ambiguous,omitempty"`
 	Hierarchy           *map[string][]map[string]json.RawMessage `json:"hierarchy,omitempty"`
+	Registrations       *[]RegistrationWire                      `json:"registrations,omitempty"`
+	RegistrationsMore   *int64                                   `json:"registrations_more,omitempty"`
 	Candidates          *[]map[string]json.RawMessage            `json:"candidates,omitempty"`
 	TokensReturned      *int64                                   `json:"tokens_returned,omitempty"`
 	TraceRunID          *string                                  `json:"trace_run_id,omitempty"`
@@ -23570,6 +23574,16 @@ type ReferenceRule struct {
 type RefusedFact struct {
 	MemoryKey string `json:"memory_key"`
 	Verdict   string `json:"verdict"`
+}
+
+// RegistrationWire is a model used by Loom operations.
+type RegistrationWire struct {
+	Text      string  `json:"text"`
+	Role      string  `json:"role"`
+	Key       string  `json:"key"`
+	Container *string `json:"container,omitempty"`
+	Path      string  `json:"path"`
+	Line      int64   `json:"line"`
 }
 
 // RelatedEntity is a model used by Loom operations.
