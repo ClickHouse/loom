@@ -356,11 +356,12 @@ lexemes the lexical leg of each would search for the question alone: the identif
 lexemes, counting those identifiers, is searched without the issue template's headings
 and by its rarest lexemes in each namespace, which the leg picks from that namespace's
 corpus statistics (`query_trim.select_rarest`). The count reads those statistics too, and
-counts the namespaces that search the same lexemes in one statement. Each of those two
-steps is sent only when the ClickHouse pool has a free slot for every statement it sends
-at once, so the count never takes a slot the searched namespaces' reads would wait for.
-A search with `legs="vector"` runs no lexical leg, and nothing is counted for it. The
-answer's `coverage.withheld.audience` carries the count.
+counts the namespaces that search the same lexemes in one statement. Each statement of
+the count is best effort: it is sent only when a ClickHouse pool slot is free at once,
+within an eighth of the pool for all such counts of a process, and is otherwise refused,
+which leaves the namespaces uncounted. A search with `legs="vector"` runs no lexical
+leg, and nothing is counted for it. The answer's `coverage.withheld.audience` carries
+the count.
 
 The count is a lower bound on what the search would have read in those namespaces in
 two cases. When the vector leg would fill its pool there, as the default hybrid search
@@ -378,7 +379,7 @@ the legs to the identifier's chunks, and a `pattern` that matches more files tha
 
 The code leg is `partial` with reason `audience` whether or not the count finds any, and
 `withheld.audience` is left out when it finds none. A count that is not made
-(`legs="vector"`), is not sent for want of a pool slot, fails, or does not finish inside
+(`legs="vector"`), has a statement refused a pool slot, fails, or does not finish inside
 the fan-out's deadline leaves the read served with no `withheld.audience` and names
 `code_index: audience_uncounted` in `degraded`.
 

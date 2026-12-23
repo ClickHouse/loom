@@ -429,21 +429,27 @@ class _Corpus:
     """Each namespace's chunks as their lexeme sets. Answers the corpus-statistics read as
     `code_corpus_stats` does and the withheld count as `lexical_candidate_counts` does,
     each after a short wait, and records the namespaces of each count statement, the
-    tokens each namespace was counted on, the query tags the calls ran under and the most
-    calls of each kind in flight at once."""
+    tokens each namespace was counted on, the query tags and best-effort claims the calls
+    ran under and the most calls of each kind in flight at once. A call `refused` names
+    raises BusyError, as a best-effort statement that finds no pool slot free does."""
 
     def __init__(self, chunks: dict[str, list[frozenset[str]]]) -> None:
         self.chunks = chunks
         self.counted: dict[str, list[str]] = {}
         self.statements: list[list[str]] = []
         self.tags: set[str] = set()
+        self.claims: list[Any] = []
+        self.refused: set[tuple[str, str]] = set()
         self.running = {"stats": 0, "counts": 0}
         self.peak = {"stats": 0, "counts": 0}
 
-    async def _call(self, kind: str) -> None:
-        from server.core.ch import current_query_tag
+    async def _call(self, kind: str, namespaces: list[str]) -> None:
+        from server.core import ch
 
-        self.tags.add(current_query_tag())
+        self.tags.add(ch.current_query_tag())
+        self.claims.append(ch._best_effort_var.get())
+        if any((kind, ns) in self.refused for ns in namespaces):
+            raise ch.BusyError("no ClickHouse slot free for best-effort work")
         self.running[kind] += 1
         self.peak[kind] = max(self.peak[kind], self.running[kind])
         try:
@@ -454,14 +460,14 @@ class _Corpus:
     async def stats(
         self, org: str, ns: str, tokens: list[str]
     ) -> tuple[dict[str, int], int, float]:
-        await self._call("stats")
+        await self._call("stats", [ns])
         df = {t: sum(t in c for c in self.chunks[ns]) for t in tokens}
         return {t: n for t, n in df.items() if n}, len(self.chunks[ns]), 1.0
 
     async def counts(
         self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
     ) -> dict[str, int]:
-        await self._call("counts")
+        await self._call("counts", namespaces)
         self.statements.append(list(namespaces))
         self.counted.update(dict.fromkeys(namespaces, tokens))
         return {
@@ -492,10 +498,12 @@ def _narrowed(monkeypatch: pytest.MonkeyPatch, reads: set[str], counts: _Counts)
 
 
 def _fan_under(
-    audience: reach.Audience, inp: CodeSearchInput, single: _Single
+    audience: reach.Audience, inp: CodeSearchInput, single: _Single, *, tag: str = ""
 ) -> tuple[CodeSearchOutput, frozenset[str]]:
+    from server.core.ch import query_tag
+
     async def run() -> tuple[CodeSearchOutput, frozenset[str]]:
-        with reach.bound(reach.Reach(org="acme", audience=audience)):
+        with query_tag(tag), reach.bound(reach.Reach(org="acme", audience=audience)):
             out = await fo.fan_out(inp, single)
             return out, reach.withheld_namespaces()
 
@@ -607,8 +615,12 @@ def test_a_long_question_is_counted_on_the_lexemes_each_withheld_lexical_leg_sea
 
     corpus = _long_question(monkeypatch, report_prose=report_prose)
     single = _Single({ns: _out(ns, 2) for ns in "ascb"})
-    out, _ = _fan_under(_GROUP_G, _long_inp(query), single)
-    assert corpus.tags == {"code.search.audience_count"}
+    out, _ = _fan_under(_GROUP_G, _long_inp(query), single, tag="code.search req-1")
+    # the request's tag stays first, so the request's work counts the statements
+    assert corpus.tags == {"code.search req-1 audience_count"}
+    # each statement ran under the count's one best-effort claim, bounded by its deadline
+    assert len({id(c) for c in corpus.claims}) == 1
+    assert corpus.claims[0] is not None and corpus.claims[0].deadline > 0
 
     # the leg keeps the three rarest lexemes of each namespace; the first 32 are all 14
     plan = query_trim.plan(_LONG, [], 3, {})
@@ -706,35 +718,27 @@ def test_a_search_that_runs_no_lexical_leg_is_not_counted_and_says_so(
 
 
 @pytest.mark.parametrize(
-    ("question", "room", "asked"),
-    [
-        ("short", 0, [1]),
-        ("long", 0, [6]),
-        ("long", 1, [6, 2]),
-    ],
-    ids=["one statement", "statistics reads", "count statements after the reads"],
+    ("refused", "cap", "sent"),
+    [(("stats", "b"), 2, []), (("counts", "b"), 1, [["s", "c"]])],
+    ids=["a later statistics read", "a later count statement"],
 )
-def test_a_count_with_no_free_pool_slot_sends_nothing_and_says_so(
-    monkeypatch: pytest.MonkeyPatch, question: str, room: int, asked: list[int]
+def test_a_statement_that_finds_no_pool_slot_free_leaves_the_count_out(
+    monkeypatch: pytest.MonkeyPatch, refused: tuple[str, str], cap: int, sent: list[list[str]]
 ) -> None:
-    """Fails when a step of the count is sent without a free ClickHouse pool slot for each
-    statement it sends at once: it would queue ahead of the members' reads. Three
-    namespaces' statistics reads send up to two statements each."""
+    """Fails when a statement of the count past the first `fanout_cap()` calls is sent
+    without its own check for a free pool slot, or when its refusal is not named: each
+    statement runs under the count's best-effort claim, which refuses it when no slot is
+    free at once."""
+    from server.settings import settings
+
     corpus = _long_question(monkeypatch)
-    widths: list[int] = []
-
-    def has_room(slots: int) -> bool:
-        widths.append(slots)
-        return len(widths) <= room
-
-    monkeypatch.setattr(fo, "pool_has_room", has_room)
-    single = _Single({"a": _out("a", 2)})
-    out, notes = _fan_noting(_long_inp(_LONG if question == "long" else "parse quota"), single)
-    assert widths == asked
-    # the reads ran only when the pool had room for them
-    assert corpus.statements == [] and (corpus.peak["stats"] > 0) == bool(room)
-    assert notes == ["code_index: audience_uncounted (no free ClickHouse pool slots)"]
-    assert out.coverage is not None and out.coverage.withheld == {}
+    corpus.refused = {refused}
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", cap)
+    n, notes = _count_noting(_long_inp(), ["s", "c", "b"])
+    assert (n, notes) == (None, ["code_index: audience_uncounted (no free ClickHouse pool slots)"])
+    assert corpus.statements == sent
+    # every call, the refused one included, ran under one claim
+    assert len({id(c) for c in corpus.claims}) == 1 and corpus.claims[0] is not None
 
 
 def test_the_count_runs_at_most_fanout_cap_reads_and_statements_at_once(
