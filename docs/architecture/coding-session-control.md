@@ -769,8 +769,9 @@ person, once per server, org and namespace, that Loom counts corrections there, 
 while its own switch is on (`LOOM_USER_CORRECTIONS`, the plugin option `user_corrections`,
 `user_corrections` in `~/.loom/config.json`; `lib/user-corrections.mjs`,
 `captureDeclaration`). The keys it sends are the ones the session recalled, read from the
-recalled stash before the session end removes it. Its file-context lookups send the
-session's run in `X-Loom-Run-Id`, so the rows they print are among the run's receipt keys.
+recalled stash before the session end removes it. Its file-context lookups and its recalls
+send the session's run in `X-Loom-Run-Id`, so the rows they print are among the run's
+receipt keys.
 
 **Offers and the mark.** The session start asks for the person's open offers
 (`memory.user_corrections.list` with `offers_only`) and gives them to the agent in the

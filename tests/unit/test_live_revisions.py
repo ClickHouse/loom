@@ -57,11 +57,13 @@ async def test_an_empty_list_sends_no_branch_for_it(
     assert [name for name in branches if not sent.params[name]] == []
     assert {"ids", "identities"} & sent.params.keys() == branches
     assert (" OR " in sql) == (len(branches) == 2)
-    assert "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL" in sql
+    assert (
+        "WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL" in sql
+    )
     assert scope_and(OWN_U1, {}).strip() in sql
     assert sql.endswith("LIMIT {cap:UInt32}")
     assert sent.params["cap"] == len(ids) + len(identities)
-    assert (sent.params["org"], sent.params["ns"], sent.params["scope_uid"]) == ("o", "n", "u1")
+    assert (sent.params["org"], sent.params["ls_t0"], sent.params["scope_uid"]) == ("o", "n", "u1")
 
 
 async def test_both_lists_empty_runs_no_statement() -> None:

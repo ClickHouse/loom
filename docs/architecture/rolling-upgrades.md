@@ -16019,7 +16019,43 @@ in ClickHouse as before.
      stored, so a rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks
      N's side; the mixed-version gate does not check this rule.
 
-700. **A legal hold read by address counts the head committed in Postgres**
+700. **A decision purge prunes the names only its rows held** (no migration, no stored
+     form): N's decision purge, which a speaker erasure, a document's removal for privacy
+     and a provider's terms run, removes from `loom.entity_canonical_map`,
+     `loom.entity_name_keys`, `loom.entity_degree` and the one-time pass's entries in
+     `loom.entity_decisions` the names no row but the purged ones holds, before those
+     rows go and again after, and N's user erasure step `entity_names.prune` deletes
+     those names' degree rows too. N-1 does neither: a purge or a user erasure N-1 runs
+     while both builds serve leaves those names, as one did before this release, and
+     once the rows are gone no later run can read their names, so `loom erasure-re-verify`
+     reaches none of them; a namespace erasure deletes them. Both builds delete the same
+     decision rows and confirm a key by the same residue check, so a key either build
+     confirmed stays confirmed, and a rollback needs no step.
+     `tests/unit/test_decision_purge.py`, `tests/integration/test_decision_purge.py` and
+     `tests/integration/test_speaker_erasure.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+701. **An assistant connection's worklist answer that lists rows carries the other kinds
+     as counts on N** (no migration, no stored form; `?toolset=assistant` alone): where a
+     `namespace.worklist` answer lists rows, N's result keeps the listed kind's entry in
+     `kinds` whole and, for each kind it lists no row of, `kind`, `total`, `truncated`,
+     `capped` and each of `groups_total`, `open_conflicts` and `paused_reason` that is
+     set, without `reason`, `settle_op`, `settle_role` and `listing_role`. N-1 sends every
+     kind whole, so it drops more of the listed rows to fit the tool result bound. An
+     answer that lists no rows is the same on both builds, and so is the op over HTTP and
+     on every other toolset. The reader is a model: it reads why a kind waits and who
+     settles it from an answer that lists no rows, and N's listing of the tool says
+     which answer carries them; a client that N-1 listed keeps N-1's description until it
+     lists the tools again. On `?schema_profile=full` both builds declare a kind with no
+     required field, so a client that checks `structuredContent` against either build's
+     listing accepts either answer. The built-in assistant calls the tools of the replica
+     that runs the answer, in process (rule 654), so one answer reads one build's shape.
+     The op is read-only and keeps no replay, nothing is stored, and a rollback leaves
+     nothing behind. `tests/unit/test_native_assistant.py` and
+     `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+702. **A legal hold read by address counts the head committed in Postgres**
      (`legal_holds._presence` and `legal_holds.held_originals` under the Postgres
      authority; no migration, no stored form, no step name, no wire change): N covers an
      address by the `source:` tags of the head ClickHouse stores and of the head committed

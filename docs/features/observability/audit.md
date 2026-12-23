@@ -117,7 +117,11 @@ the row of the call that stored the issuer, the connection, the domain or the al
 what is gone. A revoke sent again names its token, which the org holds as revoked. The
 name of a live source is an identifier the input bounds to a name's shape, and the ledger
 row of the call holds it as written, so `live.source.remove` names it whatever the call
-found.
+found. `grants.resolve` is the exception: its row keeps a hash of every spelling the call
+sent, matched or not, as the trail of what an admin asked about. Each is keyed by the root
+secret and bound to the row's namespace, so without the secret it cannot be reversed, and
+a guess of it can be confirmed only by an admin of that namespace, who can ask the question
+anyway.
 
 | Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -165,6 +169,24 @@ audiences, client ids and domains the rows name, which `org.issuers.get`, `org.s
 and `org.domain.list` answer to an org admin only. A domain that one person holds names
 that person: like the principals above, it stays in `loom.audit_log` in clear after an
 erasure.
+
+`grants.resolve` changes nothing, but its answer tells a namespace admin which member each
+address it sends is the verified email or verified alias of, so each answer writes a row,
+filed under that namespace: the org and the namespace, `asked`, how many spellings the call
+sent, and `spelling_hmac`, the sorted hex HMAC-SHA-256 of each distinct spelling. The
+hashed value is the compact JSON array `["<org>","<namespace>","<spelling>"]`, the spelling
+lower-cased, with no spaces and characters beyond ASCII written as themselves, encoded as
+UTF-8; the key is the HMAC-SHA-256 of the label `grants-resolve-audit` under the root
+secret (`LOOM_JWT_SECRET`; `server.identity.app.grants.resolve_spelling_hmac`,
+`server.observability.audit.keyed`). Without the secret a reader confirms a guessed
+address only by making the server hash it in that org and namespace, which takes a
+`grants.resolve` call there, so the admin role on the namespace: that admin can reproduce
+a value of its rows, and can already ask the question. An admin of another namespace, who
+reads these rows as a viewer, gets other values from their own calls, and the same address
+asked on two namespaces gives two values. Rows written before and after a rotation of the
+root secret no longer match. The row holds nothing of the answer: any viewer of the
+namespace reads it, and a count of the spellings answered would tell, for a call of one
+spelling, whether that address is a member's.
 
 ## The row
 

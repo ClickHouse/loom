@@ -17,8 +17,9 @@ import {
   READ_UNANSWERED_PER_SESSION,
   heldLine,
 } from "../lib/file-context.mjs";
+import { addShown, shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withTmpdir } from "./host-env.mjs";
 
 /** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
 const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
@@ -79,12 +80,19 @@ async function loom(mode = "ok", { files = { "src/a.py": { total: 1, rendered: R
 
 /** Start the hook for `event` with `payload`; {context, event, ms}: the text it
  *  adds ("" for none) and the event its output names. */
-function hook(box, url, event, payload, script = HOOK) {
+function hook(box, url, event, payload, script = HOOK, env = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(process.execPath, [script, event], {
       cwd: box.dir,
-      env: hostEnv({ PATH: process.env.PATH, HOME: box.tmp, TMPDIR: box.tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }),
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: box.tmp,
+        TMPDIR: box.tmp,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: TOKEN,
+        ...env,
+      }),
     });
     let out = "";
     let err = "";
@@ -216,6 +224,22 @@ test("a compaction forgets what was shown, not what the session has spent", asyn
     assert.ok((await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"))).context.includes(RENDERED));
     assert.deepEqual(srv.asked, ["src/a.py", "src/a.py"]);
     assert.equal(state(box).reads, 2);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("PreCompact clears shown records with file context off", async () => {
+  const box = sandbox();
+  const srv = await loom();
+  try {
+    withTmpdir(box.tmp, () => addShown("s1", "", ["memory:n/k"]));
+    await hook(box, srv.url, "PreCompact", { trigger: "auto" }, HOOK, { LOOM_FILE_CONTEXT: "off" });
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => shown("s1")),
+      [],
+    );
   } finally {
     srv.close();
     box.done();

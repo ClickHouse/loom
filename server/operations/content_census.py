@@ -621,6 +621,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.insights.api.models_compliance:ComplianceExportOutput.scope": "enum",
     "server.insights.api.models_compliance:ComplianceExportOutput.scope_statement": "server_text",
     "server.insights.api.models_compliance:SectionEstimate.section": "enum",
+    "server.insights.api.models_compliance:StreamPlan.body": "not_content:the request's fields, echoed with until clamped",
     "server.insights.api.models_compliance:StreamPlan.path": "address",
     "server.insights.api.models_cost:CostAgentSummaryRow.consumer": "id",
     "server.insights.api.models_cost:CostRecordTurnsOutput.unpriced_models": "config",

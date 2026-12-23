@@ -433,10 +433,15 @@ def test_the_roster_offers_the_worklist() -> None:
 
 
 def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
-    """The largest answer an assistant call that names the kind `named` can get: the
-    kind's rows at the limit (items or entries by the kind's `row`) and every kind's row.
-    A kind is counted or named in `not_listed`, never both (`worklist.waiting`), and its
-    counted row is the wider; the one name the call sends is a kind, so none is unknown."""
+    """The widest answer of the op the bound cases check for an assistant call that names
+    the kind `named`: the kind's rows at the limit (items or entries by the kind's `row`)
+    and every kind's row, with keys and labels of 200 characters, identity parts of 64 and
+    counts of a million where no cap is lower. These widths are the cases' own, not the
+    most a stored value holds (a kind record's key takes 256 characters, a namespace 128):
+    a wider row leaves room for fewer rows under the bound, and the connection drops them
+    the same way. A kind is counted or named in `not_listed`, never both
+    (`worklist.waiting`), and its counted row is the wider; the one name the call sends is
+    a kind, so none is unknown."""
     from server.identity.api.models_worklist import (
         NamespaceWorklistOutput,
         WorklistEntry,
@@ -605,19 +610,37 @@ def _widest_entry(entry: Any, named: str) -> Any:
     return entry
 
 
-def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound() -> None:
+def _on_an_assistant_connection(answer: dict[str, Any]) -> dict[str, Any]:
+    """`answer` as an assistant connection returns a `namespace.worklist` answer: the step
+    a served answer and its idempotent replay both pass through."""
+    import contextvars
+
+    from server.observability.assistant_call import set_assistant_call
+    from server.transport.lean_results import fit_for_assistant
+
+    def returned() -> dict[str, Any]:
+        set_assistant_call(True)
+        out: dict[str, Any] = fit_for_assistant("namespace.worklist", answer)
+        return out
+
+    return contextvars.copy_context().run(returned)
+
+
+def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the worklist answer an assistant connection returns is over the measure
-    `Tools._request` refuses a result over, or when it drops a row of an answer under it,
-    keeps a row after one it dropped, or does not mark its kind truncated."""
+    `Tools._request` refuses a result over, or when it drops a row that fits, keeps a row
+    after one it dropped, or its kind's `truncated` does not say whether a row was dropped."""
     from server.memory.domain.worklist import KINDS
     from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_LIST_CAPS
-    from server.transport.lean_results import fit_worklist
 
     limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
     assert isinstance(limit, int)
     # The connection lists one kind a call: the bound below is one kind's rows.
     assert ASSISTANT_LIST_CAPS["namespace.worklist"] == {"kinds": 1}
     bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
 
     cut = []
     for k in KINDS:
@@ -629,32 +652,87 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
         ]
         rows = answer["items"] or answer["entries"]
         assert len(rows) == limit
-        out = fit_worklist(answer, bound)
+        out = _on_an_assistant_connection(answer)
         assert len(json.dumps(out, ensure_ascii=False)) <= bound, k.kind
         kept = out.get("items") or out.get("entries") or []
         assert kept == rows[: len(kept)], k.kind
-        if len(json.dumps(answer, ensure_ascii=False)) <= bound:
-            assert len(kept) == limit, k.kind
-        else:
+        (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
+        assert row["truncated"] is (len(kept) < limit), k.kind
+        if len(kept) < limit:
             cut.append(k.kind)
-            (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
-            assert row["truncated"] is True
             # no row dropped that fits: one more row puts the answer over
             key = "items" if answer["items"] else "entries"
             more = {**out, key: rows[: len(kept) + 1]}
             assert len(json.dumps(more, ensure_ascii=False)) > bound, k.kind
-    # The kinds whose widest answer is cut. An upstream change and a document's open drafts
-    # are wide by their own fields. The rest are the kinds of memory rows (`Kind.row`): five
-    # items are wider than five entries, and do not fit beside the row every kind adds.
-    assert sorted(cut) == [
+    # The kinds whose answer is cut at these widths: an upstream change and a document's open
+    # drafts are wide by their own fields. Five rows of any other kind fit, because the
+    # answer carries each kind it lists no row of as its counts.
+    assert sorted(cut) == ["stale_section", "upstream_changed"]
+    # An answer that lists no rows carries every kind's row whole and has no row to drop, so
+    # it has to fit as the op answers it.
+    totals = {**_widest_worklist_answer(KINDS[0].kind, limit), "items": [], "entries": []}
+    assert _on_an_assistant_connection(totals) == totals
+    assert len(json.dumps(totals, ensure_ascii=False)) <= bound
+
+
+def test_an_assistant_worklist_answer_that_lists_rows_carries_the_other_kinds_as_counts() -> None:
+    """Fails when an assistant connection's answer that lists rows of one kind carries, for a
+    kind it lists no row of, the kind's text (why it waits, the op and roles that settle and
+    list it) or a null count, or when it changes the listed kind's row or anything outside
+    `kinds`."""
+    from server.memory.domain.worklist import KINDS
+
+    answer = _two_conflicts_wait()
+    assert KINDS[0].kind == "conflict" and len(answer["items"]) == 2
+    out = _on_an_assistant_connection(answer)
+    listed, *others = out["kinds"]
+    assert listed == answer["kinds"][0]
+    assert (listed["kind"], listed["reason"], listed["settle_op"], listed["settle_role"]) == (
         "conflict",
-        "duplicate",
-        "evidence_changed",
-        "proposal",
-        "stale_section",
-        "stale_verification",
-        "upstream_changed",
+        KINDS[0].reason,
+        "conflicts.resolve",
+        "admin",
+    )
+    assert others == [
+        {"kind": k.kind, "total": 0, "truncated": False, "capped": False} for k in KINDS[1:]
     ]
+    assert {**out, "kinds": answer["kinds"]} == answer
+
+
+def test_an_assistant_worklist_answer_that_lists_no_rows_carries_every_kind_whole() -> None:
+    """Fails when an assistant connection changes a worklist answer that lists no rows, which
+    a call that names no kind or a kind with nothing waiting gets: it is the answer that
+    says why each kind waits and who settles it."""
+    answer = {**_two_conflicts_wait(), "items": []}
+    assert answer["entries"] == []
+    out = _on_an_assistant_connection(answer)
+    assert out == answer
+    assert all(k["reason"] and k["settle_op"] and k["settle_role"] for k in out["kinds"])
+
+
+def test_an_assistant_worklist_answer_keeps_the_counts_a_kind_sets() -> None:
+    """Fails when a kind an assistant connection's answer lists no row of loses a count it
+    sets (a capped read, the changed upstream keys, the open conflicts, why suggestions are
+    paused), or carries one that is null."""
+    answer = _widest_worklist_answer("proposal", 1)
+    out = _on_an_assistant_connection(answer)
+    assert out["items"] == answer["items"] and len(out["items"]) == 1
+    counts = {"total": 10**6, "truncated": True, "capped": True}
+    by_kind = {k["kind"]: k for k in out["kinds"]}
+    assert by_kind["conflict"] == {"kind": "conflict", **counts, "open_conflicts": 10**6}
+    assert by_kind["upstream_changed"] == {
+        "kind": "upstream_changed",
+        **counts,
+        "groups_total": 10**6,
+    }
+    assert by_kind["link_suggestion"] == {
+        "kind": "link_suggestion",
+        **counts,
+        "paused_reason": "cost_cap",
+    }
+    assert by_kind["review"] == {"kind": "review", **counts}
+    (whole,) = (k for k in answer["kinds"] if k["kind"] == "proposal")
+    assert by_kind["proposal"] == whole
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:

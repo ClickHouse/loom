@@ -79,7 +79,7 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
     async def _no_head(*_a: Any, **_k: Any) -> None:
         return None
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _no_head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _no_head)
     row = await consolidate._write_canonical(
         _CH(),
         MemoryConsolidateInput(org="o", namespace="n", agent="a"),
