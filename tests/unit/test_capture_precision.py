@@ -1678,7 +1678,13 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
     [
         ("qwen-local:3b", False, "(off)", "(off)", cp.MSG_UNPRICED.format(model="qwen-local:3b")),
         # On a metered server a model named `local` bills as `local:local`, unpriced.
-        ("local", False, "(off)", "(off)", cp.MSG_UNPRICED.format(model="local:local (local)")),
+        (
+            "local",
+            False,
+            "(off)",
+            "(off)",
+            cp.MSG_UNPRICED_LOCAL_NAME.format(model="local", billed="local:local"),
+        ),
         (
             "qwen-local:3b",
             True,

@@ -141,7 +141,7 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.extraction_eval import _norm
-from bench.models_used import env_var
+from bench.models_used import env_var, snapshot
 from server.core.llm_provider import provider_of
 from server.llm.local import is_free_local_server
 from server.memory.domain import fact_scope, memory_stage, served_label
@@ -289,6 +289,11 @@ MSG_NO_TOKENS = (
 MSG_UNPRICED = (
     "capture-precision: {model} has no price in server/observability/cost_accumulator.py, so "
     "--max-usd cannot cap the run. Add it there, then run again."
+)
+MSG_UNPRICED_LOCAL_NAME = (
+    "capture-precision: a model named {model} on a server that meters it bills as {billed}, "
+    "a name no price lists, so --max-usd cannot cap the run. Name the model the server calls "
+    "instead of {model}, restart the server, then run again."
 )
 MSG_HOSTED_MODELS = (
     "capture-precision: {url} runs its model on a free local server, but these models a "
@@ -1419,7 +1424,6 @@ def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int]:
 def server_settings() -> dict[str, Any]:
     """The settings the server runs with, loaded from LOOM_ENV_FILE and the environment as
     the server loads them."""
-    from bench.models_used import snapshot
     from server.settings import settings
 
     out: dict[str, Any] = dict(snapshot())
@@ -1869,12 +1873,14 @@ def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]
 
 def require_priced(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
     """SetupError unless the price table prices `model` under the name the server bills it
-    by. The refusal names that name when it is not the model's own: a metered model named
-    `local` bills as `<provider>:local`, while the table lists `local` itself."""
+    by. A metered model named `local` bills as `<provider>:local`, which no price lists by
+    design (`named_price`), so its refusal asks for the model's own name, not a price."""
     billed = billed_as(model, health, settings)
-    if not is_priced_for(billed, embedding=False):
-        shown = model if billed == model else f"{billed} ({model})"
-        raise SetupError(MSG_UNPRICED.format(model=shown))
+    if is_priced_for(billed, embedding=False):
+        return
+    if billed != model:
+        raise SetupError(MSG_UNPRICED_LOCAL_NAME.format(model=model, billed=billed))
+    raise SetupError(MSG_UNPRICED.format(model=model))
 
 
 def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
@@ -1888,10 +1894,8 @@ def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> lis
         return []
     hosted = []
     for key in ("memory_extract_verify_models", "llm_fallback_model"):
-        named = str(settings.get(key) or "")
-        if named == "(off)":  # the snapshot's empty value
-            continue
-        for model in (m.strip() for m in named.split(",")):
+        # The snapshot's `(off)` resolves to the local provider, as any unprefixed name does.
+        for model in (m.strip() for m in str(settings.get(key) or "").split(",")):
             if model and billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
                 hosted.append(f"{model} ({env_var(key)})")
     return hosted
