@@ -340,6 +340,9 @@ async def test_a_selected_document_is_recorded_then_rewritten_without_the_person
     assert (item["rev"], item["turns"], item["participants"], item["new"]) == (2, 1, 1, False)
     assert len(item["removed"]) == 1 and len(item["removed"][0]) == sm.REMOVED_KEY_CHARS
     assert world.calls.index("record") < world.calls.index(f"rewrite:{PLANNING}")
+    # A rerun over the saga's own rewrite, the revision just above the record, keeps it.
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert world.recorded("document", NS)[PLANNING] == item
 
 
 async def test_a_held_document_is_listed_and_left_with_a_wait_row(world: World) -> None:
@@ -644,6 +647,11 @@ async def test_a_removed_turn_back_under_another_label_is_residue(world: World) 
     world.add(_planning())
     run = _run(world, selection=_selected(PLANNING))
     await speaker_saga.step_rewrite(run)
+    recorded = world.recorded("document", NS)[PLANNING]
+    # A rerun over the saga's own rewrite, the revision just above the record, which
+    # holds none of the turns it removed, keeps the record.
+    await speaker_saga.step_rewrite(run)
+    assert world.recorded("document", NS)[PLANNING] == recorded
     await speaker_saga.step_purge_versions(run)
     # A re-sync stores Ana's turn again under a participant whose email it lost: no
     # identifier of the erasure matches it, its hash does.
@@ -657,9 +665,8 @@ async def test_a_removed_turn_back_under_another_label_is_residue(world: World) 
         )
     )
     assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 1}
-    # The rewrite the census reopens keeps the record: the revision above it is the
-    # saga's own rewrite, which removed the turn.
-    recorded = world.recorded("document", NS)[PLANNING]
+    # The rewrite the census reopens keeps the record too: the revision just above it is
+    # the saga's own rewrite.
     await speaker_saga.step_rewrite(run)
     assert world.recorded("document", NS)[PLANNING] == recorded
     assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 1}
