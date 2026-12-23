@@ -17,9 +17,9 @@ commands under server/cli/ run on an operator's machine, not in a server process
   host or address or a target's pin or base, and no builder call sits outside a function.
   The builders and the target class are only called and `Pinned` only annotates; none of
   them, nor `replace`, is passed as a value or imported under another name. No other module
-  reads, writes or deletes the engine's private names, through an import or any chain of
-  module-level names other modules bind, or holds a module that leads to the engine other
-  than to reach a name in it.
+  reads the engine's private names, or writes or deletes any name of the engine or of a
+  module that leads to it, through an import or any chain of module-level names other
+  modules bind, or holds a module that leads to the engine other than to reach a name in it.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -564,17 +564,18 @@ def _is_private(attr: str) -> bool:
 
 
 def _named_paths(
-    name: str, node: ast.Import | ast.ImportFrom, reexports: Mapping[str, str]
+    name: str, node: ast.Import | ast.ImportFrom, reexports: Mapping[str, set[str]]
 ) -> list[tuple[str, str]]:
-    """(name bound, dotted path it names) for each name `node` binds in the module file
-    `name`; a bare `import a.b` binds `a`, and a name another module re-exports names the
+    """(name bound, dotted path it may name) for each name `node` binds in the module file
+    `name`; a bare `import a.b` binds `a`, and a name another module re-exports names each
     path it was bound to there."""
     if isinstance(node, ast.ImportFrom):
         source = _imported_from(name, node)
         return [
-            (a.asname or a.name, reexports.get(f"{source}.{a.name}", f"{source}.{a.name}"))
+            (a.asname or a.name, path)
             for a in node.names
             if a.name != "*"
+            for path in reexports.get(f"{source}.{a.name}", {f"{source}.{a.name}"})
         ]
     out = []
     for a in node.names:
@@ -599,7 +600,7 @@ def _prefixes(path: str) -> set[str]:
     return {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
 
 
-def _reaching(module: str, reexports: Mapping[str, str]) -> set[str]:
+def _reaching(module: str, reexports: Mapping[str, set[str]]) -> set[str]:
     """The modules and packages a read can reach `module` through: `module`, the packages
     above it, and each module that re-exports one of these, with its packages."""
     out = _prefixes(module)
@@ -608,14 +609,14 @@ def _reaching(module: str, reexports: Mapping[str, str]) -> set[str]:
     return out
 
 
-def _reexports(modules: Sequence[tuple[str, ast.Module]], module: str) -> dict[str, str]:
+def _reexports(modules: Sequence[tuple[str, ast.Module]], module: str) -> dict[str, set[str]]:
     """Each module-level name a module binds to a module or package a read can reach
-    `module` through, as `<that module's dotted path>.<name>`, mapped to the path it names;
-    gathered until a pass finds no new one, since each re-export adds modules to reach
-    through."""
-    found: dict[str, str] = {}
+    `module` through, as `<that module's dotted path>.<name>`, mapped to every such path it
+    is bound to (a `try` and its handler may bind the same name); gathered until a pass
+    finds no new one, since each re-export adds modules to reach through."""
+    found: dict[str, set[str]] = {}
     while True:
-        before = dict(found)
+        before = {k: set(v) for k, v in found.items()}
         reaching = _reaching(module, found)
         for name, tree in modules:
             dotted = name.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
@@ -628,13 +629,13 @@ def _reexports(modules: Sequence[tuple[str, ast.Module]], module: str) -> dict[s
                     # every module can name already; a package that imports its own module
                     # (`from . import promql`) binds the path the name already has.
                     if text != path and key != path and path in reaching:
-                        found[key] = path
+                        found.setdefault(key, set()).add(path)
         if found == before:
             return found
 
 
 def _resolve(
-    expr: ast.expr, local: Mapping[str, set[str]], reexports: Mapping[str, str]
+    expr: ast.expr, local: Mapping[str, set[str]], reexports: Mapping[str, set[str]]
 ) -> set[str]:
     """The dotted paths a name or attribute chain may name, through this module's imports
     (`local`, every path an import binds the name to, in any scope) and the names other
@@ -643,7 +644,7 @@ def _resolve(
         return set(local.get(expr.id, ()))
     if isinstance(expr, ast.Attribute):
         paths = (f"{base}.{expr.attr}" for base in _resolve(expr.value, local, reexports))
-        return {reexports.get(path, path) for path in paths}
+        return {named for path in paths for named in reexports.get(path, {path})}
     return set()
 
 
@@ -651,14 +652,15 @@ _ACCESS = {ast.Load: "reads", ast.Store: "writes", ast.Del: "deletes"}
 
 
 def _private_reach(
-    name: str, tree: ast.Module, module: str, reexports: Mapping[str, str]
+    name: str, tree: ast.Module, module: str, reexports: Mapping[str, set[str]]
 ) -> list[str]:
-    """Each line of the module file `name` that reaches a private name of `module`: imports
-    it from `module`; reads, writes or deletes it through any chain of names that may
-    resolve to `module` (this module's imports, in any scope, and the names other modules
-    re-export, `reexports`); or holds a module or package that leads to `module` other than
-    to reach a name in it (an assignment, an argument, a dict value), which the chains would
-    not follow."""
+    """Each line of the module file `name` that reaches into `module`: imports a private
+    name from it; reads a private name of it, or writes or deletes any name of it or of a
+    module or package that leads to it (a patched `registrations`, a replaced engine),
+    through any chain of names that may resolve there (this module's imports, in any scope,
+    and the names other modules re-export, `reexports`); or holds a module or package that
+    leads to `module` other than to reach a name in it (an assignment, an argument, a dict
+    value), which the chains would not follow."""
     local: dict[str, set[str]] = {}
     found = []
     for node in ast.walk(tree):
@@ -688,10 +690,12 @@ def _private_reach(
             found.append(
                 (node.lineno, f"{name}:{node.lineno} holds {ast.unparse(node)} as a value")
             )
-        if (
-            isinstance(node, ast.Attribute)
-            and _is_private(node.attr)
-            and module in _resolve(node.value, local, reexports)
+        if not isinstance(node, ast.Attribute):
+            continue
+        under = _resolve(node.value, local, reexports)
+        loaded = isinstance(node.ctx, ast.Load)
+        if (loaded and _is_private(node.attr) and module in under) or (
+            not loaded and under & reaching
         ):
             access = _ACCESS[type(node.ctx)]
             found.append((node.lineno, f"{name}:{node.lineno} {access} {node.attr}"))
@@ -701,7 +705,8 @@ def _private_reach(
 # Each way another module could reach a live engine's private names: imported by name; read
 # through the module or a package above it, imported by name, by dotted path, with an alias,
 # relatively, or through names other modules re-export, one or two deep; a private name
-# written or deleted; a read kept when a function imports another module under the same name;
+# written or deleted, a public one patched, and the engine replaced in its package; a read kept
+# when a function imports another module under the same name;
 # or a module that leads to the engine held in a local, a dict or an argument, whose reads
 # are not followed.
 _PLANTED_IMPORTER = """
@@ -732,6 +737,8 @@ qq.source_handlers.engines.promql._send
 helper(qq)
 promql._literal = str
 del promql._CLIENTS
+promql.registrations = fake
+engines.promql = fake
 
 def shadow():
     from server.live.domain import promql
@@ -742,9 +749,9 @@ def shadow():
 def test_the_private_reach_check_finds_a_planted_importer() -> None:
     name = "server/live/app/engines/other.py"
     reexports = {
-        "server.live.app.query.engines": "server.live.app.engines",
-        "server.live.app.query.source_handlers": "server.live.app.sources",
-        "server.live.app.sources.engines": "server.live.app.engines",
+        "server.live.app.query.engines": {"server.live.app.engines"},
+        "server.live.app.query.source_handlers": {"server.live.app.sources"},
+        "server.live.app.sources.engines": {"server.live.app.engines"},
     }
     planted = ast.parse(_PLANTED_IMPORTER)
     assert _private_reach(name, planted, "server.live.app.engines.promql", reexports) == [
@@ -762,6 +769,8 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
         f"{name}:26 holds qq as a value",
         f"{name}:27 writes _literal",
         f"{name}:28 deletes _CLIENTS",
+        f"{name}:29 writes registrations",
+        f"{name}:30 writes promql",
     ]
 
 
@@ -770,6 +779,13 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
     # finds only the first.
     modules = [
         ("server/d.py", ast.parse("from server import c\n")),
+        (
+            "server/e.py",
+            ast.parse(
+                "try:\n    from server.live.app import engines\n"
+                "except ImportError:\n    from server import a as engines\n"
+            ),
+        ),
         ("server/c.py", ast.parse("from server.b import e\nimport server.live.app.engines\n")),
         ("server/b/__init__.py", ast.parse("from server.a import engines as e\n")),
         (
@@ -781,10 +797,11 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
         ),
     ]
     assert _reexports(modules, "server.live.app.engines.promql") == {
-        "server.a.engines": "server.live.app.engines",
-        "server.b.e": "server.live.app.engines",
-        "server.c.e": "server.live.app.engines",
-        "server.d.c": "server.c",
+        "server.a.engines": {"server.live.app.engines"},
+        "server.b.e": {"server.live.app.engines"},
+        "server.c.e": {"server.live.app.engines"},
+        "server.d.c": {"server.c"},
+        "server.e.engines": {"server.live.app.engines", "server.a"},
     }
 
 
