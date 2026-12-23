@@ -97,9 +97,11 @@ async def _app(
 
 
 @contextlib.asynccontextmanager
-async def served(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> AsyncIterator[httpx.AsyncClient]:
+async def served(
+    monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
+) -> AsyncIterator[httpx.AsyncClient]:
     """A client of `_app`, which takes the same arguments."""
-    async with _app(monkeypatch, **kw) as app:
+    async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             yield client

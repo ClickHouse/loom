@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from itertools import batched, pairwise
@@ -80,6 +81,7 @@ def _bare(symbol: str) -> str:
 def claimed(op: str, asked: str, answer: dict[str, Any]) -> list[Line]:
     """The places in the answer of `op` to the question about the name or file `asked`."""
     if op == "symbol":
+        # No usage examples: the coding toolset gives only those in tests, and the fixture has none.
         lead = answer.get("lead", [])
         calls = [
             Line(c["path"], c["line"], asked) for d in lead for c in d["callers"].get("top", [])
@@ -120,7 +122,8 @@ def _named(note: str) -> tuple[set[Place], set[Place]]:
     names without a line, line 0, is in both."""
     doubted: set[Place] = set()
     given: set[Place] = set()
-    first, *parts = _CHANGE.split(note)
+    # "no difference" speaks for every file but those the note names after it.
+    first, *parts = _CHANGE.split(note.rpartition("no difference.")[2])
     for change, text in [("", first), *batched(parts, 2)]:
         for path, line, now in _PLACE.findall(text):
             if change != "Added" or not line:
@@ -132,8 +135,6 @@ def _named(note: str) -> tuple[set[Place], set[Place]]:
 
 def flagged(note: str, c: Line) -> bool:
     """Whether the note says that the answer may be wrong there."""
-    if "no difference" in note:
-        return False
     doubted, _ = _named(note)
     if not c.line:
         return any(path == c.path for path, _ in doubted)
@@ -202,8 +203,15 @@ def test_the_classifier_flags_and_counts(tmp_path: Path) -> None:
         assert flagged(checked, Line(*place, "g")), place
     for place in (("a.py", 3), ("a.py", 9), ("b.ts", 7)):
         assert not flagged(checked, Line(*place, "g")), place
-    same = "Loom checked this answer against the 1 file you changed: no difference. a.py"
+    same = "Loom checked this answer against the 1 file you changed: no difference."
     assert not flagged(same, Line("a.py", 1, "g")) and not flagged("", Line("a.py", 1, "g"))
+    named = same.replace("the 1 file you changed", "a.py")
+    assert not flagged(named, Line("a.py", 1, "g")), "named as a file with no difference"
+    part = same + (
+        " Not checked: b.py (the server was busy).\nLoom: the lines for b.py are from the indexed "
+        "commit; you have a newer version. Go by your file, not these lines."
+    )
+    assert flagged(part, Line("b.py", 1, "g")) and not flagged(part, Line("a.py", 1, "g"))
 
     sites = [("a.py", 2)]
     assert missing(tmp_path, sites, [], "") == sites
@@ -254,7 +262,14 @@ async def _hooks(
     }
     pipe = asyncio.subprocess.PIPE
     driver = await asyncio.create_subprocess_exec(
-        "node", str(DRIVER), REMOTE, cwd=root, env=env, stdin=pipe, stdout=pipe
+        "node",
+        str(DRIVER),
+        REMOTE,
+        cwd=root,
+        env=env,
+        stdin=pipe,
+        stdout=pipe,
+        start_new_session=True,
     )
     assert driver.stdin and driver.stdout
     stdin, stdout = driver.stdin, driver.stdout
@@ -276,7 +291,13 @@ async def _hooks(
         yield note
     finally:
         stdin.close()
-        ended = await driver.wait()
+        try:
+            async with asyncio.timeout(60):  # above the 45 s the session may take to settle
+                ended = await driver.wait()
+        except TimeoutError:
+            os.killpg(driver.pid, signal.SIGKILL)  # and the hook it waits for
+            await driver.wait()
+            raise
     assert ended == 0
 
 
@@ -314,6 +335,7 @@ def _report(mode: str, counts: dict[int, Counter[str]]) -> None:
             out.write(text)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mode", ["note", "send"])
 async def test_no_wrong_line_is_unflagged(
     mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
@@ -368,7 +390,8 @@ async def test_no_wrong_line_is_unflagged(
                     assert n or note == "", (op, asked)  # with no edit there is nothing to say
                     count, fault = _judged(root, n, op, asked, answer, note)
                     counts[n].update(count)
-                    faults += [fault] if fault else []
+                    if fault:
+                        faults.append(fault)
 
     _report(mode, counts)
     assert not faults, "\n".join(faults)
