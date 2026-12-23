@@ -512,10 +512,13 @@ which the bot redeems once: `await agent.delegation.redeem(code, person=person)`
 Pass `person` as the address the person signs in with. When an org admin gave the bot a
 group consent ([group consent](tokens-and-grants.md#group-consent-by-an-org-admin)),
 `token_for` serves a member of the group with no approval: with no refresh grant for the
-person, it exchanges a person assertion signed by the bot's key, and keeps no grant. The
-same `DelegationRequired` comes back for anyone the group consent does not cover, a member
-who opted out included; their approval then gives a consent of their own, which
-`token_for` uses first from then on. A login handle that is no address is never exchanged
+person and no `audience` asked, it exchanges a person assertion signed by the bot's key,
+and keeps no grant. The same `DelegationRequired` comes back for anyone the group consent
+does not cover, a member who opted out included, and for a person whose own consent binds
+audiences; their approval then gives a consent of their own, which `token_for` uses first
+from then on. A group consent binds no audience, so `token_for(person, audience=...)`
+never exchanges a person assertion: with no grant it raises `DelegationRequired` with a
+link that asks for that audience. A login handle that is no address is never exchanged
 this way.
 
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the

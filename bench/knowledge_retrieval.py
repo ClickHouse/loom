@@ -232,8 +232,12 @@ FIXED_FIELDS = (
     # The fixture's documents name no author kind, so `machine_authored` would move no hit.
     "machine_authored",
     # The fixture is upserted, not mirrored from a source, so `include_per_item`, which
-    # scopes mirrored copies, would move no hit.
+    # scopes mirrored copies, would move no hit, and `recheck_permissions`, which rechecks
+    # a mirrored copy's access at its source, would recheck none.
     "include_per_item",
+    "recheck_permissions",
+    # `audience` serves only what a named reader may also read: one more filter.
+    "audience",
     "order",
     "cursor",
     "include_hidden",

@@ -11,7 +11,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, cast, get_args
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import yaml
 from loom.errors import LoomError
@@ -45,6 +45,9 @@ ConfigCode = Literal[
     "email_domains_empty",
     "canary_is_person",
     "unmapped_service_refused",
+    "delegation_needs_key",
+    "delegation_return_url_required",
+    "delegation_state_key_required",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -261,6 +264,15 @@ class ReadinessConfig(_Strict):
     status_file: Path = Path("/run/chat-app/ready.json")
 
 
+def _url_parts(url: str) -> SplitResult | None:
+    """The parts of `url`, or None where `urlsplit` refuses it: its error quotes the URL,
+    and a refusal never holds a value."""
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
+
+
 class TelemetryConfig(_Strict):
     # An OTLP/HTTP collector's base URL, such as http://collector:4318; empty exports
     # nothing. The metrics go to its /v1/metrics.
@@ -272,10 +284,51 @@ class TelemetryConfig(_Strict):
     @field_validator("otlp_endpoint")
     @classmethod
     def _http_url(cls, endpoint: str) -> str:
-        parts = urlsplit(endpoint)
-        if endpoint and (parts.scheme not in ("http", "https") or not parts.netloc):
+        parts = _url_parts(endpoint)
+        if endpoint and (
+            parts is None or parts.scheme not in ("http", "https") or not parts.netloc
+        ):
             raise PydanticCustomError("invalid_value", "name an http or https URL, or nothing")
         return endpoint.rstrip("/")
+
+
+class CallbackConfig(_Strict):
+    # The port the consent callback listens on, apart from anything else.
+    port: int = Field(default=8080, ge=1024, le=65535)
+    # Its path, the path of `delegation.return_url`; the config refuses any other.
+    path: str = Field(default="/delegation/callback", pattern=r"^/[A-Za-z0-9/_-]{1,100}$")
+
+
+class DelegationConfig(_Strict):
+    # Serve the consent callback and keep the grants people give the app's bot.
+    enabled: bool = False
+    # One of the bot's registered redirect URIs (loom bot create --redirect-uri), under
+    # Loom's rule for one, sent exactly as written: Loom compares the two as text.
+    return_url: str | None = Field(default=None, max_length=512)
+    # The key that signs a consent link's state, read at use: 32 bytes or more.
+    state_key_file: FilePath | None = None
+    # How often a private line of one kind may go to one person, in days.
+    prompt_interval_days: int = Field(default=7, ge=1, le=90)
+    callback: CallbackConfig = CallbackConfig()
+
+    @field_validator("return_url")
+    @classmethod
+    def _redirect_uri(cls, url: str | None) -> str | None:
+        if url is None:
+            return url
+        parts = _url_parts(url)
+        if (
+            parts is None
+            or parts.scheme != "https"
+            or not parts.hostname
+            or parts.fragment
+            or parts.username is not None
+            or any(c.isspace() for c in url)
+        ):
+            raise PydanticCustomError(
+                "invalid_value", "name an https URL with no fragment, user name or white space"
+            )
+        return url
 
 
 class ChatAppConfig(_Strict):
@@ -287,6 +340,7 @@ class ChatAppConfig(_Strict):
     ui: UiConfig = UiConfig()
     readiness: ReadinessConfig = ReadinessConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
+    delegation: DelegationConfig = DelegationConfig()
 
     @model_validator(mode="after")
     def _renewed_in_time(self) -> ChatAppConfig:
@@ -298,6 +352,40 @@ class ChatAppConfig(_Strict):
                 "out_of_bounds",
                 "at most {most} with a bot key, whose hour-long token is renewed halfway",
                 {"config_key": "readiness.token_min_left_s", "most": most},
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _delegation_complete(self) -> ChatAppConfig:
+        delegation = self.delegation
+        if not delegation.enabled:
+            return self
+        # A code is redeemed, and a grant exchanged, with a proof of the bot's key.
+        if self.loom.key_file is None:
+            raise PydanticCustomError(
+                "delegation_needs_key",
+                "consented delegation needs the bot's key: name client_id with key_file",
+                {"config_key": "delegation.enabled"},
+            )
+        if delegation.return_url is None:
+            raise PydanticCustomError(
+                "delegation_return_url_required",
+                "name the bot's redirect URI that reaches the callback",
+                {"config_key": "delegation.return_url"},
+            )
+        if delegation.state_key_file is None:
+            raise PydanticCustomError(
+                "delegation_state_key_required",
+                "name the file holding the key that signs a consent link's state",
+                {"config_key": "delegation.state_key_file"},
+            )
+        # Loom sends the person back to the return URL, and the callback and the chart's
+        # Ingress answer on the callback path alone.
+        if urlsplit(delegation.return_url).path != delegation.callback.path:
+            raise PydanticCustomError(
+                "invalid_value",
+                "name the path of delegation.return_url",
+                {"config_key": "delegation.callback.path"},
             )
         return self
 

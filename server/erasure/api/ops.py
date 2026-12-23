@@ -44,6 +44,12 @@ from server.operations.reply_shape import ReplyShape
 # ============================================================
 
 
+def _request_person_fields(input: ErasureRequestInput) -> tuple[str, ...]:
+    # A user's, a namespace's, a namespace list's or a speaker's erasure reaches past the
+    # session an agent works in: a person asks for it. MCP serves one session's.
+    return ("scope_type",) if input.scope_type != "session" else ()
+
+
 erasure_request = Operation(
     name="erasure.request",
     input_model=ErasureRequestInput,
@@ -60,6 +66,7 @@ erasure_request = Operation(
     # A speaker scope is audited as its summary and the person's hashes, never clear.
     audit_subject=request_audit_subject,
     client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
+    person_fields=_request_person_fields,
 )
 
 erasure_status = Operation(

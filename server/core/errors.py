@@ -95,9 +95,13 @@ class ValidationError(LoomServerError):
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot holds no namespace the person can read, or none of
-    those shown any more, and nothing was written; `delegation.consent_link` with `field`
-    `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
-    client state that make a link longer than a sign-in carries.
+    those shown any more, and nothing was written; `delegation.consent_link` with `reason`
+    `link_too_long` for a `platform_user_hint`, return URL, client state and audiences
+    that make a link longer than a sign-in carries, with `field` `audiences` when the link
+    fits without them and `return_url` otherwise, and with `field` `audiences` and
+    `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
+    `audience_unresolved` for an audience that is no group of the org, `everyone` or
+    `public`, or for a group with no member.
     `delegation.admin_consent.set` answers it with `field` `bot` and `reason`
     `not_delegation_bot` for a bot not registered to read as people or `no_ceiling` for
     one that reads no namespace, `field` `expires_at` and `reason` `expires_at` for an end

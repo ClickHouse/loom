@@ -72,6 +72,9 @@
               }
             }
           }
+        },
+        "stateKey": {
+          "$ref": "#/definitions/secretKey"
         }
       },
       "oneOf": [
@@ -227,6 +230,70 @@
         }
       }
     },
+    "delegation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingressFrom": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "podSelector": {
+                "type": "object"
+              },
+              "namespaceSelector": {
+                "type": "object"
+              },
+              "ipBlock": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            }
+          }
+        },
+        "ingress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "className": {
+              "type": "string",
+              "maxLength": 253
+            },
+            "host": {
+              "type": "string",
+              "maxLength": 253
+            },
+            "tls": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "resources": {
       "type": "object"
     }
@@ -325,6 +392,43 @@
                 "minLength": 1
               }
             }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "delegation": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": ["delegation"]
+      },
+      "then": {
+        "properties": {
+          "delegation": {
+            "properties": {
+              "ingressFrom": {
+                "minItems": 1
+              }
+            },
+            "required": ["ingressFrom"]
+          },
+          "secrets": {
+            "properties": {
+              "loomKey": {
+                "$ref": "#/definitions/named"
+              },
+              "stateKey": {
+                "$ref": "#/definitions/named"
+              }
+            },
+            "required": ["stateKey"]
           }
         }
       }
