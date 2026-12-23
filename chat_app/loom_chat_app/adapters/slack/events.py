@@ -39,11 +39,14 @@ _NEUTRAL_SUBTYPES: Final[Mapping[str, str]] = {
 
 
 def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
-    """A message event in a direct conversation with the app; None for anything else."""
+    """A message event in a direct conversation with the app, or a mention of the app
+    in any conversation; None for anything else."""
     event = payload.get("event")
-    if not isinstance(event, Mapping) or event.get("type") != "message":
+    if not isinstance(event, Mapping):
         return None
-    if event.get("channel_type") != "im":
+    if event.get("type") == "app_mention":
+        return _mention(payload, event, envelope_id)
+    if event.get("type") != "message" or event.get("channel_type") != "im":
         return None
     subtype = str(event.get("subtype") or "")
     kind: Literal["direct", "edit", "deleted"] = _SUBTYPE_KINDS.get(subtype, "direct")
@@ -71,6 +74,36 @@ def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | No
         bool(bot_id) or subtype == "bot_message",
         _NEUTRAL_SUBTYPES.get(subtype, subtype),
         envelope_id,
+        bot_id,
+    )
+
+
+def _mention(
+    payload: Mapping[str, Any], event: Mapping[str, Any], envelope_id: str
+) -> PlatformEvent | None:
+    """A mention of the app. The event names no kind of conversation: a mention in a
+    direct conversation of several people reads as one in a channel, and the admission
+    check tells them apart. A top-level mention starts its own thread."""
+    key = str(event.get("ts") or "")
+    try:
+        posted_at = datetime.fromtimestamp(float(key), UTC)
+    except ValueError:
+        return None
+    bot_id = str(event.get("bot_id") or "")
+    subtype = str(event.get("subtype") or "")
+    return PlatformEvent(
+        "mention",
+        NAME,
+        str(payload.get("team_id") or event.get("team") or ""),
+        str(event.get("channel") or ""),
+        key,
+        str(event.get("thread_ts") or key),
+        str(event.get("user") or bot_id),
+        posted_at,
+        bool(bot_id),
+        _NEUTRAL_SUBTYPES.get(subtype, subtype),
+        envelope_id,
+        bot_id,
     )
 
 

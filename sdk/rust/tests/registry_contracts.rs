@@ -16074,6 +16074,11 @@ fn code_search() {
         "code.search:fanout"
     );
     assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.search:coverage"
+    );
+    assert_eq!(
         encoded["note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.search:note"
@@ -19735,6 +19740,31 @@ fn code_repo_set_access() {
         encoded["preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.repo.set_access:preview"
+    );
+    assert_eq!(
+        encoded["audience_grants"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_access:audience_grants"
+    );
+    assert_eq!(
+        encoded["previous_audience_grants"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_access:previous_audience_grants"
+    );
+    assert_eq!(
+        encoded["audience_grants_source"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_access:audience_grants_source"
+    );
+    assert_eq!(
+        encoded["audience_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.repo.set_access:audience_preview"
+    );
+    assert_eq!(
+        encoded["audience_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.repo.set_access:audience_applied"
     );
 }
 #[test]

@@ -21,6 +21,7 @@ from pydantic import (
     ConfigDict,
     Field,
     FilePath,
+    StringConstraints,
     ValidationError,
     field_validator,
     model_validator,
@@ -39,6 +40,8 @@ ConfigCode = Literal[
     "invalid_value",
     "unknown_adapter",
     "help_pointer_form",
+    "email_domains_empty",
+    "unmapped_service_refused",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -57,10 +60,12 @@ _CODES: dict[str, ConfigCode] = {
 
 
 class ConfigError(Exception):
-    def __init__(self, code: ConfigCode, path: str, detail: str) -> None:
-        super().__init__(f"config refused: {code} at {path or 'the top level'}: {detail}")
+    def __init__(self, code: ConfigCode, path: str, detail: str, *, reason: str = "") -> None:
+        said = f"{reason}: {detail}" if reason else detail
+        super().__init__(f"config refused: {code} at {path or 'the top level'}: {said}")
         self.code = code
         self.path = path
+        self.reason = reason  # which check refused, for a code several checks share
 
 
 class _Strict(BaseModel):
@@ -147,9 +152,51 @@ class StoreConfig(_Strict):
     shutdown_grace_s: int = Field(default=60, ge=1, le=600)
 
 
+Domain = Annotated[str, StringConstraints(pattern=r"^\.?[a-z0-9.-]{1,253}$")]
+BotId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+class IdentityConfig(_Strict):
+    # Answer a person only once Loom confirms they hold a grant of their own.
+    required_grant: bool = True
+    # A person with no verified email in `email_domains`: refused, or, under `service`,
+    # asked for as the app itself, naming the person in X-Loom-Unmapped-Person.
+    unmapped: Literal["refuse", "service"] = "refuse"
+    # The email domains whose verified addresses are Loom subjects; ".example.org" also
+    # takes its subdomains.
+    email_domains: list[Domain] = Field(default_factory=list, max_length=100)
+    # The platform bot ids whose posts are asked as the app itself.
+    automations: list[BotId] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def _some_domain(self) -> IdentityConfig:
+        if self.unmapped == "refuse" and not self.email_domains:
+            raise PydanticCustomError(
+                "email_domains_empty",
+                "name the email domains of the people the app answers",
+                {"config_key": "email_domains"},
+            )
+        return self
+
+
+class PerPersonConfig(_Strict):
+    # The questions one person may ask in `window_s`; past them a question is refused.
+    questions: int = Field(default=6, ge=1, le=100)
+    window_s: int = Field(default=60, ge=10, le=3600)
+
+
 class LimitsConfig(_Strict):
-    # Turns one replica runs at once, in each of the two passes.
+    # Answers one replica runs at once; the admission pass of as many turns runs beside.
     inflight_per_replica: int = Field(default=8, ge=1, le=256)
+    # Seconds a turn waits for an answer slot before it is refused as busy.
+    queue_wait_s: int = Field(default=30, ge=0, le=600)
+    per_person: PerPersonConfig = PerPersonConfig()
+
+
+class MarksConfig(_Strict):
+    # The platform mark, such as a reaction name, on a question refused under
+    # `limits.per_person`.
+    limited: str = Field(default="hourglass", pattern=r"^[a-z0-9_+-]{1,100}$")
 
 
 class UiConfig(_Strict):
@@ -157,6 +204,7 @@ class UiConfig(_Strict):
     # person cannot act on alone ends with "For help: <pointer>.", so it is one place on
     # one line, with no end mark of its own.
     help_pointer: str = Field(default="", max_length=200)
+    marks: MarksConfig = MarksConfig()
 
     @field_validator("help_pointer")
     @classmethod
@@ -171,6 +219,7 @@ class UiConfig(_Strict):
 class ChatAppConfig(_Strict):
     loom: LoomConfig
     platform: PlatformConfig
+    identity: IdentityConfig
     store: StoreConfig = StoreConfig()
     limits: LimitsConfig = LimitsConfig()
     ui: UiConfig = UiConfig()

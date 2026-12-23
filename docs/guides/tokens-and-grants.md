@@ -174,7 +174,9 @@ To check what the current token can access, call
 It lists readable namespaces and the token's highest role in each.
 For a wildcard token, `wildcard_role` gives the default role on standard
 namespaces covered by the wildcard. Restricted namespaces and collections
-have separate access rules.
+have separate access rules. When a read the list needs (a grant, the collections the
+token reads) fails without an outage, it answers 503 `BACKEND_UNAVAILABLE`, retryable,
+rather than a shorter list.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a

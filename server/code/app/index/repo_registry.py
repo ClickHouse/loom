@@ -386,17 +386,20 @@ def readiness_check() -> readiness.CheckResult:
 async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     """Every process loads the registry before it serves and re-reads it every
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
-    reaches every replica within that time, whichever ops it serves. Each read is
-    followed by the fleet check that turns branch inheritance on (`inheritance_state`),
-    and each one after the first by the step that decides undecided branches
-    (`inheritance_decide`), so deciding them never delays the start. The same timer
-    re-reads what the health problems report of the entries: the failing code-index
-    tiers, how many entries nothing indexes, the repositories whose memory links or
-    document anchors trail their index, and why out-of-date checks do not run for some.
-    It also probes the sandbox once a repository job can be owed, so a replica that
-    started with no repository reports on the sandbox after the first one is added
+    reaches every replica within that time, whichever ops it serves. Each read, the
+    first included, is followed by the fleet check that turns branch inheritance on
+    (`inheritance_state`) and, until it is done, by the step that applies the operator
+    entries' audience grants (`audience_config`). Only the step that decides undecided
+    branches (`inheritance_decide`) waits for the reads after the first, so deciding them
+    never delays the start.
+    The same timer re-reads what the health problems report of the entries: the failing
+    code-index tiers, how many entries nothing indexes, the repositories whose memory
+    links or document anchors trail their index, and why out-of-date checks do not run
+    for some. It also probes the sandbox once a repository job can be owed, so a replica
+    that started with no repository reports on the sandbox after the first one is added
     through another."""
     from server.code.app.index import (
+        audience_config,
         ingest_trigger,
         inheritance_decide,
         inheritance_state,
@@ -415,6 +418,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
 
     await refresh_db_repos(force=True, ch=ch)
     await inheritance_state.refresh_fleet(ch)
+    await audience_config.apply_once()
     await tier_health.refresh_failing(ch)
     await ingest_trigger.refresh(ch)
     await code_link_lag.refresh(ch)
@@ -430,6 +434,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
             await asyncio.sleep(max(1.0, float(settings.code_repos_refresh_seconds)))
             await refresh_db_repos(force=True, ch=ch)  # never raises
             await _decide()  # never raises
+            await audience_config.apply_once()  # never raises
             await tier_health.refresh_failing(ch)  # never raises
             await ingest_trigger.refresh(ch)  # never raises
             await code_link_lag.refresh(ch)  # never raises

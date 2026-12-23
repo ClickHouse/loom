@@ -1934,6 +1934,13 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(
             "undecided": 2,
             "set_at": "",  # the switches were never set
         },
+        "inherits_trunk_access": None,  # always returned; a trunk inherits from nothing
+        "inheritance": "",
+        "inheritance_blocked_by": "",
+        "may_turn_on_inheritance": False,
+        "trunk_namespace": "code-loom",
+        "audience_grants": [],  # always returned; the repository names no audience
+        "audience_grants_source": "",
     }
 
 

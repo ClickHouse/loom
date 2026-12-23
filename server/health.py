@@ -114,7 +114,7 @@ def _health_provider_fields(
     from server.assistant.app.service import assistant_state
     from server.auth import attempts, keyring, revocation, sealing
     from server.auth import claims as signin_claims
-    from server.code.app.index import ingest_trigger, tier_health
+    from server.code.app.index import audience_config, ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
     from server.code.domain.index.repos import known_repo_count
     from server.core import key_rewrite
@@ -192,6 +192,7 @@ def _health_provider_fields(
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
+            code_audience_drift=len(audience_config.drift()),
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
             extractor_hidden_text_missing=extractors.hidden_text_missing(),

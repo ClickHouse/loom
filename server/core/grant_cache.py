@@ -58,6 +58,9 @@ GRANTS, GROUPS, COLLECTIONS = "grants", "groups", "collections"
 # The registry's kind (Postgres only): its notices name a namespace, which goes to the
 # registry caches' hooks (`on_namespace`) instead of moving the org's mark.
 NAMESPACES = "namespaces"
+# The repositories' audience grants (`server/code/app/repo_audience.py`): an org value of
+# its own, so a maintainer's change reaches every process within the watermark poll.
+CODE_AUDIENCE = "code_audience"
 # The kinds whose change also moves the org's policy, as `changed` does on every call.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
 

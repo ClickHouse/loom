@@ -1547,6 +1547,7 @@ async def _authorize_call(
             org=getattr(input_obj, "org", None),
             namespace=getattr(input_obj, "namespace", None),
             auth=auth,
+            payload=input_obj,
         )
         await gates.authorize(op, auth, target, transport="mcp")
     except PermissionError as e:

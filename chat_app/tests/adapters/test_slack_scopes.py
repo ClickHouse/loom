@@ -37,8 +37,8 @@ def test_a_needed_scope_missing_from_the_manifest_is_named(scope: str) -> None:
 
 def test_an_unneeded_scope_in_the_manifest_is_named() -> None:
     listed = manifest()
-    listed["oauth_config"]["scopes"]["bot"].append("channels:read")
-    assert problems(listed) == ["manifest lists unneeded scope: channels:read"]
+    listed["oauth_config"]["scopes"]["bot"].append("files:read")
+    assert problems(listed) == ["manifest lists unneeded scope: files:read"]
 
 
 def test_a_declared_method_the_code_never_calls_is_named() -> None:
@@ -58,10 +58,11 @@ def test_the_app_token_s_method_adds_no_bot_scope() -> None:
 
 def test_the_events_and_socket_mode_match_the_code() -> None:
     listed = manifest()
-    listed["settings"]["event_subscriptions"]["bot_events"].append("app_mention")
+    listed["settings"]["event_subscriptions"]["bot_events"].append("reaction_added")
     listed["settings"]["socket_mode_enabled"] = False
     assert problems(listed) == [
-        "manifest events differ: ['app_mention', 'message.im'] != ['message.im']",
+        "manifest events differ: ['app_mention', 'message.im', 'reaction_added'] "
+        "!= ['app_mention', 'message.im']",
         "socket mode off while apps.connections.open is called",
     ]
 

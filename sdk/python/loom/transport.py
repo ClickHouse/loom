@@ -964,6 +964,7 @@ class Transport:
         content: bytes | None = None,
         headers: Mapping[str, str] | None = None,
         timeout_of: str | None = None,
+        request_id: str | None = None,
     ) -> httpx.Response:
         """One request to a route outside the op registry (`/v1/me/...`,
         `/v1/admin/...`, `/v1/health`, `/v1/knowledge.upload`, `/mcp`): the body goes as
@@ -975,24 +976,29 @@ class Transport:
         whose answer does not echo it (`check_download_audience`); returns the response
         for the caller to read. `path` is a path on this server: the credential goes
         nowhere else. The audience goes to the download alone: every other such route
-        answers no content and refuses it. `headers` go out beside the SDK's own, checked
-        before anything is sent, as `stream` checks them (`_caller_headers`, which refuses
-        an `Authorization`); one never replaces or doubles a header the SDK sets, in any
-        letter case, nor the audience or the declaration of session protection, which are
-        the transport's. `timeout_of` names an op (`/v1/<op>`) the request runs, whose
-        declared timeout bounds the read as it bounds a call of that op (see
-        `post_with_meta`)."""
+        answers no content and refuses it. `request_id` is sent as `X-Request-Id` when
+        it is of the form the server keeps, else a new uuid is (`post_with_meta`). A
+        header of `headers`, such as `X-Loom-On-Behalf-Of`, never replaces or doubles
+        one the SDK sets or a client default, in any letter case, but for `Accept`,
+        which replaces the client's default (MCP's answers need their own), and a header
+        a request cannot carry, or an `Authorization`, raises the `input` `LoomError` of
+        `_caller_headers` before anything is sent. `timeout_of` names an op (`/v1/<op>`)
+        the request runs, whose declared timeout bounds the read as it bounds a call of
+        that op (see `post_with_meta`)."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
         caller = _caller_headers(path, headers)
-        request_id = str(uuid.uuid4())
+        request_id = _request_id_to_send(path, request_id)
         own = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
             own["Content-Type"] = "application/octet-stream"
         # A caller's `Accept` replaces the client's default, which MCP's answers need.
-        sent = merge_caller_headers(caller, own, (AUDIENCE_HEADER, SESSION_PROTECTION_HEADER))
+        defaults = (name for name in self._client.headers if name.lower() != "accept")
+        sent = merge_caller_headers(
+            caller, own, (*defaults, AUDIENCE_HEADER, SESSION_PROTECTION_HEADER)
+        )
         self._scope_audience(sent)
         no_audience = path.partition("?")[0] != DOWNLOAD_ROUTE
         timeout = self._timeout_kwargs(timeout_of, None) if timeout_of else {}
@@ -1036,12 +1042,22 @@ class Transport:
         json: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
         content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """`request`, decoded: the JSON object the route answers."""
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         with automatic_for(automatic), observation_scope(roots):
-            resp = await self.request(method, path, json=json, params=params, content=content)
+            resp = await self.request(
+                method,
+                path,
+                json=json,
+                params=params,
+                content=content,
+                headers=headers,
+                request_id=request_id,
+            )
             return self._response_object(path, resp, resp.headers.get("X-Request-Id", ""))
 
     @contextlib.asynccontextmanager
