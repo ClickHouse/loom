@@ -661,17 +661,17 @@ async def test_a_saved_configuration_the_secret_does_not_open_refuses_as_its_loa
 async def test_a_configuration_sealed_under_a_root_not_held_holds_model_work_unchecked(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refusal: str
 ) -> None:
-    """A committed configuration sealed under a sealing root the process does not hold:
-    the check before enrolling asks the key manager first, then leaves the
-    decision to the load, which holds model work, and `require_embedder` lets the process
-    start while it is held, though neither the environment's embedder nor that
-    configuration's has its key. Each warning says why the root is not held: a refused
-    sealing configuration's refusal, else the key manager's silence. Once the root opens,
-    the refresh pass's load applies the configuration and model work resumes: each
-    embedding call answers PROVIDER_REFUSED naming it and health reports
-    `embedder_key_missing` as an error, as on a replica whose configuration is replaced by
-    one without the key, and the check a restart runs refuses with the same message. Fails when the boot refuses for the environment's embedder while the
-    configuration is held, asks the key manager after reading it, or blames the key
+    """A committed configuration sealed under a sealing root the process does not hold: the
+    check before enrolling asks the key manager first, then leaves the decision to the load,
+    which holds model work, and `require_embedder` lets the process start while it is held,
+    though neither the environment's embedder nor that configuration's has its key. Each
+    warning says why the root is not held: a refused sealing configuration's refusal, else
+    the key manager's silence. Once the root opens, the refresh pass's load applies the
+    configuration and model work resumes: each embedding call answers PROVIDER_REFUSED
+    naming it and health reports `embedder_key_missing` as an error, as on a replica whose
+    configuration is replaced by one without the key, and the check a restart runs refuses
+    with the same message. Fails when the boot refuses for the environment's embedder while
+    the configuration is held, asks the key manager after reading it, or blames the key
     manager for a refused root."""
     from server.auth import sealing
     from server.core.secrets_at_rest import SealingUnavailable

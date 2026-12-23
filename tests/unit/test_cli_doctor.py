@@ -590,7 +590,8 @@ def test_a_saved_configuration_the_gateway_refuses_is_graded_as_the_server_holds
     [
         (
             {},
-            "Use a loopback host or list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED",
+            "Use a loopback host or list the local LLM host in "
+            "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED",
         ),
         ({("model_endpoint_insecure_allowed",): '{"192.0.2.5": "lab model server"}'}, ""),
     ],

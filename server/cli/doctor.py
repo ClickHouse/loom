@@ -1387,13 +1387,14 @@ def _doctor_models_served() -> _Served:
     from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app.provider_credentials import open_configuration
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
-    from server.insights.domain.provider_setup import saved_configuration
+    from server.insights.domain.provider_setup import committed_configuration
 
     _doctor_overrides()  # first: the gateway check reads LIVE settings
     rows = _doctor_saved_configurations()
     if isinstance(rows, str):
         return _Served(None, unread=rows)
-    if (saved := saved_configuration(rows)) is None:
+    saved = committed_configuration(rows)
+    if saved is None or saved["state"] == "environment":  # the environment's settings serve
         return _Served(True)
     try:
         setup = open_configuration(str(saved["envelope"]), warn=False)

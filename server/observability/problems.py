@@ -258,9 +258,8 @@ class HealthState:
     saved_embedder: SavedEmbedder | None = None
     # Why the server refuses to start on a search rerank default, read from the values the
     # process started with (`settings_overrides.as_started`), as the boot reads them
-    # before any runtime override applies. Both graders pass it; None, a state built
-    # without it, grades from the `settings` passed in rather than as no refusal.
-    rerank_refusal_at_boot: str | None = None
+    # before any runtime override applies; both graders pass it.
+    rerank_refusal_at_boot: str = ""
 
 
 def _keyless() -> bool:
@@ -389,7 +388,7 @@ def _embedder_key_missing(model: str, keys: tuple[str, ...], state: HealthState)
     )
 
 
-def _local_embedder_extra_missing(model: str, settings: Any, state: HealthState) -> Problem:
+def _local_embedder_extra_missing(model: str, state: HealthState) -> Problem:
     """The boot refuses the local embedder without its package as it refuses a missing
     key (`boot.embedder_refusal`), so it is graded the same (`_why_boot_may_start`), with the
     fix the refusal prints. Except where a search rerank default runs on the same package:
@@ -406,10 +405,7 @@ def _local_embedder_extra_missing(model: str, settings: Any, state: HealthState)
             "embeds nothing.",
             LOCAL_EXTRA_FIX,
         )
-    rerank = state.rerank_refusal_at_boot
-    if rerank is None:
-        rerank = settings.rerank_default_refusal()
-    if rerank:
+    if rerank := state.rerank_refusal_at_boot:
         return Problem(
             "local_embedder_extra_missing",
             "error",
@@ -499,7 +495,7 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
         if isinstance(reason, KeysMissing):
             own = _embedder_key_missing(model, reason.keys, state)
         if isinstance(reason, LocalExtraMissing):
-            own = _local_embedder_extra_missing(model, settings, state)
+            own = _local_embedder_extra_missing(model, state)
         # Beside the saved embedder's error of the same code, which decides the boot, the
         # graded settings' own entry (the environment's warn in the doctor, the served
         # settings' error in a server) would be a second line under that code.

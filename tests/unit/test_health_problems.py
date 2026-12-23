@@ -521,8 +521,9 @@ def test_the_local_embedder_without_fastembed_stays_an_error_beside_a_builtin_lo
     fastembed_installed(False)
     if state.get("saved_embedder"):
         state = {**state, "saved_embedder": SavedEmbedder("text-embedding-3-large", None)}
-    p = _by_code(collect_problems(s, HealthState(env={}, **state)), "local_embedder_extra_missing")
-    refusal = s.rerank_default_refusal()
+    refusal = s.rerank_default_refusal()  # as both graders read it from the started values
+    graded = HealthState(env={}, rerank_refusal_at_boot=refusal, **state)
+    p = _by_code(collect_problems(s, graded), "local_embedder_extra_missing")
     assert refusal.startswith(f"{setting}=builtin:local: ") and "fastembed" in refusal
     assert p.severity == "error"
     assert p.message.endswith(
