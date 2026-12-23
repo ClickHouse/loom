@@ -39230,6 +39230,7 @@ class OrgAdminChangeOutput(TypedDict, total=False):
     org: Required[str]
     subject: Required[str]
     is_org_admin: Required[bool]
+    changed: NotRequired[Optional[bool]]
 
 
 class OrgCreateInput(TypedDict, total=False):
@@ -39512,6 +39513,7 @@ class OrgRetentionOutput(TypedDict, total=False):
     updated_by: NotRequired[str]
     retention_changed_at: NotRequired[Optional[str]]
     retention_applies_by: NotRequired[Optional[str]]
+    changed: NotRequired[Optional[bool]]
 
 
 class OrgScimIssueInput(TypedDict, total=False):
