@@ -49,7 +49,7 @@ from server.memory.app.restore import handle_memory_restore
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import review_policy
 from server.memory.domain.memory_types import NOT_SEARCHABLE_ADVISORIES
-from server.memory.store import pg_memory, pg_publish, reads, review_gate
+from server.memory.store import pg_memory, pg_publish, protection_gate, reads, review_gate
 from tests.integration import _in_process
 from tests.integration import test_memory_code_links as links
 from tests.integration._eventually import wait_until
@@ -600,15 +600,18 @@ async def connected() -> AsyncIterator[Any]:
 
 @pytest.fixture
 def writing_as() -> Iterator[Callable[[str], None]]:
-    """Set who this process's writes are judged and audited as; the wired writer is back
-    after the test."""
+    """Set who this process's writes are judged and audited as, a person's as their own
+    calls; what was wired is back after the test."""
     wired = review_gate._writer, pg_publish._writer
+    own_call = protection_gate._own_call
 
     def _as(actor: str) -> None:
         review_gate.use_writer(lambda: actor)
         pg_publish.use_writer(lambda: actor)
+        protection_gate.use_own_call(lambda: review_policy.is_person(actor))
 
     yield _as
+    protection_gate.use_own_call(own_call)
     review_gate.use_writer(wired[0])
     if wired[1] is not None:
         pg_publish.use_writer(wired[1])
@@ -695,7 +698,7 @@ async def test_a_failed_policy_read_refuses_a_service_account_with_503_in_both_k
         assert refused.value.status_code == 503
         assert refused.value.to_detail() == {
             "code": "OVERLOADED",
-            "message": "the namespace's review rule could not be read; nothing was written",
+            "message": "the namespace's rules could not be read; nothing was written",
             "retry_after_s": 1,
         }
     writing_as(f"human:{ALICE}")
@@ -716,7 +719,7 @@ async def test_a_namespace_table_outage_stores_nothing(
     read = review_gate.read
     outage = {"on": True, "reads": 0}
 
-    async def _flaky(ch: Any, org: str, namespaces: Any) -> dict[str, str]:
+    async def _flaky(ch: Any, org: str, namespaces: Any) -> dict[str, review_policy.NamespaceRules]:
         outage["reads"] += 1
         if outage["on"]:
             raise TimeoutError("the namespace table did not answer")
@@ -939,9 +942,9 @@ async def test_a_restore_racing_the_turn_on_is_refused_under_the_postgres_author
         MemoryDeleteInput(org=space.org, namespace=NS, agent=AGENT, memory_key="facts/retired")
     )
     rules_for = review_gate.rules_for
-    raced: list[dict[tuple[str, str], str]] = []
+    raced: list[review_gate.CommitRules] = []
 
-    async def _then_turned_on(rows: Any, *, writer: str, ch: Any) -> dict[tuple[str, str], str]:
+    async def _then_turned_on(rows: Any, *, writer: str, ch: Any) -> review_gate.CommitRules:
         rules = await rules_for(rows, writer=writer, ch=ch)
         if not raced:
             # The register's committed insert and its policy bump land before it answers.
@@ -956,7 +959,7 @@ async def test_a_restore_racing_the_turn_on_is_refused_under_the_postgres_author
     )
     with pytest.raises((pg_memory.AdmissionContendedError, AuthInsufficientError)):
         await handle_memory_restore(restore)
-    assert raced and raced[0] == {(space.org, NS): ""}, "the first read saw the rule off"
+    assert raced and raced[0].review == {(space.org, NS): ""}, "the first read saw the rule off"
     assert "facts/retired" not in await _heads(space.org)
     assert space.get("facts/retired")["found"] is False
 
@@ -1231,7 +1234,7 @@ _SENT_BY: dict[str, Callable[..., Any]] = {
 }
 # The rule read under the Postgres authority, which `pg_registry.select` builds for
 # `review_gate.read`. The cases that count one for a covered write fail when it changes.
-RULE_READ_PG = "SELECT namespace, review_policy FROM loom.namespaces WHERE "
+RULE_READ_PG = "SELECT namespace, review_policy, memory_protection FROM loom.namespaces WHERE "
 
 
 async def _rule_reads(ch: Any, sent: list[tuple[str, str]], tag: str) -> int:

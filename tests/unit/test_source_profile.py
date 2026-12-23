@@ -130,12 +130,12 @@ def test_digest_text_parts_and_currency() -> None:
 
 
 def test_an_unknown_profile_key_survives_and_an_unknown_kind_is_skipped() -> None:
-    rows = _rows(_profile(links=[FIXED_BY]), 2, extra={"extractors": [{"default": "x"}]})
-    rows.append({"kind": "reference", "rule_id": "p_reference_a", "value": "{}", "version": 2})
+    rows = _rows(_profile(links=[FIXED_BY]), 2, extra={"facets": [{"field": "x"}]})
+    rows.append({"kind": "facet", "rule_id": "p_facet_a", "value": "{}", "version": 2})
     stored = profiles.decode(rows)
-    assert stored.extra == {"extractors": [{"default": "x"}]}
+    assert stored.extra == {"facets": [{"field": "x"}]}
     (kind, _, value), *_ = profiles.encode(stored.profile, 3, extra=stored.extra)
-    assert kind == "profile" and value["extractors"] == [{"default": "x"}]
+    assert kind == "profile" and value["facets"] == [{"field": "x"}]
 
 
 def test_a_row_that_does_not_decode_is_unreadable_and_named() -> None:
@@ -368,7 +368,7 @@ def test_profile_with_the_defaults_of_other_fields_is_not_refused() -> None:
     )
 
 
-@pytest.mark.parametrize(("sources", "statements"), [(40, 1), (200, 2)])
+@pytest.mark.parametrize(("sources", "statements"), [(40, 1), (200, 3)])
 def test_read_profile_rows_bounds_the_sources_a_statement_takes(
     monkeypatch: pytest.MonkeyPatch, sources: int, statements: int
 ) -> None:
@@ -394,7 +394,8 @@ def test_read_profile_rows_bounds_the_sources_a_statement_takes(
     limit = int(sent[0][0].rsplit("LIMIT ", 1)[1])
     assert all(len(p["names"]) * profiles.PROFILE_ROWS_MAX <= limit for _, p in sent)
     sql, params = sent[0]
-    assert "source_name IN {names:Array(String)}" in sql and params["kinds"] == ["profile", "trust"]
+    assert "source_name IN {names:Array(String)}" in sql
+    assert params["kinds"] == ["profile", "trust", "reference"]
 
 
 # ---- an admin's change and a writer's preview ----

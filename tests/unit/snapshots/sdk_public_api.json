@@ -1776,6 +1776,10 @@
               "body",
               "options"
             ],
+            "clean_up": [
+              "body",
+              "options"
+            ],
             "clear": [
               "body",
               "options"
@@ -5090,7 +5094,9 @@
           "summary",
           "checks",
           "commits",
-          "pr_number"
+          "pr_number",
+          "memories_misled",
+          "memories_likely_used"
         ],
         "get": [
           "run_id"

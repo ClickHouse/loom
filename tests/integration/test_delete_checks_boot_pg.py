@@ -118,7 +118,9 @@ async def _head(check: dict[str, Any]) -> None:
         },
         now=datetime.now(UTC),
     )
-    await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        [row], [{}], writer="human:test", rules={}, protection=frozenset()
+    )
 
 
 async def _jobs(org: str) -> list[Any]:

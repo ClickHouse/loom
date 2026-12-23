@@ -1,11 +1,11 @@
 """Retracting usage credit: the net of each label a run or a principal posted, and
 the compensating events that cancel it.
 
-A label is a `used`, `evidence` or `harm` event that `run.complete`, `memory.outcome`
-or `memory.outcome_run` wrote, stamped with its `run_id` and `actor`. A retraction
-never deletes or rewrites one. It appends an event of the opposite count under the
-same (run_id, memory_id, event_type, credited_at, actor, agent, consumer), so
-`memory_usage_totals_mv` sums the pair to zero and the ledger keeps both rows.
+A label is a `used`, `evidence`, `harm`, `misled` or `likely_used` event that
+`run.complete`, `memory.outcome` or `memory.outcome_run` wrote, stamped with its `run_id`
+and `actor`. A retraction never deletes or rewrites one. It appends an event of the
+opposite count under the same (run_id, memory_id, event_type, credited_at, actor, agent,
+consumer), so `memory_usage_totals_mv` sums the pair to zero and the ledger keeps both rows.
 `credited_at` is the time of the credit a row counts: a label's own `ts`, and for a
 compensation the time of the label it cancels, so a window over `credited_at` holds a
 credit and its cancellation together and a second retraction of it finds nothing. Under
@@ -26,7 +26,17 @@ from server.core.ch_names import split_table
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.store.usage import LABEL_COLUMNS, LABEL_KEPT, USAGE_WINDOW, usage_window_params
+from server.memory.store.usage import (
+    EVIDENCE_EVENT,
+    HARM_EVENT,
+    LABEL_COLUMNS,
+    LABEL_KEPT,
+    LIKELY_USED_EVENT,
+    MISLED_EVENT,
+    USAGE_WINDOW,
+    USED_EVENT,
+    usage_window_params,
+)
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +44,13 @@ TABLE = "loom.memory_usage_events"
 # The agent labels a retraction cancels. `recall`, `used_cited` (memory.ask's own
 # credit), `acted` (the fold's observation) and the quarantine's `rejection` count
 # are the server's, not a label the caller posted.
-RETRACTABLE_EVENT_TYPES: tuple[str, ...] = ("used", "evidence", "harm")
+RETRACTABLE_EVENT_TYPES: tuple[str, ...] = (
+    USED_EVENT,
+    EVIDENCE_EVENT,
+    HARM_EVENT,
+    MISLED_EVENT,
+    LIKELY_USED_EVENT,
+)
 # The columns that tie a compensation to the label it cancels, kept as a label's are.
 COMPENSATION_COLUMNS = LABEL_COLUMNS | {"credited_at"}
 
@@ -137,6 +153,40 @@ async def run_has_labels(
     return bool(rows)
 
 
+async def reported_kinds(
+    org: str, namespace: str, run_id: str, memory_ids: list[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """The kinds of label that still count for each of `memory_ids` under the run, whichever
+    op wrote them, read sequentially consistent so a report sent twice counts once
+    whichever replica answers."""
+    from server.core.ch import sequential_reads
+
+    if not memory_ids:
+        return {}
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT toString(memory_id) AS mid, event_type FROM {TABLE}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND memory_id IN {{ids:Array(UUID)}} AND run_id = {{run_id:String}}
+              AND event_type IN {{kinds:Array(String)}} AND {USAGE_WINDOW}
+            GROUP BY memory_id, event_type HAVING sum(event_count) > 0
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "ids": memory_ids,
+                "run_id": run_id,
+                "kinds": list(RETRACTABLE_EVENT_TYPES),
+                **usage_window_params(),
+            },
+        )
+    kinds: dict[str, set[str]] = {}
+    for r in rows:
+        kinds.setdefault(str(r["mid"]), set()).add(str(r["event_type"]))
+    return kinds
+
+
 def compensating_rows(
     org: str, namespace: str, groups: list[dict[str, Any]], *, now: datetime
 ) -> list[dict[str, Any]]:
@@ -231,5 +281,6 @@ __all__ = [
     "mutation_running",
     "net_credit",
     "net_credit_sql",
+    "reported_kinds",
     "run_has_labels",
 ]

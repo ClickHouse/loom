@@ -1,12 +1,14 @@
 """The locate of memory.definitions.disputes: a namespace's live namespace-wide
 definitions (`definition_heads`) and the names each one writes, with no other part of a
-value (`definition_claims`)."""
+value (`definition_claims`). Both take the whole label condition (`label_scope`): the
+heads after FINAL, the located versions on each row."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
@@ -32,16 +34,16 @@ async def definition_heads(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "prefix": DEFINITION_KEY_PREFIX,
         "type": DEFINITION,
         "lim": limit,
     }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     return await ch.query_all(
         f"""
         SELECT memory_key, memory_id, version, redacted_at IS NOT NULL AS redacted
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND agent = '-' AND user_id = '-' AND session_id = '-'
           AND startsWith(memory_key, {{prefix:String}})
           AND memory_type = {{type:String}} AND status = 'active'
@@ -77,11 +79,11 @@ async def definition_claims(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "prefix": DEFINITION_KEY_PREFIX,
         "heads": [(str(memory_id), int(version)) for memory_id, version in heads],
         "names_max": names_max,
     }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     return await ch.query_all(
         f"""
         WITH
@@ -95,7 +97,7 @@ async def definition_claims(
                if(withheld, '', written_term) AS term,
                if(withheld, '', written_aliases) AS aliases_raw
         FROM loom.memory
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND agent = '-' AND user_id = '-' AND session_id = '-'
           AND startsWith(memory_key, {{prefix:String}})
           AND (memory_id, version) IN {{heads:Array(Tuple(UUID, UInt64))}}{scope_and(scope, params)}

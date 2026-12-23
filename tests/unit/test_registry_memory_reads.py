@@ -20,6 +20,7 @@ from server.memory.app import (
     proposals,
     rerank,
 )
+from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import code_links, conflicts, curator, reminders, review_gate
 from tests.unit._registry_seams import Seams, install
 from tests.unit.clock_fake import ManualClock
@@ -104,13 +105,13 @@ async def test_the_scheduled_passes_read_the_head_rows_they_select(
     assert seams.registry_reads() == []
 
 
-async def test_the_review_rule_of_a_name_the_head_lacks_is_empty(
+async def test_the_rules_of_a_name_the_head_lacks_are_empty(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    seams.rows = [{"namespace": "ns", "review_policy": "required"}]
+    seams.rows = [{"namespace": "ns", "review_policy": "required", "memory_protection": "people"}]
     rules = await review_gate.read(ch.get_client(), ORG, ["ns", "other"])
-    assert rules == {"ns": "required", "other": ""}
+    assert rules == {"ns": NamespaceRules("required", "people"), "other": NamespaceRules()}
     assert seams.registry_reads() == []
 
 

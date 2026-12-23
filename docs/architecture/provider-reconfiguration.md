@@ -247,8 +247,11 @@ drained writers:
   way. The table publication swaps in is prepared from the live table's definition with
   the codec declared for the new width (`provider_prepared_ddl`), filled from the empty
   target. The copy then holds only the rows of chunks written after publication, until
-  the `ivf` build of a namespace fills that namespace's copy from the new vectors
-  ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)).
+  the `ivf` build of a namespace, or the copy back-fill, fills that namespace's copy
+  from the new vectors
+  ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). Publication
+  clears the copies' `copy/documents` rows and waits `SEARCH_HOLD_SECONDS` before the
+  swap, so no search whose cached state still says a copy is complete reads it empty.
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,
   repository source ID and stored text digest. Tombstones need no source read.

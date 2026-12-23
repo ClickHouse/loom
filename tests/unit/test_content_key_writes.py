@@ -120,7 +120,9 @@ async def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_ro
 
     monkeypatch.setattr(pg, "transaction", transaction)
     row = store.build_memory_version_row(_row(), value="the written value")
-    await pg_memory.commit_versions([row], [{}], writer="human:alice", rules={})
+    await pg_memory.commit_versions(
+        [row], [{}], writer="human:alice", rules={}, protection=frozenset()
+    )
     assert (
         conn.first(pg_memory._JUDGE)
         < conn.first(content_keys._INSERT_KEYS)

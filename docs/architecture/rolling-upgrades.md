@@ -15888,13 +15888,21 @@ in ClickHouse as before.
      `BACKEND_UNAVAILABLE` and stores nothing, rather than a chunk the copy lacks. A
      workers child of N, which reads no replica list, reads it for its chunk writes
      alone, so its read opens no other gate of the process. N's erasure, legal-hold
-     release, purges and retention reach the table from its first row. N's embedding
-     rebuild stages the table (`derive_copy`), so its table list differs from N-1's and
-     each build refuses a rebuild the other planned: change or reset the embedder only
-     once every replica runs N
+     release, purges and retention reach the table from its first row. The rows written
+     before the gate opened are copied by N's back-fill (rule 722), so no N-1 writer is
+     left to store a chunk without its copy row. A search reads a namespace's copy in
+     place of `loom.chunks` only once its `copy/documents` row says `ready`, which the
+     back-fill writes after a catch-up walk, begun past the settle wait, copied nothing;
+     N-1 reads no copy. N's embedding rebuild stages the table (`derive_copy`), so its
+     table list differs from N-1's and each build refuses a rebuild the other planned:
+     change or reset the embedder only once every replica runs N
      ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
-     Before a rollback, stop the last process of N and empty the table
-     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     Before a rollback, stop the last process of N, empty the table and delete its
+     namespaces' `copy/documents` and `generation` state rows
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach the
+     table, and a `ready` row kept over the emptied table would have N, once upgraded to
+     again, read the namespace from a copy that lacks its rows. With them gone, N
+     copies every namespace again and trains its clusters again.
      `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
      checks that a document N adds beside N-1 has no copy row and that one N adds once
      N-1 stops has one for each chunk that carries a vector.
@@ -16227,12 +16235,19 @@ in ClickHouse as before.
        them (rule 2). N-1's rewrite of a Postgres head drops them: the pin and the
        verification then read as a person's, and the text as never confirmed. In
        ClickHouse N-1's own pin or verification over an agent's would keep the word
-       `agent`. N writes no `agent`, and a build that does waits until every live process
-       runs the migration (`server.core.ifc.HOLD_COLUMNS_MIGRATION`).
+       `agent`, so N writes `agent` once every live process runs the migration
+       (`server.core.ifc.HOLD_COLUMNS_MIGRATION`), and `''` until then. N-1 reads a
+       decision's review record that names `as_agent` as the person's own, one the
+       person's withdraw undid for N included, so the attestation it projects from one
+       protects the decision until N projects it again.
+     - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
+       protected memory.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
-       as not computed.
+       as not computed: its link worker computes the changed callees of such a link when
+       the repository's indexed head next moves. N-1's worker computes none, so a
+       repository it rechecks waits for N's.
      - `plugin_version`, `recall_mode` and `recall_arm` of `cost.record_turns`: N-1
        ignores them (rule 12), so a turn it records, one N recorded before included, reads
        `''`. N-1 also drops them, `recall_gate` and `subagents` when it cuts a run's
@@ -16623,6 +16638,118 @@ in ClickHouse as before.
      holds no digest ([links](links.md#profiles-and-trust)).
      `tests/unit/test_profile_mixed_version.py` checks both builds' derives over each
      other's rows; the mixed-version gate does not check this rule.
+
+720. **A run records what misled it, and an agent's report over MCP leaves a run it does
+     not end open** (no migration: two lists and a mark in a run row's `metadata`,
+     `memories_misled`, `memories_likely_used` and `begun_over_mcp`, and two usage event
+     types, `misled` and `likely_used`):
+     N-1 refuses a `run.complete` that carries either argument (422, it reads the name
+     as a misspelling of `memories_used`), so a client sends one only when it has keys
+     to name, and sends the call again without it when the server refuses it. Over MCP,
+     N-1 requires `run_id` and closes the run on an agent's report; the plugin's close
+     at the session's end then lands as a later one, as on a deployment of N-1 alone. On
+     a run N took a report for, N-1's first close credits and stores the `memories_used`
+     it was sent in place of the reported ones and keeps the two lists; its begin sent
+     again, and its cut of metadata over the limit, drop them and the mark. The usage
+     events stay in each case, so N credits none of those keys again. N-1 stores a
+     client's metadata under the three names as sent, and N answers a value that is no
+     list as no keys. A run N-1 began carries no `begun_over_mcp`, so N takes one an agent
+     opened over MCP with a plugin's `environment` in a connection with no session run for
+     the plugin's: the agent's `run.complete` leaves it open, and the idle sweep closes it.
+     A plugin's run on which N-1 took an agent's `run.begin` over MCP names the MCP
+     session's run and no mark, so N takes it for the agent's, whose `run.complete` closes
+     it, as on N-1.
+     Neither build's totals count the two event types, so neither label ranks a memory
+     on either; N-1's `run.retract_credit` leaves them, and N's, run later, cancels them.
+     A usage fold pass of N-1 takes a cancelled `likely_used` for a retraction: the
+     memory's boost then decays from its last write, or replaces the one another session's
+     copy of the key earned, until N folds the memory's next activity. A rollback leaves
+     the lists in the `metadata` N-1 answers.
+     `tests/unit/test_run_report.py`, `tests/unit/test_mcp_claimed_run.py` and
+     `tests/unit/test_usage_fold_sql.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+721. **A legal hold read by address counts the head committed in Postgres**
+     (`legal_holds._presence` and `legal_holds.held_originals` under the Postgres
+     authority; no migration, no stored form, no step name, no wire change): N covers an
+     address by the `source:` tags of the head ClickHouse stores and of the head committed
+     in Postgres there, published or not, so a delete, a move, a retirement and a person's
+     erasure take such a document as held, and a document purge keeps the originals that
+     the versions stored at its address name. A server of N-1 reads the head ClickHouse
+     stores alone, and its purge slice keeps an original by that head alone, until every
+     server runs N. Each step of a person's erasure reads the holds itself and is
+     checkpointed: a document N listed as held has its wait row, which a server of N-1
+     that resumes the erasure skips as any listed document and whose release erases it,
+     and a document a server of N-1 reads as not held is rewritten by that server. A
+     release pass of either build lists a wait row as free by the head ClickHouse stores,
+     the address and the source the row recorded; the runner of a person's erasure on N
+     then reads both heads and leaves a document either covers, and that runner on a
+     server of N-1 reads the head ClickHouse stores alone, until every server runs N. Under
+     the Postgres authority, start a person's erasure in a namespace with an active hold
+     on a source once every server runs N. A preview of a release or of a target removal
+     counts such a document under each other hold that keeps it on N, so a confirm
+     computed by one build and sent to the other can answer `preview_stale` with the
+     receiving build's preview: confirm that one. The preview of an attribution opt-out
+     change on N leaves the meeting map of such a document out of the maps it would
+     rewrite and counts it as held, and a server of N-1 takes the map as free, in its
+     preview and in each run of the list's rewrite (after a confirm, after a move of a
+     meeting into the namespace and in the worker's run of a listed namespace, which needs
+     no change of the list), whose purge leg purges the versions below such a map, until
+     every server runs N: a confirm computed by one build and sent to the other answers
+     `preview_changed`, and the client sends the dry run again. Change the opt-out list of
+     such a namespace once every
+     server runs N. Both builds store rows of one form, so a
+     rollback needs no step of its own. `tests/unit/test_legal_hold_refusals.py`,
+     `tests/unit/test_speaker_saga_steps.py`,
+     `tests/unit/test_purge_keeps_held_originals.py` and
+     `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+722. **The copy back-fill and the whole-copy reads start once every process erases what
+     it copies and empties no copy a search still reads**
+     (`370_copy_backfill_gate.sql`, no statement; `vector_copy.COPY_BACKFILL_MIGRATION`):
+     N's user and namespace erasure of `loom.chunk_ivf` waits out every back-fill batch
+     and training begun inside `vi.COPY_FILL_LIMIT_SECONDS` of its start, which the
+     back-fill stamps on the namespace's `copy/documents` row, and the user erasure has
+     that row forget the generation a back-fill trained before it deletes the
+     namespace's centroids. N-1, a build that runs migrations 361 and 363 but not this
+     one, waits out neither: beside it a batch that read a user's chunk rows before the
+     erasure would write their copy rows back after its delete, and a training that
+     sampled them would write its centroids back. So N's back-fill begins only once
+     every live replica of every deployment runs migration 370
+     (`machines.fleet_at_cached`), which also puts every writer past 361; until then
+     the status, the gauge and `loom doctor` count its namespaces `waiting`. The
+     fleet's read of the heartbeats is its own, so the gate opens in a workers child,
+     which keeps no replica list. N's publication of an embedding rebuild clears the
+     copies' `copy/documents` rows `vi.SEARCH_HOLD_SECONDS` before it swaps the emptied
+     copy in, so no search whose cached state still says `ready` reads it; N-1 swaps
+     at once. So N reads a namespace through its whole copy only behind the same gate
+     (`vector_index_read._copy_ready`); N's clustered reads, as N-1's, read the row
+     again when they come back short. A rollback to N-1 stops the back-fill and the
+     whole-copy reads, and N-1's writers and erasure keep the copy whole, so its
+     `ready` rows still hold when N serves again. A rollback below migration 361
+     empties the copy and deletes those rows with its `generation` rows (rule 694),
+     so the upgrade that follows copies every namespace again; one below 363 empties
+     the trained centroids (rule 698). `tests/unit/test_vector_copy_backfill.py` and
+     `tests/unit/test_vector_index_read.py` check N's gate, and the mixed-version gate
+     does not check this rule.
+
+723. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
+     N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
+     names both in `ignored_args` and searches unfiltered, and the SDKs raise their
+     not-applied error on such an answer (`APPLIED_FIELDS`). A cursor's digest gains the
+     two fields only when they are set, so a cursor either build issued without them
+     reads on the other. N-1 refuses a cursor N issued for a filtered search with 422
+     `CURSOR_INVALID`, as N refuses one N-1 issued for a request that sent a filter, and
+     the caller starts the search again. A page N parks holds the filters among the
+     call's arguments: N reads its refs again under them, compiled for the documents
+     those refs name, and N-1 drops them as unknown arguments and serves the refs, which
+     the first answer filtered, with no link term. N-1 parks no filter, so N serves the
+     pages N-1 parked unfiltered, as N-1 served their first answer. Until every live
+     replica runs the link tables' migration (`LINK_STORE_MIGRATION`), `linked_to` keeps
+     no document and `not_linked` leaves none out. Nothing is stored, so a rollback
+     leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
+     digest and N's pages; the mixed-version gate does not check this rule.
 
 ## What checks them
 

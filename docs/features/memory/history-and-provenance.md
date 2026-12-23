@@ -534,7 +534,8 @@ verification went stale, under its `stale_verification` kind, the most read key 
 with who verified each and when
 ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
-- An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
+- An edit makes an attestation `stale` until someone re-verifies, except that a person's
+  own edit of a text a person verified verifies the new text under the editor's name.
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too.
@@ -577,8 +578,8 @@ over HTTP, which the dashboard, the CLI and the SDKs make. When an agent or a se
 account passes on that a memory is still true, and a person's attestation binds its text,
 the call clears the marks, leaves `verified_by` and `verified_at` as they were, and answers
 `attestation_kept: true`; the audit row carries the same field. Without sign-in every call
-counts as the owner's own, but an agent's on a single-user server. A decision's attestation
-follows its review records instead.
+counts as the owner's own, but an agent's on a single-user server. A decision keeps a
+person's own confirmation in the same way and also answers `attestation_kept`.
 
 ### A decision's review records
 
@@ -599,32 +600,38 @@ decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `memory.chai
 
 How the existing ops map onto records, for every decision:
 
-| Call                                                  | Record                                                  | Repeated                                   |
-| ----------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------ |
-| `memory.verify` by a person                           | `confirm`                                               | No record; `verified_at` moves to now      |
-| `memory.verify` by a service account                  | `process_checked`                                       | No record                                  |
-| `memory.verify revoke=true`                           | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false` |
-| `stewardship.review result=confirmed`                 | `confirm`                                               | No record; `verified_at` moves             |
-| `stewardship.review result=correction_requested`      | `cleared`                                               | Nothing stands: no record                  |
-| `stewardship.review result=needs_evidence`            | `cleared` and `needs_evidence`                          | One record per change of state             |
-| `decision.review action=confirm` by a person          | `confirm`                                               | No record, `changed=false`                 |
-| `decision.review action=confirm` by a service account | `process_checked`                                       | No record, `changed=false`                 |
-| `decision.review action=correct`                      | `correct`, after the reviewer's version                 | 409: the content moved                     |
-| `decision.review action=reject`                       | `reject`, then the status `rejected`                    | No record, `changed=false`                 |
-| `decision.review action=withdraw`                     | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                 |
-| `decision.review action=withdraw` on a rejected row   | `withdraw` of the mark, then the status `active`        | No record, `changed=false`                 |
+| Call                                                            | Record                                                  | Repeated                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `memory.verify` by a person                                     | `confirm`                                               | No record; `verified_at` moves to now                                         |
+| `memory.verify` by an agent with a person's token               | `confirm`, kept as an agent's                           | No record; `verified_at` moves only while no person's own confirmation stands |
+| `memory.verify` by a service account                            | `process_checked`                                       | No record                                                                     |
+| `memory.verify revoke=true`                                     | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false`                                    |
+| `stewardship.review result=confirmed`                           | `confirm`                                               | No record; `verified_at` moves                                                |
+| `stewardship.review result=correction_requested`                | `cleared`                                               | Nothing stands: no record                                                     |
+| `stewardship.review result=needs_evidence`                      | `cleared` and `needs_evidence`                          | One record per change of state                                                |
+| `decision.review action=confirm` by a person                    | `confirm`                                               | No record, `changed=false`                                                    |
+| `decision.review action=confirm` by a service account           | `process_checked`                                       | No record, `changed=false`                                                    |
+| A person's own confirm after one an agent made with their token | `confirm`, `changed=true`                               | As the rows for a person                                                      |
+| `decision.review action=correct`                                | `correct`, after the reviewer's version                 | 409: the content moved                                                        |
+| `decision.review action=reject`                                 | `reject`, then the status `rejected`                    | No record, `changed=false`                                                    |
+| `decision.review action=withdraw`                               | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                                                    |
+| `decision.review action=withdraw` on a rejected row             | `withdraw` of the mark, then the status `active`        | No record, `changed=false`                                                    |
 
-`verified_by` names the earliest person still standing behind the current content who
-is not the decision's writer; else the writer, when they confirmed it; else the earliest
-service account check. `verified_at` is the newest standing record of that kind. A second
-person's confirmation leaves `verified_by` on the first and moves `verified_at`; a
-withdraw moves `verified_by` to the next person who stands. The writer comes last
-because every reader of `verified_by` (`reviewed_only`, a copy rule's `verified`
-condition) asks whether another person stands behind the row. A correction writes the
-reviewer's version under their name, so they are its writer and its `verified_by` alike:
-`reviewed_only` serves such a decision, when the extractor mined it from a document,
-while its `correct` record's result is the current content. A decision a person recorded
-passes only once another person confirms it
+A person's withdraw undoes their own confirmation and the ones agents made for them of the
+same content.
+
+`verified_by` names the earliest person still standing behind the current content who is
+not the decision's writer; else the writer, when they confirmed it; else the earliest
+service account check. `verified_at` is the newest standing record of that kind.
+Confirmations people made themselves come before those agents made for them, which decide
+the two fields only while no person's own stands. A second person's confirmation leaves
+`verified_by` on the first and moves `verified_at`; a withdraw moves `verified_by` to the
+next person who stands. The writer comes last because every reader of `verified_by`
+(`reviewed_only`, a copy rule's `verified` condition) asks whether another person stands
+behind the row. A correction writes the reviewer's version under their name, so they are
+its writer and its `verified_by` alike: `reviewed_only` serves such a decision, when the
+extractor mined it from a document, while its `correct` record's result is the current
+content. A decision a person recorded passes only once another person confirms it
 ([reviewed rows only](./search-and-ask.md#reviewed-rows-only)). Actors are compared and
 stored case-folded.
 

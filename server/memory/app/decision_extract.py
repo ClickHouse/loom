@@ -1462,7 +1462,9 @@ async def _deleted_by_person(
             if (v := last.get(k)) is not None
             and deleted_by_principal(lineage.cited[k], v.memory_id, v.tombstoned, v.trace)
         ]
-        history = await records.decision_record_history(org, t.rows_namespace, gone) if gone else {}
+        history = (
+            await records.held_decision_record_history(org, t.rows_namespace, gone) if gone else {}
+        )
     out: list[_Deleted] = []
     for key in gone:
         if (h := history.get(key)) is not None:

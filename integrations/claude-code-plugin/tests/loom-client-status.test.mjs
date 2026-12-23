@@ -426,7 +426,7 @@ test("status names a prompt-recall value that names no mode, from the variable o
     name: "prompt recall",
     grade: "WARN",
     detail:
-      'the prompt recall is set to "always", which is not `first`, `on` or `off`, so it is off; ' +
+      'the prompt recall is set to "always", which is not `first`, `topic`, `on` or `off`, so it is off; ' +
       "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
   });
   assert.equal(
@@ -460,6 +460,25 @@ test("status names a prompt-recall value that names no mode, from the variable o
     undefined,
   );
   assert.equal(await recall({ LOOM_MODE: "code", LOOM_PROMPT_RECALL: "evry" }, {}), undefined);
+});
+
+test("status says whether a failed command is looked up in memory, and which switch says so", async () => {
+  const config = { url: "http://127.0.0.1:9", token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const line = async (env, options = {}, plugin = "claude-code-plugin") =>
+    JSON.parse(await statusProcess(plugin, config, env, { CLAUDE_PLUGIN_ROOT: "/plugin", ...options })).checks.find(
+      (c) => c.name === "error recall",
+    );
+  assert.deepEqual(await line({}), { name: "error recall", grade: "PASS", detail: "off (default)" });
+  // The options reach hooks alone: the script reads the ones SessionStart saved.
+  const saved = { CLAUDE_PLUGIN_OPTION_ERROR_RECALL: "on" };
+  assert.equal((await line({}, saved)).detail, "on (plugin option)");
+  assert.equal((await line({ LOOM_ERROR_RECALL: "off" }, saved)).detail, "off (LOOM_ERROR_RECALL)");
+  const noContext = { ...saved, CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" };
+  assert.equal((await line({}, noContext)).detail, "off (prompt_context is off)");
+  // Code mode has no recall, and Codex tells no hook that a command failed.
+  const codeUrl = "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin&mode=code";
+  assert.equal(await line({}, { ...saved, CLAUDE_PLUGIN_OPTION_SERVER_URL: codeUrl }), undefined);
+  assert.equal(await line({ LOOM_ERROR_RECALL: "on" }, {}, "codex-plugin"), undefined);
 });
 
 test("the agent-mode line names the server the exchange went to, not the one checked", async () => {

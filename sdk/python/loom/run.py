@@ -539,6 +539,8 @@ class RunClient:
         checks: Sequence[Mapping[str, Any]] | None = None,
         commits: Sequence[Mapping[str, Any]] | None = None,
         pr_number: int | None = None,
+        memories_misled: Sequence[str] | None = None,
+        memories_likely_used: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Close a run once. `memories_used` = memory_keys you relied on;
         `used_versions` = the version of each of them, in the same order (as
@@ -549,6 +551,11 @@ class RunClient:
         ≤500, the plugin's hooks send the same list).
         `memories_delivered` = memory_keys the client put in front of the
         model; when given, a `memories_used` key outside it earns nothing.
+        `memories_misled` = memory_keys that sent you the wrong way, each charged
+        whatever the outcome. `memories_likely_used` = memory_keys your client
+        judges were used, from what it saw of the session (≤100); they rank no
+        memory. A key in more than one of these lists counts in the first of
+        misled, used, likely used.
         `reflection` = {what_worked, what_failed, assumptions, lessons,
         improvements: list[str], confidence} — process learning stored as a
         `reflection` memory, excluded from plain recall (search it with
@@ -557,7 +564,8 @@ class RunClient:
         omitted keeps the stored one. `checks`, `commits` and `pr_number` = the
         checks the run ran, the commits it made and the pull request it opened,
         as `progress` takes them. Returns {run_id, status, duration_ms,
-        already_closed, used_applied, evidence_applied, undelivered,
+        already_closed, used_applied, evidence_applied, harm_applied,
+        misled_applied, likely_used_applied, undelivered,
         memories_written, recalled, observations, reflection_key,
         checks_recorded, commits_recorded}; `already_closed` means your
         earlier close stands: this one credited only the memories it did not
@@ -596,6 +604,11 @@ class RunClient:
             payload["commits"] = [_wire_commit(c) for c in commits]
         if pr_number is not None:
             payload["pr_number"] = pr_number
+        # Sent only when given: a server that predates a field refuses a call that names it.
+        if memories_misled:
+            payload["memories_misled"] = list(memories_misled)
+        if memories_likely_used:
+            payload["memories_likely_used"] = list(memories_likely_used)
         return await self._agent.transport.post("/v1/run.complete", payload)
 
     async def retract_credit(
@@ -606,12 +619,13 @@ class RunClient:
         until: datetime | str | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Cancel the `used`, `evidence` and `harm` credit already posted, with
+        """Cancel the credit and the `misled` and `likely_used` labels already posted, with
         compensating events: a run's (`run_id`), or your own labels credited in
         [`since`, `until`) (at most 30 days; `until` defaults to now). Pass one
         of `run_id` and `since`. Calling it twice cancels once. Returns
         {run_id, used_retracted, evidence_retracted, harm_retracted,
-        events_written, more, dry_run}; `more` means call again."""
+        misled_retracted, likely_used_retracted, events_written, more,
+        dry_run}; `more` means call again."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

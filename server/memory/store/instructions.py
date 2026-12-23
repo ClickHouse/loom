@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import governance_journal
+from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks
@@ -95,6 +95,8 @@ class MemoryRef:
     declined_sha8: str
 
 
+# The namespaces by their names before the versions are resolved, and the whole label
+# condition on the newest tagged version, in HAVING, with the label columns it tests.
 _LOCATE_SQL = """
 SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(memory_id, version)             AS head_id,
@@ -103,12 +105,13 @@ SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(tombstoned_at IS NULL, version) AS head_live,
        argMax(pinned, version)                AS head_pinned,
        argMax(reinforcement_count, version)   AS head_reinforcement,
-       max(updated_at)                        AS last_updated
+       max(updated_at)                        AS last_updated/*newest_label*/
 FROM loom.memory
 WHERE org = {{org:String}}
-  AND namespace IN {{nss:Array(String)}}
+  AND /*key*/
   AND has(tags, {{repo:String}}){prefixes}{scope}
 GROUP BY namespace, agent, user_id, session_id, memory_key
+HAVING /*label*/
 ORDER BY last_updated DESC
 LIMIT {{cap:UInt32}}
 """
@@ -128,14 +131,16 @@ async def locate_repo_keys(
     recently updated first, at most `cap`. With `prefixes` (each the first 13 characters
     of a memory id's text, `uuid_prefix`), only keys whose memory id starts with one.
     No `FINAL`, so the `tags` bloom filter skips granules; a later version that dropped
-    the tag is caught by the caller's head check. Raises `LocateTooBroad` past
+    the tag is caught by the caller's head check. A key whose newest tagged version the
+    request's label condition leaves out is not located. Raises `LocateTooBroad` past
     `memory_instructions_locate_max_rows_to_read` rows read."""
-    params: dict[str, Any] = {"org": org, "nss": list(namespaces), "repo": repo_tag, "cap": cap}
+    params: dict[str, Any] = {"org": org, "repo": repo_tag, "cap": cap}
     prefix_clause = ""
     if prefixes:
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
+    sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
     ceiling = settings.memory_instructions_locate_max_rows_to_read
     try:
         with statement_ceilings(max_rows_to_read=ceiling):
