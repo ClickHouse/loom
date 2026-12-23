@@ -46,6 +46,7 @@ from server.core.vectors.index.domain import (
     FILL_STARTED_AT,
     GRAPH_BYTES,
     HNSW,
+    IVF,
     METHOD,
     PENDING_DETAIL,
     PURGE,
@@ -89,17 +90,27 @@ WRITE_RESET = (
     + _REPLACE
     + _UNLESS_PENDING
 )
+
+
+def _reset_every(*methods: str) -> str:
+    """One `reset` row for every namespace whose method is one of `methods`, the rows
+    locked in the key's byte order."""
+    listed = ", ".join(f"'{m}'" for m in methods)
+    return (
+        _INSERT
+        + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
+        + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value IN ({listed}) "
+        + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
+        + _REPLACE
+    )
+
+
+WRITE_RESET_EVERY_INDEX = _reset_every(HNSW) + _UNLESS_PENDING
 # `loom reconcile`'s reset after a restore is written over a pending drop too. Every server
-# and worker is stopped, and the build it begins drops every partition of the namespace
-# before it copies the chunks again, which is what that drop was to do.
-WRITE_RESTORE_RESET = (
-    _INSERT
-    + f"SELECT m.org, m.namespace, '{RESET}', '', $1::jsonb, $2, {_NOW} "
-    + f"FROM loom.chunk_vector_state m WHERE m.slot = '{METHOD}' AND m.value = '{HNSW}' "
-    + 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C" '
-    + _REPLACE
-)
-WRITE_RESET_EVERY_INDEX = WRITE_RESTORE_RESET + _UNLESS_PENDING
+# and worker is stopped. An `hnsw` build it begins drops every partition of the namespace
+# before it copies the chunks again, which is what that drop was to do; an `ivf` build,
+# which waits while a drop is to come, trains again on the copy rows the erasure left.
+WRITE_RESTORE_RESET = _reset_every(HNSW, IVF)
 
 
 # A UTC time as text, in the form ClickHouse's `toString` gives a DateTime64(3), which
@@ -426,8 +437,8 @@ async def write_reset_every_index(*, detail: str, actor: str) -> None:
 
 
 async def write_restore_reset(*, detail: str, actor: str) -> None:
-    """One `reset` row for every namespace of the deployment whose method is `hnsw`, over
-    an erasure's pending drop too."""
+    """One `reset` row for every namespace of the deployment whose method is `hnsw` or
+    `ivf`, over an erasure's pending drop too."""
     await pg.execute(WRITE_RESTORE_RESET, encoded(detail), _actor(actor))
 
 

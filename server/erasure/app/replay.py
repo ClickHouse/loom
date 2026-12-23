@@ -202,6 +202,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import pg_ledger, steps_pg
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store.rows import RequestRow
+from server.memory.domain import protection
 from server.observability import audit
 
 # The actor a replay's ledger rows and audit row name: a command, no principal.
@@ -263,9 +264,9 @@ async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs whole on the restored store, in saga order (the
     external backends and the census are never among them). Of a session saga's steps, a
-    Postgres restore replays the deletion of its extraction jobs, its thread head and its
-    message heads alone. After a Postgres restore `replay` adds the Postgres side of a
-    user erasure's name rewrite (`_scrub_restored_names`)."""
+    Postgres restore replays the deletion of its extraction jobs, its thread head, its
+    message heads and its run reads alone. After a Postgres restore `replay` adds the
+    Postgres side of a user erasure's name rewrite (`_scrub_restored_names`)."""
     steps = steps_for(scope_type)
     if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
         return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]
@@ -696,12 +697,12 @@ async def _run_steps(
 ) -> None:
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, its failure an `ErasureStepError` naming it, and all of
-    them, a speaker erasure's included, inside the removal path `erasure.request` as
-    quorum writes, as the saga's own run. `discover` reaches a speaker saga's steps
-    (`replay`)."""
+    them, a speaker erasure's included, inside the removal path `erasure.request` and the
+    erasure's exemption from the memory protection, as quorum writes, as the saga's own
+    run. `discover` reaches a speaker saga's steps (`replay`)."""
     from server.core import namespace_write_marks as marks
 
-    with governance_journal.journalled_by("erasure.request"):
+    with governance_journal.journalled_by("erasure.request"), protection.exempt("erasure"):
         if input.scope_type == "speaker":
             await speaker_saga.replay_steps(
                 input.org, erasure_id, input.scope_value, row, steps, discover=discover

@@ -87,6 +87,7 @@ from server.memory.api.ops_lifecycle import (
 )
 from server.memory.api.ops_lock import memory_lock, memory_unlock
 from server.memory.api.ops_move import memory_move
+from server.memory.api.ops_private import memory_move_to_team
 from server.memory.api.ops_proposals import memory_proposal_decide, memory_proposals
 from server.memory.api.ops_search import (
     memory_aggregate,
@@ -123,6 +124,7 @@ OPERATIONS: list[Operation] = [
     memory_auto_retirements,
     memory_clean_up,
     memory_move,
+    memory_move_to_team,
     memory_clear,
     memory_keys,
     memory_list,

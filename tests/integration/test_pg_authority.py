@@ -6812,7 +6812,7 @@ async def test_a_same_key_write_in_another_session_retires_a_first_write_at_once
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     registered = await call(
         "namespace.register",
-        {"namespace": ns, "owner_email": "w@example.com", "default_conflict_policy": "newest_wins"},
+        {"namespace": ns, "owner_email": "test-suite", "default_conflict_policy": "newest_wins"},
     )
     assert registered.status_code == 200, registered.text
     for session, value in (("s1", "the editor is vim"), ("s2", "the editor is helix")):
@@ -9353,7 +9353,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ch = get_client()
     await ch.connect()
     try:
-        assert await snapshot_rows.insert_version_rows(rows, ch=ch) is True
+        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, 0)
     finally:
         await ch.disconnect()
         await pg.close_pool()
@@ -11065,7 +11065,7 @@ async def test_a_set_flagged_a_conflict_leaves_its_writers_document_at_the_flagg
 
         registered = await sent(
             "namespace.register",
-            {"namespace": ns, "owner_email": "w@example.com", "conflict_threshold": 0.60},
+            {"namespace": ns, "owner_email": "test-suite", "conflict_threshold": 0.60},
         )
         assert registered.status_code == 200, registered.text
         peer = await sent("memory.set", _set(ns, "style", "Always use 2-space indentation"))

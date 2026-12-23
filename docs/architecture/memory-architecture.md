@@ -157,7 +157,19 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
    batched call where the embedder supports it. A write that replaces a live,
    searchable value adds that value's text to the same call
-   (`restates.set_retired_text`), for the restate probe in step 13.
+   (`restates.set_retired_text`), for the restate probe in step 13. The excerpt and the
+   text embedded are cut from the canonical JSON with each `\uXXXX` escape of a
+   non-ASCII character read back to the character (`build_excerpt`,
+   `server/memory/domain/excerpt.py`), so the vector, the excerpt columns' text indexes
+   and the term views see a Chinese, Thai or Cyrillic word as written. The stored value
+   and every hash a write, a precondition or an attestation compares keep the escaped
+   JSON. Every path that builds a search document from a stored value (the embedding
+   worker's fill, `memory.reindex`, a rollback, a promote, a Postgres lane) builds it
+   with the same function, and the profile leg's section text
+   (`profile_search.profile_embed_text`) reads its value back the same way, and so does
+   every path that prints an excerpt (`served_label.text`). `memory.reindex` also
+   re-embeds the memories and shared copies whose search document holds such an escape
+   (`excerpt.ESCAPED_TEXT_RE2`).
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -708,9 +720,9 @@ batch form of the point write:
 - one insert per table, then links, projections and follow-row supersessions.
 
 Versions are nanosecond stamps, so last-writer-wins holds per key inside a batch. A
-blacklisted entry is skipped, not raised; pinned and locked keys come back in
-`skipped_pinned` and `skipped_locked`. One hash-only `memory.bulk_set` audit row records
-the write.
+blacklisted entry is skipped, not raised; pinned, locked and protected keys come back in
+`skipped_pinned`, `skipped_locked` and `skipped_protected`. One hash-only
+`memory.bulk_set` audit row records the write.
 
 An entry that repeats a key's stored bytes writes a version only when it names a new
 sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.
@@ -826,8 +838,9 @@ supersession and a templated substitution under `newest_wins`, a templated pair 
 one bulk batch, the memory behind a repaired single-valued triple, the value-update pass
 and the conflict resolver. Each but the last retires through a `RetirementTracker`
 (`memory/app/auto_resolution.py`), whose `skip` leaves a row above its successor live as
-it leaves a locked or pinned one; the resolver asks before it retires, and the batch
-path before it stamps the earlier row. A write that names its row (`memory.update`,
+it leaves a locked or pinned one, and one only a person may change
+([memory protection](security.md#memory-protection)); the resolver asks before it retires,
+and the batch path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
 `memory.restore`) never asks, and neither does a keep in review of a session memory in
 the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
@@ -1931,7 +1944,10 @@ tags are the union of its sources'. A summary its writer tags `consolidated` and
 tag names a key of the row's own namespace, and a user erasure retires the row only
 through a key the user wrote there. A `definition` never joins a cluster, and neither does
 a session, branch or person row (`fact_scope.scoped_sql` in the candidate statement): a
-summary applies everywhere.
+summary applies everywhere. Where the namespace's
+[memory protection](security.md#memory-protection) judges the call, a row a person verified
+never joins one either, and `skipped_protected` counts it (0, with `protected_uncounted`
+in `degraded`, when the count fails or takes over 2 seconds).
 
 A `dry_run` answers each cluster with its members and a `cluster_hash`: an HMAC-SHA256,
 under a key derived from the deployment's root secret, over the organization, namespace,
@@ -2885,11 +2901,16 @@ postings worker started in its scope, which the namespace's `terms` row records:
 statement that read a chunk before `chunks.supersede` ended would otherwise write its
 postings after the delete. With no fill that recent, it does not wait.
 
-The `chunk_ivf.delete` step follows `chunk_terms.erase` in both sagas. It deletes the
+The `chunk_ivf.recentre` step follows `chunk_terms.erase` in both sagas. It deletes the
 scope's rows of `loom.chunk_ivf`, the coded copy of each chunk's vector, by lightweight
 delete under the legal-hold filter: those of the named namespaces, or, for a user, those
 whose row carries the user's `user_id`, which the copy takes from its chunk, in every
-namespace of the org. A partition of the table holds other namespaces' rows, so the step
+namespace of the org. A user's step, and a namespace's under a legal hold, first moves
+each cluster that holds an erased row to the mean of the rows left, and every cluster of
+each namespace that serves a generation and holds a document of the user, or of the held
+namespaces, since the copy's retention TTL takes rows with no record; a namespace's with
+no hold deletes the namespace's centroids with its rows
+([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). A partition of the table holds other namespaces' rows, so the step
 drops none. The census counts the table, so a copy row a write lands after the delete
 fails the saga and its resume runs the step again. A legal hold's release runs it for the
 released documents ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
@@ -3560,6 +3581,11 @@ person. Tags match as stored, case-sensitively.
   none, and one a person stands behind keeps its own when an agent restates it
   (`protection_gate.holds`). Another text still replaces or disputes a row whatever
   repository either names.
+- **Private notes.** The tag `private-to:<team>` of a
+  [private note](security.md#private-notes) is the last part of its scope key, whatever its
+  line: the note is no peer, duplicate or conflict of a plain memory of the person's
+  namespace, nor of a note about another team. It scopes nothing else, so an
+  `apply_everywhere` keeps it.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a

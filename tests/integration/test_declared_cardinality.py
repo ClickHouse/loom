@@ -1,6 +1,7 @@
 """A relation the namespace declares single-valued closes the older value on write, against
-ClickHouse, for its name and its aliases in the form the triple writer stores them. Each
-test writes through the handlers in its own org."""
+ClickHouse, for its name and its aliases: a write stores an alias under the verb's own
+form, and a value stored under an alias's form before closes too. Each test writes
+through the handlers in its own org."""
 
 from __future__ import annotations
 
@@ -129,11 +130,75 @@ async def test_a_declared_one_closes_the_older_value_for_its_name_and_alias(
         ("found_by", "bob"): True,
     }
 
+    # An alias's facts are stored under the verb's own form.
     await _states(org, "globex/1", ("globex", "started_by", "cara"))
     await _states(org, "globex/2", ("globex", "started_by", "dan"))
     assert await _open(ch, org, "globex", closed="cara") == {
-        ("start_by", "cara"): False,
-        ("start_by", "dan"): True,
+        ("found_by", "cara"): False,
+        ("found_by", "dan"): True,
+    }
+
+
+async def _rows(ch: Any, org: str, *keys: str) -> dict[str, tuple[str, str, str]]:
+    """{memory key: (memory_id, status, superseded_by)} of the live rows under `keys`."""
+    rows = await ch.query_all(
+        "SELECT memory_key, toString(memory_id) AS memory_id, status, superseded_by"
+        " FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "keys": list(keys)},
+    )
+    return {
+        str(r["memory_key"]): (str(r["memory_id"]), str(r["status"]), str(r["superseded_by"]))
+        for r in rows
+    }
+
+
+async def test_under_newest_wins_a_close_across_forms_retires_the_closed_values_row(
+    ch: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the retirement looks for the closing value's row under the closed row's
+    # form: `acme/1` names no successor, is refused as outranked, and stays live.
+    from server.memory.app import projections
+
+    async def newest_wins(*_a: Any, **_k: Any) -> str:
+        return "newest_wins"
+
+    monkeypatch.setattr(projections._conflicts, "namespace_conflict_policy", newest_wins)
+    await _states(org, "acme/1", ("acme", "client_of", "bob"))
+    await _declare(org, "customer_of", cardinality="one", aliases=["client_of"])
+    await _states(org, "acme/2", ("acme", "customer_of", "carol"))
+    assert await _open(ch, org, "acme", closed="bob") == {
+        ("client_of", "bob"): False,
+        ("custom_of", "carol"): True,
+    }
+    rows = await _rows(ch, org, "acme/1", "acme/2")
+    carol = rows["acme/2"][0]
+    assert rows == {
+        "acme/1": (rows["acme/1"][0], "superseded", carol),
+        "acme/2": (carol, "active", ""),
+    }
+
+
+async def test_a_value_stored_under_an_alias_form_is_closed_by_the_verbs_next_value(
+    ch: Any, org: str
+) -> None:
+    # Fails when the repair reads only the new value's form: `bob` was stored under
+    # `client_of` before the alias was registered, and would stay current beside `carol`.
+    await _states(org, "acme/1", ("acme", "client_of", "bob"))
+    await _declare(org, "customer_of", cardinality="one", aliases=["client_of"])
+    await _states(org, "acme/2", ("acme", "customer_of", "carol"))
+    assert await _open(ch, org, "acme", closed="bob") == {
+        ("client_of", "bob"): False,
+        ("custom_of", "carol"): True,
+    }
+    # The alias, written now, folds into the verb's form and closes `carol`.
+    await _states(org, "acme/3", ("acme", "client of", "dave"))
+    assert await _open(ch, org, "acme", closed="carol") == {
+        ("client_of", "bob"): False,
+        ("custom_of", "carol"): False,
+        ("custom_of", "dave"): True,
     }
 
 

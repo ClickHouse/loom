@@ -909,6 +909,50 @@ def test_the_configured_orgs_hold_the_org_of_each_repository_entry_the_code_conf
     assert set(cell.fingerprint("dep-1")["configured_orgs"]) == ({code_org} | kept) - {""}
 
 
+# One repository's remote, without user info and with a value no service issued standing
+# where a token would.
+_READ_REMOTE = "https://git.example/acme/a.git"
+_CREDENTIAL_REMOTE = "https://ci-login:EXAMPLE-NOT-A-SECRET@git.example/acme/a.git"
+_NEIGHBOURS: dict[str, list[dict[str, str]]] = {
+    "alone": [],
+    "with-a-neighbour": [{"namespace": "b", "org": "beta", "repo": "acme/b"}],
+}
+
+
+@pytest.mark.parametrize("neighbours", _NEIGHBOURS.values(), ids=_NEIGHBOURS)
+def test_an_entry_skipped_for_a_credential_keeps_its_org_among_the_configured_orgs(
+    monkeypatch: pytest.MonkeyPatch, neighbours: list[dict[str, str]]
+) -> None:
+    """Fails when a configuration whose entry holds a credential in its remote counts
+    other configured orgs than the same configuration with the user info taken out: the
+    cell's row was accepted from a build that reads the entry, and a process that leaves
+    the org out matches neither value of that row. An entry another check skips keeps
+    its org out with either remote, as that build keeps it out."""
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(settings, "oidc_jit_org", "")
+    monkeypatch.setattr(settings, "self_signup", "off")
+    for field in ("code_org", "code_repo"):
+        monkeypatch.setattr(settings, field, "")
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(cell, "_operator_orgs", repos.operator_orgs)
+
+    def counted(remote: str, **fields: str) -> tuple[list[str], set[str], bool]:
+        """(the fingerprint's orgs, a candidate configuration's, whether the entry is read)"""
+        entry = {"namespace": "a", "org": "alpha", "repo": "acme/a", "git_remote": remote}
+        raw = json.dumps([{**entry, **fields}, *neighbours])
+        monkeypatch.setattr(settings, "code_repos_json", raw)
+        read = "a" in {c.namespace for c in repos._operator_entries()}
+        return cell.fingerprint("dep-1")["configured_orgs"], repos.operator_orgs_for(settings), read
+
+    others = {n["org"] for n in neighbours}
+    assert counted(_READ_REMOTE) == (sorted(others | {"alpha"}), others | {"alpha"}, True)
+    assert counted(_CREDENTIAL_REMOTE) == (sorted(others | {"alpha"}), others | {"alpha"}, False)
+    for remote in (_READ_REMOTE, _CREDENTIAL_REMOTE):
+        assert counted(remote, indexer="remote") == (sorted(others), others, False)
+
+
 def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

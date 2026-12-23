@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -1076,19 +1077,11 @@ async def apply_refines(
                 org=org, namespace=namespace, victims=planned, reason=reason, agent=agent
             )
         try:
-            # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-            n = await supersede_duplicates(
-                org,
-                victims,
-                namespace=namespace,
-                ch=ch or get_client(),
-                skip=tracker.skip,
-                strong=True,
-                on_written=tracker.written,
-                on_unconfirmed=tracker.unconfirmed,
-                # A later verdict lands at the read + 1, below a write that started meanwhile.
-                judged=bool(expected_sha256),
+            # A later verdict lands at the read + 1, below a write that started meanwhile.
+            supersede = functools.partial(
+                supersede_duplicates, org, victims, judged=bool(expected_sha256)
             )
+            n = await tracker.retire(supersede, org=org, namespace=namespace, ch=ch or get_client())
         except Exception as e:  # noqa: BLE001 — the row is in; retirement is best effort
             logging.getLogger(__name__).warning("refines: supersede failed (non-fatal): %s", e)
         # What reached loom.memory, even when the embeddings mirror then failed.

@@ -145,7 +145,10 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
+  `locked_skipped`, and so do
+  [protected memories](./conflicts-and-refusal.md#protected-memories), in
+  `skipped_protected`, unless a person clears them on their own call. Cleared values
+  receive the same permanent refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
@@ -178,9 +181,11 @@ Under the Postgres authority no TTL deletes memory, and the sweep acts on every 
 row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
-new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
-(admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
-keeps a live expiry.
+new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. With `memory_keys`, an agent's
+touch leaves each [protected memory](conflicts-and-refusal.md#protected-memories) it would
+end sooner, and lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one
+sweep for a namespace on demand, with `dry_run`. An edit to other fields keeps a live
+expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -268,6 +273,12 @@ The `documents` window counts from `ingested_at`, the time a document's text was
 which an edit of details, a reindex, `loom rechunk` or a save of the same text with no
 new original keeps, and which a draft's publish sets to the time of the publish,
 whatever its text; the `chunks` window counts from when each chunk row was stored.
+A chunk the `chunks` window removes takes its row in `chunk_ivf` with it and records
+nothing, so the centroid of the cluster that row was in may still be computed from its
+vector until that cluster is next re-centred. A user erasure therefore re-centres every
+cluster of each clustered namespace where the user wrote a document; a user whose
+documents the `documents` window took as well leaves nothing for an erasure to find
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
@@ -1288,7 +1299,9 @@ sagas verified since then instead of the failed ones: the erasures a previous bu
 during an upgrade, and any erasure whose census a read receipt landed after. With
 `--resume` it deletes only their orphan row links, the read receipts that landed after
 their census and the rows of the history of shared copies stamped before it
-([maintenance](../../operations/maintenance.md#erasure)). See
+([maintenance](../../operations/maintenance.md#erasure)), and re-centres the clustered
+document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are
@@ -1933,12 +1946,19 @@ reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds th
 | `unused`     | It was served on 10 or more of the last 90 days to agents that report what they use, and no run ever reported it as used or as evidence. |
 | `not_served` | It was written more than 90 days ago and no agent was served it for 90 days.                                                             |
 
-Only active and conflicted memories are listed. A memory that is pinned, locked, verified
-for its current text, of sensitivity `high`, or of type `episodic` or `profile` is never
-listed, nor is a definition of the whole namespace, and one with file rules only under
-`misleading`. A dashboard read does not count as served. A token narrowed to one user
-lists and counts that user's memories alone, those among the first 1,000 memories of the
-namespace's group: in a larger group some of that user's memories are not listed.
+Only active and conflicted memories are listed. A memory that is pinned, locked,
+verified for its current text, of sensitivity `high`, or of type `episodic` or `profile`
+is never listed, nor is a definition of the whole namespace, and one with file rules
+only under `misleading`. For `not_served`, a memory was served when any `memory` [read
+receipt](../../architecture/read-receipts.md#kinds) names its key: a search, recall or
+read of it, a lesson beside a code answer, a decision a pull request block, a code read
+or a run lists, a version, event or row its history, timeline, related or inspection
+read lists, and a close row a write's conflict check showed. Each put the memory in
+front of an agent, so it was read. `unused` counts only the days a recall served it to a
+run that reports what it used. A dashboard read does not count as served. A token
+narrowed to one user lists and counts that user's memories alone, those among the first
+1,000 memories of the namespace's group: in a larger group some of that user's memories
+are not listed.
 
 Several agents, users or sessions can hold a memory under the same key. A run reports the
 key, so a use of one of these memories keeps all of them out of `unused`, while a day the

@@ -1,5 +1,7 @@
-# A process's ClickHouse slot gate, and the cell's pool of search scan slots. Each process
-# exports its own gauges (by instance); the pool's held rows are summed over them.
+# A process's ClickHouse slot gate, the cell's pool of search scan slots, and the ClickHouse
+# replicas Keeper does not count active. Each process exports its own pool gauges (by
+# instance); the pool's held rows are summed over them. The workers-lease holder reads the
+# replicas from system.replicas.
 groups:
   - name: loom-clickhouse
     rules:
@@ -33,3 +35,16 @@ groups:
           summary: "80% of the cell's pool of search scan slots is held"
           description: "Orgs searching past their own scan slots have held at least 80% of the cell's pool for 5 minutes: one more such org's searches wait for a slot or answer 429 RATE_LIMITED."
           runbook_url: __RUNBOOK_URL__#loomsearchscanpoolheld
+      # While one replica is down, restrictive changes and removals stay in force on the live
+      # one: a removal's mutations wait for every active replica. The runbook covers the
+      # loss of the live replica before the stopped one returns.
+      - alert: LoomReplicaDown
+        expr: max(loom_clickhouse_replicas_inactive{job="__JOB__"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+          job: __JOB__
+        annotations:
+          summary: "A ClickHouse replica is not active"
+          description: "Inactive ClickHouse replicas: {{ $value }}. Restrictive changes stay in force on the live replica; follow the runbook if the live replica is lost too."
+          runbook_url: __RUNBOOK_URL__#loomreplicadown

@@ -234,6 +234,20 @@ fails (a failover lost commits and new writes took their seqs), it reads every r
 again, as it does at boot and every `LOOM_JWT_REVOCATION_FULL_READ_SECONDS` (an hour). A
 full read keeps the revocations the process writes while it runs.
 
+A subject name is an org's, as `user:<id>` is: a subject's revocation and its cutoff name
+the org they hold in (`revocation.subject_key`), so the same name's account in another org
+keeps working, and a token is refused by the revocations in its own org of its subject and
+of the subjects it was made from. A token of no one org (`*`) is refused by its subject's
+revocation in any org. The key holds the org with its `%` and `/` percent-encoded, so an org
+name from before the DNS-label rule gets a revocation of its own too. Two kinds of row still
+hold in every org: an `sa:` subject's, since a bot's name is unique in the deployment, and
+one written before revocations named their org, which the upgrade never narrows, since the
+directory cannot list every org a subject holds tokens in; an operator narrows one by its
+jti ([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). A revocation in
+`-` or in an org the deployment does not know (no configuration names it and no namespace of
+it is registered) is refused, since it would refuse no token
+(`subject_revocation.unknown_org_refusal`).
+
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling
 before token-list housekeeping, so a busy token name cannot leave its login subject active.
@@ -306,13 +320,11 @@ email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
 revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
 emails are accepted (202) and ignored.
 
-A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
-sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
-revocation exists only for an org's own SCIM token under the Postgres authority, on that
-SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
-revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
-end the sessions of a person outside its orgs, and one it may name loses their earlier
-tokens everywhere.
+The revocation holds in that listed org alone, as `/v1/admin/revoke_subject`'s does, and
+the sign-in sessions and bot tokens it ends are the subject's in that org. So a
+transmitter's `orgs` decide whom it may name and where: an email no listed org has
+verified is ignored, so a transmitter cannot end the sessions of a person outside its
+orgs, and one it may name loses their earlier tokens in each listed org that verified it.
 
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
@@ -1051,6 +1063,25 @@ A branch's row and its answer copy the entry's remote as written, so an operator
 whose remote the registry cannot hold takes no branch
 ([which remotes, and what the call answers](../features/code-index/repositories.md#self-service-repositories)).
 
+The URL of a network remote is shown in the same places and written to the server log,
+so an operator entry whose `git_remote` holds a user name under `https://`, or a
+password under `https://` or `ssh://`, is not read
+(`server/code/domain/index/repos.py`, `_credential_in_remote`). The configuration error
+names the entry and no part of the URL, and nothing cuts the user info to keep the
+entry. The error of an array entry with no namespace names the entry's index and its
+keys, and none of its values (`_unnamed_entry`). No other configuration runs under
+the skipped entry's namespace: the scalar entry does not stand in for it, and a
+`loom code` command that reads the entry, run for that namespace, exits with the
+reason (`server/cli/code_run.py`, `_repo_cfg`). A token goes in the entry's
+`github_token`, which git receives as an
+`http.<url>.extraheader` and which no argv, remote URL, stored git config or
+`repo_remote` state holds (`server/code/app/index/gitrepo.py`, `auth_env`).
+No clone and no fetch starts for such a URL, whichever entry holds it
+(`server/code/app/index/sandbox.py`, `unread_remote_refusal`). `code.index_status` and
+`code.repos` return the `repo_remote` state and the remote of the `cloning` stage, and
+`loom code stats` prints that state, without the user info of a URL
+(`server/code/domain/index/state.py`, `shown_value`), whichever build stored the row.
+
 ### Row-scoped operations
 
 An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist
@@ -1754,7 +1785,7 @@ its policy generation.
 
 A namespace's `memory_protection` (`loom.namespaces.memory_protection`: `''` is off, and
 any other stored value, `people` among them, reads as on) keeps a memory a person stands
-behind from every caller but a person. No op sets it. The admission of a memory commit
+behind from every caller but a person. The admission of a memory commit
 enforces it beside the review rule, under either authority, whoever the row belongs to
 and in every scope.
 
@@ -1778,7 +1809,8 @@ and in every scope.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
-  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in `skipped_pinned`.
+  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in
+  `skipped_protected`.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
@@ -1790,8 +1822,8 @@ and in every scope.
   protected row as a duplicate of a near one (`protection.undemoted`). A `memory.bulk_set`
   entry that repeats the text and changes no pin, expiry, sensitivity, scope or stage writes
   no row, whatever repository it names. One that changes any of them is stored as sent,
-  except that one with no scope keeps the row's `repo:` tags, and under the rule the commit
-  refuses the batch when that weakens the row.
+  except that one with no scope keeps the row's `repo:` tags, and under the rule one that
+  weakens the row is left out of the batch.
 - **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
   theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
   that keeps the text (`memory.move`), `decision.outcome` and a correction in
@@ -1804,20 +1836,100 @@ and in every scope.
 - **Before the first write.** The commit reads both rules in one statement an organisation
   (`review_gate.rules_for`) with sequential consistency and no cache, and a read that
   fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
-  store a review record first, so they ask before it (`protection_gate.refuse_early`): a
-  stored record is judged, and the review worker writes what it says inside
-  `protection.exempt("review_record")`. The sensitivity sweep labels what its detector reads
-  as a secret inside `protection.exempt("sensitivity")`; nothing else is exempt.
+  store a review record first, so they ask before it (`protection_gate.refuse_early`), and
+  so do a delete, which journals its removal first, `memory.move` and
+  `memory.dedup_resolve`, whose first write would stand after a refusal of the second.
 - **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
   read before their commit to it (`review_policy.known`), so one answer judges the write.
   Under Postgres they take the policy generations before that read, so a rule changed after
   it stops the commit.
-- **Sign-in off.** No call can be told from a person's, so the rule judges none.
+- **Skip and count.** An operation or a worker over many memories asks once
+  (`protection_gate.skipper`) and leaves each protected row, counted in
+  `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
+  commit stays behind it: a row that turns protected in between refuses its batch there.
+  The batch is then read and judged again (`protection_gate.rejudged`; every supersession
+  goes through `RetirementTracker.retire`, which calls it), and the row is one more row
+  left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
+  `ADMISSION_CONTENDED`, with the batches before it written.
+- **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
+  by a store function, for one of seven causes: what a stored review record says
+  (`review_record`), the label of a secret the sensitivity sweep's detector reads
+  (`sensitivity`), an erasure and its replay after a restore, a redaction, a memory's own
+  expiry (`retention`), the import of an exported instance (`restore`) and the removal of
+  a source (`source_purge`).
+- **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
+  that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
+  that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
+  or a module it does not name.
+- **Turning it on and off** (`namespace.admit_person_rule`, which also judges the review
+  rule). Only the person's own call changes it: a token they made for an agent would
+  otherwise turn it off and then change what it protects. `people` waits until every live
+  process runs `MEMORY_PROTECTION_MIGRATION`
+  ([rolling-upgrade rule 705](rolling-upgrades.md#the-rules)). The write, its audit row
+  (`namespace.memory_protection`) and the generations it moves are the review rule's.
+- **Sign-in off.** No call can be told from a person's, so the rule judges none, and the
+  server logs at start the namespaces whose stored rule rests.
 - **The cost** is the review rule's read, also for the commits that rule does not cover: a
   private write, a person's write through an agent, and an agent's or a worker's delete,
   rejection or proposal. Under Postgres those commits hold the policy generation too, so a
   register between their read and their commit answers 503 `ADMISSION_CONTENDED`. A person's
   own call sends no statement for it.
+
+### Private notes
+
+A person's private note about a team is an ordinary memory in the person's own namespace,
+so that namespace's grants decide who reads it: the person, the agents that use their token
+and the organisation's admins. The team's namespace never holds it
+(`server/memory/app/private_notes.py`).
+
+- **Every private save is refused.** `PRIVATE_NOTES_MIGRATION` names the migration by which
+  every live server is known to keep a private note private, and is None: `memory.set` or
+  `memory.pin` with `private: true` answers 503 `OVERLOADED`, `reason: "rollout_incomplete"`.
+  A build without the field would save the text in the team's namespace. The rest of this
+  section is what a server does once the number is set.
+- **Addressed before the gate.** `private_notes.address` runs in both transports before
+  validation and authorization and rewrites the call: `namespace` becomes the person's own,
+  `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
+  webhooks and the write all act there. The handler refuses `private: true` of a call that no
+  transport addressed (`why: "not_addressed"`), so a worker or an in-process caller cannot
+  save the note in the namespace it names.
+- **Whose note.** The person behind the token (`own_namespace.person_behind`). Their own
+  namespace is the oldest active one they own whose name has a personal form
+  (`private_notes.home_of`); a person who has none gets one. A service account
+  (`no_person`), a token that does not reach the namespace (`no_reach`) and a server without
+  sign-in (`no_sign_in`) are answered 403 `PRIVATE_UNAVAILABLE`, whose message says not to
+  save the text to the team instead.
+- **The mark.** The tag `private-to:<team>` marks the note. It is a reserved tag
+  (`record_kinds.RESERVED`): the server drops one a caller sends, and keeps it through every
+  rewrite and rename. A copy to another namespace has none. It is part of the memory's
+  [scope](memory-architecture.md#scoped-memories). A consolidation leaves the note out,
+  since a merged row would hold the tags of two teams.
+- **What the team can see.** A team reads its namespace's call ledger, audit log and policy
+  decisions. The rows of a private save, of its refusal and of a move are filed in the
+  person's own namespace, or under `-` while that is not known (`request_work.file_in`). So
+  are the decision of a history rule of the team that judges the move and the
+  `namespace.restricted_access` row of a restricted team, which names the team in
+  `restricted`. A move that lands leaves one audit row in the team, which names the team's
+  memory. A conversation the team's namespace records still holds what the person typed,
+  which the answer says (`recorded_conversation_note`).
+- **The move.** `memory.move_to_team` needs the writer role in both namespaces. The team's
+  row, with the note's author, dates and expiry, and the note's tombstone go in one insert
+  over the rows they were built from, so a failure leaves both namespaces as they were. The
+  team's row applies everywhere: a note kept for one session, branch or person loses that
+  limit, as [`memory.apply_everywhere`](memory-architecture.md#scoped-memories) lifts it, and
+  its `lineage:` tag, which names a session of the person's. Its `repo:` tags stay. A
+  memory of the team's that already holds the text stands for the note, which is then
+  retired alone, in an insert that checks that memory too. The team's blacklist, review
+  rule, pins and conflict check judge the text as they judge a `memory.set`, by the note's
+  own date, and under `newest_wins` a row that search returns retires the team's memories of
+  its key from other sessions. A key the team holds with another text, with the same text for
+  another repository or in [another scope](memory-architecture.md#scoped-memories) (a session,
+  a branch, a person), or in a row no read serves (a proposal, a redirect, an ended memory)
+  answers 409 `KEY_TAKEN` with both texts, the team's withheld when it is of high sensitivity. A
+  superseded or rejected row holds no key, but a lock on the one the move would write over,
+  `no_delete` too, refuses it (423 `LOCKED`). The key a note had before a rename, a missing or
+  ended note and a caller whose private notes are not read (a service account, a read
+  narrowed to an audience) answer the same 404.
 
 ### Who decides a proposal
 
@@ -2355,17 +2467,17 @@ an operator with database access. A namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
-and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
-names no org, and refuse the subject's tokens in every org, so only such a caller writes
-them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
-`issued_before` that are valid (422 otherwise), in a body whose org is active here and
-admits the caller, with
+and its operator cutoff (`/v1/admin/revoke_subject`) hold in the org they name, but also
+refuse the subject's tokens of no one org, which act in every org, and hold in every org
+for an `sa:` subject, so only such a caller writes them: any other answers 403
+`AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that are valid
+(422 otherwise), in a body whose org is active here and admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies
-without `keep_tokens` writes the same cutoff for each owner it links, so only such a
-caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
-whose org is active here and admits the caller,
+without `keep_tokens` writes a cutoff that holds in every org for each owner it links, so
+only such a caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for
+every body whose org is active here and admits the caller,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
 A `revoke_subject` or an `sso.adopt` whose body names a suspended org that admits the
 person answers 403 `ORG_SUSPENDED`, before the orgs are asked and with nothing written;

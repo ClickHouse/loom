@@ -46,7 +46,7 @@ def _cents(generation: int) -> ivf.Centroids:
 
 
 class _Store:
-    """The serving `generation` row's value, and `_load` answers that wait for
+    """The serving `generation` row's value, and `load_generation` answers that wait for
     `release`."""
 
     def __init__(self) -> None:
@@ -71,7 +71,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     s = _Store()
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(ivf_routers, "serving_value", s.serving_value)
-    monkeypatch.setattr(ivf_routers, "_load", s.load)
+    monkeypatch.setattr(ivf_routers, "load_generation", s.load)
     ivf_routers.reset_cache()
     yield s
     ivf_routers.reset_cache()
@@ -147,7 +147,7 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
 
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
-    monkeypatch.setattr(ivf_routers, "_load", load)
+    monkeypatch.setattr(ivf_routers, "load_generation", load)
     ivf_routers.reset_cache()
 
     for method in ("", vi.BRUTE_FORCE, vi.HNSW):
@@ -181,13 +181,13 @@ async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(vector_centroids, "read_generation", read_generation)
 
-    named = await ivf_routers._load(ORG, NS, MODEL, "2:a1")
+    named = await ivf_routers.load_generation(ORG, NS, MODEL, "2:a1")
     assert named is not None and named.generation == 2
     assert (named.probes, named.codes_multiplier, named.sizes[0]) == (96, 80, 7)
 
     for moved_on in ("3:b2", "2:c3"):  # a newer generation, or 2 served again
         row["value"] = moved_on
-        passed = await ivf_routers._load(ORG, NS, MODEL, "2:a1")
+        passed = await ivf_routers.load_generation(ORG, NS, MODEL, "2:a1")
         assert passed is not None and passed.generation == 2
         sizes = {1: 5, 2: 6, 0: 0}
         assert (passed.probes, passed.codes_multiplier, passed.sizes) == (0, 0, sizes)

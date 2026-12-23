@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping
 from itertools import product
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 from server.core.diagnostics import public_only
 from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
@@ -74,6 +74,7 @@ _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
+_memory_protected: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
 _links_written: Any = None
@@ -101,6 +102,8 @@ _document_purge: Any = None
 _rolling_documents: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
+_ontology_notes: Any = None
+_ontology_fold: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -121,6 +124,7 @@ _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
 _names_replaced_cut: Any = None
+_oriented_reads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -130,6 +134,9 @@ _run_intent_overlaps: Any = None
 _run_links_resolved: Any = None
 _code_why_verdicts: Any = None
 _question_events: Any = None
+_run_label_refusals: Any = None
+_run_reads_incomplete: Any = None
+_run_reads_recorded: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -261,6 +268,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
         _init_ontology_instruments(meter)
+        _init_ontology_write_instruments(meter)
         _init_lineage_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -405,10 +413,10 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _names_replaced_cut
+    global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
-    global _extractor_matches
+    global _extractor_matches, _memory_protected
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -447,6 +455,16 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Items the memory ingest pipeline dropped, truncated or gave "
             "up on, by stage and reason (mirrors loom.memory_drops)"
+        ),
+        unit="1",
+    )
+
+    _memory_protected = meter.create_counter(
+        name="loom.memory.protected",
+        description=(
+            "Changes of a memory a person pinned or verified that a namespace's protection "
+            "kept out, by op, action and outcome: refused or skipped (a bulk op or a worker "
+            "left the row and went on)"
         ),
         unit="1",
     )
@@ -551,6 +569,17 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Lists of a namespace's replaced decisions that left the oldest out at a cap, "
             "one a refresh"
+        ),
+        unit="1",
+    )
+
+    # A facts.list asked for a registered relation with aliases or an inverse reads every
+    # stored spelling in one statement, in the orientation asked.
+    _oriented_reads = meter.create_counter(
+        name="loom.ontology.oriented_reads",
+        description=(
+            "facts.list reads of a registered relation over its aliases' and inverse's "
+            "facts, in the orientation asked"
         ),
         unit="1",
     )
@@ -790,6 +819,23 @@ def _init_ontology_instruments(meter: Any) -> None:
     )
 
 
+def _init_ontology_write_instruments(meter: Any) -> None:
+    """The instruments of what memory writes met in the namespace's vocabulary."""
+    global _ontology_notes, _ontology_fold
+    _ontology_notes = meter.create_counter(
+        name="loom.ontology.notes",
+        description="Ontology notes memory writes answered, by reason: alias, unregistered, "
+        "pending, retired, type_unregistered, type_pending, type_ambiguous, endpoint_type",
+        unit="1",
+    )
+    _ontology_fold = meter.create_counter(
+        name="loom.ontology.fold",
+        description="Stated triples a memory write stored under their relation's name in "
+        "place of the alias they were stated with",
+        unit="1",
+    )
+
+
 def _init_lineage_instruments(meter: Any) -> None:
     """The instrument of the decision cascade."""
     global _decision_cascade
@@ -899,10 +945,20 @@ def _init_procedure_instruments(meter: Any) -> None:
     )
 
 
+# The causes of a content call served after its run's record failed to store
+# (`server.memory.app.run_reads`), the `reason` of `loom.run.reads_incomplete`.
+RunReadsIncompleteReason = Literal[
+    "store_unavailable", "label_state", "served_unknown", "answer_too_large"
+]
+RUN_READS_INCOMPLETE_REASONS: tuple[str, ...] = get_args(RunReadsIncompleteReason)
+RUN_READS_INCOMPLETE_OUTCOMES = ("marked", "unmarked")
+
+
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
     global _code_why_verdicts, _question_events
+    global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -948,6 +1004,40 @@ def _init_run_instruments(meter: Any) -> None:
     _question_events = meter.create_counter(
         name="loom.question.events",
         description="Question events, by event and how an answer reached Loom",
+        unit="1",
+    )
+    # Content calls and run.begin calls refused because the run's record of what they read
+    # could not be stored, by cause (`reason`: store_unavailable, label_state,
+    # served_unknown, fleet_unread, store for a person's read whose marker failed too, or
+    # answer_too_large for a bot's read whose answer holds too many items to record, which
+    # its client must narrow): a bot's before its handler or once it read, a person's whose
+    # run could not be read or marked. No org or namespace attribute.
+    _run_label_refusals = meter.create_counter(
+        name="loom.run.label_refusals",
+        description="Content and run.begin calls refused: the run's record was not stored",
+        unit="1",
+    )
+    # Content calls served after their record failed to store, a person's read or a call
+    # that wrote, by cause (`reason`, `RUN_READS_INCOMPLETE_REASONS`) and `outcome`:
+    # `marked` once each run key is marked incomplete, `unmarked` for a call that wrote
+    # whose marker failed too, served with its runs' records short of its reads and no
+    # marker saying so. No org or namespace attribute.
+    _run_reads_incomplete = meter.create_counter(
+        name="loom.run.reads_incomplete",
+        description=(
+            "Content calls served after their run's record failed to store, by cause and "
+            "whether their runs were marked incomplete"
+        ),
+        unit="1",
+    )
+    # A zero for every cause and outcome, so the first increase after a start moves
+    # increase().
+    for reason, outcome in product(RUN_READS_INCOMPLETE_REASONS, RUN_READS_INCOMPLETE_OUTCOMES):
+        _run_reads_incomplete.add(0, attributes={"reason": reason, "outcome": outcome})
+    # Rows of runs' records written, read rows and begin rows alike.
+    _run_reads_recorded = meter.create_counter(
+        name="loom.run.reads_recorded",
+        description="Rows written to runs' records of the namespaces they read",
         unit="1",
     )
 
@@ -2703,6 +2793,20 @@ def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
 
 
 @public_only
+def record_memory_protected(*, op: str, action: str, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.memory.protected`. Never raises."""
+    if _memory_protected is None:
+        return
+    try:
+        _memory_protected.add(
+            int(n),
+            attributes={"op": str(op)[:48], "action": str(action)[:16], "outcome": outcome},
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_links_refused(refused: Mapping[str, int]) -> None:
     """Count refused links by reason, a bounded enum. Never raises."""
     if _links_refused is None:
@@ -3091,6 +3195,28 @@ def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
         pass
 
 
+def record_ontology_notes(reason: str, n: int = 1) -> None:
+    """Count `n` ontology notes a write answered with `reason`, one of
+    `ontology_notes.NoteReason`. Never raises."""
+    if _ontology_notes is None or n <= 0:
+        return
+    try:
+        _ontology_notes.add(n, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_fold(n: int) -> None:
+    """Count `n` stated triples stored under their relation's name in place of an alias.
+    Never raises."""
+    if _ontology_fold is None or n <= 0:
+        return
+    try:
+        _ontology_fold.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_decision_cascade(action: str, n: int) -> None:
     """Count `n` decisions the cascade acted on with `action`. Never raises."""
     if _decision_cascade is None or n <= 0:
@@ -3175,6 +3301,18 @@ def record_attribute_tagged(*, attribute: str) -> None:
         return
     try:
         _attribute_tagged.add(1, attributes={"attribute": str(attribute)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_oriented_read() -> None:
+    """Count one `facts.list` read over a registered relation's aliases and inverse
+    (`server.memory.app.facts._oriented_list_sql`)."""
+    if _oriented_reads is None:
+        return
+    try:
+        _oriented_reads.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3280,6 +3418,42 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
         _run_progress_parts.add(
             1, attributes={"part": part, "accepted": "true" if accepted else "false"}
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_label_refusal(*, reason: str) -> None:
+    """Count one call refused because its run's record was not stored, by cause."""
+    if _run_label_refusals is None:
+        return
+    try:
+        _run_label_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_incomplete(*, reason: RunReadsIncompleteReason, marked: bool) -> None:
+    """Count one content call served after its run's record failed to store, by cause and
+    by whether its runs were marked incomplete (`outcome`: `marked`, `unmarked`)."""
+    if _run_reads_incomplete is None:
+        return
+    try:
+        _run_reads_incomplete.add(
+            1, attributes={"reason": reason, "outcome": "marked" if marked else "unmarked"}
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_recorded(rows: int) -> None:
+    """Count the rows one reply wrote to its runs' records."""
+    if _run_reads_recorded is None or rows <= 0:
+        return
+    try:
+        _run_reads_recorded.add(rows)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

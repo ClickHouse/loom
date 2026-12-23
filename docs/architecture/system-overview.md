@@ -196,7 +196,10 @@ row once the handler has admitted the caller on it: `memory.get_by_id`,
 `decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
 erasure of a namespace or of a session, sent with a token or, on a single-user server, with
 none. `memory.copy_to` and
-`memory.cross_promote` are filed in the namespace they write to. `memory.apply_everywhere`
+`memory.cross_promote` are filed in the namespace they write to. A `memory.set` or
+`memory.pin` with `private: true` and a `memory.move_to_team` are filed in the person's own
+namespace, or under `-` while it is not known, and never in the team's
+([private notes](security.md#private-notes)). `memory.apply_everywhere`
 by key is filed in the namespace it names, which the gate checks, and keeps its key once
 its handler's check has admitted the caller on that namespace. An op that names a
 namespace the gate does not check is admitted under `-`, and its row is filed in that

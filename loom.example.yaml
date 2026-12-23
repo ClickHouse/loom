@@ -323,6 +323,14 @@ settings:
   # [live]
   # vector_search_quantized_min_shortlist: 90
 
+  # Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked
+  # read; 0 sends nothing, so the engine's default (163,840) applies. [live]
+  # vector_scan_concurrent_read_min_rows: 1024
+
+  # Milliseconds of server time at which one statement of a document search's vector leg
+  # names the leg's read cold (`tier: cold` in coverage). [live]
+  # vector_cold_read_ms: 150
+
   # Seconds between re-reads of which vector columns are coded and which coded tables
   # carry patch parts. A write that embeds reads again on its own when the reading is
   # older than a few seconds (codes_state.FRESH_READING_S). [restart]
@@ -1377,6 +1385,11 @@ settings:
   # [live]
   # label_removals_max: 10000
 
+  # Days a run's record of the namespaces it read is kept: a run begun within it may be
+  # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
+  # their expiry from the write, so a change applies to rows written after it. [live]
+  # run_reads_retention_days: 30
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1796,8 +1809,9 @@ settings:
   # derived from code_repo: `var/code_repos/<name>.git`. [restart]
   # code_git_dir: ""
 
-  # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`.
-  # [restart]
+  # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A
+  # URL with a user name under `https://`, or a password under `https://` or `ssh://`,
+  # is refused: a token goes in `code_github_token`. [restart]
   # code_git_remote: ""
 
   # The scalar entry's branch: the one the ingest worker fetches and indexes. [restart]
@@ -4674,8 +4688,10 @@ settings:
   # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]
   # knowledge_extractors_per_source_max: 64
 
-  # The distinct extractor matches one item keeps across its extractors, in profile
-  # order, 10 to 10,000; the rest are counted per item and extractor (`capped`). [live]
+  # The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its
+  # extractors with a link or mention output share one allowance, the rest counted per
+  # item and extractor (`capped`), and those with a key output share another, the rest
+  # giving no key and counted in a dry run's totals (`key_capped`). [live]
   # knowledge_extractor_matches_per_item_max: 500
 
   # ===== The live broker: legs read from upstreams at request time =====

@@ -6,6 +6,7 @@ addressing pair (get_by_id / update_by_id) plus redact.
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -24,6 +25,7 @@ from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.identity.domain.ontology_notes import NoteKind, NoteReason
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -249,6 +251,9 @@ class MemoryGetOutput(
             data.pop("events", None)
         if not self.next:
             data.pop("next", None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         # A row whose writer stated no evidence class pays no tokens for it.
         if not self.evidence_class:
             data.pop("evidence_class", None)
@@ -470,6 +475,9 @@ class MemoryGetOutput(
     # human | process: attested and unchanged since; stale: the content changed
     # after the attestation; none.
     verification: str = "none"
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Who said it, from the row's `source_role:user` and `source_role:assistant` tags
     # (memory_stage.said_by_of); "" for a row with neither.
     said_by: SaidBy = ""
@@ -609,6 +617,12 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         description="Keep a one-off ('for now', 'on this branch') to this `session` or "
         "`branch`; if refused, do not save it without. Default everywhere.",
     )
+    # Save it as the person's private note about `namespace`, the team's: the memory is
+    # stored in the person's own namespace, which the answer names, and never in the team's.
+    # A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE), and so is every
+    # call while a server that would save it in the team's namespace may still answer
+    # (503 OVERLOADED). Not in the MCP listing.
+    private: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
@@ -747,6 +761,36 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         return caller_trace(v)
 
 
+class OntologyNote(BaseModel):
+    """What the namespace's vocabulary made of one term a write used.
+
+    A note never means the write failed."""
+
+    # The kind of term: `relation_verb` or `entity_type`.
+    kind: NoteKind
+    # The verb, type or entity as the write spelled it.
+    name: str
+    # alias (stored under the verb it names), unregistered, pending, retired (a verb the
+    # vocabulary does not accept), type_unregistered, type_pending, type_ambiguous (a type
+    # not stored) or endpoint_type (an end of another type than the verb expects).
+    # entity_not_named (a type given for an entity the write does not name) is answered
+    # by no op: no write takes `entity_types` from its caller, and an extraction drops
+    # such a type without a note.
+    reason: NoteReason
+    # The registered verb the fact was stored under; "" when nothing was stored under one.
+    stored_as: str = ""
+    # One sentence for the writer: what was stored, and what to do, if anything.
+    text: str
+    # The accepted term closest to `name`; "" for none.
+    suggest: str = ""
+
+
+def ontology_notes_field() -> Any:
+    """The `ontology_notes` field of a write's answer: left out when empty, so an answer in
+    a namespace with no vocabulary is unchanged."""
+    return Field(default_factory=list, exclude_if=lambda notes: not notes)
+
+
 class MemorySetOutput(AudienceEcho):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
@@ -791,7 +835,8 @@ class MemorySetOutput(AudienceEcho):
     # A short machine hint naming the op to reach for: memory.update(key) on a
     # conflict, the key to read on a merge into another key, memory.set with
     # pinned=true on a merge the store has seen before, who decides a row stored as a
-    # proposal, "" otherwise.
+    # proposal, who can protect an agent's pin where only people change protected
+    # memories, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -815,9 +860,27 @@ class MemorySetOutput(AudienceEcho):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # Notes on terms this write used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, when the write states no fact: a dry run, a proposal, a
+    # 'high' row, or a merge into another writer's row.
+    ontology_notes: list[OntologyNote] = ontology_notes_field()
+    # True when the memory was saved as the person's private note, in `namespace`, their own.
+    # An answer to `private: true` without it is a failed save. The three fields are left out
+    # of every other answer.
+    private: bool = Field(default=False, exclude_if=operator.not_)
+    # The team namespace the private note is about; left out when that is the person's own.
+    private_to: str = Field(default="", exclude_if=operator.not_)
+    # Said when the team's namespace records conversations: the note is private, the
+    # conversation it was written in is not.
+    recorded_conversation_note: str = Field(default="", exclude_if=operator.not_)
     # Not on the wire: the row this write stored, for an in-process caller that ranks it
     # without reading it back (`standing.behind`); empty when nothing was stored.
     _row: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # Not on the wire: whether the write states its `relations` on a row that may hold
+    # graph facts (`graph_holders.states_graph_facts`), the row it stored or, on a merge,
+    # the writer's own row; its `ontology_notes` are answered only then.
+    _states_facts: bool = PrivateAttr(default=False)
 
 
 class MemoryDeleteInput(_Identity):
@@ -837,9 +900,9 @@ class MemoryDeleteVersionInput(_Identity):
     # True withdraws the version: its tombstone, check, derived rows and removal record
     # are written as for any delete, and no refusal is recorded, so the same text can be
     # written again and the version restored. For a caller removing its own copy of a
-    # source. The name holds the word `version` on purpose: a server a release behind
-    # refuses the call as a misspelling of `version`, where it would serve any other name
-    # as a refusing delete.
+    # source, as `loom import --prune` does. The name holds the word `version` on purpose:
+    # a server a release behind refuses the call as a misspelling of `version`, where it
+    # would serve any other name as a refusing delete.
     withdraw_version: bool = False
 
     @field_validator("version")
@@ -1062,6 +1125,9 @@ class MemoryClearOutput(BaseModel):
     total: int  # sum across all tables
     # Live rows in scope that carried a lock in force and were left alone.
     locked_skipped: int = 0
+    # Live rows in scope that were left because a person pinned or verified them and the
+    # namespace's `memory_protection` lets only a person's own call delete one.
+    skipped_protected: int = 0
 
 
 class MemoryTouchInput(_Identity):
@@ -1101,7 +1167,8 @@ class MemoryTouchInput(_Identity):
 
 class MemoryTouchResult(BaseModel):
     memory_key: str
-    touched: bool  # False when the key doesn't exist (or is tombstoned)
+    # False when the key doesn't exist (or is tombstoned), or is one of `skipped_protected`.
+    touched: bool
     version: int | None = None
     expires_at: datetime | None = None
 
@@ -1117,6 +1184,10 @@ class MemoryTouchOutput(BaseModel):
     results: list[MemoryTouchResult] = Field(default_factory=list)
     # With `memory_keys`, how many keys were touched; 0 for one key.
     touched_count: int = 0
+    # With `memory_keys`, the keys left as they are: the new expiry would end a memory a
+    # person pinned or verified sooner, which the namespace's `memory_protection` lets only
+    # a person's own call do. A call for one key answers 423 LOCKED instead.
+    skipped_protected: list[str] = Field(default_factory=list)
 
 
 class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
@@ -1227,8 +1298,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `instruction_refs`, the scope fields and the code
-    # state. Empty = every field. See MemoryGetInput.fields.
+    # `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields
+    # and the code state. Empty = every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1256,6 +1327,9 @@ class _MemoryListEntry(
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         without_unset_trust(data, self)
@@ -1286,6 +1360,9 @@ class _MemoryListEntry(
     pinned: bool = False
     verified_by: str = ""
     verification: str = "none"  # human | process | stale | none
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Who said it and whether anyone decided it, as on memory.get; derived from `tags`,
     # `memory_type`, `pinned` and `verification`. `stage` rides every projected entry.
     said_by: SaidBy = ""
@@ -1425,12 +1502,12 @@ class MemoryKeyRef(BaseModel):
 
 
 class MemoryKeysOutput(BaseModel):
-    # Every live row's identity and key, read by one statement, so the set is the
-    # namespace at one moment (memory.list's pages are read one at a time). The rows
-    # memory.list serves with every identity at "*", superseded and duplicate rows included
-    # and proposed rows left out.
+    # The identity and key of every row memory.list serves with every identity at "*",
+    # `include_superseded` and `include_duplicates`, read by one statement, so the set is
+    # the namespace at one moment (memory.list reads a page at a time). Deleted, rejected
+    # and proposed rows are left out.
     keys: list[MemoryKeyRef]
-    # True when the namespace holds more than `limit` live rows.
+    # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
 
 
@@ -1636,6 +1713,14 @@ class MemoryUpdateByIdOutput(BaseModel):
     # earlier send wrote, whose answer was lost: nothing is written again, and the
     # conflict fields are not recomputed. "" otherwise.
     idempotent_replay: str = ""
+    # Notes on terms this write used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, when the revision states no fact (a 'high' row) or wrote
+    # nothing (a replay).
+    ontology_notes: list[OntologyNote] = ontology_notes_field()
+    # Not on the wire: whether the revision states its `relations` on its row
+    # (`graph_holders.states_graph_facts`); its `ontology_notes` are answered only then.
+    _states_facts: bool = PrivateAttr(default=False)
 
 
 class MemoryApplyEverywhereInput(BaseModel):
@@ -1793,6 +1878,11 @@ class MemoryUpdateOutput(BaseModel):
     duplicate_of: str = ""
     # See MemoryUpdateByIdOutput.
     idempotent_replay: str = ""
+    # Notes on terms this write used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, when the revision states no fact (a 'high' row) or wrote
+    # nothing (a replay).
+    ontology_notes: list[OntologyNote] = ontology_notes_field()
 
 
 class MemoryAmendInput(BaseModel):

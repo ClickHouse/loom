@@ -39,6 +39,7 @@ from typing import Any, Final, Literal
 from server.core.ascii_case import ascii_lower
 from server.core.errors import ScopeUnknownError, ValidationError
 from server.memory.domain.decision_schema import PROPOSED_TAG
+from server.memory.domain.record_kinds import PRIVATE_TO
 
 FactScope = Literal["everywhere", "session", "branch", "person"]
 # What a direct save may be kept to (`said_tags`); "" is everywhere.
@@ -56,7 +57,14 @@ LINEAGE_PREFIX: Final = "lineage:"
 REPO_PREFIX: Final = "repo:"
 
 # The prefixes of the tags a scope key reads (`scope_key`, `scope_tag_subset`).
-SCOPE_TAG_PREFIXES: Final = ("scope:", PERSON_PREFIX, LINEAGE_PREFIX, REPO_PREFIX, BRANCH_PREFIX)
+SCOPE_TAG_PREFIXES: Final = (
+    "scope:",
+    PERSON_PREFIX,
+    LINEAGE_PREFIX,
+    REPO_PREFIX,
+    BRANCH_PREFIX,
+    PRIVATE_TO,
+)
 EVERYWHERE_KEY: Final = ("everywhere",)
 # The number of schemas/migrations/211_scope_ending.sql. The pipeline stamps no scope tag
 # until every replica runs it (`line_isolation.hold_scoped_until_fleet`): a build without
@@ -424,15 +432,18 @@ def lineage_of(tags: Iterable[str], session: str) -> str:
 def scope_key(tags: Iterable[str], session: str) -> tuple[str, ...]:
     """Which rows a row with `tags`, written in `session`, is one scope with: its session
     lineage (its `lineage:` tag, else its session id as ClickHouse `lower` folds it), its
-    repository and branch, its person, or everywhere. `scope_id_sql` is its twin."""
+    repository and branch, its person, or everywhere; a private note's ends with the tag
+    that names its team. `scope_id_sql` is its twin."""
     held = [str(t) for t in tags]
+    private = [t for t in held if t.startswith(PRIVATE_TO)][:1]
     if "scope:session" in held:
-        return ("session", lineage_of(held, session))
+        return ("session", lineage_of(held, session), *private)
     if "scope:branch" in held:
-        return ("branch", tag_value(held, REPO_PREFIX), tag_value(held, BRANCH_PREFIX))
+        repo, branch = tag_value(held, REPO_PREFIX), tag_value(held, BRANCH_PREFIX)
+        return ("branch", repo, branch, *private)
     if "scope:person" in held:
-        return ("person", tag_value(held, PERSON_PREFIX))
-    return EVERYWHERE_KEY
+        return ("person", tag_value(held, PERSON_PREFIX), *private)
+    return (*EVERYWHERE_KEY, *private)
 
 
 def scope_id(tags: Iterable[str], session: str) -> str:
@@ -473,12 +484,13 @@ def scope_tags_sql(alias: str = "") -> str:
 def scope_id_sql(alias: str = "") -> str:
     """`scope_id` as a ClickHouse expression."""
     a = alias
+    private = f"arrayFirst(t -> startsWith(t, '{PRIVATE_TO}'), {a}tags)"
     return (
-        f"multiIf(has({a}tags, 'scope:session'), concat('session|', {lineage_sql(a)}),"
+        f"concat(multiIf(has({a}tags, 'scope:session'), concat('session|', {lineage_sql(a)}),"
         f" has({a}tags, 'scope:branch'), concat('branch|', {_tag_rest_sql(a, REPO_PREFIX)},"
         f" '|', {_tag_rest_sql(a, BRANCH_PREFIX)}),"
         f" has({a}tags, 'scope:person'), concat('person|', {_tag_rest_sql(a, PERSON_PREFIX)}),"
-        " 'everywhere')"
+        f" 'everywhere'), if({private} = '', '', concat('|', {private})))"
     )
 
 

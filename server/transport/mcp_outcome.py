@@ -8,7 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from server.code.domain.units import reply_chars
@@ -337,6 +337,21 @@ def _search_blocks(
     return text, structured
 
 
+def _answer_kept(
+    kept: dict[str, tuple[int, int, int]], shortened: Mapping[str, tuple[int, int, int]]
+) -> dict[str, tuple[int, int, int]]:
+    """The fit's `kept`, of the reply's lists, as the answer's, for its read receipts: a
+    list the transport shortened before the fit (`shortened`, as (first, end, held):
+    `request_work.note_reply_carried`, MCP's `code.search` places) holds the items of what
+    that cut left that the fit kept, of every item the answer's list held, so an item the
+    cut left out has no receipt either."""
+    out = dict(kept)
+    for path, (start, stop, held) in shortened.items():
+        first, end, _ = kept.get(path, (0, stop - start, stop - start))
+        out[path] = (start + first, start + end, held)
+    return out
+
+
 def _kept_hits(
     full: dict[str, Any], fitted: dict[str, Any], shape: ReplyShape | None
 ) -> tuple[dict[str, Any], mcp_tools.SearchCut | None]:
@@ -450,6 +465,9 @@ async def _success_response(
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
     )
+    # The lists the lean shape shortened, read before the fit narrows them by what it
+    # carries: the receipts follow what it keeps (`_answer_kept`).
+    shortened = request_work.reply_carried(op.name)
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     from server.transport.namespace_resolve import RESOLVED
@@ -483,7 +501,8 @@ async def _success_response(
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     # The receipts follow each kept hit whole, never the form it is sent as.
-    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
+    kept = _answer_kept(fitted.kept, shortened)
+    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     text, lean_dict = sent.blocks(fitted.payload)
     return request_work.flag_response(
         _ok(

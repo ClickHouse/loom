@@ -18,6 +18,7 @@ from server.auth.jwt import (
     SigningAuthority,
     _check_not_revoked,
     _check_org_scim,
+    _check_revoked_in_org,
 )
 from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
@@ -196,6 +197,7 @@ class Approval:
         }
         _check_not_revoked(decoded)
         _check_org_scim(decoded, claims.org)
+        _check_revoked_in_org(decoded, claims.org)
         # The worker checks current storage, not only the request verifier's bounded snapshot.
         ids = [v for v in (claims.token_id, claims.session_id, *claims.parents) if v]
         oldest = (
@@ -215,8 +217,11 @@ class Approval:
             subjects += [(revocation.org_admin_key(claims.org, s), iat) for s, iat in own]
         if claims.impersonated_by:
             subjects.append((claims.impersonated_by, claims.issued_at))
-        # The org's own SCIM revocation of a subject counts as its own row, as at verify.
-        cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)], org=claims.org)
+        # A subject's revocation in the org and the org's own SCIM revocation of it count as
+        # its own row, as at verify.
+        cutoffs = await revocation.cutoffs(
+            [*ids, *(s for s, _ in subjects)], org=revocation.token_scope(claims.org)
+        )
         if any(key in cutoffs for key in ids) or any(
             subject in cutoffs and (issued is None or revocation.kills(cutoffs[subject], issued))
             for subject, issued in subjects

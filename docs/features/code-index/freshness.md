@@ -255,9 +255,9 @@ error and `code.status` for one entry's lag; the lagging-tier runbook is in
 
 ## Ask with your edited files
 
-`code.callers`, `code.callees`, `code.impact`, `code.verify_citations` and
-`code.review_brief` take the files your checkout changed and answer as your checkout has
-them. No pull request is needed.
+`code.symbol`, `code.outline`, `code.callers`, `code.callees`, `code.impact`,
+`code.verify_citations` and `code.review_brief` take the files your checkout changed and
+answer as your checkout has them. No pull request is needed.
 
 | Field             | What to send                                                                                   |
 | ----------------- | ---------------------------------------------------------------------------------------------- |
@@ -278,15 +278,32 @@ The answer names what it did with them:
   without `overlay: true` is the index's alone.
 - `overlay_changes`: each call the edits changed among the rows read, as `added`, `removed`,
   `moved` (it is at another line) or `unresolved` (it names a definition the edits remove),
-  with its `line` and its indexed `was_line`. For `code.verify_citations` a row is a
-  citation, `moved` also when it resolves in another file, with line 0 when it cites a path,
-  an error code or a registration string. `overlay_changes_more` counts the rows past 200.
+  with its `line` and its indexed `was_line`. For `code.symbol` a row is also a definition
+  of the name asked, for `code.outline` a declaration of the file (`callee` names it,
+  `caller` is empty), and for `code.verify_citations` a citation, `moved` also when it
+  resolves in another file, with line 0 when it cites a path, an error code or a
+  registration string. `overlay_changes_more` counts the rows past 200.
 - `overlay_changes_known: true` when the text was compared with the index. Without it, no
-  `overlay_changes` does not mean that nothing changed. `code.verify_citations` leaves it out
-  when a name was not looked for as a registration string: this host has no mirror, the
-  search failed or used up its git calls or time, or the text cites more than eight such
-  names. The changes it does list still hold.
-- `overlay_unused`: each file the answer read from the index after all, with the reason.
+  `overlay_changes` does not mean that nothing changed. `code.callers`, `code.callees` and
+  `code.impact` leave it out when the index rows of the edited files did not read, when no
+  edited file was compared with them, as when each is in `overlay_unused`, or when the calls of
+  a deleted file could not be listed as removed, which their `overlay_note` counts. A brief
+  takes it and `overlay_changes` from its `code.impact` read, but its own `overlay_note` does
+  not count such a deleted file. `code.verify_citations` leaves it out when a name was not
+  looked for as a registration string: this host has no mirror, the search failed or used up
+  its git calls or time, or the text cites more than eight such names. `code.symbol` and
+  `code.outline` leave it out for a file in `overlay_unused`, for the end of a path that two
+  files have, and when the index cannot say whether a definition is new, moved or gone: only
+  the compiler's index has it, also beside another definition of its name, or it is a C or C++
+  `main`, a `static` outside a class or a member of an unnamed namespace, and the index holds
+  it for another file. A compiler's index that has not read a changed file again can cause
+  this for its unchanged definitions. `code.symbol` with a `lead` block also leaves it out
+  when that block's `code.callers` read leaves it out or does not answer; a deleted file
+  whose calls could not be listed is one such case, and its answer has no `overlay_note`
+  that counts such a file. The changes an answer does list still hold.
+- `overlay_unused`: each file the answer read from the index after all, with the reason. The
+  `lead` block of `code.symbol` can add a file whose definitions the answer took from the text
+  but whose calls it did not.
 
 | Reason       | The file                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------- |
@@ -296,6 +313,13 @@ The answer names what it did with them:
 | `busy`       | was not read within the second a request gives its files; the work goes on for the next ask |
 | `over_cap`   | is past the 50 files one request reads                                                      |
 
+`code.symbol` gives a definition of a sent file the lines, the signature and the body of the
+text, with tier `overlay`, and the `unit_id` its index row has. A name or a `path:line` is
+looked up in the text too. When the edits removed the definition you ask for, the first of
+`candidates` is the one that now stands in its place, such as the renamed function. The
+`lead` block counts the callers the sent text has. History, tests, examples and uses
+describe the indexed code. `code.outline` lists the declarations of the text.
+
 `code.impact` with no symbol, `files` or `diff` answers for the edits themselves: it starts
 from the first 200 files they change, and `overlay_note` counts the rest. A citation is
 judged on the text sent: a line number is the line in your checkout, and a file in
@@ -304,7 +328,8 @@ text was not sent, its old path is still answered from the index. A brief of edi
 is an open pull request's brief with no number, and it is built on each call.
 
 The server reads the text for the one request and does not store or log it. The fields do
-not go with `pr_number`, `merge_sha` or `at_commit`, which name a commit the server holds.
+not go with `pr_number`, `merge_sha` or `at_commit`, which name a commit the server holds,
+or with `presence`, which asks other namespaces.
 Files of another repository are refused with 403 `WRONG_REPOSITORY`: a path outside the
 prefixes the namespace indexes, or an `X-Loom-Repo` header that names another repository.
 On a deployment that mirrors sources, a call with these fields needs

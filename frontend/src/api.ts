@@ -301,6 +301,9 @@ export interface MemoryListEntry extends FactScopeFields {
   // Attestation: who verified this row and whether that still holds.
   verified_by?: string;
   verification?: VerificationState;
+  // Only a person may change the row: its namespace protects what a person pinned or
+  // verified. Absent otherwise.
+  protected?: boolean;
   value_truncated?: boolean;
   content_sha256?: string;
   char_limit?: number | null;
@@ -919,6 +922,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   verified_by?: string;
   verified_at?: string | null;
   verification?: VerificationState;
+  /** Only a person may change the row, as on a list entry. */
+  protected?: boolean;
   /** The lock in force (memory.lock): `read_only` | `no_delete`; "" when unlocked or lapsed. */
   lock_mode?: string;
   lock_reason?: string;

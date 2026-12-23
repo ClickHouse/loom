@@ -58,12 +58,20 @@ The write succeeds whatever the shape. `advisories` names a shape recall cannot 
 | double-encoded | A JSON object serialized inside a JSON string (`json.dumps` twice).                      | Send the object, or a plain-text claim with facets in `tags`.         |
 | oversized      | The serialized value is longer than `LOOM_MEMORY_VALUE_ADVISORY_CHARS` (default 30,000). | Write the claim as the value and put the document in `knowledge.add`. |
 
+**Any script.** A value in Chinese, Thai, Cyrillic or any other script is embedded and
+indexed by its words as written: the excerpt a row is searched by holds each non-ASCII
+character as itself, while the stored value and its `content_sha256` keep the JSON form
+that escapes it (`\u00e9` for `é`). A memory or shared copy whose excerpt was stored with
+those escapes is re-embedded by `memory.reindex`
+([maintenance](../../operations/maintenance.md)).
+
 **Documents go to knowledge.** A value past a couple of kilobytes is usually a document.
 Long values are split into verbatim chunks (`chunks_written`): any value whose stored JSON
-runs past the 1,200-character excerpt it is embedded by, less its ` (#<key>)` suffix, which
-a non-ASCII text reaches at about 200 characters, since each such character is stored as a
-six-character escape. A knowledge document is chunked on its headings and searched with its
-section. Store the document in [knowledge](../knowledge.md) and one short claim in memory.
+runs past the 1,200-character excerpt it is embedded by, less its ` (#<key>)` suffix. The
+stored JSON writes each non-ASCII character as a six-character escape, so a non-ASCII text
+is chunked from about 200 characters, though its excerpt holds up to 1,200 of them. A
+knowledge document is chunked on its headings and searched with its section. Store the
+document in [knowledge](../knowledge.md) and one short claim in memory.
 
 **Size limits.** No fixed value cap. The request body is capped by `LOOM_MAX_REQUEST_BYTES`
 (32 MiB, 413 `PAYLOAD_TOO_LARGE`). A `value` argument nests at most 100 arrays and objects
@@ -100,7 +108,8 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
-  `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
+  `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned`, `skipped_locked` and
+  `skipped_protected` ([protected memories](./conflicts-and-refusal.md#protected-memories)).
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
   (200) are written unchecked and counted in `unchecked`. A batch that stored a row carries
   the `degraded` advisory `memory.search: namespace_over_scan_ceiling` when its namespace is
@@ -646,9 +655,8 @@ for an import.
   relates to other memories through its text, as a hand-written one does. A later
   `memory.set` or `memory.bulk_set` of the same key follows the same rule, so its vector
   stays comparable with the imported one; a key of any other shape keeps its suffix. Only
-  the first 1,200 characters of an item's JSON encoding are embedded and indexed (a non-
-  ASCII character takes six of them, one outside the Basic Multilingual Plane twelve), so
-  split a longer item into several.
+  the first 1,200 characters of an item's JSON are embedded and indexed, each non-ASCII
+  character counted once, so split a longer item into several.
 - **A key that was deleted, retired or rejected stays so:** before the write, the import
   reads each key's newest version in every session of the identity that the token may read
   (only its own session for an `own_session` token), tombstones and rows of every status
@@ -692,12 +700,12 @@ for an import.
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
 not plainly written, a `reason`:
 
-| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                  |
-| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                          |
-| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                            |
-| `refused` | `blacklist`, `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
+| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                                                                                                            |
+| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                                                                                                                      |
+| `refused` | `blacklist`, `memory_protected` (only a person changes the memory the key holds, `skipped_protected`), `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
 
 An entry refused as `checks_required` carries `content_sha256`: its key is one a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,

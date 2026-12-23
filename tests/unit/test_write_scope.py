@@ -543,15 +543,21 @@ def test_writes_to_tables_keyed_without_a_user_are_refused_when_narrowed(op: str
     assert not honours_read_scope(op)
 
 
-def _no_live_state(monkeypatch: pytest.MonkeyPatch) -> None:
+def _run_row_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run row is what these tests check; the run's live state, which the fake
-    ledgers do not hold, is test_run_begin_state.py's."""
+    ledgers do not hold, is test_run_begin_state.py's, and its record of what it read,
+    which waits for every replica to run its migration, test_run_begin_parent.py's."""
+    from server.memory.app import run_reads
     from server.tasks.app import run_progress
 
     async def none(*args: Any, **kwargs: Any) -> None:
         return None
 
+    async def closed() -> str:
+        return "closed"
+
     monkeypatch.setattr(run_progress, "write_begin_state", none)
+    monkeypatch.setattr(run_reads, "gate", closed)
 
 
 @pytest.fixture
@@ -572,7 +578,7 @@ def runs(monkeypatch):
     monkeypatch.setattr(run_app, "get_client", lambda: None)
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
     return inserted
 
 
@@ -632,7 +638,7 @@ def keeper_runs(monkeypatch):
     monkeypatch.setattr(run_app.runs_store, "_claims_atomic", None, raising=False)
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
     return final
 
 
@@ -1342,7 +1348,7 @@ def test_a_re_sent_begin_without_a_keeper_lands_on_the_same_run(monkeypatch) -> 
     monkeypatch.setattr(run_app.runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
     monkeypatch.setattr(run_app.runs_store, "claim_run", no_claim)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
 
     first = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
     again = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
@@ -1383,7 +1389,7 @@ def test_a_begin_re_sent_after_the_keeper_returns_re_opens_its_own_run(monkeypat
     monkeypatch.setattr(run_app.runs_store, "insert_runs", insert_runs)
     monkeypatch.setattr(run_app.runs_store, "claim_run", claim)
     monkeypatch.setattr(run_app.runs_store, "delete_claim", delete_claim)
-    _no_live_state(monkeypatch)
+    _run_row_only(monkeypatch)
 
     first = asyncio.run(_begin_as(_pinned("U"), "U", "g"))
     started = final[first]["started_at"]

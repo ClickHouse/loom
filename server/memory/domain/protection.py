@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -29,19 +30,38 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 # The stored values of `loom.namespaces.memory_protection`.
 OFF: Final = ""
 PEOPLE: Final = "people"
+# The migration of the first build whose bulk operations and workers skip a protected
+# memory: the rule is turned on only once every live replica runs it, since an older build
+# changes one, or fails a whole call because of one.
+MEMORY_PROTECTION_MIGRATION: Final = 372
 # The stored value of `pinned_by` and `verified_via` for a pin or an attestation made by any
 # call but a person's own (`provenance.hold_mark`). '' is a person's: a row older than the
 # columns errs to protected.
 AGENT: Final = "agent"
 
+# The `reason` of the refusal, and what a call that skips such a row says of it.
+REASON: Final = "memory_protected"
+
+# The `next` of an agent's pin where the rule is on.
+AGENTS_PIN: Final = (
+    "Pinned. An agent set this pin, so other agents can still change it. To protect it, a "
+    "person opens it in the dashboard and presses Verify."
+)
+
 Action = Literal[
     "text", "delete", "retire", "move", "unpin", "unverify", "lower", "reject", "expire"
 ]
 HeldBy = Literal["pin", "verification", ""]
-# What a write inside `exempt` does that no agent asked for: `review_record` replays a
-# decision's review records, which were judged when they were stored, and `sensitivity`
-# labels a text by what the detector reads in it.
-Cause = Literal["review_record", "sensitivity"]
+# Why the writes inside `exempt` are judged by no rule: each is one route of `ROUTES`.
+Cause = Literal[
+    "review_record",
+    "sensitivity",
+    "erasure",
+    "redaction",
+    "retention",
+    "restore",
+    "source_purge",
+]
 
 # The (org, namespace) pairs of a batch whose rule is on and judges it: none for a
 # person's own call.
@@ -70,7 +90,7 @@ class MemoryProtectedError(LoomServerError):
     ) -> None:
         super().__init__(
             refusal_text(memory_key, held, action),
-            reason="memory_protected",
+            reason=REASON,
             memory_key=memory_key,
             memory_id=memory_id,
             version=version,
@@ -283,15 +303,204 @@ def pin_mark(head: Any, *, persons: bool, mark: str) -> str:
     return str(row_field(head, "pinned_by") or "") or (mark if _expired(head) else "")
 
 
+def pin_held_sql(alias: str = "") -> str:
+    """The ClickHouse twin of `pin_held`, as `protected_sql`."""
+    return f"({alias}pinned = 1 AND {alias}pinned_by != '{AGENT}')"
+
+
 def protected_sql(alias: str = "") -> str:
     """The ClickHouse twin of `is_protected` over `loom.memory`'s columns, prefixed with
     `alias` when given (`"m."`)."""
     a = alias
     return (
         f"({a}tombstoned_at IS NULL AND ({a}expires_at IS NULL OR {a}expires_at > now())"
-        f" AND (({a}pinned = 1 AND {a}pinned_by != '{AGENT}')"
+        f" AND ({pin_held_sql(a)}"
         f" OR ({a}verified_via != '{AGENT}'"
         f" AND startsWith({a}verified_by, '{trust.HUMAN_PREFIX}')"
         f" AND {a}verified_sha256 NOT IN ('', '0')"
         f" AND {a}verified_sha256 = {a}content_sha256)))"
     )
+
+
+# ---------------------------------------------------------------- every writing op
+#
+# What the rule answers an agent on each op that can change a memory, and what it does in
+# each worker and handler that writes one for another reason.
+# `tests/unit/test_memory_protection_routes.py` fails for an op that is not read-only and
+# is neither here nor in `review_policy.NO_SHARED_CONTENT`, and for a module that skips or
+# is exempt and is not here.
+
+CHECKED = "checked"
+SKIPS_AND_COUNTS = "skips_and_counts"
+EXEMPT = "exempt"
+
+
+@dataclass(frozen=True)
+class Route:
+    """What the rule does with a protected memory in `ops` and in `modules`."""
+
+    outcome: str
+    says: str
+    ops: tuple[str, ...] = ()
+    modules: tuple[str, ...] = ()
+    cause: Cause | None = None  # of an exempt route
+
+
+ROUTES: tuple[Route, ...] = (
+    Route(
+        CHECKED,
+        "refused with 423 memory_protected before the first of its writes, or at its commit, "
+        "when the write changes a protected memory in a way only a person may",
+        ops=(
+            "conflicts.resolve",
+            "decision.outcome",
+            "decision.record",
+            "decision.review",
+            "experiment.record",
+            "facts.expire_by_adapter",
+            "hypothesis.record",
+            "knowledge.corrections.apply",
+            "learnings.review",
+            "memory.amend",
+            "memory.append_batch",
+            "memory.apply_everywhere",
+            "memory.copy_to",
+            "memory.cross_promote",
+            "memory.dedup_collapse",
+            "memory.dedup_resolve",
+            "memory.delete",
+            "memory.delete_version",
+            "memory.demote",
+            "memory.instructions_sync",
+            "memory.link",
+            "memory.lock",
+            "memory.move",
+            "memory.move_to_team",
+            "memory.outcome",
+            "memory.outcome_run",
+            "memory.pin",
+            "memory.promote",
+            "memory.proposal_decide",
+            "memory.reindex",
+            "memory.reject",
+            "memory.resolve_orphan_duplicates",
+            "memory.restore",
+            "memory.set",
+            "memory.set_aside",
+            "memory.suggestion_decide",
+            "memory.unlock",
+            "memory.unpin",
+            "memory.update",
+            "memory.update_by_id",
+            "memory.user_corrections.accept",
+            "memory.verify",
+            "namespace.guide_set",
+            "namespace.tune_apply",
+            "observe.crystallize",
+            "observe.record",
+            "procedure.add",
+            "procedure.evolve",
+            "procedure.fork",
+            "procedure.revise",
+            "profile.append",
+            "profile.replace",
+            "profile.set",
+            "question.answer",
+            "requirement.record",
+            "run.complete",
+            "run.grade",
+            "run.retract_credit",
+            "stewardship.review",
+        ),
+    ),
+    Route(
+        SKIPS_AND_COUNTS,
+        "leaves the protected memory as it is, says so (`skipped_protected`) and goes on with "
+        "the rest",
+        ops=(
+            "blacklist.add",
+            "blacklist.sweep",
+            "conflicts.bulk_accept",
+            "memory.apply",
+            "memory.bulk_set",
+            "memory.clear",
+            "memory.consolidate",
+            "memory.consolidate_apply",
+            "memory.import",
+            "memory.import_curated",
+            "memory.set_from_messages",
+            "memory.touch",  # of many keys; for one it is refused
+            "namespace.restore",
+            "namespace.rollback",
+        ),
+    ),
+    Route(
+        SKIPS_AND_COUNTS,
+        "queues the batch again and answers before it is extracted: the worker leaves the "
+        "protected memory and counts it in `loom.memory.protected`",
+        ops=("memory.extraction_retry_mine",),
+    ),
+    Route(
+        SKIPS_AND_COUNTS,
+        "retires, merges or deletes memories as it goes: a protected one is left, and counted "
+        "in `loom.memory.protected`",
+        modules=(
+            "server.memory.app.apply_ops",
+            "server.memory.app.auto_resolution",  # each path that supersedes rows
+            "server.memory.app.blacklist_sweep",
+            "server.memory.app.conflict_resolver",
+            "server.memory.app.conflicts_ops",
+            "server.memory.app.consolidate",
+            "server.memory.app.handlers",
+            "server.memory.app.namespace_rollback",
+            "server.memory.app.ops",
+            "server.memory.store.lifecycle",
+        ),
+    ),
+    Route(
+        EXEMPT,
+        "stores on the memory what the review record of its decision says, which was judged "
+        "when it was stored",
+        modules=("server.memory.app.decision_review",),
+        cause="review_record",
+    ),
+    Route(
+        EXEMPT,
+        "labels a memory `high`, which takes it out of search, when the detector reads a "
+        "secret in it",
+        modules=("server.memory.app.sensitivity_sweep",),
+        cause="sensitivity",
+    ),
+    Route(
+        EXEMPT,
+        "erases what a request to erase covers",
+        modules=("server.erasure.app.replay", "server.erasure.app.saga"),
+        cause="erasure",
+    ),
+    Route(
+        EXEMPT,
+        "removes a secret or personal data from the memory and from what was derived from it",
+        ops=("memory.redact",),
+        modules=("server.memory.app.curation",),
+        cause="redaction",
+    ),
+    Route(
+        EXEMPT,
+        "ends a memory at the date it was given",
+        ops=("memory.sweep_expired",),
+        modules=("server.memory.app.expiry",),
+        cause="retention",
+    ),
+    Route(
+        EXEMPT,
+        "writes the memories of an exported instance as they were",
+        modules=("server.cli.instance_import",),
+        cause="restore",
+    ),
+    Route(
+        EXEMPT,
+        "deletes what was read from a source whose terms or whose owner removed it",
+        modules=("server.memory.app.decision_cascade",),
+        cause="source_purge",
+    ),
+)

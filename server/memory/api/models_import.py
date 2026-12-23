@@ -18,7 +18,8 @@ from server.memory.domain.sensitivity import Sensitivity
 # whatever LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES caps a memory.bulk_set at.
 MAX_IMPORT_ENTRIES = 200  # not a setting: a wire bound the request schema publishes
 # The longest item text, in characters, a bound on what one row stores. Only the first
-# 1,200 characters of its JSON encoding (`excerpt.EXCERPT_LIMIT`) are embedded and indexed.
+# 1,200 characters of its JSON, non-ASCII characters as themselves (`excerpt.EXCERPT_LIMIT`),
+# are embedded and indexed.
 MAX_IMPORT_VALUE_CHARS = 30_000  # not a setting: a wire bound
 # The most tags one item carries, and the longest tag.
 MAX_IMPORT_TAGS = 64  # not a setting: a wire bound
@@ -144,3 +145,7 @@ class MemoryImportOutput(BaseModel):
     # Entries written with a `valid_to` (on a dry run, that would be). Null from a server
     # that does not read `valid_to`.
     valid_to_written: int | None = None
+    # The keys of the entries refused with reason `memory_protected`: a person pinned or
+    # verified the memory they would change, and the namespace's `memory_protection` lets
+    # only a person change one.
+    skipped_protected: list[str] = Field(default_factory=list)

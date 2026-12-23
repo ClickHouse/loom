@@ -30,6 +30,7 @@ from server.core.cursors import (
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
+from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -75,7 +76,9 @@ from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
+from server.memory.domain import protection, trust
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
@@ -87,6 +90,7 @@ from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
+from server.memory.store import protection_gate
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, MemoryRow
 from server.observability import audit as _audit
@@ -732,7 +736,7 @@ async def fetch_timeline(
     # so count + page is one round-trip.
     sql = f"""
     SELECT
-        memory_key, memory_type, content_excerpt,
+        memory_key, memory_type, content_excerpt, version,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
         count() OVER () AS total_matching
     FROM loom.memory_embeddings FINAL
@@ -787,6 +791,9 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         scope=scope,
     )
 
+    # An event's receipt takes the version of the search document read here. The statement
+    # selects no hash: a redacted row's stored hash is the removed text's.
+    note_selected(input.namespace, rows)
     events = [
         _MemoryTimelineEntry(
             memory_key=str(r["memory_key"]),
@@ -917,18 +924,20 @@ async def redact_version(
     require_registry_read()
 
     async with redaction_removal(org, target, memory_id, version):
-        return await _scrub_version(
-            org,
-            target,
-            version,
-            memory_id=memory_id,
-            identity=identity,
-            head=head,
-            profiles=profiles,
-            through=through,
-            reason=reason,
-            redacted_by=redacted_by,
-        )
+        # What the scrub takes with it, a person's text built from it too.
+        with protection.exempt("redaction"):
+            return await _scrub_version(
+                org,
+                target,
+                version,
+                memory_id=memory_id,
+                identity=identity,
+                head=head,
+                profiles=profiles,
+                through=through,
+                reason=reason,
+                redacted_by=redacted_by,
+            )
 
 
 async def _scrub_version(
@@ -1272,6 +1281,28 @@ async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
     return inputs_now(org, rows[0]) if rows else ""
 
 
+async def _guarded_heads(org: str, namespace: str, keys: list[str]) -> dict[str, MemoryRow]:
+    """The live rows under `keys` in a curated doc's identity, where the namespace's
+    protection judges the call; none is read elsewhere."""
+    import server.memory.store as memory_repo
+
+    if not await protection_gate.of(org, namespace):
+        return {}
+    heads = await memory_repo.memory_rows_by_identity_keys(
+        [(org, namespace, "-", "-", "-", key) for key in keys], sequential=True
+    )
+    return {head.memory_key: head for head in heads.values()}
+
+
+def _refuse_new_text(head: MemoryRow | None, text: str) -> None:
+    """Refuse another text over a guarded head a person stands behind, before the write,
+    which answers a pin as `rejected_pinned`."""
+    held = protection.held_by(head)
+    if held and sha256_value(text) != trust.row_content_sha256(head):
+        protection_gate.count_skipped("text")
+        raise protection.refusal(head, held, "text")
+
+
 async def handle_memory_import_curated(
     input: MemoryImportCuratedInput,
 ) -> MemoryImportCuratedOutput:
@@ -1286,6 +1317,10 @@ async def handle_memory_import_curated(
 
     sections = _split_curated_doc(input.content, input.heading_level)
     rows: list[MemoryImportCuratedRow] = []
+    protected: list[str] = []
+    guarded = await _guarded_heads(
+        input.org, input.namespace, [_slugify_for_memory_key(heading) for heading, _ in sections]
+    )
     written = merged = rejected = skipped = 0
 
     source_uri = (input.source_uri or "").strip() or CURATED_DOC_UNNAMED
@@ -1321,15 +1356,20 @@ async def handle_memory_import_curated(
         )
 
         try:
+            _refuse_new_text(guarded.get(memory_key), body)
             result = await handle_memory_set(set_input)
-        except ChecksRequiredError as e:
-            # The other sections are still written; this one waits for the suite's results.
+        except (ChecksRequiredError, protection.MemoryProtectedError) as e:
+            # The other sections are still written; this one waits for the suite's results, or
+            # for a person.
+            unchecked = isinstance(e, ChecksRequiredError)
+            if not unchecked:
+                protected.append(memory_key)
             rows.append(
                 MemoryImportCuratedRow(
                     memory_key=memory_key,
                     section_heading=heading,
                     bytes_written=0,
-                    verdict="rejected_checks_required",
+                    verdict="rejected_checks_required" if unchecked else "rejected_protected",
                     rejection_reason=e.message,
                 )
             )
@@ -1406,6 +1446,7 @@ async def handle_memory_import_curated(
         merged=merged,
         rejected=rejected,
         skipped=skipped,
+        skipped_protected=protected,
     )
 
 

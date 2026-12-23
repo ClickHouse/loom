@@ -1680,6 +1680,9 @@ async def listing_rows(
     )
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows)
+    # A code answer prints its lessons from these rows: a lesson's receipt takes the
+    # revision noted here. Each row carries its namespace.
+    note_selected(input.namespace, rows)
     return [
         _with_ids(_hit(r, input), r)
         | {"code_symbols": _located_names(r.get("links", []))}

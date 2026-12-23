@@ -1047,8 +1047,12 @@ def test_every_code_result_op_is_wrapped_with_its_files() -> None:
     }
     for name, (inner, paths_of) in wanted.items():
         op = OPERATIONS_BY_NAME[name]
-        assert op.handler.handler is inner, name
-        assert op.handler.paths_of is paths_of, name
+        # A receipted op's read-receipt wrapper holds it (code.search's), outside the lessons.
+        held = op.handler
+        if not isinstance(held, result_lessons.WithLessons):
+            held = held.__wrapped__
+        assert held.handler is inner, name
+        assert held.paths_of is paths_of, name
         assert {"include_lessons", "lesson_namespaces"} <= set(op.input_model.model_fields)
         assert "lessons" in op.output_model.model_fields
 

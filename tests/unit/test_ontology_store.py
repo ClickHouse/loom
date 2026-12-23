@@ -1,6 +1,6 @@
 """loom.namespace_ontology's statements on clickhouse-local against the production table:
 a written entry reads back whole, the newest version answers, and the cache's snapshot
-keeps every relation verb but only accepted entries of other kinds."""
+keeps every relation verb and the accepted and pending entries of the other kinds."""
 
 from __future__ import annotations
 
@@ -80,7 +80,9 @@ async def test_the_newest_version_answers(tmp_path: Path) -> None:
     assert read is not None and (read["inverse"], read["updated_at"]) == ("", later)
 
 
-async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Path) -> None:
+async def test_the_snapshot_keeps_every_relation_and_accepted_and_pending_types(
+    tmp_path: Path,
+) -> None:
     ch = KeptCH(tmp_path, ddl("namespace_ontology"))
     for row in (
         _row("entity_type", "service", description="x" * 20),
@@ -93,14 +95,15 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Pa
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
     rows = await store.read_snapshot("acme", "eng", chars=5, ch=ch)  # type: ignore[arg-type]
     assert [(r["kind"], r["name"], r["status"], r["description"]) for r in rows] == [
+        ("entity_type", "draft", "pending", ""),
         ("entity_type", "service", "accepted", "xxxxx"),
         ("relation_verb", "backport_of", "tombstoned", ""),
         ("relation_verb", "closes", "pending", ""),
         ("relation_verb", "works_at", "accepted", ""),
     ]
-    assert rows[1]["aliases"] == ["backports"] and rows[3]["cardinality"] == "one"
+    assert rows[2]["aliases"] == ["backports"] and rows[4]["cardinality"] == "one"
     # The cache reads the transitive flag, and no other vocabulary field.
-    assert [r["transitive"] for r in rows] == [0, 0, 0, 1]
+    assert [r["transitive"] for r in rows] == [0, 0, 0, 0, 1]
     assert not {"usage_notes", "code_refs", "ever_accepted"} & set(rows[0])
     accepted = await store.read_entries("acme", "eng", kind=None, status="accepted", ch=ch)  # type: ignore[arg-type]
     assert [r["name"] for r in accepted] == ["service", "backport_of", "closes", "works_at"]

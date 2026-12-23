@@ -404,7 +404,7 @@ def test_a_pause_journals_a_restrictive_record_before_its_write_and_a_resume_a_w
         async def stored(table: str, keyed: Any, pg_conn: Any) -> list[dict[str, Any]]:
             return [store._row(before, store._raw_columns(before))]
 
-        monkeypatch.setattr(governance_journal, "_stored", stored)
+        monkeypatch.setattr(governance_journal, "stored_rows", stored)
         await real_insert(src)
         fake.rows[KEY] = src
 

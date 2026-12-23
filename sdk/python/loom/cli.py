@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
-agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
-tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
+stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -206,8 +206,10 @@ answer: `not applied by the server: <field>`.
 
 `--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so
 the run lists what the call read; it adds nothing to the body and filters nothing.
-`--show-request-id` prints `request-id: <id>` on standard error after the answer:
-the id that names the call in the server's ledger and in a report about a search.
+`--show-request-id` prints `request-id: <id>` on standard error after the answer, and
+after the lines of a call that failed when the failure carries one: the id that names
+the call in the server's ledger, in a report about a search and in a report of the
+failure.
 
 A command declares session protection when its standard output is a terminal and it
 does not run as a workload agent, so the worker source operations answer a person at a
@@ -241,6 +243,7 @@ from loom import (
     cli_definitions,
     cli_docs,
     cli_erasure,
+    cli_facts,
     cli_fields,
     cli_git_hook,
     cli_guardrails,
@@ -324,6 +327,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("ontology", cli_ontology),
+    ("facts", cli_facts),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
@@ -923,7 +927,7 @@ def _call_parser(sub: Any) -> None:
     p.add_argument(
         "--show-request-id",
         action="store_true",
-        help="after the answer, print `request-id: <id>` on standard error",
+        help="after the answer or a failure, print `request-id: <id>` on standard error",
     )
     p.add_argument(
         "--list",
@@ -1295,6 +1299,10 @@ def _run(args: argparse.Namespace) -> int:
             )
         else:
             cli_output.report(_typed(args), e)
+            request_id = getattr(e, "request_id", "")
+            if request_id and getattr(args, "show_request_id", False):
+                # A failure is the call a report most needs to name.
+                print(f"request-id: {_escaped(request_id)}", file=sys.stderr)
         return 1
     return 0
 
@@ -1335,7 +1343,7 @@ def _run_call(args: argparse.Namespace) -> int:
     if ignored := cli_output.ignored_line(result):
         print(ignored, file=sys.stderr)
     if args.show_request_id and request_id:
-        print(f"request-id: {request_id}", file=sys.stderr)
+        print(f"request-id: {_escaped(request_id)}", file=sys.stderr)
     if hint := answer_hint(target, result):
         print(hint, file=sys.stderr)
     return 0
