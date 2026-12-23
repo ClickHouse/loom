@@ -1050,8 +1050,8 @@ async def _set_merge(
             dry_run=True,
         )
     # Auto-reinforce: bump evidence_count on the existing row when the
-    # namespace policy is "auto_reinforce". Fire-and-forget.
-    if merged_into_id:  # never a row outside the read scope
+    # namespace policy is "auto_reinforce", unless the caller asked for none. Fire-and-forget.
+    if merged_into_id and input._reinforce:  # never a row outside the read scope
         await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
     if input.relations and own_row is not None:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.

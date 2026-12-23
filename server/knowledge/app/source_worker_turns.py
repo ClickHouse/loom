@@ -1443,9 +1443,8 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         # Counted here, with no source or address, as the write's private scope drops
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
-    label = await _upload_label(turn.src.org, home, declared)
     async with _mirror_scope(turn.src, home):
-        return await _store_upload(turn, input, text, permissions, home, now, label)
+        return await _store_upload(turn, input, text, permissions, home, now, declared)
 
 
 async def _upload_label(org: str, home: str, declared: write_labels.Declared) -> LabelSet:
@@ -1532,15 +1531,17 @@ async def _store_upload(
     permissions: access_list.AccessList | None,
     home: str,
     now: datetime,
-    label: LabelSet,
+    declared: write_labels.Declared,
 ) -> KnowledgeSourceWorkerPutOutput:
     """Store the checked upload `text` as the source's copy at `home`, with
-    `permissions` for a mirrored source's copy, under `label`, whose removal entries are
-    stored first. A copy with the upload's hash and revision is left as it is, unless the
-    list it holds admits other readers, or is past half the source's bound, so a list the
-    worker reads again keeps the copy readable. A stored copy leaves one audit row with
-    its label's fields, the implicit declaration's included, and its address only by its
-    hash."""
+    `permissions` for a mirrored source's copy. A copy with the upload's hash and
+    revision is left as it is, unless the list it holds admits other readers, or is past
+    half the source's bound, so a list the worker reads again keeps the copy readable. A
+    copy about to be written is labelled from the source's declaration `declared`
+    (`_upload_label`), its label's removal entries stored first, so an upload that stores
+    nothing reads no run record and counts no declaration. A stored copy leaves one audit
+    row with its label's fields, the implicit declaration's included, and its address
+    only by its hash."""
     src = turn.src
     upload = _checked_upload(input)
     uri = copy_uri(src, input.document_id)
@@ -1621,6 +1622,7 @@ async def _store_upload(
             >= turn.config.max_documents
         ):
             return KnowledgeSourceWorkerPutOutput(status="over_cap")
+    label = await _upload_label(src.org, home, declared)
     await write_labels.record_write(src.org, home, label, actor=writer_actor() or "")
     request = KnowledgeUpsertInput(
         org=src.org,

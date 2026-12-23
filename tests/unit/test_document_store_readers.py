@@ -79,7 +79,7 @@ READS: dict[str, frozenset[str]] = {
             "heads_owed_in",
             "holds_protected",
             "known_uris",
-            "label_heads",
+            "label_columns_of_heads",
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",

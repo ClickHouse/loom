@@ -31,6 +31,7 @@ R1 = LabelSet(("r1#0",), (), "bot", "service_account")
 class Calls:
     def __init__(self) -> None:
         self.batched: list[list[str]] = []
+        self.batch_options: list[dict[str, Any]] = []
         self.alone: list[Any] = []
         self.recorded: list[tuple[str, LabelSet]] = []
         # memory key -> the error its write alone raises, or the answer's fields.
@@ -60,8 +61,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
         label = R1 if declared.labels or (replaced and replaced[0]) else PLAIN
         return label
 
-    async def batch(input: MemoryBulkSetInput, **_: Any) -> MemoryBulkSetOutput:
+    async def batch(input: MemoryBulkSetInput, **options: Any) -> MemoryBulkSetOutput:
         c.batched.append([e.memory_key for e in input.entries])
+        c.batch_options.append(options)
         return MemoryBulkSetOutput(
             written=[_BulkSetResult(memory_key=e.memory_key, version=1) for e in input.entries]
         )
@@ -70,14 +72,18 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
         c.alone.append(body)
         if body.memory_key in c.raises:
             raise c.raises[body.memory_key]
+        # As memory.set answers: a dry run with version 0 (`_set_dry_run_answer`), a merge
+        # with the version drawn before its verdict and the id merged into (`_set_merge`).
         answer = {
-            "version": 2,
+            "version": 0 if body.dry_run else 2,
             "memory_id": "m1",
             "conflict_verdict": "",
             "peers": [],
             "next": "",
             "status": "active",
             "retyped_from": "",
+            "noop": body.dry_run,
+            "dry_run": body.dry_run,
             "_label": None,
         }
         return SimpleNamespace(**{**answer, **c.answers.get(body.memory_key, {})})
@@ -214,6 +220,45 @@ async def test_a_dry_run_stores_no_label(calls: Calls) -> None:
     assert calls.recorded == [] and calls.alone[0].dry_run is True
 
 
+async def test_a_dry_run_of_a_write_alone_answers_as_the_batch_dry_run_does(
+    calls: Calls,
+) -> None:
+    """Fails when a dry run answers an entry written alone with the version 0 memory.set
+    answers every dry run with, which an import reads as a key that holds the text already
+    where the real run writes it, or answers a merge or a pinned rejection with an id."""
+    calls.answers = {
+        "merge": {"conflict_verdict": "merge", "memory_id": "m-peer"},
+        "pinned": {"conflict_verdict": "rejected", "memory_id": "m-pin"},
+    }
+    out, _ = await bulk_labels.write_labelled(
+        _input(*({"memory_key": k, "value": k, "labels": ["r1"]} for k in ("new", *calls.answers))),
+        op="memory.bulk_set",
+        dry_run=True,
+    )
+    new, merge, pinned = out.written
+    assert new.version > 0 and new.memory_id == "m1"
+    assert [(r.version, r.memory_id) for r in (merge, pinned)] == [(0, ""), (0, "")]
+    assert (out.merged, out.rejected_pinned) == (["merge"], ["pinned"])
+
+
+@pytest.mark.parametrize("reinforce", [True, False])
+async def test_the_calls_reinforce_reaches_the_batch_and_each_write_alone(
+    calls: Calls, reinforce: bool
+) -> None:
+    """Fails when a merge of an entry written alone reinforces the row merged into for a
+    call that reinforces nothing (an import, which a re-run would reinforce again)."""
+    await bulk_labels.write_labelled(
+        _input(
+            {"memory_key": "plain", "value": "one"},
+            {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
+        ),
+        op="memory.import",
+        reinforce=reinforce,
+    )
+    assert calls.batch_options[0]["reinforce"] is reinforce
+    assert calls.alone[0]._reinforce is reinforce
+
+
 async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdict(
     calls: Calls,
 ) -> None:
@@ -221,7 +266,7 @@ async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdic
     conflicts or is retyped, is left out of the call's lists an import reads."""
     calls.answers = {
         "proposal": {"status": "proposed"},
-        "merge": {"conflict_verdict": "merge", "version": 0},
+        "merge": {"conflict_verdict": "merge", "memory_id": "m-peer", "noop": True},
         "conflict": {"conflict_verdict": "conflict", "status": "conflicted"},
         "duplicate": {"conflict_verdict": "duplicate", "status": "duplicate"},
         "retyped": {"retyped_from": "procedural"},
@@ -237,6 +282,10 @@ async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdic
         ["duplicate"],
         ["retyped"],
     )
+    # A merge stored no row: no version, and not the id of the row it merged into.
+    merged = next(r for r in out.written if r.memory_key == "merge")
+    assert (merged.version, merged.memory_id) == (0, "")
+    assert all(r.version == 2 for r in out.written if r.memory_key != "merge")
 
 
 async def test_a_labelled_entry_its_write_refuses_is_listed_as_the_batch_lists_it(
@@ -269,6 +318,125 @@ async def test_a_labelled_entry_its_write_refuses_is_listed_as_the_batch_lists_i
     assert (out.skipped_pinned, out.rejected_pinned) == (["labelled"], ["near-pin"])
 
 
+@pytest.mark.parametrize("reinforce", [True, False])
+async def test_a_merge_reinforces_the_row_merged_into_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch, reinforce: bool
+) -> None:
+    """Fails when memory.set's merge reinforces the row merged into for a write that asks
+    for none (`_reinforce`), as an import's entry written alone does."""
+    import server.memory.store as memory_repo
+    from server.memory.app import conflicts, set_commit
+
+    stored = SimpleNamespace(
+        memory_id="m0",
+        memory_key="k",
+        value="v",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        evidence_count=1,
+        reinforcement_count=1,
+        valid_at=None,
+    )
+    reinforced: list[str] = []
+
+    async def get_by_id(*_: Any, **__: Any) -> Any:
+        return stored
+
+    async def reinforce_peer(_input: Any, memory_id: str, **_: Any) -> None:
+        reinforced.append(memory_id)
+
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(conflicts, "auto_reinforce_peer", reinforce_peer)
+    monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
+    body = MemorySetInput(org="acme", namespace="c", agent="a", memory_key="k", value="v")
+    body._reinforce = reinforce
+    w = SimpleNamespace(input=body, retyped_from="", version=1, new_sha="sha")
+    verdict = SimpleNamespace(existing_memory_id="m0", merge_scope="", peers=[], refines=[])
+    out = await set_commit._set_merge(w, None, None, verdict, [])
+    assert (out.conflict_verdict, out.memory_id) == ("merge", "m0")
+    assert reinforced == (["m0"] if reinforce else [])
+
+
+@pytest.fixture
+def importing(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """memory.import over `calls`, its keys holding nothing yet and the category `pets`
+    registered; the category links it stores."""
+    from server.memory.app import memory_import
+    from server.memory.store import categories
+    from server.observability import audit
+
+    linked: list[tuple[str, str]] = []
+
+    async def registered_ids(org: str, namespace: str, names: list[str]) -> dict[str, str]:
+        return {"pets": "cat-1"} if "pets" in names else {}
+
+    async def link_states(*_: Any) -> dict[tuple[str, str], bool]:
+        return {}
+
+    async def link(org: str, namespace: str, links: list[tuple[str, str]]) -> None:
+        linked.extend(links)
+
+    async def key_heads(*_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def emit(*_: Any, **__: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(memory_import, "request_scope", lambda: SimpleNamespace(narrowed=False))
+    monkeypatch.setattr(memory_import, "_key_heads", key_heads)
+    monkeypatch.setattr(categories, "registered_ids", registered_ids)
+    monkeypatch.setattr(categories, "link_states", link_states)
+    monkeypatch.setattr(categories, "link", link)
+    monkeypatch.setattr(audit, "emit", emit)
+    return linked
+
+
+async def test_an_import_entry_written_alone_that_merges_is_held_and_links_nothing(
+    calls: Calls, importing: list[tuple[str, str]]
+) -> None:
+    """Fails when an import entry written alone for its label answers `written` for a
+    merge, which memory.set answers with the version it drew before the verdict: the
+    entry would count among the written and link its category to a key that holds no row."""
+    from server.memory.api.models_import import MemoryImportInput
+    from server.memory.app.memory_import import handle_memory_import
+    from server.memory.domain.import_keys import import_key
+
+    item = {"value": "Dog is Biscuit.", "labels": ["r1"], "category": "pets"}
+    calls.answers = {import_key(item["value"]): {"conflict_verdict": "merge", "noop": True}}
+    out = await handle_memory_import(
+        MemoryImportInput(org="acme", namespace="c", agent="a", entries=[item])
+    )
+    (result,) = out.results
+    assert (result.outcome, result.reason, result.note) == ("held", "merge", "category_not_linked")
+    assert out.totals.written == 0 and importing == []
+    assert calls.alone[0]._reinforce is False
+
+
+async def test_an_import_dry_run_answers_a_write_alone_as_the_real_run_does(
+    calls: Calls, importing: list[tuple[str, str]]
+) -> None:
+    """Fails when a dry run answers an entry written alone for its label `skipped`
+    `unchanged` (memory.set answers every dry run with version 0) where the real run
+    writes it, or notes its category apart from the real run's."""
+    from server.memory.api.models_import import MemoryImportInput
+    from server.memory.app.memory_import import handle_memory_import
+
+    def run(dry_run: bool) -> MemoryImportInput:
+        return MemoryImportInput(
+            org="acme",
+            namespace="c",
+            agent="a",
+            entries=[{"value": "Dog is Biscuit.", "labels": ["r1"], "category": "pets"}],
+            dry_run=dry_run,
+        )
+
+    dry, real = [await handle_memory_import(run(d)) for d in (True, False)]
+    answered = [[(r.outcome, r.reason, r.note) for r in o.results] for o in (dry, real)]
+    assert answered == [[("written", "", "")]] * 2
+    assert len(importing) == 1  # the real run's link alone
+
+
 async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
     calls: Calls, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -280,10 +448,10 @@ async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
     }
     body_of = bulk_labels._alone_body
 
-    def alone_body(input: Any, entry: Any, label: Any, dry_run: bool) -> Any:
+    def alone_body(input: Any, entry: Any, label: Any, **options: bool) -> Any:
         if entry.memory_key == "invalid":
             MemorySetInput.model_validate({"org": "acme"})
-        return body_of(input, entry, label, dry_run)
+        return body_of(input, entry, label, **options)
 
     monkeypatch.setattr(bulk_labels, "_alone_body", alone_body)
     out, _ = await bulk_labels.write_labelled(

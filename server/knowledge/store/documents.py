@@ -396,7 +396,7 @@ async def head_labels(
 
 # What a write that keeps the label of the document it replaces selects: its version and
 # label columns, no title and no text.
-_HEAD_LABEL_COLUMNS = (
+_LABEL_COLUMNS = (
     "source_uri",
     "version",
     "superseded_at",
@@ -406,16 +406,14 @@ _HEAD_LABEL_COLUMNS = (
 )
 
 
-async def label_heads(
+async def label_columns_of_heads(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
     """Each source's live newest row as `get_many_by_uris` finds it for the caller's own
-    write (`own_write`), `_HEAD_LABEL_COLUMNS` only and its `namespace`: what a write's
-    label keeps of the document it replaces. Under the Postgres authority the newer of
-    the head and the ClickHouse row (`_newest`)."""
-    newest = await _newest(
-        org, namespace, source_uris, False, ch, _HEAD_LABEL_COLUMNS, own_write=True
-    )
+    write (`own_write`), `_LABEL_COLUMNS` only and its `namespace`: what a write's label
+    keeps of the document it replaces. Under the Postgres authority the newer of the head
+    and the ClickHouse row (`_newest`)."""
+    newest = await _newest(org, namespace, source_uris, False, ch, _LABEL_COLUMNS, own_write=True)
     return {
         uri: {**row, "namespace": namespace}
         for uri, row in newest.items()

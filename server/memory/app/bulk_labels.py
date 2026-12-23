@@ -1,20 +1,21 @@
 """Each entry of a bulk memory write labelled on its own (docs/architecture/labels.md).
 
 `memory.bulk_set` and `memory.import` read every key's live versions under the target and
-its derived shadow (`labels.key_pairs`, version and label columns only), then compute every
-entry's label before anything is written, from one read of the request's run evidence
-(`labels.one_call`), the entry's own declarations (`derived_from`, `derived_from_run`,
-`labels`, `derived_from_complete`) and the label of the version it replaces when that
-version is served to the writer. An entry whose label is refused answers that refusal's
-reason as its verdict and is not written; the others are. An entry whose label names and
-drops no namespace, over a key with no version in the shadow and none hidden from the
-writer, is written with the rest by the batch path. Every other entry, and every entry of
-its key, is written alone, in request order, as `memory.set` stores a labelled write: in
-the target's derived shadow, over the one current version of its key. The first
-`labels.ALONE_MAX` of them are; each one past them answers `labelled_entries_over_limit`,
-and so does every later entry of its key. A read that fails refuses the whole call before
-any write; a 5xx of an entry written alone fails the call after the batch and the entries
-before it were stored, which a retry restates.
+its derived shadow (`labels.key_pairs`, version and label columns only), then compute
+every entry's label before anything is written, from one read of the request's run
+evidence (`labels.one_call`), the entry's own declarations (`derived_from`,
+`derived_from_run`, `labels`, `derived_from_complete`) and the label of the version it
+replaces when that version is served to the writer. An entry whose label is refused
+answers that refusal's reason as its verdict and is not written; the others are. An entry
+whose label names and drops no namespace, over a key with no version in the shadow and
+none hidden from the writer, is written with the rest by the batch path. Every other
+entry, and every entry of its key, is written alone, in request order, as `memory.set`
+stores a labelled write: in the target's derived shadow, over the one current version of
+its key, answered as the batch answers an entry (a merge with no version, a dry run with
+the would-be one). The first `labels.ALONE_MAX` of them are; each one past them answers
+`labelled_entries_over_limit`, and so does every later entry of its key. A read that
+fails refuses the whole call before any write; a 5xx of an entry written alone fails the
+call after the batch and the entries before it were stored, which a retry restates.
 """
 
 from __future__ import annotations
@@ -44,9 +45,11 @@ from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import labels
 from server.memory.app.bulk_set import handle_memory_bulk_set, value_updates_enabled
+from server.memory.app.bulk_verdicts import NOT_LANDING
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.store import Identity
+from server.memory.store.rows import next_version
 from server.observability.event_args import validation_error_text
 
 MEMORY_BULK_SET: Final = "memory.bulk_set"
@@ -83,12 +86,18 @@ async def handle_memory_bulk_set_op(input: MemoryBulkSetInput) -> MemoryBulkSetO
 
 
 async def write_labelled(
-    input: MemoryBulkSetInput, *, op: str, dry_run: bool = False, **batch: Any
+    input: MemoryBulkSetInput,
+    *,
+    op: str,
+    dry_run: bool = False,
+    reinforce: bool = True,
+    **batch: Any,
 ) -> tuple[MemoryBulkSetOutput, list[LabelSet | None]]:
     """The bulk write of `input` for `op`, each entry labelled first, and each entry's
-    label (None for one its label refused). `batch`: the options of the batch path
-    (`handle_memory_bulk_set`) for the entries it writes. Every result carries
-    `label_checked` and `input_namespaces`."""
+    label (None for one its label refused). `reinforce`: whether the batch reinforces the
+    row that holds a restated or merged fact, and a write alone the row it merges into.
+    `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
+    entries it writes. Every result carries `label_checked` and `input_namespaces`."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     keys = [e.memory_key for e in input.entries]
     identity = Identity(
@@ -121,7 +130,9 @@ async def write_labelled(
     bodies: dict[int, MemorySetInput] = {}
     for i in alone[: labels.ALONE_MAX]:
         try:
-            bodies[i] = _alone_body(input, input.entries[i], _label(found[i]), dry_run)
+            bodies[i] = _alone_body(
+                input, input.entries[i], _label(found[i]), dry_run=dry_run, reinforce=reinforce
+            )
         except InvalidBody as e:
             refused = _write_refused_result(
                 keys[i], "VALIDATION_FAILED", validation_error_text(e.errors())
@@ -132,6 +143,7 @@ async def write_labelled(
         out = await handle_memory_bulk_set(
             input.model_copy(update={"entries": [input.entries[i] for i in plain]}),
             dry_run=dry_run,
+            reinforce=reinforce,
             **batch,
         )
         for i, r in zip(plain, out.written, strict=True):
@@ -152,8 +164,10 @@ async def write_labelled(
 def _call_options_skipped(input: MemoryBulkSetInput) -> tuple[str, ...]:
     """The options of the call that the batch would run and a write alone does not: the
     model-written context line, and value-update detection when it is on for the call."""
-    on = {"contextualize": input.contextualize}
-    on["detect_updates"] = value_updates_enabled(input.detect_updates)
+    on = {
+        "contextualize": input.contextualize,
+        "detect_updates": value_updates_enabled(input.detect_updates),
+    }
     return tuple(name for name, enabled in on.items() if enabled)
 
 
@@ -193,9 +207,15 @@ def _refused(memory_key: str, e: ValidationError) -> _BulkSetResult:
 
 
 def _alone_body(
-    input: MemoryBulkSetInput, entry: _BulkSetEntry, label: LabelSet, dry_run: bool
+    input: MemoryBulkSetInput,
+    entry: _BulkSetEntry,
+    label: LabelSet,
+    *,
+    dry_run: bool,
+    reinforce: bool,
 ) -> MemorySetInput:
-    """`entry` as the memory.set its write alone is, under `label`."""
+    """`entry` as the memory.set its write alone is, under `label`; a merge reinforces the
+    row merged into only with `reinforce`."""
     body = MemorySetInput.model_validate(
         {
             **input.model_dump(include=_CALL_FIELDS),
@@ -204,7 +224,7 @@ def _alone_body(
         }
     )
     body._grounding, body._evidence = entry.grounding, entry.evidence
-    body._label = label
+    body._label, body._reinforce = label, reinforce
     return body
 
 
@@ -217,10 +237,11 @@ async def _write_alone(
     skipped: tuple[str, ...],
 ) -> _BulkSetResult:
     """`entry` written as memory.set writes a labelled write, its label stored first
-    unless the call is a dry run (`write.store_label`), and listed where the batch lists
-    its verdict; a 4xx refusal of the write answers as the batch answers it, a 5xx fails
-    the call. Its `next` names the call options (`skipped`) and the entry fields the
-    write alone did not apply."""
+    unless the call is a dry run (`write.store_label`), answered with the version and id
+    the batch would answer (`_stored`) and listed where the batch lists its verdict; a 4xx
+    refusal of the write answers as the batch answers it, a 5xx fails the call. Its `next`
+    names the call options (`skipped`) and the entry fields the write alone did not
+    apply."""
     from server.memory.app import write
 
     try:
@@ -236,15 +257,27 @@ async def _write_alone(
     _list(out, entry.memory_key, written)
     dropped = [*skipped, *(f for f in _BATCH_ONLY if f in entry.model_fields_set)]
     note = f"stored alone for its label, without {', '.join(dropped)}" if dropped else ""
+    version, memory_id = _stored(written)
     return _BulkSetResult(
         memory_key=entry.memory_key,
-        version=written.version,
-        memory_id=written.memory_id,
+        version=version,
+        memory_id=memory_id,
         conflict_verdict=written.conflict_verdict,
         peers=written.peers,
         next=" ".join(n for n in (written.next, note) if n),
         **labels.reply_fields(written._label or label),
     )
+
+
+def _stored(written: MemorySetOutput) -> tuple[int, str]:
+    """The version and row id an entry written alone answers, as the batch answers its
+    own: none for a merge, or a dry run's pinned rejection, which store no row (memory.set
+    answers a merge with the version it drew before the verdict and the id of the row
+    merged into); the version the write would get for any other verdict of a dry run,
+    which memory.set answers as 0."""
+    if written.conflict_verdict in NOT_LANDING:
+        return 0, ""
+    return (next_version() if written.dry_run else written.version), written.memory_id
 
 
 def _list(out: MemoryBulkSetOutput, memory_key: str, written: MemorySetOutput) -> None:

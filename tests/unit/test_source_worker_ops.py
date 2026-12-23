@@ -1832,7 +1832,7 @@ class _Library:
     async def get_many(self, org: str, namespace: str, uris: list[str], **_: Any) -> list[Any]:
         return [documents_repo._hydrate(self.docs[uri]) for uri in uris if uri in self.docs]
 
-    async def label_heads(
+    async def label_columns_of_heads(
         self, org: str, namespace: str, uris: list[str], **_: Any
     ) -> dict[str, dict[str, Any]]:
         return {
@@ -1955,7 +1955,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
         setattr(world, name, getattr(fake, name))
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
-    monkeypatch.setattr(documents_repo, "label_heads", fake.label_heads)
+    monkeypatch.setattr(documents_repo, "label_columns_of_heads", fake.label_columns_of_heads)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)
@@ -3599,3 +3599,24 @@ def test_a_copy_whose_label_names_a_namespace_is_refused(
     )
     assert detail["namespaces"] == ["r1"]
     assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def test_an_upload_that_stores_nothing_reads_no_label(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload answered `unchanged` computes a label: it would read the run
+    records, refuse the upload when they cannot be read, and count a declaration with no
+    copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    labelled: list[Any] = []
+    label_for_write = turns.write_labels.label_for_write
+
+    async def counted(ctx: Any, declared: Any, **options: Any) -> LabelSet:
+        labelled.append(declared)
+        return await label_for_write(ctx, declared, **options)
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", counted)
+    assert _put(claim).status == "stored" and _put(claim).status == "unchanged"
+    assert len(labelled) == 1
+    assert [row["event_type"] for row in library.audits] == [PUT]

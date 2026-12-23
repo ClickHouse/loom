@@ -623,6 +623,9 @@ class MemorySetInput(_Identity, AudienceInput, LabelFields):
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
+    # an entry of a bulk write that reinforces nothing (memory.import) written alone.
+    _reinforce: bool = PrivateAttr(default=True)
 
     @field_validator("expire_reason")
     @classmethod

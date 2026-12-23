@@ -249,13 +249,13 @@ async def served_documents(
 ) -> dict[str, dict[str, Any]]:
     """The live document at each of `source_uris` the request is served, by address, as
     `served_document` chooses one, with its version and label columns alone
-    (`documents_repo.label_heads`): one read of each name for every address. An address
-    with no served document is absent."""
+    (`documents_repo.label_columns_of_heads`): one read of each name for every address.
+    An address with no served document is absent."""
     scope, names = await _served_names(org, namespace)
     uris = list(dict.fromkeys(source_uris))
     held: dict[str, list[dict[str, Any]]] = {}
     for found in await asyncio.gather(
-        *(documents_repo.label_heads(org, name, uris) for name in names)
+        *(documents_repo.label_columns_of_heads(org, name, uris) for name in names)
     ):
         for uri, row in found.items():
             held.setdefault(uri, []).append(row)
