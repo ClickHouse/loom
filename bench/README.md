@@ -213,6 +213,13 @@ built from it is right.
   and every ranking arm swept against it on the paired bootstrap bound.
 - **`hard_distractors.py`** — near-copies of the gold that differ in the one
   fact that matters: recall, MRR, intrusion and cite score before and after.
+- **`memory_degradation.py`** — recall under noise: 60 facts of one repository while
+  labelled noise grows to 80 percent of the rows (an undecided idea, an instruction for
+  one session, a rule of another repository, advice shown often and never used). Reads
+  `memory.search`, and what the coding plugin's prompt hook would print, by the plugin's
+  own code (`recall_body.mjs`, needs Node). Gates the facts among the first three and the
+  prompts that show another repository's rule; `--small` runs in CI. No model beyond the
+  embedder ([tiers](../docs/benchmarks/methodology.md#noise-tiers)).
 - **`plane_ablation.py`** — the same questions under `execution_planes` masks:
   which retrieval planes earn their keep.
 - **`retrieval_determinism.py`** — is `memory.search` a function of its
@@ -221,6 +228,9 @@ built from it is right.
   the release gate below.
 - **`extraction_eval.py`** / **`graph_eval.py`** — frozen extraction and
   triple-extraction regressions (`make bench-algorithm-gate`).
+- **`names_replaced.py`** — which notes a replaced decision marks, scored on a
+  labelled set with no server and no model
+  ([how to run it](../docs/benchmarks/running.md#names-a-replaced-decision-was-about)).
 - **`capture_precision.py`** — what a coding-session capture stores, scored
   without a judge: hand-written sessions go through the Claude Code plugin's
   own body builder (`capture_body.mjs`) to `memory.set_from_messages`
@@ -724,6 +734,12 @@ Latency, throughput and storage at scale.
   on synthetic vectors under a tenant filter: whether the index runs, its
   recall@10 and the bytes each read takes. Needs ClickHouse 26.8 or later and
   the `clickhouse-connect` package.
+- **`vector_concurrent_read.py`** — the exact scan and the codes-first read of
+  a scope smaller than ClickHouse's concurrent-read threshold, at the engine's
+  default and with `merge_tree_min_rows_for_concurrent_read`: each read's server
+  time, its ClickHouse CPU time and whether its rows change where rows tie on
+  distance at the cut. Needs ClickHouse 26.8 or later and the
+  `clickhouse-connect` package.
 - **`search_switch_ab.py`** — a one-switch A/B on a running server.
 
 `scripts/ops/benchmark.py` (not in `bench/`) load-tests a single op: "does
@@ -953,6 +969,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Why did query X miss?                                                          | `lme_diagnose.py` after longmemeval                                           |
 | Is recall holding without paying LLM-judge cost?                               | `quality.py`                                                                  |
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
+| Does the right memory stay on top as noise is added?                           | `memory_degradation.py` (free with a local embedder; `--small`: 12 facts)     |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |

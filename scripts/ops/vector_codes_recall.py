@@ -211,6 +211,7 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/app/search/sql.py",
         function="anchor_pool_sql",
         table="loom.memory_embeddings",
+        resolved="stated",
         final=True,
         # a default search's pool; the request's entities and dates only narrow the rows
         # it ranks, so the namespace is the most it reads
@@ -458,6 +459,7 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         file="server/memory/store/lexical_pool.py",
         function="level_nearest",
         table="loom.memory_embeddings",
+        resolved="stated",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
     Unprobed(
@@ -467,6 +469,19 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.chunks",
         reason="ranks only the chunks whose score from the postings is the page cut's "
         "(`{bits:UInt64}`)",
+    ),
+)
+
+# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces of
+# its table: that entry's probe of the cell's largest namespaces measures them.
+SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
+    Unprobed(
+        name="knowledge_audience_count",
+        file="server/knowledge/app/search.py",
+        function="_cut_scan",
+        table="loom.chunks",
+        reason="knowledge_scan's statement over the namespaces a request's audience cut; it "
+        "ranks their chunks to count them and serves none",
     ),
 )
 
@@ -924,7 +939,7 @@ class Probe:
             if sets is not None:
                 results[read] = sets
                 verdicts.append(line["verdict"])
-        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS):
+        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS, *SAME_STATEMENT_READS):
             self.say(f"not probed {site.name}: {site.reason}")
         for column, reason in UNRANKED.items():
             self.say(f"not ranked {column}: {reason}")

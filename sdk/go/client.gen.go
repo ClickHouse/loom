@@ -4316,6 +4316,9 @@ type NameMatch = wire.NameMatch
 // NameMember is a model used by Loom operations.
 type NameMember = wire.NameMember
 
+// NamesReplaced is a model used by Loom operations.
+type NamesReplaced = wire.NamesReplaced
+
 // NamespaceAccessibleEntry is a model used by Loom operations.
 type NamespaceAccessibleEntry = wire.NamespaceAccessibleEntry
 
@@ -4862,6 +4865,12 @@ type OutlineSession = wire.OutlineSession
 // Overlap is a model used by Loom operations.
 type Overlap = wire.Overlap
 
+// OverlayChangeWire is a model used by Loom operations.
+type OverlayChangeWire = wire.OverlayChangeWire
+
+// OverlayUnused is a model used by Loom operations.
+type OverlayUnused = wire.OverlayUnused
+
 // OwnerReadsRow is a model used by Loom operations.
 type OwnerReadsRow = wire.OwnerReadsRow
 
@@ -5164,6 +5173,9 @@ type ProposalPolicy = wire.ProposalPolicy
 
 // ProposalSource is a model used by Loom operations.
 type ProposalSource = wire.ProposalSource
+
+// ProtectedCounts is a model used by Loom operations.
+type ProtectedCounts = wire.ProtectedCounts
 
 // ProtectedPrefixOut is a model used by Loom operations.
 type ProtectedPrefixOut = wire.ProtectedPrefixOut
@@ -15658,7 +15670,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},

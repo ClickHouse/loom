@@ -540,6 +540,27 @@ def _register_replica_gauges(meter: Any, probe: Callable[[], CodeSeries] | None)
     )
 
 
+def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """Each search leg's searches of the last ten minutes and the median and 95th
+    percentile of their ClickHouse CPU seconds. No probe, no gauges. Cached one minute."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.search.leg_cpu_seconds",
+        callbacks=[_cached_series(cache, "search_leg_cpu_seconds")],
+        description="ClickHouse CPU seconds one search spent in a leg over the last 10 "
+        "minutes, by leg and quantile (0.5|0.95), from every replica's query log",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.search.leg_searches",
+        callbacks=[_cached_series(cache, "search_leg_searches")],
+        description="Searches whose statements read in a leg over the last 10 minutes, by leg",
+        unit="{search}",
+    )
+
+
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
     """A gauge callback reading one attributed series out of a TTL cache."""
 
@@ -2066,6 +2087,7 @@ def register_state_gauges(
     backup_probe: Callable[[], CodeSeries] | None = None,
     restore_drill_probe: Callable[[], CodeSeries] | None = None,
     replicas_probe: Callable[[], CodeSeries] | None = None,
+    search_leg_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -2093,6 +2115,9 @@ def register_state_gauges(
 
     `replicas_probe` feeds the ClickHouse replicas that are not active, from
     `system.replicas` on the lease holder.
+
+    `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
+    one `system.query_log` read over every replica on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -2111,6 +2136,7 @@ def register_state_gauges(
         _register_backup_gauges(meter, backup_probe)
         _register_restore_drill_gauge(meter, restore_drill_probe)
         _register_replica_gauges(meter, replicas_probe)
+        _register_search_leg_gauges(meter, search_leg_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)

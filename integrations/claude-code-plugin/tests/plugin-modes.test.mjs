@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
   MODES,
   PLANES,
+  errorRecallMode,
   planeEnabled,
   pluginMode,
   promptPointersMode,
@@ -210,6 +211,16 @@ test("the recall's mode: first unless set, topic by its name, on for every on-wo
   assert.equal(unknownRecallValue(option("x".repeat(200))), "x".repeat(24));
   // The prompt's context off rules every mode out.
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
+});
+
+test("nothing set gives the default the manifest names", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin", "plugin.json"), "utf8"));
+  const { prompt_recall: prompt, error_recall: error } = manifest.userConfig;
+  assert.equal(promptRecallMode({}), prompt.default);
+  assert.ok(prompt.description.startsWith(`\`${prompt.default}\` (default): `), prompt.description);
+  // Empty, so that the client saves no word and the plugin's own default applies.
+  assert.equal(error.default, "");
+  assert.ok(error.description.includes(` Empty (default): ${errorRecallMode({})}. `), error.description);
 });
 
 test("record_sessions: LOOM_RECORD_SESSIONS, then the plugin option, then ~/.loom/config.json; off when none is set", () => {

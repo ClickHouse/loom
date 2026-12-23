@@ -145,7 +145,10 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
+  `locked_skipped`, and so do
+  [protected memories](./conflicts-and-refusal.md#protected-memories), in
+  `skipped_protected`, unless a person clears them on their own call. Cleared values
+  receive the same permanent refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
@@ -178,9 +181,11 @@ Under the Postgres authority no TTL deletes memory, and the sweep acts on every 
 row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
-new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
-(admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
-keeps a live expiry.
+new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. With `memory_keys`, an agent's
+touch leaves each [protected memory](conflicts-and-refusal.md#protected-memories) it would
+end sooner, and lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one
+sweep for a namespace on demand, with `dry_run`. An edit to other fields keeps a live
+expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -1564,16 +1569,17 @@ version purged), those no stored version held any more (`already_removed`) and t
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents
-erased there for a platform admin only (`mirror_lines`); the source kinds whose upstream
-system keeps its own original (`upstream_holders`); the copies Loom holds no record of,
-which no erasure reaches (`held_outside`: a table source owner's raw copy, answers the
-chat app posted, Ask AI conversations a browser keeps, results callers kept); and two
-fixed sentences: what the erasure leaves inside a message, comment or block the source
-credits to another author, the code-host and tracker kinds named as "edits by others not
-checked" (`unattributed`), the same on every receipt, and what it covered, worded for the
-kind of view its requester confirmed it from, a namespace admin's, an org admin's or a
-platform admin's, the same on every receipt of that kind whoever reads it
-(`scope_sentence`).
+erased there for a platform admin only (`mirror_lines`: each rewritten, removed, or
+purged of every version that named the person below a head that no longer does); the
+source kinds whose upstream system keeps its own original (`upstream_holders`); the copies
+Loom holds no record of, which no erasure reaches (`held_outside`: a table source owner's
+raw copy, answers the chat app posted, Ask AI conversations a browser keeps, results
+callers kept); and two fixed sentences: what the erasure leaves inside a message, comment
+or block the source credits to another author, the code-host and tracker kinds named as
+"edits by others not checked" (`unattributed`), the same on every receipt, and what it
+covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
+an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
+it (`scope_sentence`).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them, a copy in an included mirror too;

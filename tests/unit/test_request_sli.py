@@ -190,7 +190,7 @@ def test_the_codes_the_transports_record_through_a_name_are_the_caller_s() -> No
         gates.ROLE_REFUSAL_CODE,
         "IDEMPOTENT_IN_PROGRESS",
         "IDEMPOTENT_CONFLICT",
-        nr.unknown_result("nope", [])["structuredContent"]["code"],
+        nr.unknown_result("nope", [], "o")["structuredContent"]["code"],
         _not_accessible_result("loom_memory_get", None, "n", org="o")["structuredContent"]["code"],
         _not_accessible_result("loom_code_search", None, "code-x", org="o")["structuredContent"][
             "code"
