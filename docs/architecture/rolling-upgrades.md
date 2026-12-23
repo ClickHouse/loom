@@ -17039,10 +17039,11 @@ in ClickHouse as before.
      `memory.bulk_set`, `memory.append_batch` and `memory.revision` receipts of a `high`
      row leave `content_sha256` out (`''` in a bulk row's list); its `memory.amend`,
      `decision.review` and `knowledge.suites.submit_results` rows keep no content hash; and
-     its `memory.user_corrections.undecline` row keeps a subject's length alone, not its
-     digest. N-1 keeps all of these. So the two builds store another map and `_sha256` for
-     a call that sends a field N withholds, every `memory.set`, `memory.pin`, `memory.lock`
-     and `memory.apply` among them, an argument
+     its `memory.user_corrections.undecline` row keeps a subject's length, and its
+     `memory.cross_promote`, `memory.copy_to` and proposal rows a rationale's or a
+     reason's, in place of a digest. N-1 keeps all of these. So the two builds store
+     another map and `_sha256` for a call that sends a field N withholds, every
+     `memory.set`, `memory.pin`, `memory.lock` and `memory.apply` among them, an argument
      named for a SHA-256, a record's text or a free-text `outcome`, a conditional text over
      4 KiB included, and for an answer that holds a `content_sha256` but on `skill.get`;
      they store the same map only for a call with none of these. Each build writes its own

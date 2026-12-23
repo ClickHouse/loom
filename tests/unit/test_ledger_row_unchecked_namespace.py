@@ -36,7 +36,12 @@ from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain.policy_rules import PolicyDecision
 from server.insights.app import mentor
 from server.observability import event_args
-from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, UNPLACED_ROW_KEYS
+from server.observability.event_args import (
+    IDENTIFIER_KEYS,
+    TEXT_KEYS,
+    UNPLACED_ROW_KEYS,
+    WITHHELD_KEY,
+)
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -359,9 +364,10 @@ def test_a_copy_is_filed_in_the_namespace_it_writes_to_once_its_check_admits_the
 ) -> None:
     """Fails when the row of a copy refused at its destination check, which no check
     placed, names a namespace or holds the source namespace, the source or destination
-    key or the digest of its rationale; or when the row of a copy the destination check
-    admitted is filed outside the namespace it writes to or loses one of them; or when
-    the mentor is handed another namespace than that row is filed in."""
+    key or anything of its rationale; or when the row of a copy the destination check
+    admitted is filed outside the namespace it writes to, loses one of the names, or keeps
+    more of its rationale than its length; or when the mentor is handed another namespace
+    than that row is filed in."""
     assert names_unchecked_namespace(_COPY) and "namespace" not in _COPY.input_model.model_fields
     refused = _refused(env, env.copies, _copy("other"), transport, "AUTH_INSUFFICIENT")
     assert _tenant(refused) == ("o", "-")
@@ -370,7 +376,8 @@ def test_a_copy_is_filed_in_the_namespace_it_writes_to_once_its_check_admits_the
     row = _serve(env, env.copies, _copy("n"), transport)
     assert _tenant(row) == ("o", "n")
     assert (row.args["from_namespace"], row.args["memory_key"]) == ("n", _KEY)
-    assert row.args["target_key"] == "copy-canary" and row.args["rationale"].endswith(_DIGEST)
+    assert row.args["target_key"] == "copy-canary" and "rationale" not in row.args
+    assert row.args[WITHHELD_KEY] == f"rationale={len(_TEXT)}"
     assert _handed(env)[:2] == ("o", "n")
 
 

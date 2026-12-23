@@ -154,13 +154,14 @@ def test_memory_apply_audit_row_keeps_the_keys_it_named(monkeypatch) -> None:
     subject = _audited_subject(monkeypatch, "memory.apply", body)
     assert subject["target"]["keys"] == ["k1", "k2"] and subject["target"]["rows"] is None
     assert (subject["action"], subject["dry_run"]) == ("delete", True)
-    assert subject["reason"] == _digest(SECRET)
+    assert subject["reason"] == {"chars": len(SECRET)}
 
 
 def test_memory_apply_audit_row_keeps_the_rows_it_named(monkeypatch) -> None:
     """An enforcing call's audit row names each row it was asked to change: the key and
     the version as decimal text. The default subject would hash the list whole and name
-    no key; the reason stays a hash."""
+    no key; the reason, which the rows keep as `lock_reason` or `expire_reason`, keeps its
+    length alone."""
     big = 2**53 + 1
     body = MemoryApplyInput(
         org="o",
@@ -180,7 +181,7 @@ def test_memory_apply_audit_row_keeps_the_rows_it_named(monkeypatch) -> None:
     ]
     assert subject["target"]["keys"] is None
     assert (subject["action"], subject["dry_run"]) == ("delete", False)
-    assert subject["reason"] == _digest(SECRET)
+    assert subject["reason"] == {"chars": len(SECRET)}
     assert SECRET not in json.dumps(subject)
 
 

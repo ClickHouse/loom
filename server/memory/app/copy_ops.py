@@ -404,7 +404,7 @@ async def handle_memory_cross_promote(
             "to_memory_id": target_memory_id,
             "memory_key": target_key,
             "memory_type": src.memory_type,
-            "rationale": _audit.digest(input.rationale) if input.rationale else "",
+            "rationale": {"chars": len(input.rationale)} if input.rationale else "",
         },
         request_id=target_memory_id,
     )
@@ -528,7 +528,7 @@ async def handle_memory_copy_to(
             "to_memory_id": target_memory_id,
             "memory_key": target_key,
             "memory_type": src.memory_type,
-            "rationale": _audit.digest(input.rationale) if input.rationale else "",
+            "rationale": {"chars": len(input.rationale)} if input.rationale else "",
         },
         request_id=target_memory_id,
     )
