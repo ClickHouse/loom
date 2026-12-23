@@ -83,15 +83,6 @@ PRIOR_BOOST_SETTING: Final = "search_prior_max_boost"
 PRIORS: Final = ("current", "authoritative")
 # The half-life of the recency leg of `prefer` `recent`.
 RECENCY_HALF_LIFE_SETTING: Final = "search_prior_recent_half_life_days"
-# The conditions of the runs that fuse each leg whose part in the fusion a report's knobs
-# decide (`_unfused_legs`): only they read its weight. No document search fuses `live`.
-LEG_RUNS: Final = {
-    "lexical": ("search_mode hybrid", "a lexical_weight above 0"),
-    "keys": ("search_mode hybrid",),
-    "literal": ("search_mode hybrid", "--param literal=auto"),
-    "recency": ("--param prefer naming recent",),
-    "rewrite": ("--param rewrite=on, on a deployment that turns the leg on",),
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,39 +208,50 @@ def _fused(report: Mapping[str, Any]) -> bool:
     return mode == "hybrid" or (mode == "semantic" and _ran_at(report, "rewrite") == "on")
 
 
-def _unfused_legs(report: Mapping[str, Any]) -> set[str]:
-    """The legs whose weight no request of a fused report (`_fused`) reads: `live`, which
-    no document search fuses, and each leg its knobs keep out of the fusion: the lexical,
-    exact-key and literal legs outside hybrid mode, the lexical leg under a
-    `lexical_weight` of 0, which scales its weight to nothing, the literal leg without
-    `literal: "auto"`, the recency leg without `prefer` `recent` and the rewrite leg
-    without `rewrite: "on"`. A leg left out may still go unread, as the exact-key leg does
-    when no query names a key."""
-    out = {"live"}
-    if _ran_at(report, "search_mode") != "hybrid":
-        out |= {"lexical", "keys", "literal"}
-    if _ran_at(report, "lexical_weight") == 0:
-        out.add("lexical")
-    if _ran_at(report, "literal") != "auto":
-        out.add("literal")
-    if "recent" not in _ran_at(report, "prefer"):
-        out.add("recency")
-    if _ran_at(report, "rewrite") != "on":
-        out.add("rewrite")
-    return out
-
-
-# Whether a report's knobs already meet each condition of `LEG_RUNS`: a refusal names only
-# the ones they do not, so it never asks for what the runs already do.
-_RAN_WITH: Final[dict[str, Callable[[Mapping[str, Any]], bool]]] = {
-    "search_mode hybrid": lambda report: _ran_at(report, "search_mode") == "hybrid",
-    "a lexical_weight above 0": lambda report: _ran_at(report, "lexical_weight") != 0,
-    "--param literal=auto": lambda report: _ran_at(report, "literal") == "auto",
-    "--param prefer naming recent": lambda report: "recent" in _ran_at(report, "prefer"),
-    "--param rewrite=on, on a deployment that turns the leg on": (
-        lambda report: _ran_at(report, "rewrite") == "on"
+# A condition of a run that fuses a leg: as a refusal names it, and whether a report's knobs
+# meet it.
+_Condition = tuple[str, Callable[[Mapping[str, Any]], bool]]
+_HYBRID: Final[_Condition] = (
+    "search_mode hybrid",
+    lambda report: _ran_at(report, "search_mode") == "hybrid",
+)
+# The conditions of the runs that fuse each leg whose part in the fusion a report's knobs
+# decide: only they read its weight. No document search fuses `live`.
+LEG_RUNS: Final[dict[str, tuple[_Condition, ...]]] = {
+    "lexical": (
+        _HYBRID,
+        # A lexical_weight of 0 scales the leg's weight to nothing.
+        ("a lexical_weight above 0", lambda report: _ran_at(report, "lexical_weight") != 0),
+    ),
+    "keys": (_HYBRID,),
+    "literal": (
+        _HYBRID,
+        ("--param literal=auto", lambda report: _ran_at(report, "literal") == "auto"),
+    ),
+    "recency": (
+        ("--param prefer naming recent", lambda report: "recent" in _ran_at(report, "prefer")),
+    ),
+    "rewrite": (
+        (
+            "--param rewrite=on, on a deployment that turns the leg on",
+            lambda report: _ran_at(report, "rewrite") == "on",
+        ),
     ),
 }
+
+
+def _unmet(report: Mapping[str, Any], leg: str) -> tuple[str, ...]:
+    """The conditions of the runs that fuse `leg` (`LEG_RUNS`) that `report`'s knobs do
+    not meet, as a refusal names them."""
+    return tuple(text for text, met in LEG_RUNS[leg] if not met(report))
+
+
+def _unfused_legs(report: Mapping[str, Any]) -> set[str]:
+    """The legs whose weight no request of a fused report (`_fused`) reads: `live`, which
+    no document search fuses, and each leg of `LEG_RUNS` with a condition its knobs do not
+    meet. A leg left out may still go unread, as the exact-key leg does when no query names
+    a key."""
+    return {"live"} | {leg for leg in LEG_RUNS if _unmet(report, leg)}
 
 
 def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | None:
@@ -266,13 +268,7 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     changed = sorted(leg for leg in {*a, *b} if a.get(leg) != b.get(leg))
     if not changed or not set(changed) <= _unfused_legs(report):
         return None
-    needs = list(
-        dict.fromkeys(
-            tuple(condition for condition in LEG_RUNS[leg] if not _RAN_WITH[condition](report))
-            for leg in changed
-            if leg in LEG_RUNS
-        )
-    )
+    needs = list(dict.fromkeys(_unmet(report, leg) for leg in changed if leg in LEG_RUNS))
     runs = [" and ".join(need) for need in needs if not any(set(n) < set(need) for n in needs)]
     why = f"they change only legs their requests do not fuse ({', '.join(changed)})"
     if not runs:
