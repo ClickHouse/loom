@@ -18182,6 +18182,7 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
         "org": org,
         "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
         "reads_as": ["support"],
+        "generate_key": True,
     }
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
@@ -18349,7 +18350,12 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
         subject="operator@example.com",
         is_service_account=False,
     )
-    body = {"name": bot, "org": org, "namespace_roles": [f"{n}=viewer", f"{r}=viewer"]}
+    body = {
+        "name": bot,
+        "org": org,
+        "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
+        "generate_key": True,
+    }
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
     now = datetime.now(UTC)
