@@ -32,11 +32,13 @@ NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
 
 
-def session_pred(column: str, namespace_column: str = "namespace") -> str:
-    """One session's rows of a table that keys the session by `column`
-    (`scopes.SESSION_TABLES`), in the namespace `namespace_column` names
+def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
+    """One session's rows of a table that names the session in one of `columns`
+    (`scopes.session_columns`), in the namespace `namespace_column` names
     (`scopes.SESSION_NAMESPACE_COLUMNS`)."""
-    return f"{namespace_column} = {{ns:String}} AND {column} = {{sid:String}}"
+    named = " OR ".join(f"{column} = {{sid:String}}" for column in columns)
+    match = named if len(columns) == 1 else f"({named})"
+    return f"{namespace_column} = {{ns:String}} AND {match}"
 
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
@@ -367,6 +369,10 @@ SUGGESTION_PERSON = "(user_id = {uid:String} OR target_user_id = {uid:String})"
 # a team row (a plugin capture names no user) no other column names them.
 SUGGESTION_ACTOR = f"({names_user('decided_by')} OR arrayExists(o -> {names_user('o')}, owners))"
 SUGGESTION_ERASED = f"({SUGGESTION_PERSON} OR {SUGGESTION_ACTOR})"
+# A change request on the user's memory or that they made, under any of their spellings.
+CHANGE_REQUEST_PERSON = f"(user_id = {{uid:String}} OR {names_user('asked_by')})"
+# A decision of the user's on a request about another's memory.
+CHANGE_REQUEST_DECIDED = names_user("decided_by")
 # Every version of the suggestions a step read, by namespace and fingerprint: a mutation
 # takes no subquery.
 SUGGESTION_FPS = "(namespace, fingerprint) IN {pairs:Array(Tuple(String, FixedString(64)))}"

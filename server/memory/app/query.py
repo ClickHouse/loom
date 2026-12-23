@@ -861,12 +861,12 @@ def _project_entries(out: MemoryListOutput, keep: frozenset[str] | None) -> Memo
 
 
 # JSON field names are concatenated into SQL, so they must be safe identifiers.
-_SAFE_IDENT_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
+_SAFE_IDENT_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
 _AGGREGATE_FUNCS = frozenset({"count", "sum", "avg", "min", "max"})
 
 
 def _assert_safe_ident(name: str, label: str) -> None:
-    if not _SAFE_IDENT_RE.match(name or ""):
+    if not _SAFE_IDENT_RE.fullmatch(name or ""):
         raise HTTPException(
             status_code=400,
             detail={
