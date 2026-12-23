@@ -81,6 +81,17 @@ test("the record of a failure is the first in the pack that names it, not seen a
   assert.equal(cite(['- [memory:acme/a] (code moved: `a` is now at ops/9000.py) "Start it first."']), undefined);
 });
 
+test("the lead of a replaced decision matches no token", () => {
+  const lead = "names `DB_HOST`; a decision about port 9000 was replaced on 3 December (acme/ports/9000). ";
+  const line = (text) => `- [memory:acme/a by=human:dana] (undecided) ${lead}${JSON.stringify(text)}`;
+  const variable = { tokens: [{ kind: "variable", text: "DB_HOST" }] };
+  for (const ask of [PORT, variable]) assert.equal(record(pack([line("Start the stack first.")]), { ask }), null);
+  // A note that names it itself is shown with the lead, also when it is cut.
+  assert.equal(record(pack([line("Set DB_HOST.")]), { ask: variable }).line, line("Set DB_HOST."));
+  const long = record(pack([line(`Set DB_HOST. ${"Start it before the tests. ".repeat(60)}`)]), { ask: variable }).line;
+  assert.ok(long.length <= ERROR_RECORD_MAX && long.startsWith(line("Set DB_HOST. Start").slice(0, -1)), long);
+});
+
 test("the text of a decision keeps its backslashes, which only a quoted value escapes", () => {
   const path = pack(["- [acme/d by=human:dana] 2026-11-20 The sockets are in C:\\temp\\9000"], "decisions");
   assert.equal(record(path)?.cite, "decision:acme/d");

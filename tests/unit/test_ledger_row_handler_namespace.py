@@ -1287,7 +1287,9 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
-            written = decision_review._correct(review, head, [], "human:reviewer", sha, False)
+            written = decision_review._correct(
+                review, head, [], "human:reviewer", sha, False, mark=""
+            )
         else:
             mark = SimpleNamespace(review_id="r1")
             written = decision_review._write_reject(head, [], mark, sha, undo=False)

@@ -76,10 +76,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
    row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
-   A restatement that keeps its row's scope reads the pinned row of that scope instead.
+   A restatement that keeps its row's scope reads the pinned row of that scope instead. One
+   that brings back the writer's own pinned row, expired or ended, reads who else holds the
+   key there.
    A revision, a copy and a restore ask the same before they write
    (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
-   between the read and the insert is missed, as by the close-peer check.
+   between the read and the insert is missed, as by the close-peer check. Where only
+   people change [protected memories](security.md#memory-protection), an agent's new pin,
+   and a new text or scope under a pin an agent made, beside a pinned row a person stands
+   behind answers 423. With that rule on or off, an agent's restatement of a protected row
+   keeps its type, scope, end, sensitivity and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -2668,9 +2674,14 @@ A record names its decision by `memory_id` with the row's identity tuple, its `a
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
 the names of the fields a correction changed (never text), a reason and a note. A
-`withdraw` names the record it undoes. `server/memory/domain/review_state.py` holds every
-fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`,
-`adopted`, `standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+`confirm` or `correct` an agent made with a person's token names `as_agent` among its
+fields, which no read serves: `projection` puts the confirmations people made themselves
+before it, and the attestation it projects alone is marked `verified_via` `agent`. The
+person's own confirmation after it is no repeat. A `withdraw` names the record it
+undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
+and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
+`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
+`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 
@@ -2679,8 +2690,9 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   the head, write the record, then the projected attestation. A repeat by an actor who
   already stands at the current content writes no record: its `verified_at` moves to the
   first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. A revoke decides from the records, not from the column, whether
-  anything stands.
+  reads fresh again. An agent's or a service account's call over a person's own
+  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
+  from the records, not from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head

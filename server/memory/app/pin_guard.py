@@ -10,10 +10,11 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.memory.app.set_commit import _peer_in_read_scope
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, protection
 from server.memory.domain.conflicts import pinned_key_text
+from server.memory.domain.protection import AGENT, MemoryProtectedError
 from server.memory.domain.temporal_sql import LIVE_STATUSES
-from server.memory.store import conflict_candidates
+from server.memory.store import conflict_candidates, protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.rows import Identity, MemoryRow, row_field, served_now
 
@@ -51,32 +52,80 @@ def refuses(
     )
 
 
+def outranked(holder: PinnedHolder) -> bool:
+    """Whether an agent's new pin or pinned text would stand beside a row of another
+    identity that a person stands behind, over which reads would rank it."""
+    return not holder.own and bool(holder.held_by)
+
+
+def pin_stands(
+    head: MemoryRow | Mapping[str, Any] | None, scope_id: str, *, restated: bool
+) -> bool:
+    """Whether a pinned version over `head`, the writer's own row, gives the reads of
+    `scope_id` no new pinned text: it says again (`restated`) what the pinned head serves
+    there. One over a protected head is the commit's to judge."""
+    if head is None or not row_field(head, "pinned"):
+        return False
+    sha = str(row_field(head, "content_sha256"))
+    return protection.is_protected(head) or (restated and _keeps_text(head, sha, scope_id))
+
+
+async def pin_refusal(
+    memory_key: str, holder: PinnedHolder | None, *, org: str, namespace: str
+) -> MemoryProtectedError | None:
+    """The 423 of an agent's new pin or pinned text beside `holder` (`outranked`), where only
+    people change protected memories; None where it may stand."""
+    if holder is None or not outranked(holder) or not await protection_gate.of(org, namespace):
+        return None
+    named = _readable(holder)
+    return MemoryProtectedError(
+        memory_key,
+        holder.held_by,
+        "text",
+        memory_id=holder.memory_id if named else "",
+        version=holder.version if named else 0,
+    )
+
+
 async def refuse_beside_pin(
     row: Mapping[str, Any], *, ch: Any, head: MemoryRow | None = None
 ) -> None:
     """Refuse (409 PINNED_CONFLICT) the version row `row`, about to be written over `head`,
     where a pinned row holds its key and scope. One that pins, a proposal or a retired row
     passes, and so does one that keeps the text of `head`, unless it brings that text back
-    to reads: none of them asks."""
+    to reads: none of them asks, but for a new text under an agent's own pin, which may
+    stand beside no protected row (423, `pin_refusal`)."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
-    if row["pinned"] or row["status"] not in LIVE_STATUSES or _keeps_text(head, sha, scope_id, row):
+    pins = bool(row["pinned"])
+    if pins and not (row["pinned_by"] == AGENT and protection_gate.judges()):
+        return
+    if row["status"] not in LIVE_STATUSES or _keeps_text(head, sha, scope_id, row):
         return
     key = str(row["memory_key"])
     writer = Identity(**{field: row[field] for field in Identity.model_fields})
-    holders = await conflict_candidates.pinned_key_holders(ch, writer, [key], [scope_id])
+    holders = await conflict_candidates.pinned_key_holders(
+        ch, writer, [key], [scope_id], others=pins
+    )
     holder = holders.get((key, scope_id))
-    if holder is not None and refuses(holder, sha):
+    if pins:
+        if over := await pin_refusal(key, holder, org=writer.org, namespace=writer.namespace):
+            raise over
+    elif holder is not None and refuses(holder, sha):
         raise pinned_refusal(key, blocker_id(holder))
 
 
-async def refuse_new_text(head: MemoryRow, sha: str, tags: Sequence[str], *, ch: Any) -> bool:
-    """Refuse (409 PINNED_CONFLICT) a new text, of the hash `sha` and with `tags`, for the live
-    row `head` beside a pinned row, before it is embedded: no status its conflict check gives
-    it changes the answer. False for a revision not asked about: one that keeps the text or
-    is over a row that is not live is for `refuse_beside_pin`, once it has its status."""
+async def refuse_new_text(
+    head: MemoryRow, sha: str, tags: Sequence[str], standing_columns: Mapping[str, Any], *, ch: Any
+) -> bool:
+    """Refuse, as `refuse_beside_pin` does, a new text, of the hash `sha`, with `tags` and
+    with who stands behind it (`standing_columns`), for the live row `head` beside a pinned
+    row, before it is embedded: no status its conflict check gives it changes the answer.
+    False for a revision not asked about: one that keeps the text or is over a row that is
+    not live is for `refuse_beside_pin`, once it has its status."""
     if sha == head.content_sha256 or head.status not in LIVE_STATUSES:
         return False
-    await refuse_beside_pin(dict(head) | {"content_sha256": sha, "tags": tags}, ch=ch, head=head)
+    row = dict(head) | {"content_sha256": sha, "tags": tags, **standing_columns}
+    await refuse_beside_pin(row, ch=ch, head=head)
     return True
 
 
