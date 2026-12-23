@@ -182,6 +182,17 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_audit_key_history_kept() -> Iterator[None]:
+    """The governance journal's audit key history a process keeps (`audit_signing`)
+    starts and ends each test empty, so no test signs under another's journal."""
+    from server.insights.app import audit_signing
+
+    audit_signing._reset_for_tests()
+    yield
+    audit_signing._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """An SDK command reads the client config file `loom init` writes after a stored
     session (`loom.credentials.CONFIG_FILE`); no test reads the machine's. A test that

@@ -73,7 +73,7 @@ class _Found:
 # two seconds is still read for a caller that waits longer.
 _Key = tuple[str, str, Group, float]
 _kept: TtlCache[_Key, _Found] = TtlCache(
-    KEEP_S, name=OP, weigh=lambda found: len(found.rows) + 1, maxweight=_KEPT_ROWS
+    KEEP_S, name="memory.clean_up", weigh=lambda found: len(found.rows) + 1, maxweight=_KEPT_ROWS
 )
 _reading: SingleFlight[_Key, _Found] = SingleFlight()
 _dating: SingleFlight[tuple[str, float], str | None] = SingleFlight()

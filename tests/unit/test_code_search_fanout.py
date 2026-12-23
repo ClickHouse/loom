@@ -13,6 +13,7 @@ single-namespace ones.
 from __future__ import annotations
 
 import asyncio
+import uuid
 from typing import Any
 from unittest.mock import patch
 
@@ -26,7 +27,9 @@ from server.auth.jwt import AuthInfo
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import search_fanout as fo
 from server.code.app.search import handler as h
+from server.code.domain import search_scope
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
+from server.core.caller_regex import compile_caller_regex
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.operations.base import Role
 
@@ -737,3 +740,59 @@ def test_under_an_audience_the_gate_checks_a_list_or_group_search_for_the_caller
         "one withheld namespace": False,
         "one namespace the audience reads": True,
     }
+
+
+# ---- a regex pattern -------------------------------------------------------------------
+
+
+def _compiles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every pattern a search scope compiles from here on, in order."""
+    compiled: list[str] = []
+
+    def counted(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_caller_regex(pattern, **options)
+
+    monkeypatch.setattr(search_scope, "compile_caller_regex", counted)
+    return compiled
+
+
+class _Scoped(_Single):
+    """A member that builds the request's scope first, as the single-namespace search
+    does."""
+
+    async def __call__(self, inp: CodeSearchInput) -> CodeSearchOutput:
+        h._scope_of(inp)
+        return await super().__call__(inp)
+
+
+def test_a_fan_out_compiles_a_regex_pattern_once_for_its_members_and_its_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each member builds the request's scope, and so does the count of what the audience
+    is withheld. RE2's verdict on the pattern is kept, so the fan-out compiles it once."""
+    compiled = _compiles(monkeypatch)
+    counts = _Counts({"s": 3})
+    _narrowed(monkeypatch, {"a", "b", "c"}, counts)
+    single = _Scoped({ns: _out(ns, 1) for ns in "abc"})
+    # A pattern no other test's scope holds.
+    pattern = rf"quota_{uuid.uuid4().hex}\w+"
+    inp = _inp(namespaces=["a", "b", "c", "s"], pattern=pattern, regex=True)
+    out, _ = _fan_under(_GROUP_G, inp, single)
+    assert [c.namespace for c in single.calls] == ["a", "b", "c"] and len(out.results) == 3
+    [count] = counts.calls
+    assert (count["namespaces"], count["scope"].pattern) == (["s"], pattern)
+    assert compiled == [pattern]
+    # The other case is another program, so another verdict.
+    h._scope_of(inp.model_copy(update={"case_sensitive": True}))
+    assert compiled == [pattern, pattern]
+
+
+def test_a_refused_regex_pattern_is_refused_at_each_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refusal is not kept: each scope built on the pattern compiles it and refuses it."""
+    compiled = _compiles(monkeypatch)
+    refused = _inp(pattern="quota(", regex=True)
+    for _ in range(2):
+        with pytest.raises(ValidationError, match=r"missing \)"):
+            h._scope_of(refused)
+    assert compiled == ["quota(", "quota("]
