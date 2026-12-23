@@ -143,12 +143,12 @@ const KINDS = [
 ];
 const SOURCE_FILE =
   "c|cc|cpp|cs|cxx|dart|exs?|go|h|hh|hpp|java|[cm]?[jt]sx?|kts?|lua|php|py|rb|rs|scala|sh|sql|svelte|swift|vue|ya?ml";
-// `port 9000`, Python's `('127.0.0.1', 9000)` or `:9000`, but no line or column of a source
-// file (`app.py:1204`, `a.js:1:48213`) and no process id or date (`[1234:1234:1102/…]`).
-// `::1:9000` is an address with its port.
+// `port 9000`, Python's `('127.0.0.1', 9000)` or `:9000`, but no line or column of a file
+// (`app.py:1204`, `a.css:1:48213`), and in brackets no process id, date or part of an address
+// (`[1234:1234:1102/…]`, `[2001:db8::1234]`). `::1:9000` is an address with its port.
 const PORT = new RegExp(
   String.raw`\bport[ :=]+(\d{2,5})\b|\(['"][\w.:-]*['"], (\d{2,5})\b|` +
-    String.raw`(?<!\.(?:${SOURCE_FILE})|(?:\[|[^:]:)\d+):(\d{4,5})\b`,
+    String.raw`(?<!\.(?:${SOURCE_FILE})|\.[a-z]\w*:\d+|\[\d[\da-f:]*):(\d{4,5})\b`,
   "gi",
 );
 // What an error line names, by kind. A name before `: not found` holds a letter (no `404`),

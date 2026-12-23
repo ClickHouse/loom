@@ -671,21 +671,6 @@ export function cutRecord(text, max, key) {
 const LABEL_LEAD =
   /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended)[^()]*\) /;
 
-// What the server says of the code a record names (`code_change.note`): before the label on
-// a decision's line, after it on a memory's. The paths and names in it can hold parentheses
-// (`app/(auth)/page.tsx`, `operator()`).
-const CODE_NOTE = /^\((?:its code |the code it is about |code moved: )(?:[^()]|\([^()]*\))*\) /;
-
-/** Where the record's own text starts in its `line`: behind its labels (LABELS), the label
- *  that opens the text (LABEL_LEAD) and what is said of its code; 0 for a line with no labels. */
-export function textAt(line) {
-  const labels = LABELS.exec(line);
-  if (!labels) return 0;
-  let at = labels[0].length + 1;
-  for (const lead of [CODE_NOTE, LABEL_LEAD, CODE_NOTE]) at += lead.exec(line.slice(at))?.[0].length ?? 0;
-  return at;
-}
-
 /** Whether a record's line holds its stored text to the end: what follows its
  *  labels and the label that opens its text, without the key a line ends with
  *  (a key its label escapes, and every key from a server that repeats it),
@@ -717,6 +702,16 @@ const READ_ONE = "Read one in full with loom_memory_get (namespace and key are i
 // `(code moved: …) `. The names and paths it quotes can hold parentheses.
 const CODE_NOTE = /^\((?:its code |the code it |code moved:)(?:[^()]|\([^()]*\))*\) /;
 
+/** Where the record's own text starts in its `line`: behind its labels (LABELS), the label
+ *  that opens the text (LABEL_LEAD) and what is said of its code; 0 for a line with no labels. */
+export function textAt(line) {
+  const labels = LABELS.exec(line);
+  if (!labels) return 0;
+  let at = labels[0].length + 1;
+  for (const lead of [CODE_NOTE, LABEL_LEAD, CODE_NOTE]) at += lead.exec(line.slice(at))?.[0].length ?? 0;
+  return at;
+}
+
 // What the server ends a record's line with after its text and the mark serverRest reads: a
 // cut that names no call, the call that lists every claim of a disputed definition, and the
 // label of a dispute whose claims are not all printed, which alone is captured.
@@ -728,7 +723,7 @@ const JSON_STRING = /^"((?:[^"\\]|\\u[\da-fA-F]{4}|\\[^u])*)(?:"|\\(?:u[\da-fA-F
 
 /** The text of a record as its writer stored it: the string `text` opens as JSON, else
  *  `text` itself (an object, a decision's words). */
-function storedText(text) {
+export function storedText(text) {
   const found = text.match(JSON_STRING);
   try {
     return found ? JSON.parse(`"${found[1]}"`) : text;

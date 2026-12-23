@@ -81,6 +81,8 @@ test("what an error names: its port, package, variable or code; with none of the
     ["docker compose up", "Bind for 0.0.0.0:5432 failed: port is already allocated", ["port 5432"]],
     ["uvicorn app:app", "bind on address ('::1', 7777, 0, 0): address already in use", ["port 7777"]],
     ["node a.js", "Error: connect ECONNREFUSED ::1:5432", ["port 5432"]],
+    ["java -jar a.jar", "Connection refused: localhost/0:0:0:0:0:0:0:1:5432", ["port 5432"]],
+    ["go run .", "dial tcp [2001:db8:0:1234::5678]:5432: connect: connection refused", ["port 5432"]],
     ["celery worker", "Cannot connect to redis://localhost:6379/0: refused", ["port 6379"]],
     ["npm run build", "sh: 1: vite: not found", ["package vite"]],
     ["jq . a.json", "zsh: command not found: jq", ["package jq"]],
@@ -141,6 +143,7 @@ test("a line, a column, a process id or a date is no port, so it makes no other 
       "src/net.hpp:1310: fatal error: db.h: No such file or directory",
     ],
     ["dist/a.js:1:48213: connect ECONNREFUSED /run/db.sock", "dist/a.js:1:51877: connect ECONNREFUSED /run/db.sock"],
+    ["dist/a.css:1:48213: No such file or directory", "dist/a.css:1:51877: No such file or directory"],
   ]) {
     const asks = [one, other].map((line) => failed("make test", line));
     assert.deepEqual(asks.map(tokens), [["command make test"], ["command make test"]], one);

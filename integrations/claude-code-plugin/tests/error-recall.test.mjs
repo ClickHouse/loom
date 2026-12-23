@@ -86,6 +86,13 @@ test("the text of a decision keeps its backslashes, which only a quoted value es
   assert.equal(record(path)?.cite, "decision:acme/d");
 });
 
+test("a line break inside an object or a list is no letter of the word after it", () => {
+  const fix = "Start in this order:\n9000 ClickHouse";
+  for (const value of [{ fix }, [fix], [{ fix }]]) {
+    assert.equal(record(pack([`- [memory:acme/a] ${JSON.stringify(value)}`]))?.cite, "memory:acme/a");
+  }
+});
+
 test("a fix that the checkout holds is stated as the past fix it is", () => {
   const commit = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
   const res = {

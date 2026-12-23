@@ -10,6 +10,7 @@ import {
   neutraliseTagName,
   promptRecord,
   recalledDataBlock,
+  storedText,
   textAt,
 } from "./prompt-recall.mjs";
 import { namesToken } from "./error-signature.mjs";
@@ -77,19 +78,14 @@ function writtenBy(line) {
   return said && ` (${said})`;
 }
 
-/** The words a record says: the string its value holds, or its line's text as printed. Of a
- *  value that is no whole string, such as one the server cut, the quote that opens it is
- *  none of them, and an escape (`\n`) is a space or the character it stands for. */
+/** The words a record says: the string its value holds, or its line's text as printed. Of
+ *  other JSON (an object, a list, a string with the server's mark behind it) the quote that
+ *  opens it is none of them, and an escape (`\n`) is a space or the character it stands for. */
 function ownWords(line) {
   const text = line.slice(textAt(line));
-  try {
-    const value = JSON.parse(text);
-    if (typeof value === "string") return value;
-  } catch {
-    /* no JSON, or cut */
-  }
-  if (!text.startsWith('"')) return text;
-  return text.slice(1).replace(/\\(.)/g, (_, c) => ("nrt".includes(c) ? " " : c));
+  const words = storedText(text);
+  if (words !== text || !/^[[{]*"/.test(text)) return words;
+  return text.replace(/^"/, "").replace(/\\(.)/g, (_, c) => ("nrt".includes(c) ? " " : c));
 }
 
 /** The one record of the pack `res` that a failure (`ask`, errorAsk's) brings, `{ text,
