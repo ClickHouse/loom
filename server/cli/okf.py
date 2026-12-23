@@ -80,6 +80,7 @@ from server.core.naming import SENTINEL, fits_rule
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
+from server.memory.domain.conflicts import canonical
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
@@ -1469,6 +1470,40 @@ def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
     return {t for t in row_tags if t in payload_tags or not t.startswith(_SERVER_TAGS)}
 
 
+def _in_write_order(
+    planned: list[tuple[okf.Concept, dict[str, Any]]],
+) -> list[tuple[okf.Concept, dict[str, Any]]]:
+    """The concepts that do not pin, then the pins, then those that would take the place of
+    a pinned row if written before it.
+
+    A pinned row refuses a later write of a close text, and one of its key that does not
+    pin, so the bundle's own pins would keep its other rows out. But the target merges a
+    write into a row that holds its text under another key, and a merged write pins nothing:
+    an unpinned concept with the text of a pinned one goes after it, as the source's
+    duplicates do. Not when the pin's write names another user: it is judged against that
+    user's rows alone, and a shared row written after it would merge into the user's."""
+    pins: dict[str, set[tuple[str, str]]] = {}  # text -> (user_id, memory_key) of each pin
+    for _, p in planned:
+        if "pinned" in p:
+            pins.setdefault(_merge_text(p), set()).add((p["user_id"], p["memory_key"]))
+
+    def rank(item: tuple[okf.Concept, dict[str, Any]]) -> tuple[bool, bool]:
+        c, p = item
+        pinned = "pinned" in p
+        takes_place = not pinned and any(
+            user in (SENTINEL, p["user_id"]) and key != p["memory_key"]
+            for user, key in pins.get(_merge_text(p), ())
+        )
+        return _is_duplicate(c) or takes_place, pinned
+
+    return sorted(planned, key=rank)
+
+
+def _merge_text(payload: dict[str, Any]) -> str:
+    """The form of a value the server merges by: two that are equal are one fact."""
+    return canonical(json.dumps(payload["value"]))
+
+
 async def _import_concepts(
     client: _Client,
     org: str,
@@ -1481,25 +1516,13 @@ async def _import_concepts(
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
     `waiting`, as does the key of a pending proposal that already holds the concept. A
-    changed concept whose row is a pending proposal is written as one (`_set_body`).
-
-    Pinned concepts go after the others: a pinned row refuses a later write of a close text,
-    and one of its key that does not pin, so the bundle's own pins would keep its other rows
-    out. The source's duplicates go after the pins: one written first would take the place of
-    the pinned row it repeats."""
+    changed concept whose row is a pending proposal is written as one (`_set_body`)."""
     n: Counter[str] = Counter()
-    for c, payload in sorted(planned, key=lambda p: (_is_duplicate(p[0]), "pinned" in p[1])):
+    for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
         row = live.get(_row_of(payload))
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
-            n["unchanged"] += 1
-            if row.get("status") == "proposed":
-                # Not sent again, and still served to nobody until a review accepts it.
-                waiting.append(payload["memory_key"])
-            # A skipped row is re-attested when no attestation binds its current content.
-            unattested = row.get("verification") in ("none", "stale")
-            if args.verify and bundle_actor and not args.dry_run and unattested:
-                n[await _verify(client, org, args, payload, c)] += 1
+            n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             continue
         if row is not None and _moved_on(row, c):
             n["moved_on"] += 1
@@ -1516,8 +1539,21 @@ async def _import_concepts(
         try:
             res = await client.post("memory.set", _set_body(payload, row))
         except RuntimeError as e:
-            held = row is not None and _holds_text_and_pin(payload, row, _exported_sha256(c))
-            n.update(_refusal_counts(e, c, held=held))
+            if (
+                row is not None
+                and isinstance(e, _OpRefused)
+                and e.code == "PINNED_CONFLICT"
+                and _holds_text_and_pin(payload, row, _exported_sha256(c))
+            ):
+                # Only metadata differs, and the pin refuses it on every run: a scheduled copy
+                # that has the text must not fail each time.
+                print(
+                    f"  skipped {c.path}: a pinned memory refuses the change to its metadata; "
+                    "its text is already there"
+                )
+                n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
+            else:
+                n.update(_refusal_counts(e, c))
             continue
         verdict = res.get("conflict_verdict")
         if verdict == "merge":
@@ -1545,15 +1581,34 @@ async def _import_concepts(
     return n
 
 
+async def _left_as_is(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    c: okf.Concept,
+    payload: dict[str, Any],
+    row: dict[str, Any],
+    waiting: list[str],
+) -> list[str]:
+    """The summary counts of a concept whose text `row` already holds, and which the run
+    leaves as it is; `--verify` re-attests it when no attestation binds that text."""
+    counts = ["unchanged"]
+    if row.get("status") == "proposed":
+        # Still served to nobody until a review accepts it.
+        waiting.append(payload["memory_key"])
+    unattested = row.get("verification") in ("none", "stale")
+    if args.verify and not args.dry_run and unattested and okf.human_verified_actor(c):
+        counts.append(await _verify(client, org, args, payload, c))
+    return counts
+
+
 def _is_duplicate(c: okf.Concept) -> bool:
     """Whether the source held the concept as a duplicate of another row."""
     return str(c.loom.get("status") or "") == "duplicate"
 
 
-def _refusal_counts(e: RuntimeError, c: okf.Concept, *, held: bool) -> list[str]:
-    """The summary counts a refused write adds to; it prints the concept's line, except for
-    a duplicate a pin refuses, which is only counted. `held`: the target row already holds
-    the concept's text and pin (`_holds_text_and_pin`)."""
+def _refusal_counts(e: RuntimeError, c: okf.Concept) -> list[str]:
+    """The summary counts a refused write adds to; it prints the concept's line."""
     code, detail = (e.code, e.detail) if isinstance(e, _OpRefused) else ("", {})
     if code == "VALIDATION_FAILED" and detail.get("reason") == "forgotten":
         # A previous deletion at the target intentionally refuses this text.
@@ -1562,15 +1617,8 @@ def _refusal_counts(e: RuntimeError, c: okf.Concept, *, held: bool) -> list[str]
     if code == "PINNED_CONFLICT" and _is_duplicate(c) and _exported_sha256(c):
         # In the source's own words it adds nothing to the pinned row it repeats; a refused
         # edit of it would be lost, so that one is a failure.
+        print(f"  skipped {c.path}: a pinned memory refuses this duplicate")
         return ["merged"]
-    if code == "PINNED_CONFLICT" and held:
-        # Only metadata differs, and the pin refuses it on every run: a scheduled copy that
-        # has the text must not fail each time.
-        print(
-            f"  skipped {c.path}: a pinned memory refuses the change to its metadata; "
-            "its text is already there"
-        )
-        return ["unchanged"]
     suite = _suite_refusal(e)
     print(f"  ✗ {c.path}: {suite or e}", file=sys.stderr)
     if suite:

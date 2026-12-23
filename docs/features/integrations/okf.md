@@ -212,11 +212,17 @@ as unchanged and does not fail.
 
 Concepts that pin are written after the others, because a
 [pinned row refuses](../memory/conflicts-and-refusal.md#pinned-facts) an unpinned row of
-its key and a close text under another key. The source's duplicates
-(`loom.status: duplicate`) are written after the pins, so that none takes the place of the
-pinned row it repeats: the target merges a duplicate with the pinned row's text into that
-row and refuses one in other words. The run counts both as merged. A refused duplicate
-whose text was edited since the export counts as failed.
+its key and a close text under another key. Two kinds of concept are written after the
+pins, so that none takes the place of the pinned row it repeats:
+
+- The source's duplicates (`loom.status: duplicate`). The target merges a duplicate with
+  the pinned row's text into that row and refuses one in other words. The run counts both
+  as merged, and prints `skipped <path>: a pinned memory refuses this duplicate` for a
+  refused one. A refused duplicate whose text was edited since the export counts as failed.
+- An unpinned concept with a pinned one's text under another key. The target merges it into
+  the pinned row, or, when it belongs to another user, stores it as that user's row beside
+  the pinned one. A shared row with the text that a user pinned as their own is still
+  written before that pin: written after it, the shared row would merge into the user's.
 
 `loom.files` replaces the row's files, and `[]` clears them; without it, a write takes the
 files the text names, or keeps the row's when it names none. When the body was edited after

@@ -1943,12 +1943,40 @@ def test_pins_are_written_after_other_rows_and_before_duplicates(
     rows = [
         _entry("a", status="duplicate"),
         _entry("b", agent="first", pinned=True),
-        _entry("b", agent="second"),
+        _entry("b", agent="second", value="b is slow when the disk is full."),
         _entry("c"),
     ]
     assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
     sent = [(b["memory_key"], b["agent"]) for op, b in loom.calls if op == "memory.set"]
     assert sent == [("b", "second"), ("c", "writer-a"), ("b", "first"), ("a", "writer-a")]
+
+
+@pytest.mark.parametrize(
+    ("other", "pin", "first"),
+    [
+        ({}, {}, "pin"),
+        ({"value": "never raise the attempts above 3"}, {}, "pin"),
+        ({"user_id": "alice"}, {}, "pin"),
+        ({"user_id": "alice"}, {"user_id": "alice"}, "pin"),
+        ({}, {"user_id": "alice"}, "other"),
+        ({"memory_key": "pin", "agent": "writer-b"}, {}, "other"),
+        ({"value": "Never raise the attempts above 5."}, {}, "other"),
+    ],
+    ids=["text", "canonical", "shared-pin", "one-user", "shared-row", "same-key", "other-text"],
+)
+def test_a_concept_the_pinned_one_would_merge_into_is_written_after_it(
+    tmp_path: Path, loom: _FakeLoom, other: dict[str, Any], pin: dict[str, Any], first: str
+) -> None:
+    # The target merges a write into a row with its text under another key, among the rows
+    # of the user the write names, or all of them when it names none.
+    text = "Never raise the attempts above 3."
+    rows = [
+        _entry("other", **{"value": text, **other}),
+        _entry("pin", value=text, pinned=True, **pin),
+    ]
+    assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
+    sent = ["pin" if b.get("pinned") else "other" for op, b in loom.calls if op == "memory.set"]
+    assert sent == (["pin", "other"] if first == "pin" else ["other", "pin"])
 
 
 def _pin_refuses_every_set(loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1988,7 +2016,11 @@ def test_a_duplicate_a_pin_refuses_is_a_failure_only_once_edited(
         concept = root / "semantic" / "a.md"
         concept.write_text(concept.read_text().replace("3 attempts", "5 attempts"))
     assert _run(root) == ("1 failed" in counted)
-    assert f"0 written, 0 unchanged, {counted}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"0 written, 0 unchanged, {counted}" in out
+    assert ("skipped semantic/a.md: a pinned memory refuses this duplicate" in out) == (
+        "1 merged" in counted
+    )
 
 
 @pytest.mark.parametrize(
@@ -2016,6 +2048,18 @@ def test_a_change_a_pin_refuses_fails_the_run_unless_the_row_has_the_text(
     assert f"0 written, {counted}" in out
     assert failed == ("1 failed" in counted)
     assert ("skipped semantic/a.md: a pinned memory refuses" in out) == (not failed)
+
+
+def test_verify_re_attests_a_row_whose_new_tags_a_pin_refuses(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A person verified the memory at the source after the first copy, which adds a tag.
+    assert _run(_bundle(tmp_path / "1", [_entry("a")])) == 0
+    _pin_refuses_every_set(loom, monkeypatch)
+    loom.calls.clear()
+    verified = _entry("a", verification="human", verified_by="human:alice@example.com")
+    assert _run(_bundle(tmp_path / "2", [verified]), "--verify") == 0
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.verify"] == ["a"]
 
 
 def test_a_concept_with_a_source_is_written_on_every_run(tmp_path: Path, loom: _FakeLoom):

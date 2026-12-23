@@ -7,12 +7,13 @@ stay; a link removed at the source leaves the target with the import's own row o
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; a pinned row with files and an older
-row of its key, copied to another namespace, one beside its duplicates, and one retired by
-a decision at the source; a copy deleted at the target, which stays deleted and fails no
-run, beside a rejected one, which is written again; a raw chunk that quotes the deleted
-copy, which is left out while the chunk beside it is written; rows the target stores with
-other tags or another type than the bundle sends, which are written once; and the commands
-with no token on a server without sign-in, as Loom Lite runs."""
+row of its key, copied to another namespace, one beside its duplicates, one beside another
+user's row with its text, and one retired by a decision at the source; a copy deleted at
+the target, which stays deleted and fails no run, beside a rejected one, which is written
+again; a raw chunk that quotes the deleted copy, which is left out while the chunk beside
+it is written; rows the target stores with other tags or another type than the bundle
+sends, which are written once; and the commands with no token on a server without sign-in,
+as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -478,6 +479,50 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
         assert f"{written} written, {unchanged} unchanged, 0 failed, 2 merged into" in ran
         got = _op(url, token, org, "memory.get", {"namespace": dst, **pinned})
         assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
+
+
+def test_a_text_two_users_hold_is_copied_with_its_pin(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A shared pinned rule that a user's own row restates, and a shared fact that a user
+    pinned as their own. A copy that keeps each row's writer holds the four rows with their
+    pins, and a second import writes nothing. A copy under one agent folds each text into
+    one row, the pinned one."""
+    url, org = control_plane_url, unique_org("okftwo")
+    names = ("two", "two-copy", "two-merged")
+    src, dst, merged = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in names)
+    token = mint_test_token(org=org, namespaces=[src, dst, merged], subject="copier")
+    rule = "Never raise the retry attempts of the upload queue above 3."
+    fact = "The staging cluster restarts every Monday morning."
+    rows = [  # (user_id, memory_key, value, pinned)
+        ("-", "rules/retry-limit", rule, True),
+        ("alice", "notes/retry-limit", rule, False),
+        ("-", "facts/staging", fact, False),
+        ("alice", "notes/staging", fact, True),
+    ]
+    for user, key, value, pinned in rows:
+        row = {"agent": "claude", "user_id": user, "memory_key": key, "value": value}
+        _op(url, token, org, "memory.set", {"namespace": src, **row, "pinned": pinned})
+
+    bundle = str(tmp_path / "bundle")
+    _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
+    to = ["--org", org, "--namespace", dst]
+    assert "4 written, 0 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+    for user, key, value, pinned in rows:
+        body = {"namespace": dst, "agent": "claude", "user_id": user, "memory_key": key}
+        got = _op(url, token, org, "memory.get", body)
+        assert (got["value"], got["pinned"], got["status"]) == (value, pinned, "active")
+    assert "0 written, 4 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+
+    ran = _loom(
+        url, token, "import", bundle, "--org", org, "--namespace", merged, "--agent", "sync"
+    )
+    assert "2 written, 0 unchanged, 0 failed, 2 merged into another key" in ran
+    held = _op(url, token, org, "memory.list", {"namespace": merged, "agent": "sync"})["entries"]
+    assert {(r["memory_key"], r["pinned"]) for r in held} == {
+        ("rules/retry-limit", True),
+        ("notes/staging", True),
+    }
 
 
 def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_pin(

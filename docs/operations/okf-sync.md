@@ -33,7 +33,8 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   because the reads the import makes do not return the source it links to. So is a concept
   the target merges into another key's row: each run sends it again and reinforces that
   row, and the last line counts it as merged. A duplicate at the source that a pinned copy
-  refuses is sent again and counted the same way. A concept the public Loom stores as a
+  refuses is sent again and counted the same way, and each run names its file in a
+  `skipped <path>` line. A concept the public Loom stores as a
   proposal is sent once: while the proposal is pending and holds the concept, each run
   counts it as unchanged and names its key among the writes that wait for an
   administrator, and a concept that changed is sent to it as a proposal, whoever runs the
@@ -55,6 +56,14 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   the run prints `skipped <path>` and counts the concept as unchanged. A pinned memory
   that the public Loom merges into another key's row does not pin that row: each run names
   the file and that key on standard error.
+- **A memory's files, and never the removal of the last one.** The export leaves an empty
+  list out, so a memory whose files are all removed at the source keeps its earlier files
+  in the copy, `memory.for_file` still serves it for them, and a run that finds no other
+  change counts the concept as unchanged. To clear them, add `files: []` to the `loom:`
+  block of that memory's file in an exported bundle and import the bundle once with the
+  job's token and flags, but without `--prune`, which refuses an edited bundle. A
+  `memory.set` on the copy with `files: []` clears them too, but replaces the `okf:`
+  trace, and `--prune` then leaves that row when its source is deleted.
 - **One `memory.delete_version` per pruned row.** `--prune` deletes only rows under the
   import's `--agent`, written by its token, whose `source_trace` starts with `okf:` and
   whose key is no longer in the bundle, a pending proposal among them: it is withdrawn
