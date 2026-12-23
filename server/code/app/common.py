@@ -146,9 +146,9 @@ def name_a_namespace(
 
 
 def namespaces_field(readable: Sequence[str] | None) -> dict[str, list[str]]:
-    """The `namespaces` the body of such a refusal carries: the names its message gives,
-    possibly none. No field where the names were not read (None): an empty list would
-    say the caller reads none."""
+    """The `namespaces` the body of such a refusal carries: the first `NAMESPACES_NAMED` of
+    `readable`, possibly none; the message may give fewer. No field where the names were
+    not read (None): an empty list would say the caller reads none."""
     return {} if readable is None else {"namespaces": list(readable[:NAMESPACES_NAMED])}
 
 
@@ -1298,10 +1298,10 @@ _CONNECTIONS_COUNTER: Any = None
 
 def record_code_connection(client: str, binding: str) -> None:
     """Add one to `loom.code.connections`: an MCP connection that lists code tools, by
-    `client` (a `CallIdentity.client`) and `binding`, what its code reads that name no
-    namespace get: `bound` (the repository the connection names), `defaulted` (the
-    deployment's default, or the one repository its caller reads) or `refused`. Never
-    raises."""
+    `client` (a `CallIdentity.client`) and `binding`, where its code reads that name no
+    namespace are sent, whether or not the caller may read it: `bound` (the repository the
+    connection names), `defaulted` (the deployment's default, or the one repository its
+    caller reads) or `refused`. Never raises."""
     global _CONNECTIONS_COUNTER
     try:
         from opentelemetry import metrics as _metrics

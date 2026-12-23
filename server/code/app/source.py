@@ -145,29 +145,31 @@ async def readable_code(auth: AuthInfo | None, org: str) -> ReadableCode | None:
 
 
 async def _look_up(auth: AuthInfo | None, org: str) -> ReadableCode | None:
-    """`readable_code`, read now."""
+    """`readable_code`, read now. A failed read makes a refusal of the call the server's; a
+    spent budget is the caller's own limit."""
     if not code_names_rate_limit(auth, org):
         return None
     try:
         namespaces = await known_readable_namespaces(auth, org)
-        if namespaces is None:
-            return None
-        return ReadableCode(namespaces, _repositories(org, namespaces))
+        if namespaces is not None:
+            return ReadableCode(namespaces, _repositories(org, namespaces))
     except Exception as e:  # noqa: BLE001 — the call is answered as with no default
         log.warning("readable code of %s unread: %s", log_value(org), log_value(e))
-        return None
+    note_answered_unverified()
+    return None
 
 
 def _repositories(org: str, namespaces: Sequence[str]) -> tuple[ReadableRepo, ...]:
     """The repositories `namespaces` index, by name. Its branches are one repository, also
     where an entry spells its name another way or fetches it from a mirror."""
+    readable = frozenset(namespaces)
     named: dict[str, str] = {}  # trunk -> the namespace that stands for the repository
     with derived_once():
         names = repo_names(org)
         for ns in namespaces:
             _, trunk = names.get(namespace_repo_tag(org, ns), ("", ""))
             trunk = trunk or trunk_namespace_of(org, ns)
-            named[trunk] = trunk if trunk in namespaces else named.get(trunk, ns)
+            named[trunk] = trunk if trunk in readable else named.get(trunk, ns)
         found = [
             ReadableRepo(_repo_name(org, ns), ns, namespace_repo_tag(org, ns))
             for ns in named.values()

@@ -266,7 +266,8 @@ async def _gate_and_observe(
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
     an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
     span. ``toolset`` is the connection's listing, which every ledger row the message
-    files names, an `initialize`'s and a primer read's as well as a call's."""
+    files names, an `initialize`'s and a primer read's as well as a call's. The client
+    ``headers`` declare is bound for each too: an `initialize` is counted by it."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -278,7 +279,8 @@ async def _gate_and_observe(
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
-        with invocation.bind({"toolset": toolset}):
+        client = invocation.from_headers(headers).get("client", "")
+        with invocation.bind({"toolset": toolset, "client": client}):
             return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}

@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import tests.unit.test_code_answers_mcp as answers
-from server.auth import authz
+from server.auth import authz, tenancy
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import mint_token, verify_token
 from server.code.app import common, source
@@ -23,7 +23,8 @@ from server.code.app.repo_scope import (
 )
 from server.code.app.repos import known_readable_namespaces
 from server.code.domain.scope import current_code_scope, set_code_scope
-from server.core import request_work
+from server.core import org_registry
+from server.core.errors import BackendUnavailableError
 from server.memory.domain.request_repo import set_request_client, set_request_repo
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -54,6 +55,8 @@ FOR_AN_AUDIENCE: tuple[dict[str, Any], ...] = (
     {"aud_principal": "everyone"},
     {"is_service_account": True, "bot_flags": BotFlags(require_audience=True)},
 )
+
+UNREAD = BackendUnavailableError("down", operation="tenancy")
 
 
 @pytest.fixture
@@ -96,7 +99,6 @@ def _initialize(
     fields `caller`, gets."""
 
     async def run() -> dict[str, Any] | None:
-        request_work.begin()  # as the transport does
         set_code_scope(scope and f"{ORG}/{scope}")
         set_request_repo(tag)
         set_request_client(client)
@@ -104,7 +106,12 @@ def _initialize(
         auth = verify_token(answers._token(*reads)) if reads else None
         auth = dataclasses.replace(auth, **caller) if auth and caller else auth
         return await handle_request(
-            request, auth, client_name, schema_profile=profile, toolset=toolset
+            request,
+            auth,
+            client_name,
+            schema_profile=profile,
+            toolset=toolset,
+            headers={"x-loom-client": client},
         )
 
     answer = asyncio.run(run())
@@ -159,13 +166,15 @@ def test_a_caller_of_several_is_told_that_nothing_is_bound_and_three_of_them(
         {"client": "claude-code"},
         {"profile": "plugin"},
         {"toolset": "core"},
+        {"toolset": "assistant"},
     ],
     ids=str,
 )
 def test_no_other_connection_is_told_so(
     monkeypatch: pytest.MonkeyPatch, connection: dict[str, str]
 ) -> None:
-    """One that names its checkout, a plugin's, and one that lists no code tool."""
+    """One that names its checkout, a plugin's, one that lists no code tool and an
+    assistant's, whose primer says to name a namespace on each call."""
     sent = answers._headers(connection)
     for reads in ([APP], [APP, MAIN]):
         assert _initialize(*reads, **sent) == _without(monkeypatch, *reads, **sent)
@@ -225,6 +234,50 @@ def test_a_token_that_acts_for_a_refused_subject_is_told_of_no_repository(
     said = result["content"][0]["text"]
     assert result["isError"] is True and "the subject is revoked" in said
     assert "acme/" not in said and APP not in said
+
+
+@pytest.mark.parametrize("reads", [(APP,), (APP, MAIN)], ids=["one", "several"])
+def test_a_suspended_orgs_connection_is_told_of_no_repository_as_its_calls_are_refused(
+    monkeypatch: pytest.MonkeyPatch, counted: list[dict[str, str]], reads: tuple[str, ...]
+) -> None:
+    monkeypatch.setattr(org_registry, "local_states", AsyncMock(return_value={ORG: "suspended"}))
+    assert _initialize(*reads) == _without(monkeypatch, *reads)
+    assert counted == [{"client": "cursor", "binding": "refused"}]
+    result = answers._mcp("code.search", SEARCH, reads=reads)
+    assert result["isError"] is True and result["structuredContent"]["code"] == "ORG_SUSPENDED"
+
+
+@pytest.mark.parametrize(
+    ("check", "answer", "labels"),
+    [
+        ("is_held", {"return_value": False}, [{"client": "cursor", "binding": "refused"}]),
+        ("is_held", {"side_effect": UNREAD}, []),
+        ("check_registry", {"side_effect": UNREAD}, []),
+    ],
+    ids=["another cell's", "cell unread", "state unread"],
+)
+def test_an_org_not_held_here_is_refused_and_one_that_is_unread_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+    counted: list[dict[str, str]],
+    check: str,
+    answer: dict[str, Any],
+    labels: list[dict[str, str]],
+) -> None:
+    as_it_was = _without(monkeypatch, APP)
+    monkeypatch.setattr(tenancy, check, AsyncMock(**answer))
+    assert _initialize(APP) == as_it_was
+    assert counted == labels
+
+
+@pytest.mark.parametrize("found", [None, []], ids=["not known", "none"])
+def test_what_the_caller_reads_is_looked_up_once_a_handshake(
+    monkeypatch: pytest.MonkeyPatch, found: list[str] | None
+) -> None:
+    """Neither answer is kept, and a second lookup would draw the caller's budget again."""
+    read = AsyncMock(return_value=found)
+    monkeypatch.setattr(source, "known_readable_namespaces", read)
+    _initialize(APP)
+    assert read.await_count == 1
 
 
 # ---- the answers
@@ -366,8 +419,16 @@ def test_a_caller_that_reads_no_repository_is_not_told_to_bind() -> None:
         ({"tag": UNKNOWN_TAG}, (APP,), "", ("cursor", "refused")),
         ({"client_name": "my-client"}, ("personal",), "", ("mcp", "refused")),
         ({"client": "claude-code"}, (APP,), "", ("claude-code", "refused")),
+        # Its calls count by the header, whatever name the handshake gives.
+        (
+            {"client": "gemini", "client_name": "gemini-cli-mcp"},
+            (APP,),
+            "",
+            ("gemini", "defaulted"),
+        ),
         ({"profile": "plugin-memory"}, (APP,), "", None),
         ({"toolset": "core"}, (APP,), "", None),
+        ({"toolset": "assistant"}, (APP,), "", None),
         ({"method": "server/discover"}, (APP,), "", None),
         ({}, (), "", None),
     ],

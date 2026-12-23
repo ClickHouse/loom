@@ -196,14 +196,20 @@ def test_what_a_caller_reads_is_kept_a_minute_for_its_token_and_subject(
 def test_a_lookup_that_does_not_know_gives_no_default_and_is_not_kept(
     monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
-    """Else a repository left out by a failed read would make another the only one."""
+    """Else a repository left out by a failed read would make another the only one. The
+    refusal is the server's, but for a spent budget, which is the caller's own limit."""
+
+    async def refused() -> tuple[CodeSource, bool]:
+        request_work.begin()
+        return await source.resolve_code_source(ORG, "", _reads(APP)), answered_unverified()
+
     with monkeypatch.context() as down:
         if fails == "the budget":
             down.setattr(source, "code_names_rate_limit", lambda *_: False)
         else:
             failed = {"side_effect": OSError()} if fails == "the read" else {"return_value": None}
             down.setattr(source, "known_readable_namespaces", AsyncMock(**failed))
-        assert _resolve(auth=_reads(APP)) == CodeSource("", "none")
+        assert asyncio.run(refused()) == (CodeSource("", "none"), fails != "the budget")
     assert _resolve(auth=_reads(APP)) == ONLY_APP
 
 

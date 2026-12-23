@@ -31,7 +31,6 @@ from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name
 from server.core.request_ids import bind_request
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
-from server.memory.domain.request_repo import current_request_client
 from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
@@ -715,18 +714,23 @@ async def _code_connection(
     auth: Any, toolset: str | None, schema_profile: str | None
 ) -> tuple[str, str]:
     """`code_answers.connection_binding` of a verified caller's connection that lists code
-    tools: the binding to count, and what its instructions say. ("", "") for any other, and
-    where its reads fail or outlast `_CONNECTION_WAIT_S`. A caller that answers an audience
-    is told of no repository, as it gets no profile (`profile_withheld`)."""
+    tools: the binding to count, and what its instructions say. ("", "") for any other, for
+    the assistant's, whose primer says how its calls name a namespace, and where its reads
+    fail or outlast `_CONNECTION_WAIT_S`. A caller that answers an audience is told of no
+    repository, as it gets no profile (`profile_withheld`)."""
     if (
         auth is None
         or _reads_nothing(auth)
         or plugin_plane(schema_profile) == "memory"
+        or assistant_connection(toolset)
         or not any(op.name.startswith("code.") for op in listed_ops(toolset))
     ):
         return "", ""
+    # A message sent alone has no work bag, and without one what the caller reads is
+    # looked up twice.
+    work = request_work.current() or request_work.RequestWork()
     try:
-        with stops_when_cut():
+        with request_work.bind(work), stops_when_cut():
             async with asyncio.timeout(_CONNECTION_WAIT_S):
                 return await code_answers.connection_binding(
                     auth, for_audience=profile_withheld(auth)
@@ -737,11 +741,11 @@ async def _code_connection(
 
 
 def count_code_connection(binding: str, client_name: str | None) -> None:
-    """Count an `initialize` in `loom.code.connections`, by the client it names; none with
-    no `binding`."""
+    """Count an `initialize` in `loom.code.connections`, by the client its header declares,
+    as its calls are counted, else the one it names; none with no `binding`."""
     if not binding:
         return
-    named = current_request_client() or _client_name_to_agent(client_name)
+    named = invocation.declared("client") or _client_name_to_agent(client_name)
     # No call is in flight, and a client this does not know is one over MCP.
     with invocation.bind({"transport": "mcp"}):
         client = code_call_identity(body_client=named).client

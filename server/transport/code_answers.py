@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import bot_flags
+from server.auth import bot_flags, tenancy
 from server.auth.authz import check_acted_for, may_act_in_org
 from server.code.app.common import name_a_namespace
 from server.code.app.repo_scope import namespace_repo_tag
@@ -26,6 +26,7 @@ from server.code.app.symbol.not_found import SymbolNotFoundError, near_names
 from server.code.domain.clients import listed
 from server.code.domain.index.repos import registry_unread
 from server.code.domain.scope import current_code_scope
+from server.core.errors import OrgNotFoundError, OrgSuspendedError
 from server.core.invisible_chars import json_literal
 from server.core.naming import present
 from server.transport import gates
@@ -163,21 +164,27 @@ def _about_the_source(source: CodeSource) -> str:
 
 
 async def connection_binding(auth: AuthInfo, *, for_audience: bool) -> tuple[str, str]:
-    """What the code reads of this connection that name no namespace get, for its
+    """Where the code reads of this connection that name no namespace are sent, for its
     `initialize`: the binding `record_code_connection` counts, and what to tell the agent,
     "" where the connection names its checkout or each answer says it, and where its
     answers are `for_audience`, which may not read what the caller does. ("", "") while the
-    registry is not read, and where what the caller reads is not known."""
+    registry is not read, and where what the caller reads is not known. Raises where the
+    org's cell or state cannot be read."""
     if registry_unread():
         return "", ""
     scope = current_code_scope()
     org = scope[0] if scope else gates.org_for_op("code.search", None, auth)
     if not org or not may_act_in_org(auth, org):
         return "refused", ""
+    # What `tenancy.acted_for_and_held` refuses at each call. A handshake places and
+    # records no org, so one its first call would place counts as refused too.
     try:
         await check_acted_for(auth, org)
-    except PermissionError:
-        return "refused", ""  # as the gate answers each call: no repository is named
+        if not await tenancy.is_held(org, unread_raises=True):
+            return "refused", ""
+        await tenancy.check_registry(org)
+    except (PermissionError, OrgSuspendedError, OrgNotFoundError):
+        return "refused", ""
     source = await resolve_code_source(org, "", auth, for_audience=for_audience)
     if source.basis == "scope":
         return "bound", ""
