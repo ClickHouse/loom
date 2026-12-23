@@ -9,10 +9,10 @@ import functools
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from server.core import label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
@@ -60,6 +60,7 @@ from server.memory.app.bulk_rows import (
     _bulk_build_rows,
     _bulk_embed_rows,
     _BulkWriteState,
+    _Step,
     settle_steps,
     write_step_results,
 )
@@ -90,7 +91,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import evidence_stored, writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import set_peers
+from server.memory.app.set_commit import said_tags, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
@@ -112,6 +113,7 @@ from server.memory.store import (
     review_gate,
 )
 from server.memory.store import conflicts as conflicts_store
+from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     Admission,
@@ -121,6 +123,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
+from server.memory.store.rows import Identity, MemoryRow
 from server.memory.store.sql import with_label
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -153,6 +156,25 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
     return bool(_s.memory_extract_value_updates)
 
 
+async def _kept_scope_holders(
+    ch: Any, writer: Identity, input: MemoryBulkSetInput, held: Iterable[MemoryRow]
+) -> dict[tuple[str, str], PinnedHolder]:
+    """The pinned rows that hold the batch's keys in the scopes its repeats keep: an entry
+    that names no scope and repeats the text of a scoped row (one of `held`) lands in that
+    row's (`bulk_rows._scoped_tags`), which no entry's tags name."""
+    if input._states_scope:
+        return {}
+    keys = {
+        e.memory_key for e in input.entries if not e.pinned and not fact_scope.is_scoped(e.tags)
+    }
+    kept = {
+        r.memory_key: fact_scope.scope_id(r.tags, r.session_id)
+        for r in held
+        if r.memory_key in keys and fact_scope.is_scoped(r.tags)
+    }
+    return await conflict_candidates.pinned_key_holders(ch, writer, kept.keys(), kept.values())
+
+
 async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 1: one batched read of the live rows under this session's keys —
     id, content hash, pin, creation time and the carried columns per key — and one of the
@@ -165,6 +187,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     is a 503 `BACKEND_UNAVAILABLE`."""
     import server.memory.store as memory_repo
 
+    writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
     try:
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
@@ -181,17 +204,13 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             ),
             conflict_candidates.pinned_key_holders(
                 ch,
-                memory_repo.Identity(
-                    org=input.org,
-                    namespace=input.namespace,
-                    agent=input.agent,
-                    user_id=input.user_id,
-                    session_id=input.session_id,
-                ),
+                writer,
                 {entry.memory_key for entry in input.entries if not entry.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
             ),
         )
+        held, state.pinned_holders = reads
+        state.pinned_holders |= await _kept_scope_holders(ch, writer, input, held.values())
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
     except Exception as e:  # refused as BACKEND_UNAVAILABLE, nothing written
@@ -200,7 +219,6 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         raise BackendUnavailableError(
             f"{op} could not read its keys' live rows; nothing was written"
         ) from e
-    held, state.pinned_holders = reads
     rows = {key[5]: r for key, r in held.items() if r.tombstoned_at is None}
     state.existing_rows = rows
     # Every key with no live head is a new one: the batch is refused whole at the org's
@@ -524,16 +542,42 @@ async def _bulk_verdicts(
     )
     for v in verdicts.values():
         state.peer_ids |= v.read_ids
+    plan = await _apply_verdicts(input, state, emb_idx_of, verdicts)
     clock.mark("verdicts")
-    plan = _apply_verdicts(state, emb_idx_of, verdicts)
     state.key_of = {
         str(r.get("memory_id") or ""): str(r.get("memory_key") or "") for r in state.memory_rows
     }
     return plan
 
 
-def _apply_verdicts(
-    state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, ConflictResult]
+async def _judge_again(
+    input: MemoryBulkSetInput, state: _BulkWriteState, step: _Step, meta: tuple[Any, ...]
+) -> ConflictResult | None:
+    """The verdict of a row the replay moved to another scope, on that scope's peers; None
+    when the check failed, and the row writes unchecked. `meta` is the row's item of
+    `state.entry_metas`; its tags name the scope the row left, so the row's own are used."""
+    entry, serialized, _tags, entities, expires_at = meta
+    embedding = cast(dict[str, Any], step.embedding)  # a row with a verdict has a vector
+    verdicts = await _bulk_conflict_verdicts(
+        input,
+        [step.row],
+        [(entry, serialized, step.row["tags"], entities, expires_at)],
+        [(0,)],
+        [embedding["embedding"]],
+        cap=1,
+        floors=state.floors,
+        ns_row=state.namespace_row,
+    )
+    for v in verdicts.values():
+        state.peer_ids |= v.read_ids
+    return verdicts.get(0)
+
+
+async def _apply_verdicts(
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    emb_idx_of: list[int],
+    verdicts: dict[int, ConflictResult],
 ) -> BulkVerdictPlan:
     """Replay the batch now that the verdicts are known (a row a pin or a lock refuses over
     what its key holds by then, or one its key already holds, is dropped), fold the verdicts
@@ -543,11 +587,13 @@ def _apply_verdicts(
         step.verdict = verdicts.get(i)
     for pos, i in enumerate(emb_idx_of):
         built[i].embedding = state.embedding_rows[pos]
-    settle_steps(state)
+    position = {step: i for i, step in enumerate(built)}
+    await settle_steps(
+        state, lambda step: _judge_again(input, state, step, state.entry_metas[position[step]])
+    )
     # In built-row order, so a repeat that lands an earlier row's copy takes that row's
     # place in `plan.memory_rows`, and the copy keeps that row's version: under
     # `newest_wins` it reads as older than the rows written between the two entries.
-    position = {step: i for i, step in enumerate(built)}
     judged = sorted(
         (
             s
@@ -1647,6 +1693,11 @@ async def handle_memory_bulk_set(
     """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
     as memory.set flags its write. `entity_types`: memory key -> {entity: an accepted
     type}, the types an extraction gave the entries (`entity_type_rows`)."""
+    if any(e.stage or e.only_for for e in input.entries):
+        said = [
+            e.model_copy(update={"tags": said_tags(e, input.session_id)}) for e in input.entries
+        ]
+        input = input.model_copy(update={"entries": said})
     out = await _write_batch(
         input,
         dry_run=dry_run,
@@ -1736,6 +1787,7 @@ async def _bulk_set_once(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        states_scope=input._states_scope,
         entity_types=entity_types,
     )
     if pg.enabled():

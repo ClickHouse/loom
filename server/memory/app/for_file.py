@@ -1127,13 +1127,21 @@ def _links_for_served_row(
 def _request_trunks(input: MemoryForFileInput) -> list[str]:
     """The trunk code namespaces of the repository the request is about: those of its
     `extra_namespaces`, else that of its first `repo:` tag (a checkout's own; the tags
-    after it are its other remotes). [] when it names none: a path alone is in every
-    repository."""
+    after it are its other remotes), else that of its own `namespace` when that is a code
+    namespace. [] when it names none: a path alone is in every repository. A `repo:` tag of
+    a repository that is not indexed answers [], never another repository's links."""
     from server.code.app.memory_links import namespace_for_tags, trunk_namespace
 
     trunks = [t for ns in input.extra_namespaces if (t := trunk_namespace(input.org, ns))]
+    if trunks:
+        return trunks
     scope_tag = [t for t in input.tags if t.startswith("repo:")][:1]
-    return trunks or [t for t in [namespace_for_tags(input.org, scope_tag)] if t]
+    trunk = (
+        namespace_for_tags(input.org, scope_tag)
+        if scope_tag
+        else trunk_namespace(input.org, input.namespace)
+    )
+    return [trunk] if trunk else []
 
 
 async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocuments | None:

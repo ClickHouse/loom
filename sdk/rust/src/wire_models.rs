@@ -3358,6 +3358,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
     (
+        "memory.pin",
+        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+    ),
+    (
+        "memory.set",
+        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+    ),
+    (
         "memory.set_from_messages",
         &[("source_class", ""), ("audience", "audience")],
     ),
@@ -3876,7 +3884,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("memory.owner_report", &[("reply_offset", "")]),
-    ("memory.pin", &[("audience", "audience")]),
     (
         "memory.proposals",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -3910,7 +3917,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.search_trace_log",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("memory.set", &[("audience", "audience")]),
     ("memory.set_aside", &[("audience", "audience")]),
     ("memory.stack", &[("audience", "audience")]),
     ("memory.statuses", &[("reply_offset", "")]),
@@ -13487,6 +13493,28 @@ pub struct MemorySetOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemorySetInputStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetInputOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemorySetInputEvidenceClass {
     #[serde(rename = "")]
     Empty,
@@ -13681,6 +13709,18 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub stage: Option<MemorySetInputStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<MemorySetInputOnlyFor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub entities: Option<Vec<String>>,
     #[serde(
         default,
@@ -13829,6 +13869,8 @@ impl MemorySetInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            stage: None,
+            only_for: None,
             entities: None,
             relations: None,
             files: None,
@@ -13892,6 +13934,14 @@ impl MemorySetInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: MemorySetInputStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: MemorySetInputOnlyFor) -> Self {
+        self.only_for = Some(only_for);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -86407,6 +86457,28 @@ pub enum BulkSetEntryEvidenceClass {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum BulkSetEntryStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BulkSetEntryOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum BulkSetEntrySensitivity {
     #[serde(rename = "")]
     Empty,
@@ -86465,6 +86537,18 @@ pub struct BulkSetEntry {
         deserialize_with = "present_value"
     )]
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stage: Option<BulkSetEntryStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<BulkSetEntryOnlyFor>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -86574,6 +86658,8 @@ impl BulkSetEntry {
             evidence_class: None,
             ttl_seconds: None,
             tags: None,
+            stage: None,
+            only_for: None,
             entities: None,
             relations: None,
             derived: None,
@@ -86626,6 +86712,14 @@ impl BulkSetEntry {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: BulkSetEntryStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: BulkSetEntryOnlyFor) -> Self {
+        self.only_for = Some(only_for);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -97528,6 +97622,28 @@ impl MemoryOwnerReportInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryPinInputStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryPinInputOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryPinInputEvidenceClass {
     #[serde(rename = "")]
     Empty,
@@ -97624,6 +97740,18 @@ pub struct MemoryPinInput {
         deserialize_with = "present_value"
     )]
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stage: Option<MemoryPinInputStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<MemoryPinInputOnlyFor>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -97777,6 +97905,8 @@ impl MemoryPinInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            stage: None,
+            only_for: None,
             entities: None,
             relations: None,
             files: None,
@@ -97840,6 +97970,14 @@ impl MemoryPinInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: MemoryPinInputStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: MemoryPinInputOnlyFor) -> Self {
+        self.only_for = Some(only_for);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {

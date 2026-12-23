@@ -21,7 +21,7 @@ from server.identity.domain.read_scope import (
     ReadFilters,
     bind_request_read_filters,
 )
-from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import blacklist_guard, pin_guard
 from server.memory.app.bulk_rows import _bulk_build_rows, _bulk_skip_gate, _BulkWriteState
@@ -137,15 +137,16 @@ async def test_restated_value_passes() -> None:
 
 @pytest.mark.parametrize(
     "head",
-    [
-        _head(_OTHER, status="superseded"),
-        _head(_OTHER, expires_at=_PAST),
-        _head(_OTHER, tags=["scope:session"]),
-    ],
-    ids=["retired", "expired", "of-another-scope"],
+    [_head(_OTHER, status="superseded"), _head(_OTHER, expires_at=_PAST)],
+    ids=["retired", "expired"],
 )
-async def test_a_text_its_own_row_does_not_serve_there_is_no_restatement(head: MemoryRow) -> None:
+async def test_a_text_its_own_row_does_not_serve_is_no_restatement(head: MemoryRow) -> None:
     await _refusal(head, _set(_OTHER), _holder())
+
+
+async def test_a_text_said_again_for_another_scope_meets_the_pin_there() -> None:
+    write = _set(_OTHER, tags=["scope:session", "lineage:l1"])
+    await _refusal(_head(_OTHER), write, _holder(scope_id="session|l1"))
 
 
 async def test_a_create_over_the_writers_own_row_is_told_the_row_exists() -> None:
@@ -210,7 +211,7 @@ async def test_a_writers_own_pinned_text_again_passes_in_a_batch_as_in_a_set(
         existing_sha={_KEY: own.content_sha256},
         existing_pinned={_KEY: True},
     )
-    item = SimpleNamespace(memory_key=_KEY, **{"tags": [], **entry})
+    item = _BulkSetEntry(memory_key=_KEY, value=_OTHER, **entry)
     assert not _bulk_skip_gate(item, own.content_sha256, state, None, holder)
     assert state.skipped_pinned == []
 
@@ -253,7 +254,7 @@ async def _batch(
         state.existing_sha = {_KEY: stored.content_sha256}
         state.existing_pinned = {_KEY: bool(stored.pinned)}
     await _bulk_build_rows(batch, state, {})
-    _apply_verdicts(state, [], verdicts or {})
+    await _apply_verdicts(batch, state, [], verdicts or {})
     return state
 
 

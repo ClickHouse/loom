@@ -340,11 +340,14 @@ async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: 
     ]
     by_id = {("o", "n", M2): idents}
     (target,) = usage_fold._targets(totals, by_id)
-    # No credit of M2 still counts and it was never recalled: its clock is its own write.
+    # No credit of M2 still counts: its clock is its own write.
     assert target.reinforcement == 1 and target.last_activity.replace(tzinfo=None) == WRITTEN
+    # It takes the row whatever memory of the key it was folded for; without compensations
+    # it would only take its own.
+    assert not target.resets
     idents[0]["retractions"] = 0
     (untouched,) = usage_fold._targets(totals, by_id)
-    assert untouched.reinforcement is None
+    assert untouched.resets
 
 
 async def _fold_totals(kept: KeptCH, mid: str) -> dict[str, Any]:
@@ -411,14 +414,15 @@ async def test_retracting_the_newest_credit_moves_the_clock_back_to_the_one_befo
     kept: KeptCH,
 ) -> None:
     """r2's label is M1's newest credit. Once it is retracted, M1's last activity is the
-    newest credit left (bob's harm on r1), not the time of the label it cancelled."""
+    newest credit left (the server's evidence), not the time of the label it cancelled, nor
+    of bob's later harm on r1, which is no credit."""
     await _memories(kept)
     await _seed_run(kept)
     before = await _target(kept, M1)
     assert before.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
     await _retract(kept, run_id="r2", ts_from=STARTED, actors=[ALICE])
     after = await _target(kept, M1)
-    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 6, 10, 0, 0)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 5, 10, 0, 1)
     assert after.reinforcement is not None and before.reinforcement is not None
     assert after.reinforcement < before.reinforcement
 
@@ -444,15 +448,14 @@ async def test_an_answers_citations_keep_their_newest_time_once_summed(kept: Kep
     assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 6, 18, 0, 0)
 
 
-async def test_a_later_recall_stays_a_retracted_memorys_last_activity(kept: KeptCH) -> None:
-    """The identity read leaves recalls out; their time comes from the totals'
-    `last_recalled`, so a retraction never moves the clock back past a later recall."""
+async def test_a_later_recall_moves_no_clock(kept: KeptCH) -> None:
+    """Being shown is no activity: M1's last one stays r2's label."""
     await _memories(kept)
     await _seed_run(kept)
     await _labels(kept, (M1, "recall", 1, "", "", "2026-01-10 08:00:00"))
     await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
     after = await _target(kept, M1)
-    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 10, 8, 0, 0)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
 
 
 async def test_a_namespace_erasure_deletes_its_usage_events(kept: KeptCH) -> None:
