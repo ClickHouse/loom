@@ -11,16 +11,20 @@ the `X-Loom-Code-Scope: <org>/<namespace>` header the coding-agent plugins send 
 current checkout, and otherwise the deployment's default code namespace
 (`LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`). Explicit arguments win, and authorization
 runs on the named namespace either way: a header naming a namespace the token cannot
-read is refused, never widened. With no default set, a call that names no namespace is
-refused with a validation error, or with `IDENTITY_INCOMPLETE` for a namespace-scoped
-token. Either refusal names the code namespaces the caller can read in the org the call
-acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the message
-and in `detail.namespaces` (`namespaces` in an MCP result). A caller that reads none gets
-an empty list and is pointed to `code.repos`. The names are read within a rate limit of
-the caller's own: each lookup draws the `code` buckets on a slot per caller, and
-the org's. Past it, or when the listing cannot be read, the refusal points to
-`code.repos` and carries no `namespaces`: a missing list means the names were not read,
-an empty one that the caller reads none.
+read is refused, never widened. With no default set, a code read of an MCP client that
+says nothing of its checkout runs on the only repository its token reads, and the answer
+says so ([a connection bound to no
+repository](../../reference/mcp.md#sessions-and-identity)). Any other call that names no
+namespace is refused with a validation error, or with `IDENTITY_INCOMPLETE` for a
+namespace-scoped token. Either refusal names the code namespaces the caller can read in
+the org the call acts in, the ones `code.repos` lists to it as readable: up to 20,
+sorted, in the message and in `detail.namespaces` (`namespaces` in an MCP result). To an
+MCP client bound to no repository the message names up to three and says how to bind it.
+A caller that reads none gets an empty list and is pointed to `code.repos`. The names
+are read within a rate limit of the caller's own: each lookup draws the `code` buckets
+on a slot per caller, and the org's. Past it, or when the listing cannot be read, the
+refusal points to `code.repos` and carries no `namespaces`: a missing list means the
+names were not read, an empty one that the caller reads none.
 
 Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
 name, or an indexed namespace's name with a longer or shorter commit hash, when the
@@ -617,7 +621,9 @@ lesson that check found `fresh` or `moved` reads `code_state: "unknown"`, carrie
 no `rev` or `code_moved`, and its `use_guidance` never reads
 `follow_if_applicable`. A lesson the check found `changed`, `unresolved` or
 `missing` reads as on trunk and still asks for a check. `unlinked` and an empty
-`code_state` report no check, so they read the same on every branch.
+`code_state` report no check, so they read the same on every branch. A lesson names the
+changed code that its linked code calls or reads (`dependencies_changed`,
+`dependencies_note`) on an answer from the trunk only, a `code.symbol` lesson too.
 
 A `code.symbol` lesson compares the branch's own definition with the text the
 memory was written against. Where the branch's files cannot be read, the lesson

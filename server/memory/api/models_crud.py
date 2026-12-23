@@ -48,7 +48,7 @@ from server.memory.api.models_trust import (
 )
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
-from server.memory.domain.code_change import CodeState
+from server.memory.domain.code_change import CodeState, DependencyChange
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.expire_reasons import caller_reason
@@ -191,9 +191,26 @@ class CodeStateOptional(BaseModel):
     changed_since: str = ""
 
 
+class DependenciesOptional(BaseModel):
+    """The code a served memory's linked code relies on, where that changed. A model that
+    lists this base calls `without_unset_code_state` in its serializer."""
+
+    # The functions, methods and constants that the memory's linked code calls or reads and
+    # that changed since the memory was written: at most 5, the last recorded first. One
+    # hop, over the calls and reads the code index resolved, so an empty list does not say
+    # that nothing changed. Only memory.get answers it, and not while `code_state` is
+    # `changed`, `unresolved` or `missing`. Left out when empty.
+    dependencies_changed: list[DependencyChange] = Field(default_factory=list)
+    # How many more there are than `dependencies_changed` lists. Left out when 0.
+    dependencies_changed_more: int = 0
+    # The same as one sentence, with what to do about it. Left out when empty.
+    dependencies_note: Annotated[str, CONTENT] = ""
+
+
 def without_unset_code_state(data: dict[str, Any]) -> dict[str, Any]:
-    """`data` without the `CodeStateOptional` fields that are empty."""
-    for name in CodeStateOptional.model_fields:
+    """`data` without the `CodeStateOptional` and `DependenciesOptional` fields that are
+    empty."""
+    for name in (*CodeStateOptional.model_fields, *DependenciesOptional.model_fields):
         if not data.get(name):
             data.pop(name, None)
     return data
@@ -203,6 +220,7 @@ class MemoryGetOutput(
     ProjectedRow,
     PastTimeItem,
     CodeStateOptional,
+    DependenciesOptional,
     DecisionTrustOptional,
     KindStateOptional,
     AudienceEcho,
@@ -233,6 +251,9 @@ class MemoryGetOutput(
         # A row whose writer stated no evidence class pays no tokens for it.
         if not self.evidence_class:
             data.pop("evidence_class", None)
+        # Nor does a row that is about no file.
+        if not self.files:
+            data.pop("files", None)
         # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
@@ -412,6 +433,8 @@ class MemoryGetOutput(
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Entity names stored on the row (lowercased), internal sentinels left out.
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # The repo files this memory is about; left out when it names none.
+    files: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # for a no-clobber update against the value THIS read saw.
     content_sha256: str = ""
@@ -441,8 +464,8 @@ class MemoryGetOutput(
     # (memory_stage.said_by_of); "" for a row with neither.
     said_by: SaidBy = ""
     # decided | undecided | "" (memory_stage.stage_of): undecided is an idea put forward and
-    # never decided, which session start leaves out; "" for a row outside coding captures
-    # and decisions.
+    # never decided, which automatic recall (session start, prompts, file edits, the stack)
+    # leaves out; "" for a row outside coding captures and decisions.
     stage: MemoryStage = ""
     # The tags to write in place of `tags` when a person decides this row, which reads
     # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
@@ -560,8 +583,9 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
-    # Whether anyone decided it: `undecided` stores an idea nobody has settled, served with
-    # that label. A pin decides, so `undecided` with `pinned` is refused.
+    # Whether anyone decided it: `undecided` stores an idea nobody has settled, which a
+    # search serves with that label and automatic recall leaves out. A pin decides, so
+    # `undecided` with `pinned` is refused.
     stage: MemoryStage = Field(
         default="",
         description="`undecided` for an idea nobody has settled ('maybe', 'what if we'); "
@@ -697,6 +721,10 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
+    # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
+    # caller asks for the pin.
+    _carried_pin: str | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -765,10 +793,12 @@ class MemorySetOutput(AudienceEcho):
     # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
     # proposal, `scope_kept: ...` when a restatement that names no scope kept the row's
-    # session, branch or person, `still_undecided: ...` when a decided write merged into a
-    # memory nobody decided, and `ownerless_namespace: ...` when this first write registered
-    # the namespace with no owner. A line may begin with its code and a colon. The write
-    # succeeded regardless; this is advice, not a verdict.
+    # session, branch or person, `everywhere_kept: ...` when a restatement's `repo:` tag was
+    # not stored as the row applies in every repository, `repository_kept: ...` when it was not
+    # as a person stands behind the row, `still_undecided: ...` when a decided write merged
+    # into a memory nobody decided, and `ownerless_namespace: ...` when this first write
+    # registered the namespace with no owner. A line may begin with its code and a colon. The
+    # write succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
@@ -794,6 +824,13 @@ class MemoryDeleteVersionInput(_Identity):
     # decimal string is accepted: a nanosecond version is above 2^53, which a JavaScript
     # number rounds.
     version: int | str
+    # True withdraws the version: its tombstone, check, derived rows and removal record
+    # are written as for any delete, and no refusal is recorded, so the same text can be
+    # written again and the version restored. For a caller removing its own copy of a
+    # source. The name holds the word `version` on purpose: a server a release behind
+    # refuses the call as a misspelling of `version`, where it would serve any other name
+    # as a refusing delete.
+    withdraw_version: bool = False
 
     @field_validator("version")
     @classmethod
@@ -871,8 +908,10 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
-    An `agent` of `*` answers 422: name the agent the row was written under."""
+    """Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
+    A withdrawal is a version removed by `memory.delete_version` with `withdraw_version`;
+    a deletion or an erasure records the refusal. An `agent` of `*` answers 422: name the
+    agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str
@@ -1988,8 +2027,9 @@ class MemoryVerifyOutput(BaseModel):
     namespace: str = ""
     # The attester now on the row; '' after a revoke. With `attestation_kept`, the person
     # who attested before this call. For a decision, the earliest person other than its
-    # writer whose confirmation stands at this content (else the writer); `verified_at` is
-    # the newest such confirmation, or your repeat of one.
+    # writer whose confirmation stands at this content (else the writer), from those people
+    # made themselves before those agents made for them; `verified_at` is the newest such
+    # confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None
@@ -1999,11 +2039,11 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
-    # The memory's code showed as changed, unresolved or missing before this call, and every
-    # read now shows it as fresh until that code changes again. False when it showed no such
-    # mark, when its code links could not be read, and for a revoke.
+    # The memory's code showed as changed, unresolved or missing before this call, or code it
+    # relies on as changed, and no read shows that now until the code changes again. False
+    # when it showed no such mark, when its code links could not be read, and for a revoke.
     marks_cleared: bool = False
     # This was not a person's own call and a person's attestation binds this content: the
-    # attestation stays as it was, its time included, and the marks are cleared. False for a
-    # decision, whose review records decide its attestation.
+    # attestation stays as it was, its time included, and the marks are cleared. For a
+    # decision, True when a person's own confirmation stands at this content.
     attestation_kept: bool = False

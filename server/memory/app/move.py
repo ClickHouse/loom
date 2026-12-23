@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, org_quota
+from server.core import governance_journal, label_scope, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
@@ -58,6 +58,7 @@ from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
 from server.memory.app import kind_status, upstream, webhooks
 from server.memory.app import ops as _ops
+from server.memory.app import provenance as app_provenance
 from server.memory.app import set_chunks as _set_chunks
 from server.memory.app import write as write_mod
 from server.memory.app.kind_records import require_kinds_open
@@ -271,7 +272,8 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
 async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     """Whether a row with no edge out of its key is moved with the marker: a row rests on
     the old key, or a marked move wrote the source. The marker is on that move's version
-    alone (a verify or a pin since drops it), so the source's history is read for it."""
+    alone (a verify or a pin since drops it), so the source's history is read for it,
+    every version of it, one a reader may not see too."""
     if moved_from(source.source_trace) is not None:
         return True
     org, namespace, key = source.org, source.namespace, source.memory_key
@@ -279,7 +281,13 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     into, (versions, _) = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),
         upstream_reads.ladder_versions(
-            org, namespace, [key], scope=WHOLE_NAMESPACE, states=False, ch=ch
+            org,
+            namespace,
+            [key],
+            scope=WHOLE_NAMESPACE,
+            label=label_scope.every_row(namespace),
+            states=False,
+            ch=ch,
         ),
     )
     mine = str(source.memory_id)
@@ -457,6 +465,9 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
+    if served_content_sha256(set_input.value) == served_content_sha256(source.value):
+        # The text keeps the pin it had, whoever renames it.
+        set_input._carried_pin = await app_provenance.carried_pin(source)
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.

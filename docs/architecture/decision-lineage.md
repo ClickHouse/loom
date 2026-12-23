@@ -1041,8 +1041,9 @@ Two reads serve every consumer, each as a decision statement (`ch.decision_reads
   not deleted carry a people tag of any of a set of person keys, with the fields that
   matched, by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom
   index, 500 namespaces a statement. An expired row, or one whose stated end passed,
-  counts: an erasure of the person must reach it, and a read that serves decisions applies
-  its own liveness to the keys.
+  counts, since a read that serves decisions applies its own liveness to the keys. A row
+  the caller's label scope hides counts for no key: the read takes the request's label
+  condition on each row's newest version.
 
 Two record writers sit beside `write_record`. `write_closed_record` inserts a version
 that is not the key's active one and supersedes nothing. `restamp_records` rewrites

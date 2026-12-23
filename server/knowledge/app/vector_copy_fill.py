@@ -4,8 +4,13 @@ copy, until the copy holds a row for every chunk row that carries a vector.
 A chunk write takes its copy row once every live replica runs the copy's migration
 (`chunk_writes`); the rows written before that are copied here, by address, in batches
 along a cursor. The namespace's `copy/documents` state row holds the walk: `backfilling`
-with `{cursor, copied, started_at, phase, model}` while it walks, `ready` with the rows
-the copy holds (`total`) once it is complete.
+with `{cursor, copied, total, started_at, phase, model}` while it walks, `ready` with
+`{copied, total, started_at, ready_at, model}` once it is complete. `total` is the
+namespace's live chunk rows that carry a vector, counted when the walk begins and again
+when it catches up; `copied` is the copy's rows when the caller counts them at the start
+of a pass, else the rows the walk copied, plus the rows each batch copies. A trained
+walk's row also holds its `generation` and `band`. `progress` is the one figure of how
+far a walk has come.
 
 - `walk` follows the cursor to the last address.
 - `settle` waits until every write that began before the walk could have read the gate
@@ -21,12 +26,16 @@ read comes back short, so an address of more rows is copied over several batches
 other namespace's rows are copied inside ClickHouse with `cid` 0. Every statement
 copies only rows the copy lacks, so a batch run twice copies nothing more. The cursor
 lives in the row, so another process continues the walk where it stopped. A walk of
-another model starts again from the first address.
+another model starts again from the first address. Two walks of one namespace at once
+(a batch still running when the worker's lease passes to another process) can each
+copy the same rows before either commits: a read takes a key held twice once, at the
+cost of one of its spare keys.
 
 An erasure deletes copy rows a batch may have read before it, and then the namespace's
-state rows: each batch records its start first (the caller's `before`), and so does a
-write of the `copy/documents` row that follows no batch, and the erasure waits out
-every start inside the fill limit, so none writes a deleted row back.
+state rows: each batch records its start first, through the caller's `before`, on its
+build row or on the `copy/documents` row (`stamp_batches`), and so does a write of the
+`copy/documents` row that follows no batch, and the erasure waits out every start
+inside the fill limit, so none writes a deleted row back.
 """
 
 from __future__ import annotations
@@ -64,6 +73,17 @@ INSERT_BY_SECONDS: Final = copy_repo.FILL_SECONDS / 2
 PHASE_WALK: Final = "walk"
 PHASE_SETTLE: Final = "settle"
 PHASE_CATCH_UP: Final = "catch_up"
+# A ready copy's last clean repair check, on the store's clock (`vector_copy_backfill`).
+CHECKED_TO: Final = "checked_to"
+# The times a `copy/documents` row keeps from the row it replaces, and those a `ready`
+# row keeps.
+_KEPT: Final = (vi.STARTED_AT, vi.FILL_STARTED_AT)
+_READY_KEPT: Final = (*_KEPT, vi.READY_AT, CHECKED_TO)
+# The walk's own keys of the row. A `ready` row carries every other key the caller put
+# in the walk's row: a trained walk's generation.
+_WALK_KEYS: Final = frozenset(
+    {"phase", "cursor", "copied", "caught", "total", "model", "reason", *_KEPT, vi.READY_AT}
+)
 
 
 def batch_rows(dim: int) -> int:
@@ -91,10 +111,16 @@ async def copy_state(org: str, namespace: str) -> tuple[str, dict[str, Any], int
 
 async def complete_copies(org: str, namespaces: Collection[str], *, model: str) -> set[str]:
     """Those of `namespaces` whose `copy/documents` row, read now, says their copy of
-    `model` is complete: one read of the org's rows of that slot, none for no namespace."""
+    `model` is complete: one read of the org's rows of that slot, or of the one
+    namespace's row, and none for no namespace."""
     if not namespaces:
         return set()
-    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.COPY_SLOT], org=org)
+    # A clustered read reads this whenever a statement comes back short, most often for
+    # one namespace.
+    only = next(iter(namespaces)) if len(namespaces) == 1 else None
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.COPY_SLOT], org=org, namespace=only
+    )
     return {
         str(r["namespace"])
         for r in rows
@@ -104,18 +130,120 @@ async def complete_copies(org: str, namespaces: Collection[str], *, model: str) 
     }
 
 
+def progress(value: str, detail: dict[str, Any]) -> int:
+    """How far a copy has come, in whole percent of `copied` over `total`, rounded
+    down: 100 once it is `ready`, and at most 99 before, since a walk may copy what
+    its count did not see. What the status, the CLI and the dashboard all show."""
+    if value == vi.READY:
+        return 100
+    total = int(detail.get("total") or 0)
+    if value != vi.BACKFILLING or total <= 0:
+        return 0
+    return min(99, int(detail.get("copied") or 0) * 100 // total)
+
+
+def _sent(detail: dict[str, Any], kept: tuple[str, ...]) -> str:
+    """`detail` as a write sends it: without the times the store keeps from the row it
+    replaces (`kept`). A caller's copy of them was read before the write, and would put
+    back a time another walk's batch stamped since, which an erasure waits out."""
+    return json.dumps({k: v for k, v in detail.items() if k not in kept}, sort_keys=True)
+
+
 async def _write(
-    org: str, namespace: str, value: str, detail: dict[str, Any], *, actor: str, start: bool = False
+    org: str,
+    namespace: str,
+    value: str,
+    detail: dict[str, Any],
+    *,
+    actor: str,
+    start: bool = False,
+    stamp: tuple[str, ...] = (),
 ) -> None:
+    """The namespace's `copy/documents` row. A batch's start and the walk's own start
+    are kept from the row it replaces, unless `start` stamps the walk's start anew."""
     await index_state.write_slot(
         DOCUMENT_INDEX,
         org,
         namespace,
         methods.COPY_SLOT,
         value,
-        detail=json.dumps(detail, sort_keys=True),
-        keep=() if start else (vi.STARTED_AT,),
-        stamp=(vi.STARTED_AT,) if start else (),
+        detail=_sent(detail, _KEPT),
+        keep=(vi.FILL_STARTED_AT,) if start else _KEPT,
+        stamp=(vi.STARTED_AT, *stamp) if start else stamp,
+        actor=actor,
+    )
+
+
+def _begun(model: str, total: int, phase: str = PHASE_WALK, reason: str = "") -> dict[str, Any]:
+    """The row of a walk begun from the first address, with `total` rows to copy, in
+    `phase`, and `reason` when it is not the walk's first."""
+    detail: dict[str, Any] = {
+        "phase": phase,
+        "cursor": "",
+        "copied": 0,
+        "total": total,
+        "model": model,
+    }
+    if reason:
+        detail["reason"] = reason
+    return detail
+
+
+async def begin(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    total: int,
+    actor: str,
+    phase: str = PHASE_WALK,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Write the namespace's walk begun, from the first address, with `total` rows to
+    copy, in `phase` (`walk`, or the caller's own first phase), and `reason` when it is
+    not the walk's first; the detail it wrote back."""
+    detail = _begun(model, total, phase, reason)
+    await _write(org, namespace, vi.BACKFILLING, detail, actor=actor, start=True)
+    return detail
+
+
+async def advance(
+    org: str, namespace: str, detail: dict[str, Any], *, actor: str, stamp: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """Write the namespace's `backfilling` row with `detail`, its times kept and the
+    store's clock under each key of `stamp`; `detail` back."""
+    await _write(org, namespace, vi.BACKFILLING, detail, actor=actor, stamp=stamp)
+    return detail
+
+
+def stamp_batches(
+    org: str, namespace: str, *, actor: str
+) -> Callable[[dict[str, Any]], Awaitable[bool]]:
+    """The `before` of a walk under no build row of its own: the start of each batch,
+    and of each write that follows no batch, stamped on the `copy/documents` row,
+    written with the walk's row as it stands."""
+
+    async def before(detail: dict[str, Any]) -> bool:
+        await advance(org, namespace, detail, actor=actor, stamp=(vi.FILL_STARTED_AT,))
+        return True
+
+    return before
+
+
+async def rewrite_ready(
+    org: str, namespace: str, detail: dict[str, Any], *, actor: str, stamp: tuple[str, ...] = ()
+) -> None:
+    """Write the namespace's `ready` row again with `detail`, its times kept, and the
+    store's clock under each key of `stamp`."""
+    await index_state.write_slot(
+        DOCUMENT_INDEX,
+        org,
+        namespace,
+        methods.COPY_SLOT,
+        vi.READY,
+        detail=_sent(detail, _READY_KEPT),
+        keep=_READY_KEPT,
+        stamp=stamp,
         actor=actor,
     )
 
@@ -162,29 +290,35 @@ async def walk(
     model: str,
     cents: ivf.Centroids | None,
     spent: Callable[[], bool],
-    before: Callable[[], Awaitable[bool]],
+    before: Callable[[dict[str, Any]], Awaitable[bool]],
     actor: str,
+    copied: int | None = None,
 ) -> str:
     """Advance the namespace's copy fill by batches until `spent()`, or until it is
-    complete. Each batch first awaits `before()`, which records the batch's start where
-    an erasure waits it out, and stops the walk when False; so does a write of the
-    `copy/documents` row that follows no batch: the walk's first, and its last. The
-    value it leaves: `ready`, `backfilling`, or `waiting` while it settles or is
-    stopped."""
+    complete. Each batch first calls `before` with the walk's row as it stands, which
+    records the batch's start where an erasure waits it out (on the caller's build row,
+    or on the `copy/documents` row: `stamp_batches`) and stops the walk when False; so
+    does a write of the `copy/documents` row that follows no batch: the walk's first,
+    and its last. `copied` is the copy's rows as the caller counted them before the
+    walk, which its count goes on from. The value it leaves: `ready`, `backfilling`, or
+    `waiting` while it settles or is stopped."""
     value, detail, age_ms = await copy_state(org, namespace)
     if value == vi.READY and detail.get("model") == model:
         return vi.READY
     if value != vi.BACKFILLING or detail.get("model") != model:
-        if not await before():
+        detail = _begun(model, await copy_repo.chunk_rows(org, namespace, model=model))
+        if not await before(detail):
             return "waiting"
-        detail = {"phase": PHASE_WALK, "cursor": "", "copied": 0, "model": model}
         await _write(org, namespace, vi.BACKFILLING, detail, actor=actor, start=True)
     elif detail.get("phase") == PHASE_SETTLE:
         # The settle row is the walk's last write: waiting its age out, on the store's
         # clock, waits at least as long as waiting from the walk's start.
         if age_ms < settle_ms():
             return "waiting"
-        detail |= {"phase": PHASE_CATCH_UP, "cursor": "", "caught": 0}
+        total = await copy_repo.chunk_rows(org, namespace, model=model)
+        detail |= {"phase": PHASE_CATCH_UP, "cursor": "", "caught": 0, "total": total}
+    if copied is not None:
+        detail["copied"] = copied
     catching_up = detail.get("phase") == PHASE_CATCH_UP
     passed_last = False
     while not spent():
@@ -196,37 +330,38 @@ async def walk(
             break
         rows = 0 if cents is None else batch_rows(cents.matrix.shape[1])
         uris = ch_params.fitting(_batch_uris(found, rows=rows))
-        if not await before():
+        if not await before(detail):
             return "waiting"
-        copied = await _batch(
+        added = await _batch(
             org, namespace, uris, model=model, cents=cents, count=catching_up, rows=rows
         )
-        if copied is None and cents is not None:
+        if added is None and cents is not None:
             return vi.BACKFILLING
-        if copied is None:  # an upper bound: the rows of the addresses walked
-            copied = sum(n for _, n in found[: len(uris)])
-        if not rows or copied < rows:  # a full read may have left rows of its addresses
+        if added is None:  # an upper bound: the rows of the addresses walked
+            added = sum(n for _, n in found[: len(uris)])
+        if not rows or added < rows:  # a full read may have left rows of its addresses
             detail["cursor"] = uris[-1]
-        detail["copied"] = int(detail.get("copied") or 0) + copied
+        detail["copied"] = int(detail.get("copied") or 0) + added
         if catching_up:
-            detail["caught"] = int(detail.get("caught") or 0) + copied
+            detail["caught"] = int(detail.get("caught") or 0) + added
         await _write(org, namespace, vi.BACKFILLING, detail, actor=actor)
     if not passed_last:
         return vi.BACKFILLING
-    if not await before():
+    if not await before(detail):
         return "waiting"
     if not catching_up:
         detail |= {"phase": PHASE_SETTLE, "cursor": ""}
     elif int(detail.get("caught") or 0):
         detail |= {"cursor": "", "caught": 0}
     else:
-        sizes = await copy_repo.cluster_sizes(org, namespace, model=model)
+        held = await copy_repo.copy_rows(org, namespace, model=model)
         done = {
+            **{k: v for k, v in detail.items() if k not in _WALK_KEYS},
             "model": model,
-            "copied": int(detail.get("copied") or 0),
-            "total": sum(sizes.values()),
+            "copied": held,
+            "total": int(detail.get("total") or held),
         }
-        await _write(org, namespace, vi.READY, done, actor=actor)
+        await _write(org, namespace, vi.READY, done, actor=actor, stamp=(vi.READY_AT,))
         return vi.READY
     await _write(org, namespace, vi.BACKFILLING, detail, actor=actor)
     return vi.BACKFILLING

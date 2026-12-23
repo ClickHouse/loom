@@ -474,11 +474,8 @@ def test_startup_slack_includes_out_of_line(monkeypatch: pytest.MonkeyPatch) -> 
     request's line and as undecided, and serves `top_k` of those left: here the search
     asked for 2 + 10 and two session rows of another session left."""
     from server.memory.api.models_context import ContextPackInput
-    from server.memory.app.context_pack import (
-        OUT_OF_LINE_SLACK,
-        STARTUP_SLACK,
-        handle_context_pack,
-    )
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.serve_line import OUT_OF_LINE_SLACK, UNSETTLED_SLACK
 
     _no_clickhouse(monkeypatch)
 
@@ -525,7 +522,7 @@ def test_startup_slack_includes_out_of_line(monkeypatch: pytest.MonkeyPatch) -> 
         )
     )
     # the memories section's search (the decisions section makes its own)
-    assert asked[0] == 2 + OUT_OF_LINE_SLACK + STARTUP_SLACK
+    assert asked[0] == 2 + OUT_OF_LINE_SLACK + UNSETTLED_SLACK
     memories = out.sections["memories"]
     assert "other" not in memories
     assert "text of rule1" in memories and "text of rule2" in memories

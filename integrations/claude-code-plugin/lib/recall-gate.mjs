@@ -1,13 +1,16 @@
 // Whether a hook may read memory for its event, and what the session's automatic recall
-// did. The start, prompt, subagent and file hooks ask `mayRecall` before they read, and
-// loom-pr-offer, which runs in every mode, asks `memoryFree` alone.
+// did. The start, prompt, subagent, error and file hooks ask `mayRecall` before they read,
+// and loom-pr-offer, which runs in every mode, asks `memoryFree` and `recallArm` alone.
 //
 // The session's log (lib/session-log.mjs) holds times, counts and words of this file, never
 // text of a prompt or a memory. A line is one of:
 //   {t, e: "call", k: kind, a: 1 | 0}   a hook's requests for memory, answered or not
 //   {t, e: "added", k: kind, n: notes}  the records it put in the context
 //   {t, e: "silent", w: why}            a prompt that got no memory (SILENT_WORDS)
+//   {t, e: "start"}                     the session began, in a client that names each subagent
+//   {t, e: "subagent"}                  a subagent started, whether or not it got memory
 import { planeEnabled, promptContextOn, redactSecrets } from "./loom-client.mjs";
+import { recallArm } from "./recall-labels.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { noRecallNow, offView } from "./session-switches.mjs";
@@ -18,6 +21,8 @@ export const PAUSE_AFTER = 2;
 export const PAUSE_MS = 10 * 60 * 1000;
 /** The characters of a cause the server keeps (`CAUSE_CHARS`, server/core/recall_labels.py). */
 const CAUSE_CHARS = 80;
+/** The latest pauses a run's record names. */
+const RECORD_PAUSES = 20;
 
 /** The subagent types that get no memory from the hooks, in lower case, or `all`:
  *  LOOM_NO_RECALL_AGENTS, else the `no_recall_agents` option. A blank variable is
@@ -51,14 +56,15 @@ function silence({ env, payload, kind, view, now }) {
   // The primer and a file's memory have switches of their own.
   if (kind !== "start" && kind !== "file" && !promptContextOn(env)) return "context_off";
   if (memoryFree(payload, env, kind)) return "agent";
+  if (recallArm(env, payload.session_id) === "holdout") return "holdout";
   return recallCounts(payload.session_id, now).pausedUntil ? "paused" : "";
 }
 
 /** Whether the hook that handles `payload` may read memory, `{ ok, why }`. `kind` is what
  *  the memory would answer: `start`, `prompt`, `topic`, `error`, `file` or `subagent`. `why`
  *  is "" with `ok`, else `plane` (the mode runs no memory), `off_record`, `no_recall`
- *  (`loom: no-recall`), `context_off` (`prompt_context` off), `agent` (`noRecallAgents`)
- *  or `paused` (the server did not answer, PAUSE_AFTER).
+ *  (`loom: no-recall`), `context_off` (`prompt_context` off), `agent` (`noRecallAgents`),
+ *  `holdout` (recallArm) or `paused` (the server did not answer, PAUSE_AFTER).
  *  The hook judges the switch of its own reads, such as `prompt_recall`. */
 export function mayRecall({ env = process.env, payload, kind, view = offView(payload, { env }), now = Date.now() }) {
   const why = silence({ env, payload, kind, view, now });
@@ -88,17 +94,32 @@ export function noteSilent(sessionId, why) {
   if (why) appendLog(LOG, sessionId, { t: Date.now(), e: "silent", w: why });
 }
 
+/** Note that the session began, in a client that starts a hook for every subagent: from
+ *  here on, no subagent noted means that none started. */
+export function noteStart(sessionId) {
+  appendLog(LOG, sessionId, { t: Date.now(), e: "start" });
+}
+
+/** Note that a subagent started. */
+export function noteSubagent(sessionId) {
+  appendLog(LOG, sessionId, { t: Date.now(), e: "subagent" });
+}
+
 /** What the session's recall did, from its log: `notes` added, `calls` made, `errors`
  *  looked up, prompts `silent` by reason, and its `pauses`, [from, to] each. A pause
  *  starts at the PAUSE_AFTER-th unanswered call in a row and at each one after it, lasts
  *  PAUSE_MS and ends early with an answer. `pausedUntil` is the end of the pause `now`
- *  is in, else 0. */
+ *  is in, else 0. `subagents` is how many started, null when the log cannot tell. All of
+ *  it counts from `since`, the time of the log's first line, 0 for no line. */
 export function recallCounts(sessionId, now = Date.now()) {
-  const counts = { notes: 0, calls: 0, errors: 0, silent: {}, pauses: [], pausedUntil: 0 };
+  const log = readLog(LOG, sessionId);
+  const counts = { since: log[0]?.t ?? 0, notes: 0, calls: 0, errors: 0, silent: {}, pauses: [], pausedUntil: 0 };
+  counts.subagents = log[0]?.e === "start" ? 0 : null;
   let misses = 0;
-  for (const { t, e, k, a, n, w } of readLog(LOG, sessionId)) {
+  for (const { t, e, k, a, n, w } of log) {
     if (e === "silent") counts.silent[w] = (counts.silent[w] ?? 0) + 1;
     else if (e === "added") counts.notes += n;
+    else if (e === "subagent") counts.subagents = (counts.subagents ?? 0) + 1;
     if (e !== "call") continue;
     counts.calls += 1;
     if (k === "error" && a) counts.errors += 1;
@@ -109,6 +130,16 @@ export function recallCounts(sessionId, now = Date.now()) {
   }
   const until = counts.pauses.at(-1)?.[1] ?? 0;
   return { ...counts, pausedUntil: until > now ? until : 0 };
+}
+
+/** What a run's close says of its session's recall, in the run's metadata: `recall_gate`,
+ *  the counts since the log's first line with the last RECORD_PAUSES pauses, none for an
+ *  empty log, and `subagents`. The server merges the metadata, so an unknown number goes
+ *  as null: left out, it would keep an earlier close's. */
+export function recallRecord(sessionId) {
+  const { since, notes, calls, errors, silent, pauses, subagents } = recallCounts(sessionId);
+  const gate = { v: 1, since, notes, calls, errors, silent, pauses: pauses.slice(-RECORD_PAUSES) };
+  return { ...(since ? { recall_gate: gate } : {}), subagents };
 }
 
 /** Why a prompt got no memory, in the status's words. An HTTP error is `no_answer` here,
@@ -155,9 +186,9 @@ export function recallLine({ notes, calls, errors, silent, pauses, pausedUntil }
 /** The headers of a hook's request for memory: the session's run and what started the
  *  recall (`trigger`, a word of RECALL_TRIGGERS in server/core/recall_labels.py), labels of
  *  its ledger row and never a filter; its `cause`, the end of a file's path in the
- *  checkout, when no part of it is a secret and a header can carry it; and every
- *  repository the checkout answers to (`repoIds`, checkoutRepoIds), by which a pack leaves
- *  out another repository's memories. */
+ *  checkout or a failed command's program and subcommand, when no part of it is a secret
+ *  and a header can carry it; and every repository the checkout answers to (`repoIds`,
+ *  checkoutRepoIds), by which a pack leaves out another repository's memories. */
 export function recallHeaders(payload, { trigger, cause = "", repoIds = [] }) {
   const runId = sessionRunId(payload.session_id);
   // Judged whole: a cut could leave the end of a secret that no pattern knows.

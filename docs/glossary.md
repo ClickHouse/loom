@@ -133,7 +133,8 @@ about itself, promoted to the namespace's knowledge.
 
 **Line of work** — the session line, repository branch and person a request works for,
 named by its `X-Loom-Lineage`, `X-Loom-Branch` and `X-Loom-Repo` headers and its session
-owner. The automatic surfaces serve a scoped memory only on its line. See
+owner. The automatic surfaces serve a scoped memory only on its line. `X-Loom-Repo-Ids`
+names the repositories whose memories they serve, apart from the line. See
 [scoped memories](architecture/memory-architecture.md#scoped-memories). Work a person names
 across branches and sessions is a **workstream**.
 
@@ -270,9 +271,11 @@ about how the memory or the document is served or ranked.
 **Tier** — which extractor produced a code-index fact (parser or compiler); answers say
 which tier backs them.
 
-**Tombstone** — a higher-version row marking a memory deleted. Automatic tombstones can
-be reversed within the grace window when no refusal exists. Explicit deletion also records
-permanent refusal; its historical rows remain until physical erasure.
+**Tombstone** — a higher-version row marking a memory deleted. Automatic tombstones, and
+the tombstone of a version withdrawn by `memory.delete_version` with `withdraw_version`,
+can be reversed within the grace window when no refusal exists. Any other explicit
+deletion also records permanent refusal; its historical rows remain until physical
+erasure.
 
 **Toolset** — the MCP listing a client asks for (`core`, `coding`, `atomic`, `tasks`,
 `tracker`, `readonly`, `context`, `all`); it changes what is listed, not what the token

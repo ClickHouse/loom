@@ -4,7 +4,10 @@ memory.delete_version stamps the version it removed on its tombstone. A write th
 version check could not see lands above such a tombstone whether it came before or after
 the delete (server/memory/app/write_fence.py), so the write fence tells this tombstone
 from a plain memory.delete's by it. Every other version drops the marker when it carries
-a row's trace forward.
+a row's trace forward. A withdrawal's tombstone (`withdraw_version`, which refuses no
+text) carries a prefix of its own over the version it removed: the write fence reads
+either one, and a removal's check tells its own choice's tombstone from the other's,
+which is another remover's to it (`handlers._after_checked`).
 
 A copy rule's run stamps the rule and the revision that proposed a copy
 (`copy_rule:<rule_id>@<revision>`). The row keeps it through every version that keeps
@@ -70,7 +73,7 @@ reads. Every reader of the whole trace, a wire answer and a trace filter include
 it without the prefix (`trace_body`, `TRACE_BODY_SQL`), and every other version drops it
 (`carried_trace`).
 
-No caller may write any of the seven prefixes, nor the move marker anywhere in a trace.
+No caller may write any of the eight prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
@@ -84,6 +87,10 @@ from urllib.parse import quote, unquote
 from server.memory.domain.record_kinds import state_value
 
 DELETE_VERSION_TRACE = "memory.delete_version:"
+# Not under the delete's prefix: a build that knows only that one reads a withdrawal's
+# tombstone as a trace it does not know, another remover's, never as a delete of a
+# version it cannot parse.
+WITHDRAW_VERSION_TRACE = "memory.withdraw_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
@@ -100,14 +107,21 @@ TRACE_BODY_SQL = (
 )
 
 
-def delete_version_trace(version: int) -> str:
-    """The trace of the tombstone memory.delete_version writes over `version`."""
-    return f"{DELETE_VERSION_TRACE}{int(version)}"
+def delete_version_trace(version: int, *, withdrawn: bool = False) -> str:
+    """The trace of the tombstone memory.delete_version writes over `version`: a
+    delete's, or a withdrawal's (`withdrawn`)."""
+    return f"{WITHDRAW_VERSION_TRACE if withdrawn else DELETE_VERSION_TRACE}{int(version)}"
+
+
+def removes_a_version(trace: str | None) -> bool:
+    """Whether `trace` is that of a tombstone memory.delete_version wrote, as a delete or
+    as a withdrawal."""
+    return (trace or "").startswith((DELETE_VERSION_TRACE, WITHDRAW_VERSION_TRACE))
 
 
 def delete_version_checked(trace: str | None) -> int | None:
     """The version a memory.delete_version tombstone removed, the one its call checked;
-    None for any other trace."""
+    None for any other trace, a withdrawal's included."""
     trace = trace or ""
     checked = trace.removeprefix(DELETE_VERSION_TRACE)
     return int(checked) if trace.startswith(DELETE_VERSION_TRACE) and checked.isdigit() else None
@@ -391,6 +405,7 @@ def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
     for reserved in (
         DELETE_VERSION_TRACE,
+        WITHDRAW_VERSION_TRACE,
         COPY_RULE_TRACE,
         CORRECTION_TRACE,
         AMEND_TRACE,
@@ -407,12 +422,12 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's and `loom restore-carry`'s own tombstones and the decision
-    cascade's on its own tombstone, memory.amend's prefix on its own correction, whose
-    trace behind the prefix is carried, memory.move's marker on the version the move
-    wrote, and memory.set_aside's prefix on the versions it wrote."""
+    memory.delete_version's own tombstone, a withdrawal's too, `loom restore-carry`'s own
+    tombstones and the decision cascade's on its own tombstone, memory.amend's prefix on
+    its own correction, whose trace behind the prefix is carried, memory.move's marker on
+    the version the move wrote, and memory.set_aside's prefix on the versions it wrote."""
     trace = trace or ""
-    if trace.startswith((DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE, CASCADE_TRACE)):
+    if removes_a_version(trace) or trace.startswith((RESTORE_CARRY_TRACE, CASCADE_TRACE)):
         return ""
     return trace_body(trace.removeprefix(AMEND_TRACE))
 

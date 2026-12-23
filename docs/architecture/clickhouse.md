@@ -1948,8 +1948,14 @@ At an embedding rebuild's publication the table is published empty at the new wi
 (`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)),
 `vector_centroids` empty beside it, and the namespaces' `generation` and `copy/documents`
 state rows are cleared, so each clustered namespace fills and trains again. The
-`copy/documents` rows are cleared before the tables are swapped too, so a search that
-reads them again finds no copy complete once the copy is empty.
+`copy/documents` rows are cleared before the tables are swapped too, and the swap waits
+`SEARCH_HOLD_SECONDS` after them, the state cache period and a search's candidate read:
+no search reads a copy as complete once it is empty. Searches read a whole copy only
+once every live replica runs migration 370, whose builds wait so at publication
+([rolling upgrades rule 722](rolling-upgrades.md#the-rules)). A rollback to a build
+without the table empties it and deletes the same two slots' rows
+([rollback](../operations/upgrades.md#rollback)), so the build upgraded to again copies
+and trains every namespace again.
 
 ### Clusters of the coded copy
 
@@ -2054,6 +2060,18 @@ training samples the chunk rows while the copy is not complete, and the step run
 the user's chunk rows are deleted. Searches scan the copy as one cluster until the
 retrain, which keeps those ids and moves each centroid to the mean of the rows left,
 passes its check and serves a new generation; a retrain that fails leaves none.
+
+The clusters the copy back-fill trained, for a namespace whose method is not `ivf`, are
+not trained again. Before the step empties the `generation` rows, the copy's row of each
+such namespace loses its generation, so the copy is read as one cluster, and a recall
+check that names the generation after the step emptied the row finds the copy's row
+without it and empties the row again. A back-fill training stamps its start on the
+`copy/documents` row as a batch does, trains only on a sample read within the time a
+batch has to begin its insert, and trains for a minute past that at most, the minute
+the step waits out beyond the fill limit; centroids it names after that wait are deleted
+again, since the step may have read the rows before. A walk by a generation begins no
+batch once its centroids are deleted; a batch that ran across the erasure may write the
+generation back to the copy's row, and the next walk drops it again.
 
 The step does not keep the old generation serving until one trained on the rows left
 replaces it: the old centroids can hold the erased vectors, and training and checking a
@@ -2613,7 +2631,9 @@ each text, not the text.
 
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
 carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
-Only automatic retirement without permanent refusal has a restore window. Physical removal
+Only a removal that recorded no permanent refusal has a restore window: an automatic
+retirement, or a version withdrawn by `memory.delete_version` with `withdraw_version`.
+Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
 chunk versions of imported documents, an instance transfer's stored bundle and older
@@ -2777,8 +2797,10 @@ windows.
   of a namespace's deletes are unapplied, and checks recall only once all are applied.
 
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
-  deletes the generations below the one it serves once no search routes by them, and
-  the `vector_centroids.delete` step deletes every generation of a namespace
+  deletes the generations below the one it serves once no search routes by them, the
+  `vector_centroids.delete` step deletes every generation of a namespace, and the user
+  scope's `chunk_ivf.delete` step every document generation of the namespaces whose
+  copy back-fill clusters it reaches
   ([clusters of the coded copy](#clusters-of-the-coded-copy)).
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The

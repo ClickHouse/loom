@@ -1,5 +1,5 @@
 """The read condition of a labelled table: the lapse rule, the condition's SQL forms for
-ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `plain` and
+ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_row` and
 `present`."""
 
 from __future__ import annotations
@@ -176,6 +176,21 @@ def test_a_scope_reads_labels_exactly_when_its_condition_holds_a_label_column(
     assert scope.reads_labels == ("reach_removed" in sql or "label_set_id" in sql)
 
 
+def test_a_select_list_carries_the_label_columns_only_while_the_condition_reads_them() -> None:
+    """Fails when a scope with nothing to leave out selects a label column, or when a
+    group's newest label columns are not taken by the order its place names."""
+    sql = "SELECT k/*newest_label*/, j/*newest_label:newest*/, r/*label_columns*/"
+    assert label_scope.fill(sql, LabelScope(targets=("t",)), {}) == "SELECT k, j, r"
+    hiding = LabelScope(targets=("t",), unheld={"t": ("r#0:public",)})
+    assert label_scope.fill(sql, hiding, {}) == (
+        "SELECT k, argMax(reach_removed, version) AS reach_removed,"
+        " argMax(label_set_id, version) AS label_set_id,"
+        " j, argMax(reach_removed, newest) AS reach_removed,"
+        " argMax(label_set_id, newest) AS label_set_id,"
+        " r, label_set_id, reach_removed"
+    )
+
+
 def _rendered(scope: LabelScope) -> str:
     params: dict[str, Any] = {}
     return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))
@@ -218,6 +233,21 @@ def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> Non
     assert args == ["org", ["a"], ["r#0:public"], ["b"]]
     sql = label_scope.pg_namespaces(LabelScope(targets=("a",), summary_unread=True), bind)
     assert "jsonb_array_length((row->'reach_removed'))" in sql
+
+
+def test_the_postgres_names_alone_are_the_targets_and_their_readable_shadows() -> None:
+    """Fails when the Postgres names-alone form binds a value into the text, names anything
+    but the targets and their readable shadows, tests a label field, or keeps a reserved
+    name of an org-wide read."""
+    scope = LabelScope(targets=("t",), unheld={"t": ("r#0:public",)}, shadows={"t~derived": (5,)})
+    args: list[Any] = ["org"]
+    bind = label_scope.binder(args)
+    assert label_scope.pg_key(scope, bind, alias="h") == "h.namespace = ANY($2::text[])"
+    assert args == ["org", ["t", "t~derived"]]
+    org_wide: list[Any] = []
+    bind = label_scope.binder(org_wide)
+    assert label_scope.pg_key(LabelScope(targets=None), bind) == "namespace !~ $1::text"
+    assert org_wide == [naming.RESERVED_NAME_PATTERN]
 
 
 def test_present_names_the_target_of_a_shadow() -> None:
@@ -269,6 +299,13 @@ def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:
     assert not LabelScope(("a",), unheld={"a": ("r#0:public",)}).plain
     assert not LabelScope(("a",), summary_unread=True).plain
     assert not LabelScope(("a",), shadows={"a~derived": (5,)}).plain
+
+
+def test_every_row_is_the_plain_filter_of_its_namespaces() -> None:
+    """Fails when the scope a write reads under leaves out a row or names its namespaces
+    in another order than a loaded scope's."""
+    assert label_scope.every_row("b", "a", "b") == LabelScope(("a", "b"))
+    assert label_scope.every_row("a").plain and not label_scope.every_row("a").narrows
 
 
 # The property: `admits` keeps exactly the rows the ClickHouse condition keeps.

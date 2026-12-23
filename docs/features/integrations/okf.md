@@ -71,6 +71,8 @@ The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit 
 | `status`                           | `active` → `stable`, `conflicted` → `draft`, anything else → `deprecated`                                                                                                                                                                                                                                                                                                                                  |
 | `expires_at`                       | `stale_after`, a review-by date                                                                                                                                                                                                                                                                                                                                                                            |
 | `source_resource_id`               | `sources: [{resource}]`                                                                                                                                                                                                                                                                                                                                                                                    |
+| `pinned`                           | `loom.pinned: true`, on a pinned memory that is `active` or `conflicted` only: a retired row's pin guards nothing                                                                                                                                                                                                                                                                                          |
+| `files`                            | `loom.files`, the repository files the memory is about; left out when it names none                                                                                                                                                                                                                                                                                                                        |
 | everything Loom-specific           | the `loom:` block, including `source_class`, `sensitivity`, `superseded_by`, `valid_to` and `content_sha256`, with `body_sha256`, the hash of what a reader gets back from the body, when that differs: the body drops a value's outer whitespace and writes line breaks as `\n`, and a reader strips a value's own leading `# <title>` line or `# Related` section and reads a fenced JSON string as JSON |
 
 **Links.** Edges someone authored (the namespace's typed `memory.link` edges, read with
@@ -164,7 +166,8 @@ Before writing, the import reads the live rows and pending proposals it may writ
 `--agent` identity's, or every writer's without it) and skips every concept whose row
 already holds what the write would send: the value (`content_sha256`), type, tags,
 confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared class,
-else `imported`), and the entities when the bundle carries them. The
+else `imported`), and, when the bundle carries them, the entities, the pin and the files
+(in any order and case). The
 [tags the server owns](../../concepts/memory.md#how-the-state-is-stored) are compared on
 neither side, because the target drops them from a write and keeps its own: a copy carries
 no record status or set-aside from the source, and no `decision:owner:` or
@@ -197,6 +200,44 @@ file back over an edit made to it in Loom that keeps the trace (the dashboard's 
 `memory.apply`). A `memory.set` gives the row the writer's trace, after which it is a row
 no import wrote.
 
+An import adds pins and never removes one. `loom.pinned: true` pins the row it writes; a
+file without that mark leaves a pinned row pinned, and when its text differs from the
+row's, the target refuses it (409 `PINNED_CONFLICT`) and the run counts it as failed. A
+memory unpinned and then edited at the source fails that way on every run until an admin
+runs `memory.unpin` on the copy. So does a new or changed text close to a pinned copy
+under another key. When the target row already holds the concept's text and pin, and the
+refused change is to other fields such as its tags, the run prints
+`skipped <path>: a pinned memory refuses the change to its metadata`, counts the concept
+as unchanged and does not fail.
+
+Concepts that pin are written after the others, because a
+[pinned row refuses](../memory/conflicts-and-refusal.md#pinned-facts) an unpinned row of
+its key and a close text under another key. Two kinds of concept are written after the
+pins, so that none takes the place of the pinned row it repeats:
+
+- The source's duplicates (`loom.status: duplicate`). The target merges a duplicate with
+  the pinned row's text into that row and refuses one in other words. The run counts both
+  as merged, and prints `skipped <path>: a pinned memory refuses this duplicate` for a
+  refused one. A refused duplicate whose text was edited since the export counts as failed.
+- An unpinned concept with a pinned one's text under another key. The target merges it into
+  the pinned row, or, when it belongs to another user, stores it as that user's row beside
+  the pinned one. An unpinned shared row with the text that a user pinned as their own is
+  still written before that pin: written after it, the shared row would merge into the
+  user's.
+
+For the same reason, shared rows are written before users' rows in each of these groups, so
+a shared pin is written before a user's pin of the same text.
+
+A pinned concept close to a live unpinned memory at the target that holds the fact in other
+words is stored as a duplicate of that memory, and its pin guards nothing. Each run names it
+on standard error:
+`! <path>: stored as a duplicate of another memory; its pin guards nothing`.
+
+`loom.files` replaces the row's files, and `[]` clears them; without it, a write takes the
+files the text names, or keeps the row's when it names none. When the body was edited after
+the export, the files its text names are added to the list, so to drop a file, edit
+`loom.files`.
+
 The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
@@ -209,7 +250,12 @@ them:
 - a concept with `sources:`, which is written on every run because the reads the import
   makes do not return its source;
 - a concept the target merges into another key, which is sent again on every run and
-  reinforces that row (counted as merged);
+  reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
+  each run names the file and the key on standard error;
+- a duplicate at the source that a pinned row at the target refuses, which is sent again on
+  every run (counted as merged);
+- a concept whose changed metadata a pinned row at the target refuses, which is sent again
+  on every run (counted as unchanged);
 - a concept whose [text was deleted at the target](#a-text-deleted-at-the-target), which
   is sent again on every run and refused.
 
@@ -312,12 +358,11 @@ id and the target left out the chunk of one, the line names both:
 A chunk left out gets no vector, no row and no link. Each run sends it again, until
 the file the import names leaves the bundle or `--no-evidence` leaves the evidence out.
 
-The target reads a call by halves to find each refused item, so a call answers more
-slowly the more of its items are refused, and one where many are can pass the import's
-request timeout of 60 seconds: the import then counts every item of that call as failed
-and exits 1. A call that never answers names no file. Import with `--no-evidence`, or
-take the evidence files that hold the deleted text out of the bundle, which also ends
-the cost.
+The target checks each user's chunks and digests separately. If a group contains
+several items and a deletion matches any of them, the target finds all matches in
+one batch. More users or larger sets of fingerprints can require more reads.
+If the target does not answer within 60 seconds, the import counts every item in
+the call as failed, names no file for that call and exits 1.
 
 ### Links that left the bundle
 

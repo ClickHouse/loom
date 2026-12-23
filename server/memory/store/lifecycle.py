@@ -24,8 +24,9 @@ from typing import Any, Final, NamedTuple, Protocol
 from server.core import jobs, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
-from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
 from server.core.error_summary import error_summary
+from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
@@ -1256,10 +1257,17 @@ async def bulk_tombstone_scope(
     agent: str | None = None,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
     on_cutoff: Callable[[datetime, int], None] | None = None,
+    written_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """`memory.clear`: bulk-tombstone every live memory row matching
     (org, namespace, user_id?, agent?), plus the loom.memory_embeddings rows.
+    With `written_before` (aware, or naive UTC), only heads whose version stamp, the
+    record time in epoch ns, falls at or before its microsecond: `loom reconcile` makes a
+    clear again over a restored copy, and a head written after the clear stays, as the
+    clear's own version cutoff keeps a later write. Locks are weighed, and the tombstones
+    dated, at its whole second: a row a lock kept from the clear stays once the lock has
+    lapsed.
 
     Under the ClickHouse authority `on_cutoff` is told, before the first tombstone, the
     time every tombstone carries (naive UTC, to the second) and the version they are at:
@@ -1277,11 +1285,14 @@ async def bulk_tombstone_scope(
     Returns {table_name: rows_tombstoned}.
     """
     ch = ch or _default_client()
+    at, written_by = naive_utc_now_seconds(), None
+    if written_before is not None:
+        at, written_by = to_naive_utc_second(written_before), record_bound_ns(written_before)
     if pg.enabled():
         # The authority's heads take the clear as tombstone revisions and their vectors
         # are retired by version: nothing is mutated in place.
         memory_n, vectors_n, locked_n = await _tombstone_heads(
-            org, namespace, user_id, agent, naive_utc_now_seconds(), on_tombstoned, ch=ch
+            org, namespace, user_id, agent, at, on_tombstoned, written_by=written_by, ch=ch
         )
         return {
             "loom.memory": memory_n,
@@ -1291,7 +1302,15 @@ async def bulk_tombstone_scope(
 
     with sequential_reads():
         return await _clear_clickhouse_scope(
-            org, namespace, user_id, agent, on_tombstoned, on_cutoff, ch=ch
+            org,
+            namespace,
+            user_id,
+            agent,
+            on_tombstoned,
+            on_cutoff,
+            at=at,
+            written_by=written_by,
+            ch=ch,
         )
 
 
@@ -1303,6 +1322,8 @@ async def _clear_clickhouse_scope(
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
     on_cutoff: Callable[[datetime, int], None] | None,
     *,
+    at: datetime,
+    written_by: int | None = None,
     ch: _CHClient,
 ) -> dict[str, int]:
     """Copy current heads and protect surviving identities under one strong-read context."""
@@ -1315,13 +1336,19 @@ async def _clear_clickhouse_scope(
         scope.append("agent = {agent:String}")
         params["agent"] = agent
     scope_sql = " AND ".join([*scope, "tombstoned_at IS NULL"])
+    # A bounded clear leaves a head written after its bound, and that identity's vectors.
+    bounded = kept = ""
+    if written_by is not None:
+        bounded = " AND version <= {written_by:UInt64}"
+        kept = " OR version > {written_by:UInt64}"
+        params["written_by"] = written_by
     # Locked rows survive a clear. memory_embeddings has no lock columns, so it excludes
     # them by full identity: a lock under one identity must not keep another's vectors live.
     # The skipped rows are counted under `locked_skipped`.
     from server.memory.domain.lock import locked_predicate, unlocked_predicate
 
     # Include tombstones so a retry can finish retiring an ahead-clock head's vectors.
-    params["at"] = naive_utc_now_seconds()
+    params["at"] = at
     drawn = next_version()
     latest = await ch.query_one(
         f"SELECT max(version) AS v FROM loom.memory FINAL WHERE {' AND '.join(scope)}",
@@ -1332,18 +1359,18 @@ async def _clear_clickhouse_scope(
         on_cutoff(params["at"], int(params["clear_version"]))
     locked = locked_predicate(now="{at:DateTime}")
     locked_row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.memory FINAL WHERE {scope_sql} AND {locked}",
+        f"SELECT count() AS n FROM loom.memory FINAL WHERE {scope_sql} AND {locked}{bounded}",
         params=params,
     )
     locked_n = int((locked_row or {}).get("n", 0) or 0)
     memory_n, vector_n = await _tombstone_ch_heads(
-        f"{scope_sql} AND {unlocked_predicate(now='{at:DateTime}')}",
+        f"{scope_sql} AND {unlocked_predicate(now='{at:DateTime}')}{bounded}",
         params,
         on_tombstoned,
         ch=ch,
     )
     counts = {"loom.memory": memory_n, "loom.memory_embeddings": vector_n}
-    protected = f"({locked} OR version >= {{clear_version:UInt64}})"
+    protected = f"({locked} OR version >= {{clear_version:UInt64}}{kept})"
     parts = await _unlocked_parts(scope_sql, protected, params, ch=ch)
     for where_sql, extra in parts:
         counts["loom.memory_embeddings"] += await _tombstone_where(
@@ -1513,6 +1540,7 @@ async def _tombstone_heads(
     at: datetime,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
     *,
+    written_by: int | None = None,
     ch: _CHClient,
 ) -> tuple[int, int, int]:
     """`bulk_tombstone_scope` under the Postgres authority: a tombstone version of every
@@ -1534,10 +1562,11 @@ async def _tombstone_heads(
         if not page:
             return total, vectors, locked
         heads = {identity_key(h): _hydrate(h) for h in page}
+        written = [h for h in heads.values() if written_by is None or h.version <= written_by]
         rows = [
             build_memory_version_row(h, tombstoned_at=at, version=version_over(h))
-            for h in heads.values()
-            if not effective_mode(h)
+            for h in written
+            if not effective_mode(h, now=None if written_by is None else at)
         ]
         if rows:
             try:
@@ -1565,7 +1594,7 @@ async def _tombstone_heads(
                     reinstates=False,
                 )
             total += len(rows)
-        locked += len(heads) - len(rows)
+        locked += len(written) - len(rows)
         after, rereads = identity_key(page[-1]), 0
         if not rows:
             continue

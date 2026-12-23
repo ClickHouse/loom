@@ -391,8 +391,13 @@ process.
   draft comes in an answer with `found: False`
   ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
   shows one of the three was not applied raises `NotAppliedError`.
-- **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `limit`,
-  `cursor`): the answer's `graph` holds the document's links
+- **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `authority`,
+  `depth`, `limit`, `as_of`, `cursor`): the answer's `graph` holds the items a walk of
+  `depth` hops reaches from the document and the links between them, as they stood at
+  `as_of` when given. A node with more links than the walk goes through is listed with
+  `hub: True` and a `cut` whose `next` walks on from it, and a graph cut at the node cap
+  or the reply budget names the `next` that serves the rest.
+  `knowledge.get_many(items, links={...})` walks one graph from every item
   ([reading an item's links](../features/knowledge.md#reading-an-items-links)). An answer
   that names `links` in `ignored_args` raises `NotAppliedError`.
   `knowledge.search_page(..., expand={"links": {...}})` sends `expand` through
@@ -630,9 +635,12 @@ What an agent framework holds between turns:
   block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
-  ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
-  header value (a character outside printable ASCII) is not sent as the header, and a
-  call whose body carries no `run_id` goes out unlabelled. Once the scope's
+  ([the version a report names](../features/runs.md#the-version-a-report-names)).
+  `memories_misled=[...]` names the keys that sent the agent the wrong way, and
+  `memories_likely_used=[...]` those your client judges were used
+  ([recalled is not relied on](../features/runs.md#recalled-is-not-relied-on)).
+  A run id that is not a header value (a character outside printable ASCII) is not sent as
+  the header, and a call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used
   keys among them and the cited ones earn credit. `await bot.run.retract_credit(run_id)`
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only

@@ -264,7 +264,7 @@ def test_outcome_by_id_in_scope_is_recorded(store, monkeypatch) -> None:
 
 def test_run_credit_lookup_carries_the_scope() -> None:
     from server.identity.domain.read_scope import ReadFilters
-    from server.tasks.store.runs import live_memories_by_key
+    from server.memory.store.usage import live_memories_by_key
 
     seen: dict[str, Any] = {}
 
@@ -1069,6 +1069,7 @@ def test_a_fact_whose_peers_are_passed_in_runs_no_pinned_statement(monkeypatch) 
             new_embedding=[0.1, 0.2],
             candidate_rows=[dict(_V_PINNED_ROW)],
             resolved_threshold=0.85,
+            resolved_duplicate_threshold=0.9,
             resolved_policy="auto_reinforce",
             allowlisted_keys={},
         )

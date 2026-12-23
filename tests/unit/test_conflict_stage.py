@@ -2,10 +2,11 @@
 
 A row that reads undecided (`memory_stage`) is left out of what a write disputes: a
 decided write's conflict verdict and its conflict resolver mark skip every undecided peer,
-whoever wrote it, while merge, duplicate, a substitution's refinement and the pinned
-fence read it as before. An undecided row owes no judgement for a key another session
-holds, and retires no batch sibling. The peer statements compute the stage with the SQL
-twin, and a Postgres admission reads it from the committed row."""
+whoever wrote it, while merge, a substitution's refinement and the pinned fence read it
+as before. A decided write is no duplicate of one either. An undecided row owes no
+judgement for a key another session holds, and retires no batch sibling. The peer
+statements compute the stage with the SQL twin, and a Postgres admission reads it from the
+committed row."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory.app import conflicts as cf
 from server.memory.domain import memory_stage
@@ -22,7 +24,6 @@ from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import conflict_candidates
 from server.memory.store.conflict_resolver import OWED_MARK
-from server.memory.store.sql import with_label
 from server.settings import settings
 from tests.unit import clickhouse_local
 
@@ -156,14 +157,20 @@ async def test_no_undecided_peer_is_todays_result(peers: list[dict[str, Any]]) -
     assert _verdict(await _check("CI caching stays on the Actions cache")) == ("clear", [], True)
 
 
-async def test_merge_and_duplicate_against_an_undecided_peer_stand(
-    peers: list[dict[str, Any]],
-) -> None:
+async def test_a_decision_is_no_duplicate_of_an_idea(peers: list[dict[str, Any]]) -> None:
+    """Fails when a decision that restates an idea in nearly the same words is stored as its
+    `duplicate`: automatic recall leaves the idea out, so it would serve neither."""
     peers[:] = [_row("idea", "Move CI caching to a Redis sidecar", 0.02, undecided=True)]
     merged = await _check("Move CI caching to a Redis sidecar.")
     assert (merged.verdict, merged.existing_memory_id) == ("merge", "idea")
-    duplicate = await _check("Move the CI caching to a Redis sidecar")
-    assert (duplicate.verdict, duplicate.duplicate_of_id) == ("duplicate", "idea")
+    restated = "Move the CI caching to a Redis sidecar"
+    assert _verdict(await _check(restated)) == ("clear", [], False)
+    another_idea = await _check(restated, undecided=True)
+    assert (another_idea.verdict, another_idea.duplicate_of_id) == ("duplicate", "idea")
+    # A decided row of the same words, though the idea is nearer, is what it repeats.
+    peers.append(_row("rule", "Move CI caching to the Redis sidecar", 0.025))
+    duplicate = await _check(restated)
+    assert (duplicate.verdict, duplicate.duplicate_of_id) == ("duplicate", "rule")
 
 
 async def test_a_later_dated_idea_is_no_substitution_conflict(
@@ -340,9 +347,9 @@ def test_the_peer_statement_computes_the_stage() -> None:
     params: dict[str, Any] = {
         "org": "o",
         "mt": "preference",
-        "ids": [("a", "u", "s", "idea"), ("a", "u", "s", "rule")],
+        "ids": [("n", "a", "u", "s", "idea"), ("n", "a", "u", "s", "rule")],
     }
-    sql = with_label(conflict_candidates._PEER_ROWS_SQL, LabelScope(("n",)), params)
+    sql = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, LabelScope(("n",)), params)
     rows = clickhouse_local.run([clickhouse_local.ddl("memory"), insert], sql, params)
     assert {r["memory_key"]: bool(r["undecided"]) for r in rows} == {"idea": True, "rule": False}
     assert memory_stage.UNDECIDED_SQL in conflict_candidates._PEER_ROWS_SQL

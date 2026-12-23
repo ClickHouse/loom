@@ -422,7 +422,7 @@ INNER JOIN loom.memory_embeddings AS e FINAL
         AND m.session_id = e.session_id
         AND m.memory_key = e.memory_key
 WHERE m.org = {org:String}
-  AND m.namespace = {ns:String}
+  AND /*label:m*/
   AND m.agent = {agent:String}
   AND m.user_id = {uid:String}
   AND m.tombstoned_at IS NULL
@@ -450,7 +450,7 @@ WHERE m.org = {org:String}
     + reserved_sql("m")
     + """ OR m.memory_key IN (
       SELECT memory_key FROM loom.memory_records FINAL
-      WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = 'decision'
+      WHERE org = {org:String} AND /*key*/ AND schema_name = 'decision'
         AND (empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})
         AND status = 'active' AND tombstoned_at IS NULL)))
   -- a live vector only: a retired copy or a high write's fence is not a candidate
@@ -482,26 +482,29 @@ async def candidates(
 ) -> list[dict[str, Any]]:
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
     or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
-    is naive UTC."""
+    is naive UTC. A preview serves the members' text and a merge writes it into its
+    summary, so only the rows the request's label scope admits are read; the active
+    records that keep a decision out of a merge are read by the namespace's names, every
+    one of them."""
     asked_keys = sorted(set(keys))
-    rows = await ch.query_all(
-        _CONSOLIDATION_CANDIDATES_SQL,
-        params={
-            "org": identity.org,
-            "ns": identity.namespace,
-            "agent": identity.agent,
-            "uid": identity.user_id,
-            "age_cutoff": age_cutoff,
-            "ids": list(ids),
-            # The keys only narrow the read; `ids` selects the rows. Past one form field,
-            # read by id.
-            "keys": asked_keys if fits(asked_keys) else [],
-            "limit": int(limit),
-            "model": model,
-            "unmerged": sorted(JUDGED_ALONE_TYPES),
-            "sent": sorted(SENTINEL_ENTITIES),
-        },
+    params: dict[str, Any] = {
+        "org": identity.org,
+        "agent": identity.agent,
+        "uid": identity.user_id,
+        "age_cutoff": age_cutoff,
+        "ids": list(ids),
+        # The keys only narrow the read; `ids` selects the rows. Past one form field,
+        # read by id.
+        "keys": asked_keys if fits(asked_keys) else [],
+        "limit": int(limit),
+        "model": model,
+        "unmerged": sorted(JUDGED_ALONE_TYPES),
+        "sent": sorted(SENTINEL_ENTITIES),
+    }
+    sql = await label_scope.filled(
+        _CONSOLIDATION_CANDIDATES_SQL, params, org=identity.org, targets=[identity.namespace]
     )
+    rows = await ch.query_all(sql, params=params)
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,
     # or `low` from its writer), never goes into the merge prompt, which is sent to the LLM.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]

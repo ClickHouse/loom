@@ -1013,7 +1013,7 @@ requires-dist = [
     { name = "sqlglot", marker = "extra == 'extractor'", specifier = ">=30.27,<31" },
     { name = "tenacity", specifier = ">=9.0" },
     { name = "tokenizers", marker = "extra == 'local-embedder'", specifier = ">=0.23.2" },
-    { name = "tree-sitter", marker = "extra == 'code'", specifier = ">=0.23" },
+    { name = "tree-sitter", marker = "extra == 'code'", specifier = ">=0.25" },
     { name = "tree-sitter-bash", marker = "extra == 'code'", specifier = ">=0.23" },
     { name = "tree-sitter-c-sharp", marker = "extra == 'code'", specifier = ">=0.24" },
     { name = "tree-sitter-cpp", marker = "extra == 'code'", specifier = ">=0.23" },

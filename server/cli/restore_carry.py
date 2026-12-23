@@ -900,13 +900,12 @@ def _refused_under_postgres() -> bool:
 
 def _cmd_export(args: argparse.Namespace) -> int:
     from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
-    from server.cli.restore import _parse_point
 
     if _refused_under_postgres():
         return 2
     stopped = args.older_commands_stopped
     try:
-        commands_stopped = None if stopped is None else _parse_point(stopped).astimezone(UTC)
+        commands_stopped = None if stopped is None else _at(stopped)
     except ValueError:
         print(
             f"loom restore-carry: --older-commands-stopped {stopped!r} is not an ISO 8601 time",
@@ -932,19 +931,18 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 def _cmd_apply(args: argparse.Namespace) -> int:
     from server.cli.hygiene import _bucket_client_installed
-    from server.cli.restore import _parse_point
 
     if _refused_under_postgres():
         return 2
     try:
-        point = _parse_point(args.point)
+        point = _at(args.point)
     except ValueError:
         print(
             f"loom restore-carry: --point {args.point!r} is not an ISO 8601 time", file=sys.stderr
         )
         return 2
     try:
-        backup_end = _parse_point(args.backup_end)
+        backup_end = _at(args.backup_end)
     except ValueError:
         print(
             f"loom restore-carry: --backup-end {args.backup_end!r} is not an ISO 8601 time",
@@ -985,7 +983,8 @@ def _naive(at: str) -> datetime:
 
 
 def _at(value: str | datetime) -> datetime:
-    """A time ClickHouse returned (UTC), aware."""
+    """A time ClickHouse returned, or an operator's ISO 8601 time, as aware UTC: one with
+    no offset is UTC."""
     return as_aware_utc(value if isinstance(value, datetime) else datetime.fromisoformat(value))
 
 

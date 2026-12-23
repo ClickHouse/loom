@@ -834,6 +834,8 @@ def render_retracted(answer: Mapping[str, Any], target: str, *, dry_run: bool) -
         _fact("used", answer.get("used_retracted", 0)),
         _fact("evidence", answer.get("evidence_retracted", 0)),
         _fact("harm", answer.get("harm_retracted", 0)),
+        _fact("misled", answer.get("misled_retracted", 0)),
+        _fact("likely used", answer.get("likely_used_retracted", 0)),
     ]
     if not dry_run:
         lines.append(_fact("events written", answer.get("events_written", 0)))

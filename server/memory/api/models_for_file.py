@@ -13,7 +13,8 @@ directory; or through a link to code in it (`server.memory.app.code_links`). The
 are those of the repository an `extra_namespaces` entry names, else the first `repo:` tag;
 with neither, a code `namespace` reads its own.
 
-Read-only, VIEWER. Rows tagged `constraint` sort first, then pinned, then
+Read-only, VIEWER. An undecided memory (one nobody decided) is not served here;
+memory.search and memory.list serve it. Rows tagged `constraint` sort first, then pinned, then
 confidence; a row the conflict check linked to an older one of its namespace is
 placed above it (two typed decisions keep their order). In `rendered` a decision
 or constraint prints whole, outside `token_budget`, up to the
@@ -90,7 +91,8 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send
     # for a checkout with a remote. Empty = no tag filter. When no `extra_namespaces` entry
     # is a code namespace, the first "repo:" tag names the repository whose code links are
-    # read; with neither, a code `namespace` reads its own.
+    # read; with neither, a code `namespace` reads its own. With a "repo:" tag, a row tagged
+    # only with other repositories is left out of every namespace read.
     tags: list[str] = Field(default_factory=list, max_length=16)
     # At most this many rows, across every namespace read but the taken-up ones.
     top_k: int = Field(default=8, ge=1, le=50)
@@ -107,8 +109,8 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # and skipped silently when unreadable; its rows carry `namespace` and render as
     # "Team rule (by <actor>):", or "Decision (by <actor>):" for a decision, which carries
     # its source. The tag filter applies to `namespace` (and its `repo:` tags to the
-    # caller's other own namespaces), never to these: a code namespace is already the
-    # repository's.
+    # caller's other own namespaces). These need no tag, as a code namespace is already the
+    # repository's: only a row tagged with other repositories alone is left out.
     extra_namespaces: list[str] = Field(default_factory=list, max_length=2)
     # Also read the first three memory namespaces the caller took up, beyond `namespace`
     # and `extra_namespaces`, for rows about the file: at most two of each, after the

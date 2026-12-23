@@ -2241,6 +2241,7 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     assert delete_marks.carried_trace(redaction) == ""
     assert delete_marks.restore_carry_delete("memory.delete_version:10") is None
     assert delete_marks.delete_version_checked("memory.delete_version:10") == 10
+    assert delete_marks.delete_version_checked("memory.withdraw_version:10") is None
     assert delete_marks.delete_version_checked(TRACE) is None
     with pytest.raises(pydantic.ValidationError, match="may not start with 'restore-carry:'"):
         MemorySetInput(

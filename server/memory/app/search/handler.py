@@ -181,7 +181,7 @@ async def _run_retrieval_stages(
 
     # Chunk redundancy dedup over the rank-ordered pool, before the top_k
     # slice so the saving shows at every cutoff.
-    ctx.all_hits = _dedup_redundant_chunks(ctx.all_hits)
+    ctx.all_hits = _dedup_redundant_chunks(ctx.all_hits, settled_only=input._serve_line is not None)
 
     actual_work["candidates_before_final"] = len(ctx.all_hits)
 

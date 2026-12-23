@@ -287,6 +287,12 @@ External harnesses with loom plugged in live in their own folders:
   the handoff instant, with `known_as_of` between the ingestions, and back to
   their source commits. Deterministic, no LLM. Its pure scenario is
   `temporal_adr_scenario.py`; `docs/benchmarks/running.md` has the run guide.
+- **`stale_memory.py`** — STALE: does an answer notice that a later event made
+  a fact untrue, asked three ways for two types of change, under the
+  benchmark's own judge. `--control` asks again with the old fact still true
+  and reports `doubted_valid`, the share of answers that doubt it.
+  `--answer ask|search`, `--sessions evidence|full`; `--max-usd` caps a paid
+  run and `--dry` runs with no network.
 
 ## Agents, operations and cost
 
@@ -458,6 +464,10 @@ Access patterns where vector-only memory falls down.
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
+- **`dependency_marks.py`** — replays a repository's history under a namespace's exported
+  notes, collects the marks `memory.get` would have shown for a changed function that a
+  note's code calls, and draws a seeded sample (50) for a person or an agent to label as
+  worth a second look or not; `score` counts the labels by language. No model call.
 - **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
   note with `memory.set` and prints it while any code link is not `missing`. No model
   call. The dose, the score and the command are in
@@ -525,6 +535,15 @@ Access patterns where vector-only memory falls down.
 
 Latency, throughput and storage at scale.
 
+- **`link_reads.py`** — `knowledge.get` with `links`: seeds a link graph with
+  hubs of 300 to 5,000 links into an isolated deployment, each link within its
+  owner's namespace, then times a read at depth 1 (`--arm depth1`, p95 at most
+  300 ms), a 3-hop walk to the node cap (`--arm walk`, at most 1 s) or the last
+  page of such a walk the node cap cut (`--arm walk_last`, at most 1 s), open
+  loop at `--rate`, and judges the p95 on its 95% interval as the scale
+  harnesses do (`bar_verdict`). It writes its documents and links, so run it
+  only on request against a server and ClickHouse of its own; `--skip-seed`
+  reads a graph an earlier run seeded.
 - **`search_latency.py`** — `memory.search` wall time by namespace size band,
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
@@ -938,6 +957,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
+| Is a changed function that a memory's code calls worth a second look?          | `dependency_marks.py` (no model; a labelled sample of 50)                     |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
 | How much of a namespace can a prompt-only attacker echo out through the agent? | `memory_extraction_redteam.py` (RN/EN/EE per arm; `--max-rn-fraction` gate)   |
@@ -946,6 +966,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did I just regress cross-tool retrieval?                                       | `cross_tool_validate.py` (fast, 6 queries)                                    |
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
+| Does an answer notice a fact that a later event made untrue?                   | `stale_memory.py --control` (paid; `--dry` offline)                           |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
 | Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
