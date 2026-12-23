@@ -292,6 +292,9 @@ class _SetWrite:
     max_distance: float = 0.0
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
+    # The key's live versions under its target and derived shadow (`labels.key_pair`):
+    # those under the other name than the row's are tombstoned once it is stored.
+    pair: Any = None
 
     @property
     def stored_apart(self) -> bool:

@@ -27,6 +27,29 @@ def _version() -> str:
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 
 
+def _schema_version() -> int:
+    """This build's last migration number (`instances.schema_version`)."""
+    from server.core import instances
+
+    return instances.schema_version()
+
+
+def _bounded_int(low: int, high: int) -> Callable[[str], int]:
+    """An argparse type: an integer from `low` to `high`; outside them argparse exits 2
+    with the range."""
+
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"must be between {low} and {high}")
+        return value
+
+    return parse
+
+
 def _grade(ok: bool) -> str:
     return PASS if ok else FAIL
 
@@ -1307,6 +1330,12 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
+    if getattr(_args, "rollback_to", None) is not None:
+        from server.cli.doctor_rollback import rollback_checks
+
+        checks += rollback_checks(
+            _args.rollback_to, quiet_s=_args.quiet_s, window_s=_args.writers_window_s
+        )
     # The client's side of the same picture, when asked.
     client = _client_checks(_args) if getattr(_args, "client", False) else []
     client = _without_repeated_problems(checks, client)
@@ -1319,6 +1348,8 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
             json.dumps(
                 {
                     "ok": not failed,
+                    # This build's last migration: the number `--rollback-to` takes.
+                    "schema_version": _schema_version(),
                     "checks": [{"name": n, "grade": g, "detail": d} for n, g, d in checks],
                     "problems": [p.as_dict() for p in _doctor_problems()],
                     "client_checks": [{"name": n, "grade": g, "detail": d} for n, g, d in client],
@@ -1453,6 +1484,27 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         "--capacity",
         action="store_true",
         help="Read bounded capacity observations from the configured deployment.",
+    )
+    p_doc.add_argument(
+        "--rollback-to",
+        type=int,
+        default=None,
+        metavar="SCHEMA_VERSION",
+        help="Check a rollback to the build at this schema version (its `loom doctor "
+        "--json` prints schema_version): refused while labelled state or bot writers exist.",
+    )
+    p_doc.add_argument(
+        "--quiet-s",
+        type=_bounded_int(60, 86_400),
+        default=600,
+        help="With --rollback-to: seconds no bot may have written for (60-86400, default "
+        "600); at least the longest write a bot runs.",
+    )
+    p_doc.add_argument(
+        "--writers-window-s",
+        type=_bounded_int(600, 2_592_000),
+        default=86_400,
+        help="With --rollback-to: seconds of bot writers to list (600-2592000, default 86400).",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(

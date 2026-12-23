@@ -806,8 +806,9 @@ def request_work_columns(work: Any) -> dict[str, str]:
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
     JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); `reply_chars` and `cut`, the reply
-    budget and its cut (`_reply_columns`); and, when the handler marked stages of its own
+    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
+    the writer rule and kind of the label a write computed; `reply_chars` and `cut`, the
+    reply budget and its cut (`_reply_columns`); and, when the handler marked stages of its own
     and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
     stage columns from the bag's partition. Pure; anything odd yields
     nothing; a bag that recorded nothing yields nothing."""
@@ -861,10 +862,16 @@ def request_work_columns(work: Any) -> dict[str, str]:
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_reply_columns(work))
+        out.update(_writer_columns(work), **_reply_columns(work))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
+
+
+def _writer_columns(work: Any) -> dict[str, str]:
+    """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
+    names = ("writer_rule", "writer_kind")
+    return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:

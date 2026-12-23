@@ -7,7 +7,8 @@ pattern matches — inside the caller's org, and inside the namespace for a
 namespace-scoped pattern — and tombstones them through the one by-id funnel that also
 mirrors the tombstone onto the embeddings table, leaving a `memory_drops` row per
 pattern so the ledger says what a Refuse removed, and a `memory.tombstoned` event per
-row for the namespace's webhooks. A token narrowed to one user never
+row for the namespace's webhooks. It reads through the caller's label scope, so it
+counts and removes only rows the caller may read. A token narrowed to one user never
 reaches a sweep (no blacklist op is in NARROW_SAFE_OPS).
 
 Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
@@ -35,7 +36,7 @@ from datetime import datetime
 from operator import itemgetter
 from typing import Any
 
-from server.core import governance_journal, pg
+from server.core import governance_journal, label_scope, pg
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
@@ -60,18 +61,15 @@ class SweepResult:
     error: str = ""
 
 
-def sweep_where(pattern_type: str, scope: str, namespace: str) -> tuple[str, dict[str, Any]]:
-    """The predicate's variable part and its params (org/pattern added by caller)."""
+def sweep_where(pattern_type: str) -> str:
+    """The predicate's match part (org and pattern bound by the caller, the namespace
+    condition added from the caller's label scope)."""
     parts = ["org = {org:String}", "tombstoned_at IS NULL", "status != 'tombstoned'"]
-    params: dict[str, Any] = {}
-    if scope == "namespace":
-        parts.append("namespace = {ns:String}")
-        params["ns"] = namespace
     if pattern_type == "regex":
         parts.append("match(value, {pat:String})")
     else:
         parts.append("positionCaseInsensitiveUTF8(value, {pat:String}) > 0")
-    return " AND ".join(parts), params
+    return " AND ".join(parts)
 
 
 def _matcher(pattern: str, pattern_type: str) -> Callable[[str], bool]:
@@ -162,9 +160,13 @@ async def sweep_pattern(
             return SweepResult(pattern_id, 0, 0, False, error=e.message[:200])
     ch = ch or _default_client()
     authority = pg.enabled()
-    where, params = sweep_where(pattern_type, scope, namespace)
-    params.update({"org": org, "pat": pattern, "lim": int(limit) + 1})
+    params: dict[str, Any] = {"org": org, "pat": pattern, "lim": int(limit) + 1}
     scoped = namespace if scope == "namespace" else None
+    # The rows the caller reads: a namespace's own and the derived shadow rows its label
+    # scope lets in. A match the caller cannot read stays for a sweep by one who can, and
+    # the pattern refuses its next write.
+    names = await label_scope.where(params, org=org, targets=None if scoped is None else [scoped])
+    where = f"{sweep_where(pattern_type)} AND {names}"
     await pg_validation.admit(org, None if scoped is None else [scoped], owed=pg_memory.MEMORY_ROW)
     try:
         # Under Postgres every head the authority holds is judged by ClickHouse's match.

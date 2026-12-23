@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.llm import customer
@@ -658,24 +659,27 @@ async def supersede_session_procedures(
             from server.core.ch import get_client
 
             ch = get_client()
+        params: dict[str, Any] = {
+            "org": session["org"],
+            "agent": session.get("agent") or "-",
+            "uid": session.get("user_id") or "-",
+            "sid": sid,
+            "tag": session_tag(sid),
+        }
+        # The namespace and the derived shadow rows the request reads, as memory.delete
+        # resolves each key over both names.
+        names = await label_scope.where(params, org=session["org"], targets=[session["namespace"]])
         rows = await ch.query_all(
-            """
-            SELECT memory_key, agent, user_id, session_id
+            f"""
+            SELECT DISTINCT memory_key, agent, user_id, session_id
             FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND agent = {agent:String} AND user_id = {uid:String}
-              AND session_id = {sid:String}
-              AND memory_type = 'procedural' AND has(tags, {tag:String})
+            WHERE org = {{org:String}} AND {names}
+              AND agent = {{agent:String}} AND user_id = {{uid:String}}
+              AND session_id = {{sid:String}}
+              AND memory_type = 'procedural' AND has(tags, {{tag:String}})
               AND tombstoned_at IS NULL
             """,
-            params={
-                "org": session["org"],
-                "ns": session["namespace"],
-                "agent": session.get("agent") or "-",
-                "uid": session.get("user_id") or "-",
-                "sid": sid,
-                "tag": session_tag(sid),
-            },
+            params=params,
         )
     except Exception as e:  # noqa: BLE001 — no read: nothing superseded this pass
         log.debug("session procedures read skipped: %s", e)

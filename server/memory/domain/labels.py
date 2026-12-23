@@ -14,17 +14,22 @@ labelled from what that token read for the same delegator and audience.
 A write's label is computed from what the app layer gathered (`Evidence`) and what holds
 for its target (`TargetFacts`) by `compute`: the entries a reader of the row must hold,
 the namespaces the removal rules dropped, or the refusal when no label can be computed.
+
+A key has one current version across a target and its shadow: `pair_of` splits a key's
+live versions under both names into the one a request is served and the rest, and a
+revision stores the `union` of the label it replaces and its own.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import dataclasses
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Final, Literal, cast
+from typing import Any, Final, Literal, cast
 
-from server.core import set_ids
-from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule
+from server.core import label_scope, set_ids
+from server.core.label_scope import PERSON_ENTRY_PREFIX, LabelScope, RemovalRule
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
@@ -438,3 +443,102 @@ def _removals(gathered: set[str], t: TargetFacts, rule: WriterRule) -> tuple[lis
         elif why:
             removed.append(f"{e}:{why}")
     return entries, removed
+
+
+# --- One current version per key --------------------------------------------------------
+
+# A stored row's label: its entries (`input_namespaces`) and its removals (`reach_removed`).
+RowLabel = tuple[tuple[str, ...], tuple[str, ...]]
+# The label of a target row that names and drops no namespace.
+UNLABELLED: Final[RowLabel] = ((), ())
+
+
+def _column(row: Any, name: str, default: Any = None) -> Any:
+    return row.get(name, default) if isinstance(row, Mapping) else getattr(row, name, default)
+
+
+def row_label(row: Any) -> RowLabel:
+    """The label a stored row carries (a mapping or an object with the columns as
+    attributes): `((), ())` for a row of a target that dropped no namespace."""
+    return (
+        tuple(sorted({str(e) for e in _column(row, "input_namespaces") or ()})),
+        tuple(sorted({str(e) for e in _column(row, "reach_removed") or ()})),
+    )
+
+
+def joined(*labels: RowLabel) -> RowLabel:
+    """The label of a row built from every row of `labels`: each entry and each removal
+    any of them carries, sorted."""
+    entries = {e for label, _ in labels for e in label}
+    removed = {r for _, rs in labels for r in rs}
+    return tuple(sorted(entries)), tuple(sorted(removed))
+
+
+@dataclass(frozen=True, slots=True)
+class Pair[R]:
+    """A key's live versions under a target and its shadow, as one request sees them.
+    `served` is the newest version the request's label scope admits, under either name
+    (after a rollback both names may hold a live version), or None; `hidden` the versions
+    it does not admit; `live` every live version. A write compares against `served`
+    alone, and a hidden version is never compared, inherited, counted or named."""
+
+    served: R | None
+    hidden: tuple[R, ...]
+    live: tuple[R, ...]
+
+    def others(self, kept: Any) -> tuple[R, ...]:
+        """Every live version under another name than `kept`, a stored row or one of the
+        pair's: what a keyed write tombstones once `kept` is stored (a version under the
+        same name is the one `kept` replaces)."""
+        name = _column(kept, "namespace")
+        return tuple(r for r in self.live if _column(r, "namespace") != name)
+
+
+def pair_of[R](
+    rows: Sequence[R], scope: LabelScope, *, own_actor: str = "", table: str = ""
+) -> Pair[R]:
+    """Split a key's live versions by `label_scope.admits`: the served one is the admitted
+    version with the highest `version`. `own_actor` and `table` admit the writer's own
+    versions on a table whose rows carry their writer (`label_scope.OWN_ACTOR_COLUMNS`),
+    for a write that revises or deletes them."""
+    admitted: list[R] = []
+    hidden: list[R] = []
+    for row in rows:
+        ok = label_scope.admits(row, scope, own_actor=own_actor, table=table)
+        (admitted if ok else hidden).append(row)
+    served = max(admitted, key=lambda r: int(_column(r, "version", 0) or 0), default=None)
+    return Pair(served=served, hidden=tuple(hidden), live=tuple(rows))
+
+
+def labelled(label: RowLabel) -> bool:
+    """Whether a row of `label` carries a label entry or a removal."""
+    return bool(label[0] or label[1])
+
+
+def union(replaced: RowLabel, new: LabelSet) -> LabelSet:
+    """`new` with the entries and removals of the version it replaces added: a revision
+    keeps every namespace the replaced text came from, lapsed removals included."""
+    entries, removed = joined(replaced, (new.entries, new.reach_removed))
+    if (entries, removed) == (new.entries, new.reach_removed):
+        return new
+    return dataclasses.replace(new, entries=entries, reach_removed=removed)
+
+
+def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | None:
+    """The label a keyed write stores over a served version of `replaced`: its computed
+    label with `replaced` added (`union`). A write that computed none (a server-internal
+    write) stores `replaced` itself when it names or drops a namespace, so a value built
+    over labelled text reaches no reader the text did not; its writer fields are unused,
+    as such a write notes and audits no label."""
+    if computed is not None:
+        return union(replaced, computed)
+    if not labelled(replaced):
+        return None
+    entries, removed = replaced
+    return LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule="person",
+        writer_kind="person",
+        checked=False,
+    )

@@ -15984,18 +15984,19 @@ type MemoryRecordRow struct {
 
 // MemoryRecordWriteInput is the request to memory.record.write.
 type MemoryRecordWriteInput struct {
-	Audience   Optional[string]            `json:"audience,omitempty"`
-	Org        string                      `json:"org"`
-	Namespace  string                      `json:"namespace"`
-	SchemaName string                      `json:"schema_name"`
-	MemoryKey  *string                     `json:"memory_key,omitempty"`
-	MemoryID   Optional[string]            `json:"memory_id,omitempty"`
-	Agent      *string                     `json:"agent,omitempty"`
-	UserID     *string                     `json:"user_id,omitempty"`
-	SessionID  *string                     `json:"session_id,omitempty"`
-	Fields     map[string]RecordFieldInput `json:"fields"`
-	ValidAt    Optional[string]            `json:"valid_at,omitempty"`
-	ValidTo    Optional[string]            `json:"valid_to,omitempty"`
+	Audience        Optional[string]            `json:"audience,omitempty"`
+	Org             string                      `json:"org"`
+	Namespace       string                      `json:"namespace"`
+	SchemaName      string                      `json:"schema_name"`
+	MemoryKey       *string                     `json:"memory_key,omitempty"`
+	MemoryID        Optional[string]            `json:"memory_id,omitempty"`
+	Agent           *string                     `json:"agent,omitempty"`
+	UserID          *string                     `json:"user_id,omitempty"`
+	SessionID       *string                     `json:"session_id,omitempty"`
+	Fields          map[string]RecordFieldInput `json:"fields"`
+	ValidAt         Optional[string]            `json:"valid_at,omitempty"`
+	ValidTo         Optional[string]            `json:"valid_to,omitempty"`
+	IfRecordVersion Optional[string]            `json:"if_record_version,omitempty"`
 }
 
 // MemoryRecordWriteOutput is the response from memory.record.write.

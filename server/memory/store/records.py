@@ -14,7 +14,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -446,12 +446,18 @@ LIMIT {lim:UInt32}"""
 
 
 class ActiveRecord(NamedTuple):
-    """The key's newest active record, as the record write's fold reads it."""
+    """The key's newest active record, as the record write's fold reads it; read under a
+    target and its derived shadow (`active_records_of_key`), with the name it is stored
+    under, its version and the label columns a request's label scope tests it by."""
 
     record_id: str
     memory_id: str | None
     record_json: str
     created_at: datetime
+    namespace: str = ""
+    version: int = 0
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 class DecisionRecord(NamedTuple):
@@ -656,6 +662,61 @@ async def active_record(
     if row is None:
         return None
     return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
+
+
+# The key's newest active record under each of a target and its derived shadow, whatever
+# a request's label scope admits: the pair a record write compares against and
+# supersedes across both names.
+_ACTIVE_RECORDS_OF_KEY = f"""
+SELECT namespace, toString(record_id) AS rid, toString(memory_id) AS mid, record_json,
+       created_at, version, label_set_id, reach_removed
+FROM loom.memory_records FINAL
+WHERE org = {{org:String}}
+  AND namespace IN {{names:Array(String)}}
+  AND schema_name = {{schema:String}}
+  AND memory_key = {{key:String}}
+  AND status = 'active'
+  AND tombstoned_at IS NULL/*writer*/
+ORDER BY namespace, version DESC
+LIMIT 1 BY namespace
+{_SEQUENTIAL}"""
+
+
+async def active_records_of_key(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    *,
+    identity: tuple[str, str, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[ActiveRecord]:
+    """The key's newest active record under `namespace`'s target and under the target's
+    derived shadow (only the writer `identity`'s when it is given), read current; the
+    caller judges each by the request's label scope. Under Postgres their heads."""
+    target = naming.target_of(namespace)
+    names = [target, naming.shadow_of(target)]
+    if pg.enabled():
+        heads = await pg_records.heads_of_key(org, names, schema_name, memory_key, writer=identity)
+        return [_active(h) for h in heads]
+    ch = ch or _default_client()
+    sql = _ACTIVE_RECORDS_OF_KEY.replace("/*writer*/", _OF_WRITER if identity else "")
+    params = {"org": org, "names": names, "schema": schema_name, "key": memory_key}
+    rows = await ch.query_all(sql, params=params | _writer(identity))
+    return [_active(r) for r in rows]
+
+
+def _active(row: Mapping[str, Any]) -> ActiveRecord:
+    return ActiveRecord(
+        str(row["rid"]),
+        row.get("mid"),
+        str(row["record_json"]),
+        row["created_at"],
+        namespace=str(row["namespace"]),
+        version=int(row.get("version") or 0),
+        label_set_id=int(row.get("label_set_id") or 0),
+        reach_removed=tuple(str(e) for e in row.get("reach_removed") or ()),
+    )
 
 
 async def assessed_fields(

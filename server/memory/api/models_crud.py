@@ -716,6 +716,9 @@ class MemorySetOutput(AudienceEcho, LabelReply):
     # Not on the wire: the row this write stored, for an in-process caller that ranks it
     # without reading it back (`standing.behind`); empty when nothing was stored.
     _row: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # The label the write stored, or would store: its own with the replaced version's
+    # added (`labels.stored_label`), which the answer names.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryDeleteInput(_Identity):

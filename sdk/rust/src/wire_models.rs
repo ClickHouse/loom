@@ -83404,6 +83404,12 @@ pub struct MemoryRecordWriteInput {
         deserialize_with = "present_nullable"
     )]
     pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_record_version: Option<Option<String>>,
 }
 impl MemoryRecordWriteInput {
     pub fn new(
@@ -83423,6 +83429,7 @@ impl MemoryRecordWriteInput {
             fields,
             valid_at: None,
             valid_to: None,
+            if_record_version: None,
         }
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
@@ -83479,6 +83486,14 @@ impl MemoryRecordWriteInput {
     }
     pub fn valid_to_null(mut self) -> Self {
         self.valid_to = Some(None);
+        self
+    }
+    pub fn if_record_version(mut self, if_record_version: impl Into<String>) -> Self {
+        self.if_record_version = Some(Some(if_record_version.into()));
+        self
+    }
+    pub fn if_record_version_null(mut self) -> Self {
+        self.if_record_version = Some(None);
         self
     }
     pub async fn send(

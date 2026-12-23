@@ -48,6 +48,7 @@ from server.memory.app.set_commit import (
     set_peers,
     settled,
 )
+from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
@@ -55,7 +56,7 @@ from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
@@ -96,6 +97,11 @@ _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
 
 # Anything not in that map is not a refusal — see handle_memory_set.
 _WRITE_OUTCOME_UNMAPPED = "error"
+
+
+# The source_trace of the tombstone a keyed write leaves on its key's version under the
+# other name (`labels.supersede`).
+SUPERSEDED_TRACE = "superseded:label"
 
 
 def served_sha256(row: Any) -> str:
@@ -177,7 +183,7 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     receipt, as the citations do."""
     input._label = await write_label(input, MEMORY_SET)
     out = await handle_memory_set(input)
-    return out.model_copy(update=labels.reply_fields(input._label))
+    return out.model_copy(update=labels.reply_fields(out._label or input._label))
 
 
 async def write_label(input: MemorySetInput, op: str) -> LabelSet:
@@ -336,15 +342,22 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
     return input, resolved_memory_type, retyped_from
 
 
-async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
-    """Phase 2 of memory.set: the row under this key and the write-config prefetch.
+async def _set_fetch_existing(
+    input: MemorySetInput,
+) -> tuple[Any, Any, Pair[Any], MemorySetInput]:
+    """Phase 2 of memory.set: the key's versions and the write-config prefetch.
 
-    Returns (the scheduled write-config task, the key's head or None): its live head, or
-    under Postgres its deleted head too.
+    Returns (the scheduled write-config task, the head under the name the row lands in or
+    None, the key's pair, the input carrying the label it stores). The pair holds the
+    key's live versions under its target and the target's derived shadow: the guards, the
+    precondition and every value carried forward read only the version the request is
+    served (`pair.served`). The stored label adds the served version's label to the
+    write's own (`labels.stored_label`), stored first unless the write is a dry run, and
+    selects the name the row lands in; the head under that name, under Postgres its
+    deleted head too, is what the row's version and commit are held to.
     """
     # Fetch existing up front to preserve fields that survive an update
-    # (created_at, expires_at). Single read, reused below. The namespace's
-    # write config rides the same round trip.
+    # (created_at, expires_at). The namespace's write config rides the same round trip.
     import server.memory.store as _mr
     from server.memory.app import conflicts as _cf
     from server.observability.otel import traced
@@ -352,25 +365,39 @@ async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
     _cfg_task = _cf.start_write_config(
         input.org, input.namespace, input.memory_type, input.memory_key
     )
+    identity = _mr.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    with traced("ch.query.existing_memory"):
+        # The guard sees the latest version under either name.
+        pair = await labels.key_pair(identity, input.memory_key, scope=request_scope())
+    replaced = (
+        label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED
+    )
+    stored = label_rules.stored_label(replaced, input._label)
+    if stored is not input._label:
+        if stored is not None and not input.dry_run:
+            await labels.record_write(
+                input.org, input.namespace, stored, actor=app_provenance.writer_actor() or ""
+            )
+        input = input.model_copy()
+        input._label = stored
     with traced("ch.query.existing_memory"):
         head = await _mr.get_by_key(
-            _mr.Identity(
-                org=input.org,
-                # Where the row lands: a labelled write continues its key in the shadow.
-                namespace=_stored_in(input),
-                agent=input.agent,
-                user_id=input.user_id,
-                session_id=input.session_id,
-            ),
+            identity.model_copy(update={"namespace": _stored_in(input)}),
             memory_key=input.memory_key,
             fresh=True,
-            strong=True,  # the guard sees the latest version
+            strong=True,
             scope=request_scope(),
             # Under Postgres a deleted head comes in the same read: the write goes above it.
             include_tombstoned=pg.enabled(),
             stored_only=True,
         )
-    return _cfg_task, head
+    return _cfg_task, head, pair, input
 
 
 async def _set_expiry(
@@ -550,7 +577,10 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     elif not pg.enabled():
         import server.memory.store as memory_repo
 
-        existing = await memory_repo.get_by_key(
+        # The precondition compares against the LATEST version the request is served,
+        # under either name; a lagging replica returning the previous version would pass
+        # a stale hash and let a read-modify-write land twice.
+        pair = await labels.key_pair(
             memory_repo.Identity(
                 org=input.org,
                 namespace=input.namespace,
@@ -559,13 +589,9 @@ async def _set_check_if_match(w: _SetWrite) -> None:
                 session_id=input.session_id,
             ),
             input.memory_key,
-            fresh=True,
-            # The precondition compares against the LATEST version; a lagging
-            # replica returning the previous version would pass a stale hash
-            # and let a read-modify-write land twice.
-            strong=True,
             scope=request_scope(),
         )
+        existing = pair.served
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)
@@ -819,8 +845,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
         advice.append(unsearchable)
 
-    _cfg_task, head = await _set_fetch_existing(input)
-    existing = head if head is not None and head.tombstoned_at is None else None
+    _cfg_task, head, pair, input = await _set_fetch_existing(input)
+    existing = pair.served
     if existing is None and not input.dry_run:
         # A new live head: refused at the org's limit before anything is embedded.
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)
@@ -842,6 +868,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         expires_at=expires_at,
         restated=_restated,
         head=head,
+        pair=pair,
     )
     if pg.enabled():
         # Before the guards: what they checked is what the commit holds the write to.
@@ -853,9 +880,14 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     finally:
         if w.inserted:
+            # The key's versions under the other name go once the row is in: a crash
+            # between the two leaves two live versions, which reads resolve by the
+            # served one, never a key with neither.
+            await labels.supersede(w.pair.others(w.memory_row), trace=SUPERSEDED_TRACE)
             # The status of the hypotheses this row's evidence or retype changes, once the
             # row is in, whether a follow-up failed or not: a retry finds it as the head.
             await kind_status.after_set([w.memory_row], [head])
+    out._label = input._label
     if not out.noop:
         out._row = w.memory_row
     if review and _waits_for_review(out):
@@ -916,6 +948,10 @@ async def _set_decided(
     # under Postgres the commit keeps the newer head, a delete's tombstone too.
     if head is not None:
         w.version = version_over(head, w.version)
+    if w.existing is not None and w.existing is not head:
+        # Above the served version under the other name too, so the new row is the
+        # newest the pair serves even before that version is tombstoned.
+        w.version = version_over(w.existing, w.version)
     _set_build_memory_row(w)
 
     # Non-searchable type, or a 'high' sensitivity row: single insert is the

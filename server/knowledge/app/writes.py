@@ -124,6 +124,7 @@ from server.knowledge.store import held_items
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app import labels as write_labels
 from server.memory.app.provenance import acting_actor, writer_actor
+from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.lineage import source_name_of
 from server.observability import audit, metrics
@@ -1775,7 +1776,14 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
         for d in input.derived_from or ()
     ]
     ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
-    label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
+    # The document the caller is served at the address, under the namespace or its derived
+    # shadow: a revision keeps every namespace its text came from.
+    served = await source_claims.served_document(input.org, input.namespace, input.source_uri)
+    label = await write_labels.label_for_write(
+        ctx,
+        write_labels.Declared.of(input, refs),
+        replaced=None if served is None else label_rules.row_label(served),
+    )
     # A label that holds a person's entry makes the document that person's.
     stamp = authorship(input)
     if person := await write_labels.person_user(input.org, label, stamp["user_id"]):

@@ -401,8 +401,9 @@ Everything else the write decides runs on the target: its key lock, blacklist, c
 check, dedupe, policies and checks; a `knowledge.upsert` is judged by the target's review
 rules and required suites. What would derive from the row in the target's own tables is
 not written: a row in a shadow flags, retires and refines no row of the target, projects no
-entity edge or stated relation, and runs no restate probe. A memory write reads the head
-it continues in the shadow alone. A document stored in a shadow keeps its claim, head and
+entity edge or stated relation, and runs no restate probe. A memory write versions its
+row over the head under the name it lands in ([one current version per
+key](#one-current-version-per-key)). A document stored in a shadow keeps its claim, head and
 effects there; a `derived_from` entry that names no namespace still names the target; a
 write that sends `replaces` is refused 422, and a write the review would hold as a draft is
 refused 403 `review_required`, since no reviewer of the target reads a draft stored apart.
@@ -469,6 +470,52 @@ MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_
 `derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
 call that sends it is still served. Over MCP the `derivation_required` refusal names only
 `labels`.
+
+## One current version per key
+
+A memory key, a record key and a memory id are each one logical row across a target and
+its shadow. A write reads the key's live versions under both names (`labels.key_pair`,
+`labels.record_pair`; one statement over the two names, the only read of a shadow that
+does not take the label condition) and splits them by the request's label scope
+(`server.memory.domain.labels.Pair`): `served` is the newest version the scope admits,
+under either name, and `hidden` holds the rest. After a rollback both names may hold a
+live version; the newest served one wins.
+
+- **Compare.** The pin and lock guards, `if_match_sha256` (`absent` matches when nothing
+  is served), `memory.record.write`'s `if_record_version`, the row's version, expiry,
+  `created_at`, entities and the reply all read `served` alone. A hidden version is never
+  compared, inherited, counted or named: the answer over a key whose only version is
+  hidden is the answer over a key with none.
+- **Union.** A keyed write stores its own label with the served version's entries and
+  removals added (`labels.stored_label`), so a revision reaches no reader the text it
+  replaces did not; a write that computes no label (a server-internal one) stores the
+  served version's. `memory.consolidate` stores the union of its merged rows' labels.
+  The union selects the name the row lands in.
+- **Supersede.** Once the new row is stored, each live version under the other name is
+  tombstoned with its vectors and chunks (`labels.supersede`, `source_trace`
+  `superseded:label`). The tombstone sends no webhook, writes no audit row and refuses no
+  value. Writing first means a crash between the two leaves two live versions, which
+  reads resolve by the served one; the reverse order could remove a version without its
+  replacement. A record write supersedes the active records under both names; one served
+  under the shadow is superseded without folding its fields into the new record.
+- **Delete.** `memory.delete` deletes the served version and then the version under the
+  other name (`source_trace` `deleted:label`). With nothing served it deletes the hidden
+  versions and answers as for a missing key. The `agent="*"` fallback runs over served
+  versions alone. `memory.unpin` answers a missing key when nothing is served.
+- **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
+  caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
+  `loom.memory`), so the writer of a row its reach no longer admits may revise or delete
+  it. Reads never take this clause: the writer still cannot read the row.
+- **Ids.** `namespace_for_id` maps each stored namespace to its target, authorizes the
+  target and returns it, so an id held under both names resolves to one namespace; the
+  fetch then applies the label condition.
+- **Names.** The key lock and the document source claim hash the target's name, so a
+  write to a target and one to its shadow serialize on one name, and a build that never
+  writes a shadow takes the same name. Blacklist patterns are looked up on the target,
+  and `blacklist.sweep` reads both names through the caller's scope.
+- **Promote.** `memory.promote` refuses a labelled source row (422 `labelled_row`):
+  `loom.shared` carries no label column, so the copy would reach readers the label
+  excludes.
 
 ## Erasure
 
