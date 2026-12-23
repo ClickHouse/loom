@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from server.cli._client import (
+    SDK_SERVER_OPTIONS,
     answered_detail,
     connect,
     detail_line,
@@ -187,9 +188,11 @@ def _remove(base: str, token: str, args: argparse.Namespace) -> int:
     for ns in out.get("namespaces_removed") or []:
         print(f"namespace {ns}: erased and deleted")
     if code:
-        # On the server and under the profile and org this run was given (`sdk_words`).
+        # `erasure.status` is addressed by the erasure's id and names no org: the line
+        # carries the server, and the profile whose session signed the run.
         follow = printed_command(
-            ["loom", "erasure", "status", str(out.get("erasure_id", ""))], sdk_words(args)
+            ["loom", "erasure", "status", str(out.get("erasure_id", ""))],
+            sdk_words(args, SDK_SERVER_OPTIONS),
         )
         print(
             "the canary namespaces stay until their erasure completes: "
