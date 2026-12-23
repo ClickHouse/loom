@@ -1805,7 +1805,8 @@ and in every scope.
   reject it, change its text, unpin it, end its verification, lower its confidence, end it
   sooner, or change its type, scope or repository, reopen it as undecided, set it aside or
   label it `high`, which takes it out of search. A use, a conflict mark, a lock, a file, any
-  other tag, a higher confidence, a later end and a sensitivity below `high` pass. The
+  other tag, a higher confidence, a later end, a sensitivity below `high` and a recheck time
+  set, moved or cleared pass. The
   refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
   (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so

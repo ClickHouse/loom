@@ -1246,7 +1246,8 @@ export function MemoryInspector({
         rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       // The recheck time moved on only where a read of the same row after the attestation
       // says so: a server a release behind, during a rolling upgrade, attests and leaves the
-      // time, and its read answers no recheck state. A failed read is said after the line.
+      // time, and the read then still finds it due, or answers no recheck state from such a
+      // server. A failed read is said after the line.
       const unread: unknown[] = [];
       const row = await reread(undefined, (e) => unread.push(e));
       const rechecked = row?.found === true && row.memory_id === detail.memory_id && row.recheck_due === false;
