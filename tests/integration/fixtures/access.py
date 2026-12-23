@@ -7,7 +7,8 @@ word in its text and title, beside a control org whose mirror holds nothing.
 `assert_invisible` then reads the namespace as each other principal through every read
 that could show the copy, and checks that no answer names the word, the title, either
 address of the copy or its mirror mark outside an echo of what the call sent, and that
-every count equals the same call against an identical org that holds no copy."""
+every count equals the same call against an identical org that holds no copy, but the
+assistant's model input, compared within the bound beside `_MODEL_INPUT`."""
 
 from __future__ import annotations
 
@@ -334,7 +335,9 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
 # The offline provider counts the bytes it was sent, stage timings included, so two orgs'
-# asks differ by a few bytes; a gap of the probe's word or more is the word sent.
+# asks differ by a few bytes (0 to 2 in local runs). A gap under half the probe's word
+# absorbs that noise, and a copy's text reaching the prompt, the word alone even, still
+# exceeds it under the same noise.
 _MODEL_INPUT = ".completion.usage.input"
 
 
@@ -363,7 +366,7 @@ def assert_invisible(
     """Fails when a read of any of `principals` names the probe's word, title, either of
     its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
     any value but an echo of one the call sent, or answers or counts other than the same
-    read of the control org (the model input within fewer bytes than the word). The
+    read of the control org (the model input within half the word's length). The
     source id alone is no leak: the source list shows every reader its address prefix.
     Without `by_address` the reads of the copy's own address are left out: a copy shared
     org-wide or by link is served there to every reader its list admits, and hidden only
@@ -387,7 +390,7 @@ def assert_invisible(
             model_input = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
             gap = abs(model_input[0] - model_input[1])
-            assert gap < len(probe.word), (principal.name, op, model_input)
+            assert 2 * gap < len(probe.word), (principal.name, op, model_input)
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
