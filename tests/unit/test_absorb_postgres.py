@@ -681,6 +681,15 @@ def test_a_source_moved_away_is_held_for_the_pass_before_the_checks_it_would_fai
     assert (checked.moved_away, checked.held_there) == (moved, ["acme"])
     assert instance_absorb.source_orgs(request) == ["acme"]
 
+    # A Postgres the move left behind may be gone: the moved-away refusal stands alone.
+    def gone(*args: object) -> list[str]:
+        raise instance_absorb.AbsorbRefused("the source's Postgres could not be reached")
+
+    monkeypatch.setattr(instance_absorb, "_held_there", gone)
+    with pytest.raises(instance_absorb.AbsorbRefused) as refused:
+        instance_absorb._checked(request, print)
+    assert refused.value is moved
+
 
 @pytest.mark.parametrize(("sealed", "refused"), [(False, True), (True, False)])
 def test_an_absorb_refuses_a_source_whose_plain_rows_wait_for_its_seal(
@@ -746,15 +755,14 @@ def test_an_absorb_refuses_a_source_postgres_its_clickhouse_does_not_name(
     if held == ("d1", 3):
         instance_absorb._refuse_other_postgres(Source(), "loom", Side())  # type: ignore[arg-type]
         return
-    with pytest.raises(
-        instance_absorb.AbsorbRefused,
-        match=re.escape(
-            f"the source's Postgres records deployment {held[0] or 'none'} epoch {held[1]}, "
-            "its ClickHouse deployment d1 epoch 3: name the Postgres the source's servers "
-            "use now"
-        ),
-    ):
+    left = ": a move of the Postgres alone leaves the Postgres it moved from at the epoch before"
+    with pytest.raises(instance_absorb.AbsorbRefused) as refused:
         instance_absorb._refuse_other_postgres(Source(), "loom", Side())  # type: ignore[arg-type]
+    assert str(refused.value) == (
+        f"the source's Postgres records deployment {held[0] or 'none'} epoch {held[1]}, "
+        f"its ClickHouse deployment d1 epoch 3{left if held == ('d1', 2) else ''}; name the "
+        "Postgres the source's servers use now"
+    )
 
 
 @pytest.mark.parametrize("row", [{"deployment_id": "d1", "epoch": 3}, None])

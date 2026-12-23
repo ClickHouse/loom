@@ -43,7 +43,13 @@ from server.cli import move_ch, move_pg
 from server.cli.move_ch import Endpoint, MoveRefused, ServerAddress
 from server.core import ch_errors, moved_away
 from server.core.lite_command import lite_flags
-from server.identity.domain.deployment_shapes import CLICKHOUSE, LITE, POSTGRES, RANK
+from server.identity.domain.deployment_shapes import (
+    CLICKHOUSE,
+    LITE,
+    POSTGRES,
+    RANK,
+    postgres_mismatch,
+)
 
 # A table or database a store does not hold: it holds none of the rows read there.
 MISSING = (ch_errors.UNKNOWN_TABLE_CODE, ch_errors.UNKNOWN_DATABASE_CODE)
@@ -220,14 +226,16 @@ def check_not_moved_away(source: Side) -> None:
     A move of the Postgres alone fences nothing in the Postgres it leaves: the ClickHouse
     both share serves the target, and records the next epoch. So, as a boot does, the
     source's ClickHouse record names the configured authority, and under Postgres the
-    source's Postgres records the same deployment and epoch (`pg.same_deployment`)."""
+    source's Postgres records the same deployment and epoch (`pg.same_deployment`). A move
+    of this source that keeps its ClickHouse and stopped part way already wrote the record
+    it moves to (a switch's freeze, a Postgres move's next epoch), and its target's record
+    is on these stores: its rerun resumes it (`_resumable`), so the record is not read."""
     from server.settings import settings
 
     client = move_ch.connect(source.clickhouse)
     database = source.clickhouse.database
-    fenced = [
-        m for m in _moves(client, database) if m["role"] == "source" and m["state"] == "moved"
-    ]
+    moves = _moves(client, database)
+    fenced = [m for m in moves if m["role"] == "source" and m["state"] == "moved"]
     if fenced:
         last = max(fenced, key=lambda m: m["updated_at"])
         release = (
@@ -236,15 +244,16 @@ def check_not_moved_away(source: Side) -> None:
             else moved_away.RELEASE
         )
         raise MoveRefused(moved_away.refusal(str(last["target"]), last["updated_at"], release))
-    _check_recorded(source, _recorded_authority(client, database))
+    if not any(_unfinished(m, source) for m in moves):
+        _check_recorded(source, _recorded_authority(client, database))
 
 
 def _check_recorded(source: Side, recorded: dict[str, Any] | None) -> None:
     """Refuse a source whose ClickHouse record `recorded` names another authority than the
     source's configuration, or, under Postgres, another deployment or epoch than its
     Postgres records: a Postgres a move of the Postgres alone left behind records the
-    epoch before the move's."""
-    from server.core import pg, pg_profile
+    epoch before the move's (`postgres_mismatch`)."""
+    from server.core import pg_profile
 
     if recorded is not None and recorded["authority"] != _authority(source):
         raise MoveRefused(str(pg_profile.other_authority(recorded)))
@@ -261,13 +270,13 @@ def _check_recorded(source: Side, recorded: dict[str, Any] | None) -> None:
             "LOOM_PG_DSN names a database that records no authority: name the Postgres the "
             "deployment's servers use now"
         )
-    try:
-        pg.same_deployment(held, recorded)
-    except pg.AuthorityMismatch as e:
-        raise MoveRefused(
-            f"{e}. A move of the Postgres alone leaves the Postgres it moved from at the "
-            "epoch before: name the Postgres the deployment's servers use now"
-        ) from None
+    mismatch = postgres_mismatch(
+        (str(held["deployment_id"]), int(held["epoch"])),
+        (str(recorded["deployment_id"]), int(recorded["epoch"])),
+        whose="this deployment's",
+    )
+    if mismatch:
+        raise MoveRefused(mismatch)
 
 
 def _recorded_authority(client: Any, database: str) -> dict[str, Any] | None:
@@ -780,12 +789,18 @@ def _authority(side: Side) -> str:
     return "postgres" if side.shape == POSTGRES else "clickhouse"
 
 
+def _unfinished(move: dict[str, Any], source: Side) -> bool:
+    """Whether `move` is a target's record of a move of this source not finished yet."""
+    return bool(
+        move["role"] == "target"
+        and move["source"] == source.describe()
+        and move["state"] != "moved"
+    )
+
+
 def _resumable(tgt: Any, target: Side, source: Side) -> bool:
     """Whether the target is in the middle of a move of this source."""
-    return any(
-        m["role"] == "target" and m["source"] == source.describe() and m["state"] != "moved"
-        for m in _moves(tgt, target.clickhouse.database)
-    )
+    return any(_unfinished(m, source) for m in _moves(tgt, target.clickhouse.database))
 
 
 def _unfenced(tgt: Any, target: Side, source: Side) -> dict[str, Any] | None:
@@ -809,7 +824,7 @@ def _unfenced(tgt: Any, target: Side, source: Side) -> dict[str, Any] | None:
 def _move_id(tgt: Any, target: Side, source: Side) -> str:
     """The move this target is in the middle of for this source, else a new one."""
     for m in reversed(_moves(tgt, target.clickhouse.database)):
-        if m["role"] == "target" and m["source"] == source.describe() and m["state"] != "moved":
+        if _unfinished(m, source):
             return str(m["move_id"])
     return uuid.uuid4().hex[:16]
 

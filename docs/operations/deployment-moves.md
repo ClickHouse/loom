@@ -191,7 +191,9 @@ of those stores.
 - **Resume.** A run that stops (a lost connection, a full disk) is run again with the same
   arguments: it finds the move in the target's record and copies only what it did not
   verify. Postgres is copied whole on each run; it holds the live state and is small
-  beside ClickHouse.
+  beside ClickHouse. A move that keeps the ClickHouse resumes past the authority record it
+  already wrote there: a switch to Postgres frozen or done, or the next epoch of a move of
+  the Postgres alone.
 - **Parallelism.** `--parallel N` copies N tables at once (default 4). Each partition is
   read from the source and written to the target as it arrives, compressed; the move's
   host holds no copy.
@@ -247,26 +249,27 @@ same bucket settings.
 
 ## What a move refuses
 
-| Refusal                                                       | What to do                                                                                                 |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `this deployment moved to <target> at <time>`                 | run the move with the target's settings, or `--release-source` first if the target is gone                 |
-| `Postgres records deployment <id> epoch <n>, ClickHouse ...`  | name the Postgres the deployment's servers use now: a move of the Postgres alone leaves the old one behind |
-| `this deployment's memory authority is <authority>`           | set `LOOM_STORAGE_AUTHORITY` (and `LOOM_PG_DSN`) as the deployment's servers have them                     |
-| `the source still serves`                                     | stop every process, or pass `--allow-live` for a pre-copy pass                                             |
-| `this move keeps the ClickHouse`                              | stop every process of the source and run the move without `--allow-live`                                   |
-| `this deployment is not on this command's Loom version`       | upgrade it in place first ([upgrades](upgrades.md)), then move it with the same build                      |
-| `this deployment runs a newer Loom version than this command` | run the move with the build the deployment runs                                                            |
-| `the target ClickHouse holds another deployment`              | give an empty database, or bring the two together with [`loom instance absorb`](consolidation.md)          |
-| `the target Postgres holds another deployment`                | give an empty database                                                                                     |
-| `the target Postgres cannot run an erasure's key rewrite`     | create the `pg_repack` extension there ([requirements](postgres.md#requirements))                          |
-| `no move goes from clickhouse+postgres down to clickhouse`    | the ladder goes up only                                                                                    |
-| `erasures still to run`                                       | start the deployment until they end, then stop it and move                                                 |
-| `document ingestion jobs unfinished`                          | let them end, or cancel them                                                                               |
-| `the source Postgres belongs to a cell`                       | a cell moves with `loom cell`                                                                              |
-| `partition ... kept changing while it was read`               | a process still writes to the source: stop it                                                              |
-| `a table rebuild runs on the source, or stopped part way`     | finish or clear it with the tool that made it (its `--dry-run` names the step)                             |
-| `the SLI roll-ups of ... all fold ...'s ledger`               | drop `sli_minute_refresh` in each database `LOOM_CH_TELEMETRY_DATABASE` does not name                      |
-| `an absorb begun here has not landed`                         | land it with its last run, or abandon it ([consolidation](consolidation.md#absorb-a-whole-installation))   |
+| Refusal                                                                            | What to do                                                                                                                               |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `this deployment moved to <target> at <time>`                                      | run the move with the target's settings, or `--release-source` first if the target is gone                                               |
+| `this deployment's Postgres records deployment <id> epoch <n>, its ClickHouse ...` | name the Postgres the deployment's servers use now; the refusal says when a move of the Postgres alone left this one behind              |
+| `this deployment's memory authority is <authority>`                                | set `LOOM_STORAGE_AUTHORITY` (and `LOOM_PG_DSN`) as the deployment's servers have them                                                   |
+| `this deployment's memory authority is being moved to Postgres`                    | a `loom authority switch` run outside a move stopped part way: finish it with `loom authority switch --apply`, or undo it with `--abort` |
+| `the source still serves`                                                          | stop every process, or pass `--allow-live` for a pre-copy pass                                                                           |
+| `this move keeps the ClickHouse`                                                   | stop every process of the source and run the move without `--allow-live`                                                                 |
+| `this deployment is not on this command's Loom version`                            | upgrade it in place first ([upgrades](upgrades.md)), then move it with the same build                                                    |
+| `this deployment runs a newer Loom version than this command`                      | run the move with the build the deployment runs                                                                                          |
+| `the target ClickHouse holds another deployment`                                   | give an empty database, or bring the two together with [`loom instance absorb`](consolidation.md)                                        |
+| `the target Postgres holds another deployment`                                     | give an empty database                                                                                                                   |
+| `the target Postgres cannot run an erasure's key rewrite`                          | create the `pg_repack` extension there ([requirements](postgres.md#requirements))                                                        |
+| `no move goes from clickhouse+postgres down to clickhouse`                         | the ladder goes up only                                                                                                                  |
+| `erasures still to run`                                                            | start the deployment until they end, then stop it and move                                                                               |
+| `document ingestion jobs unfinished`                                               | let them end, or cancel them                                                                                                             |
+| `the source Postgres belongs to a cell`                                            | a cell moves with `loom cell`                                                                                                            |
+| `partition ... kept changing while it was read`                                    | a process still writes to the source: stop it                                                                                            |
+| `a table rebuild runs on the source, or stopped part way`                          | finish or clear it with the tool that made it (its `--dry-run` names the step)                                                           |
+| `the SLI roll-ups of ... all fold ...'s ledger`                                    | drop `sli_minute_refresh` in each database `LOOM_CH_TELEMETRY_DATABASE` does not name                                                    |
+| `an absorb begun here has not landed`                                              | land it with its last run, or abandon it ([consolidation](consolidation.md#absorb-a-whole-installation))                                 |
 
 ## Where to use it
 

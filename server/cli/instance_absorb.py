@@ -39,7 +39,7 @@ from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.lite_command import lite_flags
 from server.identity.domain import deployment_versions as rules
-from server.identity.domain.deployment_shapes import CLICKHOUSE, POSTGRES
+from server.identity.domain.deployment_shapes import CLICKHOUSE, POSTGRES, postgres_mismatch
 
 PASSWORD_ENV = "LOOM_ABSORB_CH_PASSWORD"
 PG_PASSWORD_ENV = "LOOM_ABSORB_PG_PASSWORD"
@@ -376,8 +376,13 @@ def _checked(request: Request, say: Say) -> _Checked:
         _refuse_moved_away(src, source.database, dst, target.database)
     except _Taken as e:
         # Stores a move or an absorb left behind stay at the build and type they were left
-        # at, and their fence refuses the server start the checks below would ask for.
-        held = _held_there(src, source.database, pg_side)
+        # at, and their fence refuses the server start the checks below would ask for. A
+        # Postgres a move left behind may be gone: the refusal then stands with its own
+        # advice, since no absorb's key can be read to say more.
+        try:
+            held = _held_there(src, source.database, pg_side)
+        except AbsorbRefused:
+            raise e from None
         unread = _Telemetry(None, None)
         return _Checked(
             (src, source), (dst, target), pg_side, deployment_id, held, unread, moved_away=e
@@ -1039,27 +1044,46 @@ def _served_from(checked: _Checked, absorb_id: str, refused: _Taken) -> list[str
     landed here before that time, whatever its key, and under the Postgres authority those
     the committed copy of the absorb `absorb_id` brought, while it has not landed. An
     absorb that landed later read the stores the source moved to, or the orgs another
-    deployment left it; one whose fence the source holds (its row reads `copied`, this
-    absorb's own, `_same_absorb`) left the source refusing its orgs, which no later move
-    or absorb of the source serves. A pass's key need not be the key of the absorb that
-    brought the orgs."""
+    deployment left it, unless the source's row under its key is another deployment's
+    `moved` fence: that landing passed its last check before the fence was written, and
+    both serve its orgs (`_Fence.write`). One whose fence the source holds (its row reads
+    `copied`, this absorb's own, `_same_absorb`) left the source refusing its orgs, all
+    but those an admin reactivated in the source's directory since. A pass's key need not
+    be the key of the absorb that brought the orgs."""
     from server.cli import consolidate_ch as cc
 
     (src, source), (dst, target) = checked.there, checked.here
     landed = _landed_rows(dst, target.database, _key_prefix(checked.deployment_id))
     served: list[str] = []
+    active: set[str] | None = None
     for row in landed:
         key = str(row["move_id"])
-        if as_aware_utc(row["updated_at"]) >= as_aware_utc(refused.at):
-            continue
         fence = _move_row(src, source.database, key, "source")
-        if fence is not None and fence["state"] == "copied" and _same_absorb(fence, row):
+        mine = fence is not None and _same_absorb(fence, row)
+        raced = fence is not None and fence["state"] == "moved" and not mine
+        if not raced and as_aware_utc(row["updated_at"]) >= as_aware_utc(refused.at):
             continue
-        served += cc.recorded_orgs(cc.recorded(dst, target.database, key))
+        orgs = cc.recorded_orgs(cc.recorded(dst, target.database, key))
+        if fence is not None and fence["state"] == "copied" and mine:
+            if active is None:
+                active = _active_there(checked)
+            orgs = [o for o in orgs if o in active]
+        served += orgs
     side = checked.pg_side
     if side is not None and absorb_id not in {str(row["move_id"]) for row in landed}:
         served += side.copied_orgs(absorb_id) or []
     return list(dict.fromkeys(served))
+
+
+def _active_there(checked: _Checked) -> set[str]:
+    """The orgs the source's own org directory holds active; none under the Postgres
+    authority, where nothing reads it (`_Fence.directory`)."""
+    if checked.pg_side is not None:
+        return set()
+    src, source = checked.there
+    return {
+        o for o, row in _directory_states(src, source.database).items() if row["state"] == "active"
+    }
 
 
 def _preflight(
@@ -1694,13 +1718,9 @@ def _refuse_other_postgres(src: Any, database: str, side: _PgSide) -> None:
         f"SELECT deployment_id, epoch FROM `{database}`.storage_authority FINAL LIMIT 1"
     ).result_rows
     there = (str(rows[0][0]), int(rows[0][1])) if rows else ("", 0)
-    held = side.deployment()
-    if held != there:
-        raise AbsorbRefused(
-            f"the source's Postgres records deployment {held[0] or 'none'} epoch {held[1]}, "
-            f"its ClickHouse deployment {there[0]} epoch {there[1]}: name the Postgres the "
-            "source's servers use now"
-        )
+    mismatch = postgres_mismatch(side.deployment(), there, whose="the source's")
+    if mismatch:
+        raise AbsorbRefused(mismatch)
 
 
 def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:

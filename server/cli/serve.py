@@ -65,9 +65,6 @@ def _cmd_lite(args: argparse.Namespace) -> int:
         print(f"loom lite: {misplaced}", file=sys.stderr)
         return 2
     if args.restore_cleanup:
-        if args.local_llm:
-            print("loom lite: --local-llm goes without --restore-cleanup", file=sys.stderr)
-            return 2
         return lite.restore_cleanup(args)
     if args.move:
         return lite.move(args)
@@ -124,11 +121,15 @@ def _lite_misplaced(args: argparse.Namespace) -> str:
         return "--release-source goes without --to-clickhouse, --to-postgres and --apply"
     if (args.out or args.orgs or args.namespaces) and not args.export:
         return "--out, --org and --namespace go with --export"
-    if (args.open or args.ready_file or args.stop_on_stdin_close) and (
+    if (args.open or args.ready_file or args.stop_on_stdin_close or args.local_llm) and (
         args.restore_cleanup or args.move or args.export
     ):
-        # These runs serve nothing: no dashboard opens, no ready file is written.
-        return "--open, --ready-file and --stop-on-stdin-close go with a start that serves"
+        # These runs serve nothing: no dashboard opens, no ready file is written, and
+        # nothing reads a model preset.
+        return (
+            "--open, --ready-file, --stop-on-stdin-close and --local-llm go with a start "
+            "that serves"
+        )
     return ""
 
 

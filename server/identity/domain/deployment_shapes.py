@@ -138,3 +138,25 @@ def postgres_requires_tls(dsn: str) -> bool:
     """Whether a Postgres URL's `sslmode` refuses a connection without TLS."""
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(dsn).query)
     return (query.get("sslmode") or [""])[-1] in ("require", "verify-ca", "verify-full")
+
+
+def postgres_mismatch(
+    held: tuple[str, int], recorded: tuple[str, int], *, whose: str
+) -> str | None:
+    """Why the Postgres that records `held` (deployment id, epoch) is not the one beside
+    the ClickHouse that records `recorded`, as a boot refuses that pair, or None when it
+    is; `whose` names the deployment ("this deployment's", "the source's"). A Postgres of
+    the same deployment at an earlier epoch is one a move of the Postgres alone left
+    behind: the move recorded the next epoch beside the ClickHouse and fenced nothing in
+    the Postgres it left."""
+    if held == recorded:
+        return None
+    why = (
+        f"{whose} Postgres records deployment {held[0] or 'none'} epoch {held[1]}, its "
+        f"ClickHouse deployment {recorded[0] or 'none'} epoch {recorded[1]}"
+    )
+    if held[0] == recorded[0] and held[1] < recorded[1]:
+        why += (
+            ": a move of the Postgres alone leaves the Postgres it moved from at the epoch before"
+        )
+    return f"{why}; name the Postgres {whose} servers use now"

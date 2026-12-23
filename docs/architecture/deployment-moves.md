@@ -236,8 +236,12 @@ the source's alone. Two fences keep two copies of one deployment from serving at
   the target ClickHouse and the source Postgres (one setting changed, another forgotten)
   finds two epochs and refuses (`pg.same_deployment`). The epoch fences the source's
   Postgres where only Postgres moved and the ClickHouse is shared, which holds no
-  `source` row for it: `check_not_moved_away` compares the two records as a boot does, and
-  refuses a ClickHouse record of another authority than the command's configuration.
+  `source` row for it: `check_not_moved_away` compares the two records as a boot does
+  (`postgres_mismatch`, which the absorb's check of a source Postgres shares), and refuses
+  a ClickHouse record of another authority than the command's configuration. While these
+  stores hold an unfinished `target` row of a move of this source, they are that move's
+  target, which already wrote the record it moves to (a switch's freeze, the next epoch):
+  the records are not compared, and the rerun resumes it.
 
 Nothing is deleted from the source.
 
@@ -485,9 +489,11 @@ merge`.
   an absorb of the source that landed here before the source's row of it was written
   brought, whatever that absorb's key, or that the pass's committed Postgres copy brought
   (`instance_absorb._served_from`). An absorb that landed after that row read the stores
-  the source moved to, and one whose `copied` fence the source holds left the source
-  refusing its orgs: the source served neither's orgs when it was taken, so neither is
-  named.
+  the source moved to, unless the row is another deployment's `moved` fence under its
+  key: that landing passed its last check before the fence was written. One whose
+  `copied` fence the source holds left the source refusing its orgs, except those an
+  admin reactivated in the source's directory since. The source served none of the
+  others' orgs when it was taken, so none of them is named.
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after

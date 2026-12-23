@@ -2090,6 +2090,12 @@ _MOVE_ROW = (
 )
 
 
+_DIRECTORY_ROW = (
+    "INSERT INTO loom.org_directory (org, state, created_at, updated_at, version) VALUES "
+    "('{org}', '{state}', now64(3), now64(3), {version})"
+)
+
+
 def test_a_source_before_the_table_of_moves_was_never_moved() -> None:
     """The moved-away check runs before the source's version check, so a source of an
     older build may hold no `deployment_moves`: it was never moved. Any other failure of
@@ -2166,10 +2172,11 @@ def test_a_refusal_says_both_serve_only_the_orgs_the_source_still_served(tmp_pat
     before the source's row of it was written and whose fence the source does not hold.
     acme landed before the move and the source holds no fence of it (a landing whose fence
     was never written): the move carried it, and both serve it. globex landed before the
-    move with its `copied` fence on the source, which refused it since; initech landed
-    after the move, from the stores the source moved to. Fails when `_served_from` counts
-    every absorb that landed here."""
-    source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves")))
+    move with its `copied` fence on the source, which refused it until an admin
+    reactivated it in the source's directory; initech landed after the move, from the
+    stores the source moved to. Fails when `_served_from` counts every absorb that landed
+    here, or skips an org reactivated behind its fence."""
+    source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves"), ddl("org_directory")))
     here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves"), ddl("move_partitions")))
     endpoint = argparse.Namespace(database="loom")
     checked = instance_absorb._Checked(
@@ -2182,6 +2189,7 @@ def test_a_refusal_says_both_serve_only_the_orgs_the_source_still_served(tmp_pat
     source.command(
         _MOVE_ROW.format(key="absorb:d:globex", role="source", to="b", state="copied", day=1)
     )
+    source.command(_DIRECTORY_ROW.format(org="globex", state="suspended", version=1))
     source.command(_MOVE_ROW.format(key="move-1", role="source", to="c", state="moved", day=2))
     with pytest.raises(instance_absorb.AbsorbRefused) as refused:
         instance_absorb._refuse_moved_away(source, "loom", here, "loom")
@@ -2191,13 +2199,49 @@ def test_a_refusal_says_both_serve_only_the_orgs_the_source_still_served(tmp_pat
         "stores hold its copy of that time. An absorb brought acme here as well: keep each "
         "org on one deployment, and delete it on the other with org.delete"
     )
-    # With acme fenced too, nothing is served twice: the refusal keeps its own advice.
+    # globex reactivated behind its fence: the move carried it active.
+    source.command(_DIRECTORY_ROW.format(org="globex", state="active", version=2))
+    assert str(instance_absorb._taken_elsewhere(checked, "absorb:d:*", refused.value)) == (
+        "the source moved to http://team-c:8123/loom at 2030-01-02T00:00:00.000Z: its "
+        "stores hold its copy of that time. An absorb brought acme, globex here as well: "
+        "keep each org on one deployment, and delete it on the other with org.delete"
+    )
+    # With acme fenced too and globex suspended again, nothing is served twice: the
+    # refusal keeps its own advice.
+    source.command(_DIRECTORY_ROW.format(org="globex", state="suspended", version=3))
     source.command(
         _MOVE_ROW.format(key="absorb:d:acme", role="source", to="b", state="copied", day=1)
     )
     assert str(instance_absorb._taken_elsewhere(checked, "absorb:d:*", refused.value)) == (
         "the source moved to http://team-c:8123/loom at 2030-01-02T00:00:00.000Z: its "
         "stores hold its copy of that time. Absorb from the stores it moved to"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_landing_that_raced_another_deployments_fence_says_both_serve(tmp_path: Path) -> None:
+    """On clickhouse-local: a landing that passed its last check just before an absorb into
+    team-c fenced the source under the same key recorded after that fence. The fence
+    refused it, saying both deployments serve the orgs, and a rerun says so again: the
+    landing read the source before the fence, whatever the two times. Fails when
+    `_served_from` judges such a landing by its time alone."""
+    source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves")))
+    here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves"), ddl("move_partitions")))
+    endpoint = argparse.Namespace(database="loom")
+    checked = instance_absorb._Checked(
+        (source, endpoint), (here, endpoint), None, "d", [], instance_absorb._Telemetry(None, None)
+    )  # type: ignore[arg-type]
+    here.command(_MOVE_ROW.format(key="absorb:d:*", role="target", to="b", state="moved", day=5))
+    cc.record_orgs(here, "loom", "absorb:d:*", ["acme"])
+    source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="c", state="moved", day=4))
+    with pytest.raises(instance_absorb.AbsorbRefused) as refused:
+        instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    assert isinstance(refused.value, instance_absorb._Taken)
+    assert str(instance_absorb._taken_elsewhere(checked, "absorb:d:*", refused.value)) == (
+        "an absorb into http://team-c:8123/loom took every org of the source at "
+        "2030-01-04T00:00:00.000Z: its stores hold their copy of that time, and that "
+        "deployment serves them. An absorb brought acme here as well: keep each org on one "
+        "deployment, and delete it on the other with org.delete"
     )
 
 
