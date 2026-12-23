@@ -348,23 +348,24 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
     it again where an add takes the repository back. A removal erases the row's
     namespace, so the sentence states that condition first, and for a repository no add
     takes (one whose path holds a square bracket) it names an entry of the operator's
-    over a path on the server. User info that can be a credential has its own sentence."""
+    over a path on the server. The user info of a `file` URL, which can be a credential,
+    has its own sentence; no entry is read or stored with a network URL that holds one."""
     from server.code.app.index.gitrepo import is_local_remote
 
+    file_url = git_remote.startswith("file://")
     try:
-        if git_remote.startswith("file://"):
+        if file_url:
             require_local_file_url(git_remote)
         elif not is_local_remote(git_remote):
             parse_remote(git_remote)
-    except CredentialInUrl:
-        raise ValidationError(
-            f"{quoted_name(namespace)} takes no branch: the URL of the operator's entry "
-            "holds user info that can be a credential, which a branch would store and show; "
-            "ask the operator to take it out of the URL (an HTTPS token goes in the entry's "
-            "github_token)",
-            code="REMOTE_REFUSED",
-        ) from None
-    except ValueError:
+    except ValueError as refused:
+        if file_url and isinstance(refused, CredentialInUrl):
+            raise ValidationError(
+                f"{quoted_name(namespace)} takes no branch: the file URL of the operator's "
+                "entry holds user info that can be a credential, which a branch would store "
+                "and show; ask the operator to rewrite it as a path on the server",
+                code="REMOTE_REFUSED",
+            ) from None
         if of_registry:
             raise ValidationError(
                 f"{quoted_name(namespace)} takes no branch: the remote of this entry is one "

@@ -15234,11 +15234,8 @@ in ClickHouse as before.
 667. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
      remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
-     remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
-     user info alone: a user name, or a user name and a token, that holds no `/`,
-     `?`, `#`, `@`, square bracket, backslash, white space or non-printing character,
-     written or percent-encoded. For any other network remote of an entry, a row of
-     the registry or an operator's, N starts no job and shows the fixed reason
+     remote is one `code.repo.add` takes. For any other network remote of an entry, a
+     row of the registry or an operator's, N starts no job and shows the fixed reason
      `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
      N reads the remote as the entry holds it, and one that holds a character that
      does not print (a tab, another control character, a separator other than the
@@ -15264,19 +15261,19 @@ in ClickHouse as before.
      no job for as a path on the server or as a remote `code.repo.add` takes,
      written with no character that does not print (percent-encoded where a URL's
      path holds one). N
-     starts no job for a network remote `code.repo.add` does not take, other than an
-     `https://` URL it refuses for its user info alone. Among them: `host:path` with
-     no login, a `login@host:path` whose login holds a character outside letters,
-     digits, `_`, `.` and `-`, a scheme other than `https` and `ssh` (`git+ssh://`
-     and `ssh+git://` included), a password under `ssh://`, a query or a fragment, a
+     starts no job for a network remote `code.repo.add` does not take. Among them:
+     `host:path` with no login, a `login@host:path` whose login holds a character
+     outside letters, digits, `_`, `.` and `-`, a scheme other than `https` and `ssh`
+     (`git+ssh://` and `ssh+git://` included), a user name under `https://`, a
+     password under `https://` or `ssh://`, a query or a fragment, a
      URL with no repository path, a dot segment in the path, a port that is no
      number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
      but around the address in the host position, written or percent-encoded, an
      SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
      reads as `local/<10 hex>/<name>`, the name of an entry added by path
      (rule 649). The token goes in
-     `github_token`: an `https://` URL that keeps its user name and token is shown
-     with them to the viewers of the entry's namespace. For an entry added with
+     `github_token`: an operator entry whose URL keeps a user name under `https://`,
+     or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
      where the repository has a remote `code.repo.add` takes, its admin removes the
      entry, which erases its namespace, and adds it by that remote; where it has
@@ -16947,6 +16944,63 @@ in ClickHouse as before.
      re-verify and the first re-centre of a generation N-1 served, and
      `tests/unit/test_ivf_maintenance.py` a split whose `generation` row N-1 emptied
      after its deletes began; the mixed-version gate does not check this rule.
+
+731. **An operator entry whose `git_remote` holds a credential is not read on N** (no
+     migration; no stored form differs): N skips an entry of `LOOM_CODE_REPOS_JSON`
+     whose `git_remote`, after the defaults, is a URL `code.repo.add` refuses for a
+     credential: a user name under `https://`, or a password under `https://` or
+     `ssh://`. The scalar entry is skipped the same way for `LOOM_CODE_GIT_REMOTE`, and
+     so is an entry that inherits it. N asks about the credential after every other
+     reason to skip an entry, so the entries N reads are the ones N-1 reads, less the
+     skipped ones: a skipped entry still claims its clone directory, so an entry N-1
+     skips for sharing that directory under another remote stays skipped, and the
+     scalar entry, which stands in for an array whose every entry is skipped for
+     another reason, does not stand in for an entry skipped for a credential. N logs
+     the reason once, naming the entry and the setting and no part of the URL, and
+     counts the entry in `loom.code.repos_config_errors`. The org of a skipped entry
+     stays among the configured orgs of N's cell fingerprint, so an unchanged
+     configuration gives N the fingerprint N-1 has and N matches the cell's row as N-1
+     does. A `loom code` command of N that reads the entry, run for the namespace of a
+     skipped entry, passed or the default, exits with the reason and runs no other
+     entry in its place; a command that takes only the namespace, as `loom code stats`
+     does, runs on the rows stored for it, as on N-1. N
+     starts no clone and no fetch for such a URL, whichever entry holds it (rule 667).
+     N-1 reads the entry. For an `https://` URL, its scheme in lower case, whose user
+     info is its one fault, a user name, or a user name and a token, that holds no
+     `/`, `?`, `#`, `@`, square bracket, backslash, white space or non-printing
+     character, written or percent-encoded, it starts the
+     entry's clone and its fetches and stores the URL as written in the `repo_remote`
+     state and the detail of the `cloning` stage, which `code.index_status` and
+     `code.repos` return and `loom code stats` prints. For any other URL N skips the
+     entry for, as a password under `ssh://`, an `https://` URL with user info and a
+     query, or one whose scheme is written in upper case, it starts no job, stores no
+     URL and shows the fixed reason of rule 667. Where a maintainer sets
+     the entry's access or retires it on N-1, the entry's row of `loom.code_repos`
+     holds the URL as written too: no build starts a job from that row and no op
+     returns its remote, and `loom instance export` of either build lists the remote
+     of a row that sets an entry's access in its bundle. So while both
+     serve, a worker of N-1 indexes an entry of the first form and a worker of N
+     does not, a replica of
+     N-1 lists the entry in `code.repos`, and a replica of N leaves it out and answers
+     `code.index_status` for its namespace as for one no entry indexes, and
+     `code.repo.add_branch` for the namespace answers `REMOTE_REFUSED` on N-1 and
+     `NOT_A_REPO` on N. Both builds
+     read the same rows and neither rewrites or removes one: the index stays stored
+     while N does not read the entry, and N's mirror sweep removes nothing while the
+     configuration error holds. N returns and prints a stored `repo_remote`, and
+     returns the remote of the `cloning` stage, without the user info of a URL
+     (`without_user_info`), whichever build stored the row, so the login of an
+     `ssh://` URL is not shown either; N-1 shows them as stored. Before the upgrade an
+     operator takes the user info out of
+     the URL and puts the token in the entry's `github_token`
+     (`LOOM_CODE_GITHUB_TOKEN` for the scalar entry), which both builds send as a
+     header, then replaces the token
+     ([credentials in a repository remote](../operations/upgrades.md#credentials-in-a-repository-remote)).
+     No fleet gate. After a rollback N-1 reads the entry as written again.
+     `tests/unit/test_code_repos_config.py`, `tests/unit/test_code_status_ops.py`,
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_cell.py` and
+     `tests/unit/test_cli_guards.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
