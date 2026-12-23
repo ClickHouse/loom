@@ -132,9 +132,9 @@ def as_platform_admin(world: str) -> Any:
 
 def _pause_register_of(
     monkeypatch: pytest.MonkeyPatch, namespace: str
-) -> tuple[asyncio.Event, Any]:
+) -> tuple[asyncio.Event, asyncio.Event]:
     """Hold the add that registers `namespace` just before `_register`, after its own checks
-    passed; the returned event is set once it waits, and `.go` lets it go on."""
+    passed; the first event returned is set once it waits, and setting the second lets it go on."""
     from server.code.app import repo_admin
 
     real = repo_admin._register
