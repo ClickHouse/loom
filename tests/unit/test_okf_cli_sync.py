@@ -16,8 +16,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import machines
 from server.cli import okf as cli_okf
-from server.core.errors import AuthInsufficientError, LoomServerError
+from server.core.errors import AuthInsufficientError, LoomServerError, OverloadedError
 from server.core.hashing import sha256_value
 from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
 from server.memory.app import pin_guard
@@ -32,6 +33,8 @@ from server.memory.domain.proposal_review import enforce_review
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.review_policy import SET_ADVISORY
 from server.memory.store import refusals
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import arg_check
 from tests.unit.cli_notes import NOTED, in_calls, okf_client_over, run_notes_of
 from tests.unit.login_session import empty_home
 
@@ -104,6 +107,19 @@ def _forgotten(op: str) -> cli_okf._OpRefused:
     return _refusal(op, 422, refusals._refused())
 
 
+def _no_such_field(op: str, key: str) -> cli_okf._OpRefused:
+    """What the client raises for the answer of a server whose `op` has no field `key`
+    and reads it as a misspelling of one it has: 422 `UNKNOWN_ARGUMENT`, nothing written,
+    in the words the transport answers."""
+    declared = OPERATIONS_BY_NAME[op]
+    known = sorted(f for f in declared.input_model.model_fields if f != key)
+    block = {"ignored_args": [key], "did_you_mean": {key: arg_check.closest_field(key, known)}}
+    detail = arg_check.refusal(declared, block)
+    assert detail is not None
+    raw = json.dumps({"detail": detail}).encode()
+    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(422, '', raw)}", raw)
+
+
 class _FakeLoom:
     """The ops the import calls, storing rows the way memory.set does."""
 
@@ -121,8 +137,8 @@ class _FakeLoom:
         self.edge_page: dict[str, Any] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.version = 0
-        # A delete reaches a replica still on the older build, which has no
-        # memory.delete_version (a rolling upgrade).
+        # A server whose memory.delete_version has no `withdraw_version`: it refuses a
+        # delete that carries the field and writes nothing.
         self.older_server = False
         # Keys bulk_get answers with another row (`resolved_from`), as for a chunk id whose
         # row is gone.
@@ -134,7 +150,8 @@ class _FakeLoom:
         self.more_digests = False
         # The actor memory.set stamps: none on a server without sign-in.
         self.actor = _ACTOR
-        # The texts deleted here, which memory.set refuses from then on.
+        # The texts deleted here, which memory.set refuses from then on. A version
+        # withdrawn (`withdraw_version`) adds none.
         self.refused: set[str] = set()
         # A namespace under a review rule: memory.set stores a write as a proposal, which
         # memory.list serves only to a call that asks for proposals. Without the rule it
@@ -338,9 +355,8 @@ class _FakeLoom:
                 "forgotten_digests": [d["session_id"] for d in gone_digests],
             }
         if op == "memory.delete_version":
-            if self.older_server:
-                # An older build has no route for the op, so it runs nothing.
-                raise RuntimeError("memory.delete_version → HTTP 404 Not Found")
+            if self.older_server and "withdraw_version" in body:
+                raise _no_such_field(op, "withdraw_version")
             ident = (body["agent"], body["session_id"], body["memory_key"])
             row = self.rows.get(ident)
             if row is None:
@@ -348,7 +364,8 @@ class _FakeLoom:
             if str(row["version"]) != body["version"]:
                 return {"tombstoned": False, "reason": "version_changed"}
             del self.rows[ident]
-            if isinstance(row.get("value"), str):
+            # A delete refuses the text it removes; a withdrawal records no refusal.
+            if isinstance(row.get("value"), str) and not body.get("withdraw_version"):
                 self.refused.add(row["value"])
             return {"tombstoned": True}
         raise AssertionError(op)
@@ -1298,6 +1315,31 @@ def test_prune_deletes_only_rows_the_import_wrote(tmp_path: Path, loom: _FakeLoo
     assert deleted == ["gone"]
     assert ("okf-sync", "-", "hand-written") in loom.rows
     assert ("bot", "-", "bot-note") in loom.rows
+
+
+def test_prune_withdraws_the_copy_under_its_exact_identity_and_version(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """Fails when the prune's memory.delete_version goes without `withdraw_version`, with
+    which the target removes the copy and records no refusal of its text, or names another
+    identity, key or version than the copy the listing saw."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
+    version = loom.rows[("okf-sync", "-", "gone")]["version"]
+    loom.calls.clear()
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
+    assert [body for op, body in loom.calls if op == "memory.delete_version"] == [
+        {
+            "org": "acme",
+            "namespace": "dst",
+            "agent": "okf-sync",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "gone",
+            "version": str(version),
+            "withdraw_version": True,
+        }
+    ]
+    assert loom.refused == set()
 
 
 def test_prune_dry_run_lists_and_writes_nothing(
@@ -2294,20 +2336,91 @@ def test_prune_keeps_a_row_replaced_between_its_read_and_the_delete(
     assert "0 pruned (1 kept:" in capsys.readouterr().out
 
 
-def test_an_older_target_deletes_nothing(
+_OLDER_TARGET = (
+    "memory.delete_version → HTTP 422 UNKNOWN_ARGUMENT: the target is older than this "
+    "client: its memory.delete_version takes no withdraw_version, so it cannot remove a "
+    "copy without refusing its text. Nothing was deleted; upgrade the target, then import "
+    "again"
+)
+
+
+def test_a_target_without_the_withdrawal_deletes_nothing_and_each_line_says_why(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # A replica on the older build has no memory.delete_version: each delete is refused
-    # before it runs, and every copy stays.
+    """Fails when a prune that a target without `withdraw_version` refuses (422
+    `UNKNOWN_ARGUMENT` per copy, nothing written) exits 0, is not counted as failed for
+    each copy, removes a copy or refuses its text, is sent again without the field, holds
+    back the run's writes, or prints the server's guess at a misspelling in place of the
+    cause."""
     entries = [_entry("a"), _entry("gone-1"), _entry("gone-2")]
     assert _run(_bundle(tmp_path / "1" / "b", entries)) == 0
     loom.older_server = True
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a"), _entry("new")]), "--prune") == 1
+    out = capsys.readouterr()
+    assert out.err.splitlines() == [
+        f"  ✗ prune gone-1: {_OLDER_TARGET}",
+        f"  ✗ prune gone-2: {_OLDER_TARGET}",
+    ]
+    assert "1 written, 1 unchanged, 0 failed (" in out.out and "0 pruned (2 failed)" in out.out
+    sent = [body for op, body in loom.calls if op == "memory.delete_version"]
+    assert [(b["memory_key"], b["withdraw_version"]) for b in sent] == [
+        ("gone-1", True),
+        ("gone-2", True),
+    ]
+    assert {("okf-sync", "-", "gone-1"), ("okf-sync", "-", "gone-2")} <= set(loom.rows)
+    assert loom.refused == set()
+
+
+def test_a_target_in_a_rolling_upgrade_deletes_nothing_and_its_line_says_so(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a prune the target holds back until every replica serves a withdrawal
+    (503 `rollout_incomplete`) exits 0, is counted as pruned or kept, removes the copy,
+    or prints anything but the server's own reason."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
+    serve = loom.post
+    held = OverloadedError(
+        machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+    )
+
+    async def rolling(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.delete_version" and body.get("withdraw_version"):
+            loom.calls.append((op, body))
+            raise _refusal(op, 503, held)
+        return await serve(op, body)
+
+    monkeypatch.setattr(loom, "post", rolling)
     capsys.readouterr()
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 1
     out = capsys.readouterr()
-    assert "memory.delete_version → HTTP 404" in out.err
-    assert "0 pruned (2 failed)" in out.out
-    assert {("okf-sync", "-", "gone-1"), ("okf-sync", "-", "gone-2")} <= set(loom.rows)
+    assert out.err.splitlines() == [
+        "  ✗ prune gone: memory.delete_version → HTTP 503 OVERLOADED: "
+        f"{machines.ROLLOUT_INCOMPLETE}"
+    ]
+    assert "0 pruned (1 failed)" in out.out
+    assert ("okf-sync", "-", "gone") in loom.rows and loom.refused == set()
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"code": "UNKNOWN_ARGUMENT", "ignored_args": ["dry_run"]},
+        {"code": "UNKNOWN_ARGUMENT", "ignored_args": 5},
+        {"code": "VALIDATION_FAILED", "ignored_args": ["withdraw_version"]},
+    ],
+)
+def test_only_a_refused_withdraw_version_reads_as_an_older_target(detail: dict[str, Any]) -> None:
+    """Fails when a refusal that is not the 422 `UNKNOWN_ARGUMENT` naming
+    `withdraw_version` loses the server's own line to the older-target one."""
+    raw = json.dumps({"detail": detail}).encode()
+    refused = cli_okf._OpRefused("memory.delete_version → HTTP 422", raw)
+    assert cli_okf._not_withdrawn(refused) == ""
+    assert cli_okf._not_withdrawn(RuntimeError("memory.delete_version → no answer")) == ""
 
 
 def test_prune_keeps_a_row_read_without_a_version(tmp_path: Path, loom: _FakeLoom) -> None:
@@ -2667,26 +2780,30 @@ def _deleted_at_the_target(loom: _FakeLoom, key: str) -> None:
 _SKIPPED_A = "  skipped semantic/a.md: refused by a previous deletion"
 
 
-def test_a_pruned_copy_whose_text_returns_is_named_and_counted_and_fails_no_run(
+def test_a_concept_a_prune_removed_is_written_again_when_it_returns(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a concept that the import's own prune removed, and that returns to the
-    bundle with the same text, makes a run exit 1, is not named, is counted as failed or
-    as written, or gets a row: the target refuses a pruned copy's text as any deleted one."""
+    bundle with the same text, is not written by the next run (refused, skipped or
+    counted as failed), gets no row, or is sent again by the run after: a prune withdraws
+    the copy and refuses no text."""
     both = [_entry("a"), _entry("b")]
     assert _run(_bundle(tmp_path / "1" / "b", both), "--prune") == 0
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("b")]), "--prune") == 0
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["a"]
+    assert [key for (_agent, _session, key) in loom.rows] == ["b"]
     root = _bundle(tmp_path / "3" / "b", both)
-    for _ in range(2):
-        capsys.readouterr()
-        assert _run(root, "--prune") == 0
-        printed = capsys.readouterr()
-        assert printed.err == "" and _SKIPPED_A in printed.out.splitlines()
-        counts = "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion ("
-        assert f"2 rows from the bundle into acme/dst: {counts}" in printed.out
-        assert ", 0 pruned" in printed.out
-        assert [key for (_agent, _session, key) in loom.rows] == ["b"]
+    capsys.readouterr()
+    assert _run(root, "--prune") == 0
+    printed = capsys.readouterr()
+    assert printed.err == "" and "skipped" not in printed.out
+    counts = "1 written, 1 unchanged, 0 failed (0 flagged conflicted"
+    assert f"2 rows from the bundle into acme/dst: {counts}" in printed.out
+    assert ", 0 pruned" in printed.out
+    assert loom.rows[("okf-sync", "-", "a")]["value"] == _entry("a")["value"]
+    loom.calls.clear()
+    assert _run(root, "--prune") == 0
+    assert loom.writes() == []
 
 
 def test_a_dry_run_lists_a_deleted_copy_among_the_rows_it_would_write(
@@ -2892,16 +3009,17 @@ def test_the_evidence_line_names_a_refused_item_once() -> None:
     )
 
 
-def test_a_key_renamed_in_the_source_with_its_text_unchanged_is_pruned_and_refused(
+def test_a_key_renamed_in_the_source_with_its_text_unchanged_is_pruned_and_written_in_one_run(
     tmp_path: Path,
     loom: _FakeLoom,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Fails when a pruning import writes a renamed key before it prunes the old copy (the
-    write would merge into that copy), when the refused write under the new key is not
-    named, is counted as failed or written, gets a row or makes the run exit 1, or when
-    the dry run before it does not list the old copy to delete and the new key to write."""
+    write would merge into that copy), when the write under the new key is refused,
+    skipped or counted as failed, when the run leaves the old copy or no row under the new
+    key, or when the dry run before it does not list the old copy to delete and the new
+    key to write."""
     serve = loom.post
 
     async def merges_into_a_live_copy(op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -2924,12 +3042,11 @@ def test_a_key_renamed_in_the_source_with_its_text_unchanged_is_pruned_and_refus
     assert _run(root, "--prune") == 0
     printed = capsys.readouterr()
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["x"]
-    assert printed.err == ""
-    assert "  skipped semantic/y.md: refused by a previous deletion" in printed.out.splitlines()
-    counts = "0 written, 0 unchanged, 0 failed, 1 refused by a previous deletion ("
+    assert printed.err == "" and "skipped" not in printed.out
+    counts = "1 written, 0 unchanged, 0 failed (0 flagged conflicted"
     assert f"1 rows from the bundle into acme/dst: {counts}" in printed.out
     assert ", 1 pruned" in printed.out
-    assert loom.rows == {}
+    assert [(key, row["value"]) for (_a, _s, key), row in loom.rows.items()] == [("y", "same fact")]
 
 
 def test_conflicts_found_inline_and_by_the_judge_are_counted(

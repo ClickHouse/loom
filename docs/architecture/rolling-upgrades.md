@@ -16547,7 +16547,11 @@ in ClickHouse as before.
      and answers the call with a 422 `UNKNOWN_ARGUMENT`, the key being a close match of
      `version`, and writes nothing; it would serve any other name as a refusing delete
      with the key in `ignored_args`. N reads a check without the choice, a row or a job
-     N-1 recorded, as a refusing delete's.
+     N-1 recorded, as a refusing delete's. N's `loom import --prune` sends the field for
+     every copy it removes: a run that reaches N-1, or N before the gate opens, deletes
+     nothing, counts each copy as a failed prune and exits 1 with its writes sent, and
+     the first run after the upgrade prunes the copies
+     ([copying a namespace](../operations/okf-sync.md#guards)).
 
      Under the Postgres authority a job is found and closed by its dedup key
      (`pg_delete_checks.dedup_key`). A refusing delete's key is the one N-1 computes, so

@@ -306,12 +306,12 @@ PIN), or a chunk that holds part of one cut at a chunk boundary, is written with
 vector and is not searchable
 ([sensitivity](../../architecture/security.md#sensitivity)).
 
-| Flag              | Effect                                                                                                                                                                                                                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                                                                                                                                                                              |
-| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                                                                                                                                                                            |
-| `--dry-run`       | plan the writes against the target's live rows and pending proposals (it reads them) without sending any write; with `--prune`, list the rows it would delete and the links it would retract                                                                                                                                                            |
-| `--prune`         | delete the rows an earlier import with this `--agent` wrote (an `okf:` `source_trace`), with the token this run sends or with none when it sends none, whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent`; also retracts the links it wrote that are no longer in the bundle ([below](#links-that-left-the-bundle)) |
+| Flag              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                                                                                                                                                                                                                                                                                                                   |
+| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                                                                                                                                                                                                                                                                                                                 |
+| `--dry-run`       | plan the writes against the target's live rows and pending proposals (it reads them) without sending any write; with `--prune`, list the rows it would delete and the links it would retract                                                                                                                                                                                                                                                                                                 |
+| `--prune`         | delete the rows an earlier import with this `--agent` wrote (an `okf:` `source_trace`), with the token this run sends or with none when it sends none, whose key is no longer in the bundle, through `memory.delete_version` with `withdraw_version`: the copy is withdrawn and its text is not refused, so a concept that returns to the bundle is written again; needs `--agent`; also retracts the links it wrote that are no longer in the bundle ([below](#links-that-left-the-bundle)) |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
 deletes the rows of that agent with an `okf:` trace that the bundle lacks, written with
@@ -326,10 +326,27 @@ one statement after the listing was listed, and every listed row came back from
 `memory.bulk_get`. Never when it stopped at `--limit`, with `--include-tombstoned` (which
 keeps deleted rows in the bundle), or from an older release. Each delete goes through
 `memory.delete_version` with the version the import's listing saw with an `okf:` trace,
-under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept,
-and a target too old to know the op deletes nothing. A bundle written over an older one
-without removing its files no longer matches its digest; a complete export removes
-them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
+under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept.
+A bundle written over an older one without removing its files no longer matches its
+digest; a complete export removes them.
+
+A prune withdraws the copy and does not refuse its text. The key left the bundle, which
+says nothing about the text, so the delete carries `withdraw_version`: the target
+tombstones the row, keeps its version history and records no refusal
+([delete is not erase](../memory/retention-and-erasure.md#delete-is-not-erase)). A
+concept that returns to the bundle is written again by the next run. A key renamed at
+the source with its text unchanged is pruned under the old key and written under the new
+one in the same run, which prunes before it writes. A text that must stay out of the
+target is deleted there with `memory.delete` while its copy is live, or erased
+([a text deleted at the target](#a-text-deleted-at-the-target)).
+
+A target that cannot withdraw deletes nothing. One whose `memory.delete_version` does not
+take `withdraw_version` answers each delete 422 `UNKNOWN_ARGUMENT`, and one in a rolling
+upgrade from such a release answers 503 `rollout_incomplete` until every replica runs
+the release that takes it. The run counts each copy as a failed prune, prints why, sends
+its writes as usual and exits 1; the next run against an upgraded target prunes the
+copies ([guards](../../operations/okf-sync.md#guards)).
+[Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
 
 ### A copy rejected at the target
@@ -401,15 +418,10 @@ The import does not count the refused concept as failed. It prints
 run sends the write again, until the file leaves the bundle or its text no longer holds
 the deleted one.
 
-A prune is such a deletion, so an import with `--prune` can meet the refusal when nobody
-deleted anything at the target:
-
-- A concept a prune removed returns to the bundle with the same text.
-- A key is renamed at the source with its text unchanged: the run prunes the copy under
-  the old key, and the write under the new key is refused.
-
-`--dry-run` shows neither, because it sends no write: it lists the concept among the rows
-it would write, and the old copy of a renamed key among the rows it would delete.
+A prune is not such a deletion: it withdraws the copy and records no refusal
+([Import](#import)), so a concept a prune removed is written again when it returns to
+the bundle. `--dry-run` does not show a refusal, because it sends no write: it lists the
+refused concept among the rows it would write.
 
 A raw chunk or a session digest that holds the deleted text is left out the same way.
 `memory.import_evidence` writes the other chunks and digests of the call and names the
