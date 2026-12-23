@@ -12741,7 +12741,7 @@ async def test_private_channel_thread_reaches_only_its_members(
             assert t.secret not in answer, (who, tool, answer[:300])
 
 
-def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
+def _thread_source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
     """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`."""
     listed = t.call(who, "knowledge.source.list", {})
     inspected = t.call(who, "knowledge.source.inspect", {"name": _THREAD_SOURCE})
@@ -12803,7 +12803,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     t = await _private_thread(control_plane_url, mint_test_token, ch_client)
     channel = f"channel:{_THREAD_CHANNEL}"
     for who in ("m", "p"):
-        for answer in _source_answers(t, who):
+        for answer in _thread_source_answers(t, who):
             [shown] = answer["channels"]
             assert (shown["id"], shown["name"], shown["documents"]) == (
                 _THREAD_CHANNEL,
@@ -12813,7 +12813,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
             assert [i["id"] for i in answer["items"]] == [_THREAD_CHANNEL], who
         [item] = _card_of(t, who)["items"]
         assert (item["key"], item["visibility"], item["documents"]) == (channel, "full", 1), who
-    for answer in _source_answers(t, "a"):
+    for answer in _thread_source_answers(t, "a"):
         [named] = answer["channels"]
         assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
         assert (named["name"], named["documents"], named["oldest_seen"]) == (
@@ -12824,7 +12824,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
         assert answer["items"] == [{"type": "channel", "id": _THREAD_CHANNEL}]
     [item] = _card_of(t, "a")["items"]
     assert (item["visibility"], item["documents"]) == ("name_only", None)
-    for answer in _source_answers(t, "n"):
+    for answer in _thread_source_answers(t, "n"):
         assert answer["channels"] == [] and answer["items"] == []
         assert not _names_the_channel(answer), answer
     card = _card_of(t, "n")
