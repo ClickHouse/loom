@@ -540,7 +540,7 @@ module ClickHouse
       CODE = "GLOSSARY_ORDER_RECENT"
     end
 
-    # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again.
+    # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a row it changes: another change held the grant, account, bot or tracker source past the wait, changed it after the call read it, or moved the bot to another org; send…
     class GrantBusy < Error
       CODE = "GRANT_BUSY"
     end

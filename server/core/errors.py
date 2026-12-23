@@ -1622,7 +1622,7 @@ class GrantWouldDowngradeError(LoomServerError):
 class GrantBusyError(LoomServerError):
     """503 — the call lost a race on a row it changes: another change held the grant,
     account, bot or tracker source past the wait, changed it after the call read it, or
-    moved the bot to another org; retry.
+    moved the bot to another org; send it again.
 
     The call did not make the change the race was over. Retry after `retry_after_s`: an
     admin route (`/v1/admin/bots.*`, `/v1/admin/sso.*`) sent again as it was reads the row
