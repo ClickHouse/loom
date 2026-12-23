@@ -1,9 +1,9 @@
 """Vector method slots this build reads but does not write, on a real ClickHouse (and
 Postgres under the Postgres authority) and through the server: the status reports the
 default method of every vector class; a namespace with no `method` row is scanned
-although the documents default is `hnsw`; a method a newer build may store (`ivf`, a
-slot of another class, a word no build knows) is searched by the exact scan; and a
-`brute_force` set over such a row writes `brute_force`.
+although the documents default is `hnsw`; a method a newer build may store (`ivf` of a
+class other than documents, a slot of another class, a word no build knows) is searched
+by the exact scan; and a `brute_force` set over such a row writes `brute_force`.
 
 A defect these fail on: a status that drops a class or its default, or names a table
 read exactly that the deployment holds coded (or the reverse); a search that reads a
@@ -142,7 +142,7 @@ async def test_a_fresh_deployment_reports_a_default_for_every_class(
 
 @pytest.mark.parametrize(
     ("cls", "scope", "method"),
-    [("documents", "", "ivf"), ("code", "repo@main", "ivf"), ("documents", "", "graph9")],
+    [("code", "repo@main", "ivf"), ("documents", "", "graph9")],
 )
 async def test_a_method_this_build_does_not_serve_reads_as_the_exact_scan(
     http: httpx.AsyncClient,

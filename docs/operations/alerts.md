@@ -734,10 +734,36 @@ by the exact scan meanwhile. A queue that does not move is builds in flight that
 finish; one that moves without emptying is bounds too low for the namespaces that ask
 for an index.
 
-First step: the `building` rows of the state tables, by org, and their `phase`: a build
-that stays in one phase, or whose `knowledge_vector_index` or `memory_vector_index`
-worker fails its passes, holds its slot. Raise the bound the queued rows name under
-`limit` once the builds in flight move.
+First step: the `building` rows of the state tables (an `ivf` build's are `clustering`
+and `verifying`), by org, and their `phase`: a build that stays in one phase, or whose
+`knowledge_vector_index` or `memory_vector_index` worker fails its passes, holds its
+slot. An `ivf` build whose detail holds `unapplied_deletes` waits for ClickHouse to
+apply the deletes of the rows it moved (`system.mutations`), and fails after an hour.
+Raise the bound the queued rows name under `limit` once the builds in flight move.
+
+## LoomVectorBuildFailed
+
+In the last hour a vector index build wrote `failed`, for the `reason` the alert names,
+under the table the build writes: `index` is the graph's table (`chunk_vectors`) for an
+`hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
+`recall_check_failed`: on 30 of its namespace's own chunks the build's read found fewer
+of the exact neighbours than its floor. An `hnsw` index stays unread, and its
+namespace's searches scan. An `ivf` namespace's build raised the codes multiplier and
+then the probes up to the scan threshold first. `deletes_unapplied`: an `ivf` build
+waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved. A
+failed `ivf` build leaves the namespace's serving clusters as they were: its searches
+read the generation it served before, or the whole coded copy as one cluster when it
+served none.
+
+First step: `loom knowledge vector-search status` for the namespaces of the index the
+alert names: the failed one reports its state and checked recall. Data whose vectors
+crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
+method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
+after it failed, on a new sample, or at its next reset, such as an erasure in it or an
+embedding model change; a higher `vector_method_threshold_documents` lets its check
+raise the probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf`
+rows of `system.mutations` not yet done, and their `latest_fail_reason`, say what keeps
+them unapplied; the build begins again a day later.
 
 ## LoomDocumentIndexCacheMisses
 
