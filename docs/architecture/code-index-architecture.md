@@ -740,9 +740,10 @@ the request's `PostImage`, of kind `working`, and take the path of the section a
   a row only the compiler tier has, when the text has no such definition or has it on
   another line: a macro can define it, or the row is of an older file than the parser's. The
   other is a row of the same id in another file (`ids_defined_outside`): a C or C++ `main`,
-  `static` or member of an unnamed namespace has one id in every file that defines it, and
-  the index keeps one row for them. When the edits take that row's file or its definition
-  away, the one here is still unknown. Any other definition is then `added` here.
+  a `static` outside a class or a member of an unnamed namespace has one id in every file
+  that defines it, and the index keeps one row for them. When the edits take that row's file or
+  its definition away, the one here is still unknown. Any other definition is then `added`
+  here.
 - **Citations.** `replace_sent` (`server/code/app/citations.py`) takes the rows of each sent
   or deleted file out of what every namespace's read found and puts the sent text's own in
   their place, so a file the edits delete is not found in the base namespace either. A

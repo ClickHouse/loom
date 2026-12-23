@@ -100,7 +100,7 @@ async def sent_lookup(
         if in_file:
             ending, sure = await _sent_ending(repo, org, ns, tree, path, name)
             paths |= ending
-            known = known and (sure or bool(found))
+            known = known and sure
         files = {p: f for p, f in tree.files.items() if p in paths}
         scope = replace(tree, files=files, deleted=tree.deleted & paths)
     local = in_file[1] if in_file else "" if at or symbol_id else name
@@ -171,9 +171,9 @@ async def _sent_ending(
     repo: CodeRepo, org: str, ns: str, tree: SentTree, path: str, written: str
 ) -> tuple[set[str], bool]:
     """(the one sent file that `path`, of the name `written`, is the end of: the index lacks a
-    definition that only its text has, or the whole file; whether a lookup that finds nothing
-    read every edited file `path` can mean). Of two files that end with it, in the text or in
-    the index, none is taken, as without sent files."""
+    definition that only its text has, or the whole file; whether the lookup read every
+    edited file `path` can mean). Of two files that end with it, in the text or in the index,
+    none is taken, as without sent files."""
     edited = [*tree.files, *tree.deleted, *tree.unused, *tree.moved]
     ends = {p for p in edited if p.endswith(f"/{path}")}
     whole = not ends or path in tree.files

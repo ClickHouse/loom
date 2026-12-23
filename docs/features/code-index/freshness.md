@@ -289,9 +289,9 @@ The answer names what it did with them:
   search failed or used up its git calls or time, or the text cites more than eight such
   names. `code.symbol` and `code.outline` leave it out for a file in `overlay_unused`, for the
   end of a path that two files have, and when the index cannot say whether a definition is
-  new, moved or gone: only the compiler's index has it, or it is a C or C++ `main`, `static`
-  or member of an unnamed namespace that the index holds for another file. The changes an
-  answer does list still hold.
+  new, moved or gone: only the compiler's index has it, or it is a C or C++ `main`, a
+  `static` outside a class or a member of an unnamed namespace, and the index holds it for
+  another file. The changes an answer does list still hold.
 - `overlay_unused`: each file the answer read from the index after all, with the reason. The
   `lead` block of `code.symbol` can add a file whose definitions the answer took from the text
   but whose calls it did not.

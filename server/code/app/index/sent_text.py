@@ -13,7 +13,7 @@ from typing import Any
 
 from server.code.app.common import record_code_overlay
 from server.code.app.index import pr_overlay as po
-from server.code.domain.extract.chunker import _elide_bodies_rows
+from server.code.domain.extract.chunker import _elide_bodies_rows, container_kinds
 from server.code.domain.index.overlay_merge import OverlayChange
 from server.code.store.index.symbols import FUNCTION_KINDS
 
@@ -77,17 +77,22 @@ class SentFile:
 
     def file_local(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Those of the definitions `rows` that another file can have too, as another
-        definition of the same name and id: in C and C++ a `main`, a `static`, or one in an
-        unnamed namespace."""
+        definition of the same name and id: in C and C++ a `main`, a `static` outside a class,
+        or one in an unnamed namespace."""
         if self.lang != "cpp" or not rows:
             return []
         unnamed = self._unnamed_namespace_lines()
+        kinds = container_kinds(self.lang)
+        classes = {s.qualified_name for s in self.symbols if s.kind in kinds}
         return [
             r
             for r in rows
             if r["qualified_name"] == "main"
             or r["start_line"] in unnamed
-            or _STATIC.search(self._before_name(r))
+            or (
+                r["qualified_name"].rpartition("::")[0] not in classes
+                and _STATIC.search(self._before_name(r))
+            )
         ]
 
     def _unnamed_namespace_lines(self) -> set[int]:

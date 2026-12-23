@@ -358,6 +358,22 @@ def test_a_part_of_a_path_that_two_files_end_with_finds_neither(repo: _Repo) -> 
         assert out["definitions"] == [] and _changes(out) == [] and not _known(out)
 
 
+@pytest.mark.parametrize("more", ["", "# long\n" * 20], ids=["sent", "unused"])
+def test_a_part_of_a_path_the_index_binds_leaves_a_second_edited_file_unknown(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo, more: str
+) -> None:
+    """The index has one of the two, so its definition is the answer. The function of the other
+    is not listed as added, so the changes are unknown."""
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
+    one, two = "pkg/a/util/store.py", "pkg/c/util/store.py"
+    text = "def persist():\n    return 1\n"
+    repo.symbols = _Index({one: text}, []).symbols
+    sent = {one: text, two: text.replace("()", "(key)") + more}
+    out = _symbol("util/store.py:persist", working_files=sent)
+    assert _found(out) == [("pkg.a.util.store::persist", one, 1, 2)]
+    assert _changes(out) == [] and not _known(out)
+
+
 def test_the_second_of_two_equal_definitions_is_no_added_one(repo: _Repo) -> None:
     """The index keeps the first."""
     text = "try:\n    import a\n\n    def load():\n        return a\n"
@@ -418,6 +434,19 @@ def test_a_name_of_the_whole_program_moves_with_the_row_that_leaves_its_file(rep
     assert _changes(out) == [] and not _known(out)  # the other file still has it
     out = _outline(path=TOOL, working_files={**sent, TOOL_2: "\n"})
     assert _changes(out) == [("added", TOOL, 0, 8, "usage")] and _known(out)
+
+
+def test_a_static_member_moves_with_its_class(repo: _Repo) -> None:
+    """Its name holds the class: only outside one does `static` make a name its file's own."""
+    box = "struct Box\n{\n    static int size() { return 1; }\n};\n"
+    repo.symbols = _Index({CPP: box}, []).symbols
+    out = _symbol("Box::size", working_files={CPP: "\n", CPP_NEW: "\n" + box})
+    assert _found(out) == [("Box::size", CPP_NEW, 4, 4)]
+    assert _changes(out) == [
+        ("removed", CPP, 3, 3, "Box::size"),
+        ("added", CPP_NEW, 0, 4, "Box::size"),
+    ]
+    assert _known(out)
 
 
 @pytest.mark.parametrize("at", [3, 40], ids=["same_run", "older_run"])
