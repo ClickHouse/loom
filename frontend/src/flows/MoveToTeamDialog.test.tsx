@@ -1,0 +1,79 @@
+import { cleanup, render, screen, waitFor } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  moveToTeam: vi.fn(),
+}));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
+import { moveToTeam } from "../api";
+import { toast } from "../components/Toast";
+import { ApiError } from "../lib/errors";
+import { MoveToTeamDialog } from "./MoveToTeamDialog";
+
+function mount() {
+  const calls = { onClose: vi.fn(), onMoved: vi.fn(), onOpenTeam: vi.fn() };
+  render(<MoveToTeamDialog org="dev" team="acme/app" memoryKey="coffee" {...calls} />);
+  return calls;
+}
+const taken = (value: unknown, memory_id: string) =>
+  new ApiError({
+    status: 409,
+    code: "KEY_TAKEN",
+    detail: { private: { key: "coffee", value: "oat milk" }, team: { key: "coffee", value, memory_id } },
+  });
+
+describe("MoveToTeamDialog", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("says who will read the note, then moves it", async () => {
+    vi.mocked(moveToTeam).mockResolvedValue({ moved: true, memory_key: "coffee" });
+    const { onMoved } = mount();
+    expect(
+      screen.getByText(
+        "Everyone who can read acme/app will see this note, with your name and its date. It stops being private.",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(onMoved).toHaveBeenCalledWith("coffee"));
+    expect(moveToTeam).toHaveBeenCalledWith("dev", "acme/app", "coffee", undefined);
+    expect(toast).toHaveBeenCalledWith("Moved to acme/app.", "ok");
+  });
+
+  // Fails when a taken key leaves the person without the team's text, another key, or a way
+  // to the team's memory.
+  it("key taken offers both ways", async () => {
+    vi.mocked(moveToTeam)
+      .mockRejectedValueOnce(taken("black, no sugar", "m1"))
+      .mockResolvedValueOnce({ moved: true, memory_key: "coffee_mine" });
+    const { onMoved, onOpenTeam } = mount();
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("acme/app already has another memory under coffee");
+    expect(screen.getByText("oat milk")).toBeInTheDocument();
+    expect(screen.getByText("black, no sugar")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Open the team's memory" }));
+    expect(onOpenTeam).toHaveBeenCalledWith("coffee");
+
+    expect(screen.getByRole("button", { name: "Rename" })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("New key for your note (lower_snake_case)"), "coffee_mine");
+    await userEvent.click(screen.getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(onMoved).toHaveBeenCalledWith("coffee_mine"));
+    expect(vi.mocked(moveToTeam).mock.calls[1]).toEqual(["dev", "acme/app", "coffee", "coffee_mine"]);
+  });
+
+  it("does not show a team's text the server withholds", async () => {
+    vi.mocked(moveToTeam).mockRejectedValue(taken(null, ""));
+    mount();
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(await screen.findByText("Its text is not shown here.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open the team's memory" })).toBeNull();
+  });
+});
