@@ -1,8 +1,8 @@
 """memory.import_evidence refuses blacklisted text the way memory.bulk_set does: the
 matching chunk or digest is dropped (counted in `skipped`, its pattern's hit noted) and the
 rest of the batch is written. A chunk or digest that holds a text a previous deletion
-refuses is dropped the same way and named in `forgotten`; the refusal policy is a
-stand-in that answers as `loom.memory_refusals` does."""
+refuses is dropped the same way and named in `forgotten_chunks` or `forgotten_digests`;
+the refusal policy is a stand-in that answers as `loom.memory_refusals` does."""
 
 from __future__ import annotations
 
@@ -271,9 +271,9 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
 ) -> None:
     """Fails when one chunk that holds a text deleted at the target fails the call, is
     embedded, gets a row or a link, is missing from `skipped` or is not named in
-    `forgotten` and in the log by its session and index, when the log holds its text,
-    and when a chunk beside it, of its session or of another, is not written whole with
-    its vector and its link."""
+    `forgotten_chunks` and in the log by its session and index, when it is named among
+    the digests, when the log holds its text, and when a chunk beside it, of its session
+    or of another, is not written whole with its vector and its link."""
     from server.memory.app.chunk_links import SOURCES_TABLE
 
     ch, embedder = target
@@ -298,7 +298,8 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "edited": [],
         "skipped": 1,
         "unchecked": 0,
-        "forgotten": ["s1:1"],
+        "forgotten_chunks": ["s1:1"],
+        "forgotten_digests": [],
     }
     assert embedder.seen == ["the parade was fun", "another session entirely"]
     rows = ch.inserts["loom.memory_chunks"]
@@ -340,7 +341,7 @@ async def test_a_call_whose_only_chunk_is_refused_answers_and_writes_nothing(
     ch, embedder = target
     out = await _import(chunks=[_chunk("s1", 0, holds.pop("content"), "user_phrase", **holds)])
     assert (out.chunks_written, out.links_written, out.skipped) == (0, 0, 1)
-    assert out.forgotten == ["s1:0"]
+    assert (out.forgotten_chunks, out.forgotten_digests) == (["s1:0"], [])
     assert not ch.inserts and embedder.seen == []
 
 
@@ -359,7 +360,8 @@ async def test_a_blacklisted_chunk_beside_a_refused_one_are_both_dropped_and_cou
             _chunk("s1", 2, "the parade was fun", "user_parade"),
         ]
     )
-    assert (out.chunks_written, out.skipped, out.forgotten, out.unchecked) == (1, 2, ["s1:1"], 0)
+    assert (out.chunks_written, out.skipped, out.unchecked) == (1, 2, 0)
+    assert out.forgotten_chunks == ["s1:1"]
     assert ch.stored("loom.memory_chunks", "content") == ["the parade was fun"]
     assert embedder.seen == ["the parade was fun"] and hits == ["p-1"]
 
@@ -375,7 +377,7 @@ async def test_a_chunk_beside_a_refused_one_keeps_the_hold_for_a_key_they_share(
     head = "the staging account uses " + AWS_KEY_ID[:10]
     tail = AWS_KEY_ID[10:] + f" for uploads. {DELETED}"
     out = await _import(chunks=[_chunk("s1", 0, head), _chunk("s1", 1, tail)])
-    assert (out.chunks_written, out.skipped, out.forgotten) == (1, 1, ["s1:1"])
+    assert (out.chunks_written, out.skipped, out.forgotten_chunks) == (1, 1, ["s1:1"])
     assert embedder.seen == [] and out.embedding_dim == 0
     written = ch.inserts["loom.memory_chunks"]
     assert [(r["content"], r["embedding"], r["embedding_dim"]) for r in written] == [(head, [], 0)]
@@ -393,10 +395,39 @@ async def test_a_chunk_beside_a_blacklisted_one_keeps_the_hold_for_a_key_they_sh
     head = "the staging account uses " + AWS_KEY_ID[:10]
     tail = AWS_KEY_ID[10:] + f" for uploads, and my key is {SECRET}"
     out = await _import(chunks=[_chunk("s1", 0, head), _chunk("s1", 1, tail)])
-    assert (out.chunks_written, out.skipped, out.forgotten) == (1, 1, [])
+    assert (out.chunks_written, out.skipped, out.forgotten_chunks) == (1, 1, [])
     assert embedder.seen == [] and out.embedding_dim == 0 and hits == ["p-1"]
     written = ch.inserts["loom.memory_chunks"]
     assert [(r["content"], r["embedding"], r["embedding_dim"]) for r in written] == [(head, [], 0)]
+
+
+@pytest.mark.deleted_value_check
+@pytest.mark.parametrize(
+    ("dropped", "forgotten"),
+    [(f"my key is {SECRET}", []), (QUOTED, ["s1:1"])],
+    ids=["blacklisted", "refused by a deletion"],
+)
+async def test_a_chunk_dropped_at_an_index_another_text_holds_leaves_the_others_held(
+    target: tuple[_Target, _Embedder], dropped: str, forgotten: list[str]
+) -> None:
+    """Fails when the hold is read only before the drop. Index 1 of the session holds
+    two texts, so that read takes the session in pairs and joins no pair whose texts do
+    not overlap: the chunk with the head of a key and the chunk with its tail would
+    each go to the embedder with half of it. Without the dropped chunk the two are one
+    text and both are held."""
+    ch, embedder = target
+    head = "the staging account uses " + AWS_KEY_ID[:10]
+    tail = AWS_KEY_ID[10:] + " for uploads"
+    out = await _import(
+        chunks=[_chunk("s1", 0, head), _chunk("s1", 1, tail), _chunk("s1", 1, dropped)]
+    )
+    assert (out.chunks_written, out.skipped, out.forgotten_chunks) == (2, 1, forgotten)
+    assert embedder.seen == [] and out.embedding_dim == 0
+    written = ch.inserts["loom.memory_chunks"]
+    assert [(r["content"], r["embedding"], r["embedding_dim"]) for r in written] == [
+        (head, [], 0),
+        (tail, [], 0),
+    ]
 
 
 @pytest.mark.deleted_value_check
@@ -446,8 +477,9 @@ async def test_a_digest_that_holds_a_deleted_text_is_left_out_and_the_rest_are_w
     """Fails when a digest with complete source proof whose text a previous deletion
     refuses fails the call, as the insert's check of the proven digests does, when a
     digest that holds such a text, proven or not, is embedded, written, missing from
-    `skipped` or not named in `forgotten` by its session, or when the digest beside them
-    is not written whole, with the vector it got after its row was built."""
+    `skipped` or not named in `forgotten_digests` by its session, when it is named among
+    the chunks, or when the digest beside them is not written whole, with the vector it
+    got after its row was built."""
     ch, embedder = target
     out = await _import(
         digests=[
@@ -456,7 +488,8 @@ async def test_a_digest_that_holds_a_deleted_text_is_left_out_and_the_rest_are_w
             _digest("unproven", f"Note: {DELETED}"),
         ]
     )
-    assert (out.digests_written, out.skipped, out.forgotten) == (1, 2, ["s2", "unproven"])
+    assert (out.digests_written, out.skipped) == (1, 2)
+    assert (out.forgotten_chunks, out.forgotten_digests) == ([], ["s2", "unproven"])
     assert embedder.seen == ["a parade happened"]
     (row,) = ch.inserts["loom.session_summaries"]
     assert row == {

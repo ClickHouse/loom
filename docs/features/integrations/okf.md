@@ -295,9 +295,10 @@ it would write, and the old copy of a renamed key among the rows it would delete
 
 A raw chunk or a session digest that holds the deleted text is left out the same way.
 `memory.import_evidence` writes the other chunks and digests of the call and names the
-one it left out in `forgotten`: a chunk as `session_id:chunk_index`, a digest as its
-`session_id`. The import prints the file of each, as it does for a concept, and counts
-them on its evidence line, apart from the skipped and the failed. It fails no run:
+ones it left out: a chunk in `forgotten_chunks` as `session_id:chunk_index`, a digest
+in `forgotten_digests` as its `session_id`. The import prints the file of each, as it
+does for a concept, and counts them on its evidence line, apart from the skipped and
+the failed. It fails no run:
 
 ```text
   skipped evidence/sess-a/00000.md: refused by a previous deletion

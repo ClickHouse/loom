@@ -309,8 +309,8 @@ class _FakeLoom:
                 "chunks_written": len(written),
                 "digests_written": len(digests) - len(gone_digests),
                 "skipped": len(gone) + len(gone_digests),
-                "forgotten": [f"{c['session_id']}:{c['chunk_index']}" for c in gone]
-                + [d["session_id"] for d in gone_digests],
+                "forgotten_chunks": [f"{c['session_id']}:{c['chunk_index']}" for c in gone],
+                "forgotten_digests": [d["session_id"] for d in gone_digests],
             }
         if op == "memory.delete_version":
             if self.older_server:
@@ -2105,7 +2105,7 @@ def test_a_refused_chunk_is_printed_with_the_file_the_bundle_holds(
 
 def test_the_evidence_line_names_a_refused_item_once() -> None:
     """Fails when an item the target left out for a deleted text is counted twice on the
-    evidence line: the target counts it among its `skipped` and in `forgotten`."""
+    evidence line: the target counts it among its `skipped` and names it apart."""
     ev = dict.fromkeys(("links_written", "digests_written", "edited", "failed"), 0)
     ev |= {"chunks_written": 1, "skipped": 3, "forgotten": 1}
     assert cli_okf._evidence_line(ev, 4, 0) == (

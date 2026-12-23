@@ -1427,6 +1427,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_evidence_transfer:EvidenceDigest.derived_from": "id",
     "server.memory.api.models_evidence_transfer:EvidenceEdge.relation": "enum",
     "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.edited": "id",
+    "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.forgotten_chunks": "id",
+    "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.forgotten_digests": "id",
     "server.memory.api.models_extraction_policy:ExtractionPolicyOutput.effective": "config",
     "server.memory.api.models_extraction_policy:ExtractionPolicyOutput.org_policy": "config",
     "server.memory.api.models_extraction_policy:ExtractionPolicyOutput.policy": "config",

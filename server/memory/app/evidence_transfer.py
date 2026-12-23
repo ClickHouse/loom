@@ -17,7 +17,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
@@ -307,7 +307,7 @@ async def _refused(
 
 async def _without_forgotten[T](
     input: MemoryImportEvidenceInput,
-    kind: str,
+    kind: Literal["chunks", "digests"],
     items: list[T],
     policy: list[dict[str, Any]],
     name: Callable[[T], str],
@@ -315,18 +315,18 @@ async def _without_forgotten[T](
 ) -> list[T]:
     """The `items` whose row in `policy` holds no text a previous deletion refuses
     (`refusals.without_forgotten`). A deletion is a decision, as a blacklist pattern is:
-    an item that holds one is dropped, counted in `skipped` and named in `forgotten` by
-    `name`, and the rest of the call is written. The insert's fence still checks what is
-    written. An unfinished erasure that may reach the call fails it here, whatever the
-    items: the insert reads the policy only for a chunk and for a digest with complete
-    source proof."""
+    an item that holds one is dropped, counted in `skipped` and named by `name` in
+    `forgotten_chunks` or `forgotten_digests`, as `kind` says, and the rest of the call
+    is written. The insert's fence still checks what is written. An unfinished erasure
+    that may reach the call fails it here, whatever the items: the insert reads the
+    policy only for a chunk and for a digest with complete source proof."""
     from server.memory.store import refusals
 
     kept, gone = await refusals.without_forgotten(get_client(), items, policy)
     if gone:
         names = [name(item) for item in gone]
         out.skipped += len(gone)
-        out.forgotten += names
+        (out.forgotten_chunks if kind == "chunks" else out.forgotten_digests).extend(names)
         # The ids of the items, never their text.
         log.info(
             "memory.import_evidence: %d %s refused by a previous deletion left out for %s/%s: %s",
@@ -364,31 +364,48 @@ def _chunk_row(
     }
 
 
-async def _held_chunks(
+async def _read_hold(chunks: list[EvidenceChunk]) -> list[bool]:
+    """For each chunk, whether it is written without a vector: it reads as high, or holds
+    part of a key cut at its boundary with the next chunk of its session
+    (`joined_overlaps_high`)."""
+    if not chunks:
+        return []
+    return await asyncio.to_thread(
+        joined_overlaps_high, [(c.session_id, c.chunk_index, c.content) for c in chunks]
+    )
+
+
+async def _held_by_either(
+    chunks: list[tuple[EvidenceChunk, bool]],
+) -> list[tuple[EvidenceChunk, bool]]:
+    """`chunks`, what is left of the call after a drop, each with its hold from before the
+    drop or its hold in the text the chunks that are left make, whichever holds it. The
+    read before the drop alone misses a key when the dropped chunk shared its index with
+    another text: a session with two texts at one index is read in pairs, and a pair with
+    no overlap is not joined. The read after the drop alone misses a key the dropped
+    chunk shared with its neighbour: the gap it leaves ends the rebuilt text."""
+    again = await _read_hold([c for c, _ in chunks])
+    return [(c, held or now) for (c, held), now in zip(chunks, again, strict=True)]
+
+
+async def _chunks_with_hold(
     input: MemoryImportEvidenceInput, out: MemoryImportEvidenceOutput
 ) -> list[tuple[EvidenceChunk, bool]]:
     """The chunks of the call that may be written, each with whether it is written
-    without a vector: a chunk that reads as high, or one holding part of a key cut at its
-    boundary with the next (`joined_overlaps_high`). Each session's text is rebuilt from
-    every chunk of the call that has content and a session, before a chunk is dropped for
-    a blacklist pattern or left out for a text a previous deletion refuses: a gap in a
-    session's indexes ends the rebuilt text, so the chunk beside a dropped one would lose
-    the hold for the key they share."""
+    without a vector (`_read_hold`). Each session's text is rebuilt from every chunk of
+    the call that has content and a session, before a chunk is dropped for a blacklist
+    pattern, so the chunk beside a dropped one keeps the hold for the key they share;
+    after a drop the hold is read again over the chunks that are left
+    (`_held_by_either`)."""
     sent = [c for c in input.chunks if c.content.strip() and c.session_id]
-    held = (
-        await asyncio.to_thread(
-            joined_overlaps_high, [(c.session_id, c.chunk_index, c.content) for c in sent]
-        )
-        if sent
-        else []
-    )
+    held = await _read_hold(sent)
     kept = [
         (c, h)
         for c, h in zip(sent, held, strict=True)
         if not await _refused(input, "chunk", c.session_id, [c.content], out)
     ]
     out.skipped += len(input.chunks) - len(kept)
-    return kept
+    return await _held_by_either(kept) if len(kept) < len(sent) else kept
 
 
 async def _write_chunks(
@@ -399,9 +416,10 @@ async def _write_chunks(
     now: datetime,
     out: MemoryImportEvidenceOutput,
 ) -> None:
-    """Embed and insert `chunks`, each with its hold (`_held_chunks`), and their links,
-    less the chunks that hold a text a previous deletion refuses: those get no vector, no
-    row and no link."""
+    """Embed and insert `chunks`, each with its hold (`_chunks_with_hold`), and their
+    links, less the chunks that hold a text a previous deletion refuses: those get no
+    vector, no row and no link, and the hold of the others is read again without them
+    (`_held_by_either`)."""
     from server.memory.app.chunk_links import SOURCES_TABLE, import_link_rows
     from server.memory.store import refusals
 
@@ -416,10 +434,13 @@ async def _write_chunks(
         lambda item: f"{item[0].session_id}:{item[0].chunk_index}",
         out,
     )
+    holds = [(c, held) for c, _, held in kept]
+    if len(kept) < len(chunks):
+        holds = await _held_by_either(holds)
     embedded = await embed_plain(
-        [c.content for c, _, _ in kept],
+        [c.content for c, _ in holds],
         lambda texts: _embed_all(embedder, texts),
-        held=[h for _, _, h in kept],
+        held=[held for _, held in holds],
     )
     without_vector = sum(1 for e in embedded if e.held)
     if without_vector:
@@ -477,7 +498,7 @@ async def handle_memory_import_evidence(
     now = naive_utc_now()
     out = MemoryImportEvidenceOutput(embedding_model=embedder.model_name)
 
-    chunks = await _held_chunks(input, out)
+    chunks = await _chunks_with_hold(input, out)
     importer_user = _importer_user(input)
     if chunks:
         await _write_chunks(input, chunks, importer_user, embedder, now, out)

@@ -224,8 +224,9 @@ refuses the batch once, and the next replay skips the fact.
 call, before it embeds them: an import sends the same evidence on every run. A chunk is
 checked by its content and source URL, a digest by its summary text and key facts, as
 the insert checks them. One that holds a deleted value gets no vector, no row and no
-link, is counted in `skipped` and is named in `forgotten` (a chunk as
-`session_id:chunk_index`, a digest as its `session_id`); the others are written. The
+link, is counted in `skipped` and is named: a chunk in `forgotten_chunks` as
+`session_id:chunk_index`, a digest in `forgotten_digests` as its `session_id`. The
+others are written. The
 server's log line names the same ids and no text. An unfinished erasure that may reach
 the call fails it, whether or not its digests have the source proof the insert asks
 for, and so does a deletion that lands between this check and the insert.

@@ -660,7 +660,7 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
     answer = _op(url, writer, DST_ORG, "memory.import_evidence", target)
     counts = ("chunks_written", "links_written", "skipped")
     assert [answer[count] for count in counts] == [1, 1, 1]
-    assert answer["forgotten"] == ["sess-deleted:0"]
+    assert (answer["forgotten_chunks"], answer["forgotten_digests"]) == (["sess-deleted:0"], [])
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

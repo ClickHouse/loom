@@ -1142,10 +1142,13 @@ async def _import_evidence(
         for k in ("chunks_written", "links_written", "digests_written", "skipped"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
-        files = chunk_files if "chunks" in body else digest_files
-        for item in res.get("forgotten") or []:
-            totals["forgotten"] += 1
-            print(f"  skipped {files.get(item, item)}: refused by a previous deletion")
+        for named, files in (
+            ("forgotten_chunks", chunk_files),
+            ("forgotten_digests", digest_files),
+        ):
+            for item in res.get(named) or []:
+                totals["forgotten"] += 1
+                print(f"  skipped {files.get(item, item)}: refused by a previous deletion")
     return totals
 
 

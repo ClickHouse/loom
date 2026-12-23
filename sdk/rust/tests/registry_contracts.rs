@@ -3296,9 +3296,14 @@ fn memory_import_evidence() {
         "memory.import_evidence:unchecked"
     );
     assert_eq!(
-        encoded["forgotten"],
+        encoded["forgotten_chunks"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "memory.import_evidence:forgotten"
+        "memory.import_evidence:forgotten_chunks"
+    );
+    assert_eq!(
+        encoded["forgotten_digests"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:forgotten_digests"
     );
 }
 #[test]

@@ -1647,7 +1647,8 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `edited` | `list[str]` | Chunks whose body did not hash to the content_sha256 they arrived with. |
 | `skipped` | `int` | Items not written: empty, unembeddable, refused, or missing eligible source proof. |
 | `unchecked` | `int` | Of the skipped, those the blacklist could not check: the request's values are too long for its regexes; sent in a smaller request they are checked, unless one is too long alone, which must be shortened. |
-| `forgotten` | `list[str]` | Of the skipped, the items that hold a text a previous deletion refuses: a chunk as `session_id:chunk_index`, as in `edited`, and a digest as its `session_id`. |
+| `forgotten_chunks` | `list[str]` | Chunks left out because they hold a text a previous deletion refuses, each as `session_id:chunk_index`, as in `edited`; each is also counted in `skipped`. |
+| `forgotten_digests` | `list[str]` | Digests left out because they hold a text a previous deletion refuses, each as its `session_id`; each is also counted in `skipped`. |
 
 ## `memory.inspect`
 

@@ -3661,6 +3661,9 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   every chunk of the call that has content and a session id, before the call drops a
   chunk for a blacklist pattern or leaves one out for a text a previous deletion
   refuses, so the chunk beside a dropped one is still held for the key they share.
+  After a drop the text is rebuilt again from the chunks that are left, and a chunk
+  held in either text is written without a vector: a dropped chunk that shared its
+  index with another text leaves one text where the session had two.
   Imported chunks have no
   minimum length, so a key can run through a whole chunk; every chunk a key in the
   rebuilt text touches is held, and a private-key block with no closing line holds every
