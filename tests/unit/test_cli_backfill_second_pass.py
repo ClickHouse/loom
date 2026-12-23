@@ -85,9 +85,12 @@ class _Store:
         return [(path, "", "") for path in self.live]
 
 
+@pytest.mark.parametrize(
+    "chosen", [{"paths_file": "paths"}, {"limit": 2}], ids=["repair", "sample"]
+)
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio
-async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch, held):
+async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch, held, chosen):
     repo = _Store()
 
     async def batch(_repo, org, ns, _paths, **_kw):
@@ -101,7 +104,7 @@ async def test_a_targeted_batch_attests_only_to_completed_tombstones(monkeypatch
     run = code_backfill._Run(
         repo,
         repo_config(),
-        argparse.Namespace(paths_file="paths"),
+        argparse.Namespace(**chosen),
         "o",
         "n",
         "f" * 40,

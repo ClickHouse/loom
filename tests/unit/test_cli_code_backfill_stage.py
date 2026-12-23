@@ -154,7 +154,7 @@ def test_a_limited_backfill_of_an_indexed_entry_keeps_its_stage(
     store.state[STAGE_KEY] = "queued"
     _coverage(store, embeddable=0, embedded=0)
     assert _backfill(limit=1) == 0
-    assert store.state["git_head"] == "f" * 40
+    assert store.state["git_head"] == "e" * 40
     assert store.state[STAGE_KEY] == "queued"
 
 
@@ -414,3 +414,83 @@ def test_a_backfill_whose_default_namespace_is_another_entry_s_writes_nothing(
         exits.append(str(e))
     assert writes == []
     assert len(exits) == 1 and "pass --namespace code-x" in exits[0]
+
+
+def test_a_sample_publishes_no_coverage_for_the_files_it_did_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """B removes go.mod and changes both files, the walk has read one of them and a sample
+    reads one. B then has no Go tier to wait on, so with the head at B it would read as
+    ready with b.go never indexed."""
+    from server.code.app import watches
+    from server.code.app.index import commit_coverage, producer_inference
+    from server.code.domain.index import repos
+    from tests.unit.code_fixtures import repo_config
+    from tests.unit.test_code_coverage_watch import _git
+
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    for name in ("go.mod", "a.go", "b.go"):
+        (work / name).write_text("one\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "A")
+    a = _git(work, "rev-parse", "HEAD")
+    (work / "go.mod").unlink()
+    for name in ("a.go", "b.go"):
+        (work / name).write_text("two\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "B")
+    b = _git(work, "rev-parse", "HEAD")
+    commit_coverage.reset()
+
+    store, plan = _harness(monkeypatch, tmp_path, ["a.go", "b.go"])
+    cfg = repo_config(org="acme", namespace="code-x", git_dir=str(work / ".git"))
+    monkeypatch.setattr(code_backfill, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda _o, _n: cfg)
+
+    async def _head(*_a: object) -> str:
+        return b
+
+    async def _paths(_cfg: Any, args: Any, _head: str) -> tuple[list[str], None]:
+        return ["a.go", "b.go"][: args.limit], None
+
+    monkeypatch.setattr(code_backfill, "_backfill_head", _head)
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
+    published = f"{a}:{producer_inference.tree_scope(cfg)}:go"
+    store.state |= {
+        "git_head": a,
+        "scip_commit_go": a,
+        "commit_slice": f"{a}..{b}:1",
+        producer_inference.TREE_KEY: published,
+    }
+    before = dict(store.state)
+    assert _backfill(limit=1) == 0
+    assert plan["batches"] == ["a.go"]
+
+    async def _ready(commit: str) -> bool:
+        state = {k: {"value": v} for k, v in store.state.items()}
+        runs = await watches.running_tiers(cfg, state)
+        return bool((await watches.coverage_for(cfg, commit, state, runs))["ready"])
+
+    assert not asyncio.run(_ready(b))
+    assert asyncio.run(_ready(a))
+    assert store.state == before
+
+
+def test_a_sample_leaves_the_cursor_and_the_edge_pass_of_an_unfinished_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The cursor says rows of another commit are in the index until a full run ends, and
+    a sample reads its files whatever file that run stopped at."""
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    _sample_of_two_files(monkeypatch)
+    store.state |= {
+        "git_head": "e" * 40,
+        "backfill_cursor:index": "2",
+        "backfill_edges_owed:index": "workers",
+    }
+    before = dict(store.state)
+    assert _backfill(limit=1) == 0
+    assert plan["batches"] == ["a.py"] and plan["edges"] == 1
+    assert store.state == before

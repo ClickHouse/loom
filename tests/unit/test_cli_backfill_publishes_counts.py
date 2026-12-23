@@ -328,6 +328,7 @@ def _index(
     held: str = "",
     paths_file: str = "",
     suffix: str = "",
+    limit: int = 0,
     commit: str = "new",
     git_dir: str = "/g",
 ) -> int:
@@ -365,7 +366,7 @@ def _index(
         namespace="code-a",
         phase="index",
         embed=False,
-        limit=0,
+        limit=limit,
         paths_file=paths_file,
         embedding_model_suffix=suffix,
         concurrency=1,
@@ -476,29 +477,32 @@ def test_a_hold_a_repair_and_a_twin_publish_at_the_unchanged_watermark(
 
 
 @pytest.mark.parametrize(
-    ("held", "paths_file", "suffix", "rc", "recorded"),
+    ("held", "paths_file", "suffix", "limit", "rc", "recorded"),
     [
-        ("", "/paths.txt", "", 0, True),
-        ("held: switched off", "/paths.txt", "", 1, True),
-        ("", "", "", 0, False),
-        ("", "", "-twin", 0, False),
+        ("", "/paths.txt", "", 0, 0, True),
+        ("held: switched off", "/paths.txt", "", 0, 1, True),
+        ("", "", "", 1, 0, True),
+        ("", "", "", 0, 0, False),
+        ("", "", "-twin", 0, 0, False),
     ],
-    ids=["repair", "held-repair", "backfill", "twin"],
+    ids=["repair", "held-repair", "sample", "backfill", "twin"],
 )
-def test_a_repair_records_the_name_table_it_rewrote(
+def test_a_repair_or_a_sample_records_the_name_table_it_rewrote(
     declared: list[str],
     monkeypatch: pytest.MonkeyPatch,
     held: str,
     paths_file: str,
     suffix: str,
+    limit: int,
     rc: int,
     recorded: bool,
 ) -> None:
-    # A `--paths-file` repair rewrites names at a fixed commit and moves no watermark:
+    # A `--paths-file` repair or a `--limit` sample rewrites names and moves no watermark:
     # its own `name_table` row is what moves the state generation. A backfill moves
     # `git_head` and its cursor instead.
     repo = _Namespace(_Replica({"git_head": "old", "backfill_cursor:index": ""}, chunks=2))
-    assert _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix) == rc
+    run = _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix, limit=limit)
+    assert run == rc
     state = _read_back(repo)
     assert ("name_table" in state) is recorded
     if recorded:

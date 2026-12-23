@@ -608,11 +608,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
-    # A `--limit` sample leaves files out, so it never writes the first watermark, which
-    # would stop the worker's first build, and never settles the stage from its coverage.
-    sample = bool(args.limit)
-    first_watermark = not await repo.get_state(org, ns, "git_head")
-    if not repair and not suffix and not (sample and first_watermark):
+    # A `--limit` sample is a repair here: with the watermark at its commit, that commit
+    # and its tree would answer for the files the sample left out.
+    if not repair and not suffix:
         from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import (
             enter_embedding,
@@ -625,9 +623,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # `queued` entry's watermark is not a sample's, and a run that ends in between
         # leaves `embedding`, which the worker finishes for a registry entry and a rerun
         # of the full backfill settles for a configured one.
-        embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config"
-        )
+        embedding = await enter_embedding(repo, org, ns, configured=cfg.source == "config")
         # The tree before the head: no reader sees the new head without its tree
         await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
@@ -642,7 +638,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Cleared once the phase has published: an interrupted run resumes at the end.
         await repo.set_state(org, ns, cursor_key, "")
     if repair:
-        print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
+        what = "sample" if args.limit else "repair"
+        print(f"{what} complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
     if suffix:
         print(f"twin backfill complete at {head[:12]} (watermark untouched): {counters}")
@@ -810,11 +807,12 @@ def _repair_refusal(args: argparse.Namespace) -> str:
 
 
 def _is_repair(args: argparse.Namespace) -> bool:
-    """Whether the run re-reads chosen files (`--paths-file`, `--languages`,
-    `--contract-facets`) and leaves the watermark, the cursor and the rest of the tree
-    alone."""
+    """Whether the run reads chosen files (`--paths-file`, `--languages`,
+    `--contract-facets`) or a `--limit` sample, and leaves the watermark, the cursor and
+    the rest of the tree alone."""
     return bool(
         getattr(args, "paths_file", "")
+        or getattr(args, "limit", 0)
         or getattr(args, "languages", ())
         or getattr(args, "contract_facets", False)
     )
@@ -862,11 +860,12 @@ def _edge_pass(
     args: argparse.Namespace, done_upto: str, recorded: str, *, side_by_side: bool
 ) -> str:
     """Why this run of `args` owes the edge pass (`edge_pass_owed`), given why an earlier
-    run recorded it owed; a repair reads and records nothing. A `--languages` run asks for
-    the pass unless declined: a call between two of its files binds only once the name
-    table holds both."""
+    run recorded it owed; a repair reads and records nothing. A `--languages` run and a
+    `--limit` sample ask for the pass unless declined: a call between two of their files
+    binds only once the name table holds both."""
     declined = bool(getattr(args, "no_edges_second_pass", False))
-    implied = bool(getattr(args, "languages", ())) and not declined
+    sample = getattr(args, "limit", 0) and not getattr(args, "paths_file", "")
+    implied = bool(getattr(args, "languages", ()) or sample) and not declined
     return edge_pass_owed(
         explicit=bool(getattr(args, "edges_second_pass", False) or implied),
         declined=declined,
@@ -896,7 +895,7 @@ def edge_pass_owed(
     clears it once the pass is done (`recorded`), so a resumed run, or a rerun
     after an interrupted pass, still runs it. A resumed run with nothing
     recorded, and a repair (`--paths-file`, `--languages`, `--contract-facets`), imply
-    nothing; `_edge_pass` asks for the pass on a `--languages` run.
+    nothing; `_edge_pass` asks for the pass on a `--languages` run and on a sample.
 
     A run whose workers wrote batches side by side (`side_by_side`) owes it
     whatever the flags say: a file there resolved against a name table the other
