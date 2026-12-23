@@ -477,9 +477,8 @@ async def decide(
     # Every decided row, `active` included: write_versions_by_ids mirrors only
     # non-active flips, and an accepted proposal's mirror still says proposed. A keep of a
     # capture changes its tags too, which a search filters on. An acceptance writes or
-    # removes the row's attestation, which a search reads as the vector row's `verified`
-    # (a hit's field, the `reviewed_only` scan): carried in this call, since the drift
-    # repair reaches a row only a grace period after its last version.
+    # removes the attestation, carried as `verified`: the drift repair reaches the row
+    # only a grace period later.
     await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags", "verified"))
     await _audit_decisions(
         org,

@@ -855,6 +855,11 @@ async def test_a_carried_verified_is_whether_the_attestation_binds_the_rows_text
         assert await M.mirror_status_to_embeddings([attested], ch=ch, carry=("verified",)) == 0
         assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("verified",)) == 1
         assert [r["verified"] for r in ch.live_emb()] == [0]
+    # A row without an attestation column is refused: read with a default it would
+    # clear the flag of a row a person attested.
+    partial = {k: v for k, v in attested.items() if k != "verified_by"}
+    with pytest.raises(KeyError):
+        await M.mirror_status_to_embeddings([partial], ch=ch, carry=("verified",))
 
 
 @pytest.mark.asyncio
