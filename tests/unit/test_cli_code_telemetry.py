@@ -163,6 +163,68 @@ def test_a_connect_that_finds_no_clickhouse_records_the_exit_the_command_returns
     assert exits["cli.code.backfill"]["loom.cli.exit_code"] == 1
 
 
+def test_loom_code_backfill_without_the_embedders_key_is_one_line_with_no_traceback(
+    cli_spans: Any, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom code backfill --phase embed` without the embedder's key exits 2 with the
+    refusal on one line, as `loom reembed` does, and its log line and span record exit 2.
+    Fails while `_run` logs the refusal's traceback before `_dispatch` prints it, or
+    records exit 1."""
+    import argparse
+
+    from server.cli.dispatch import _dispatch
+    from server.embedding import embedder
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(embedder.gateway, "keyless", lambda: False)
+    embedder.reset()
+    parser = argparse.ArgumentParser()
+    code.register_code_cli(parser.add_subparsers(dest="cmd"))
+    args = parser.parse_args(
+        ["code", "backfill", "--phase", "embed", "--org", "acme", "--namespace", "repo"]
+    )
+
+    assert _dispatch(args) == 2
+    err = capsys.readouterr().err
+    assert "cli.code.backfill: start" in err  # this run's logging is captured
+    assert "Traceback" not in err and "cli.code.backfill: failed" not in err
+    (line,) = [ln for ln in err.splitlines() if "✗" in ln]
+    assert line.strip().startswith(
+        "✗ LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set."
+    )
+    assert "cli.code.backfill: exit 2 after" in err
+    (span,) = cli_spans.get_finished_spans()
+    assert dict(span.attributes or {})["loom.cli.exit_code"] == 2
+
+
+def test_a_loom_code_command_refused_for_another_deployment_is_one_line(
+    cli_spans: Any, capsys: Any
+) -> None:
+    """A `loom code` command refused for another deployment prints the refusal on one
+    line and exits 2, as any `loom` command does, with exit 2 in its log line and span.
+    Fails while `_run` logs the refusal's traceback, or records exit 1."""
+    import argparse
+
+    from server.cli.dispatch import _dispatch
+    from server.core.pg import AuthorityMismatch
+
+    async def _sub() -> int:
+        raise AuthorityMismatch("this deployment's memory authority is postgres")
+
+    args = argparse.Namespace(cmd="code", func=lambda _: code_run._run("backfill", _sub()))
+    assert _dispatch(args) == 2
+    err = capsys.readouterr().err
+    assert "cli.code.backfill: start" in err  # this run's logging is captured
+    assert "Traceback" not in err and "cli.code.backfill: failed" not in err
+    assert err.count("✗ this deployment's memory authority is postgres") == 1
+    assert "cli.code.backfill: exit 2 after" in err
+    (span,) = cli_spans.get_finished_spans()
+    assert dict(span.attributes or {})["loom.cli.exit_code"] == 2
+
+
 def test_cli_logging_goes_to_stderr_once(fresh_cli_logging: None) -> None:
     code_run._setup_cli_logging()
     code_run._setup_cli_logging()
