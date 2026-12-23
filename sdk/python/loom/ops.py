@@ -30983,6 +30983,10 @@ class MemoryGetOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -32885,6 +32889,10 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -33985,6 +33993,7 @@ class MemoryListOutput(TypedDict, total=False):
     hidden_hint: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     next_cursor: NotRequired[Optional[str]]
+    degraded: NotRequired[list[str]]
 
 
 class MemoryListEntry(TypedDict, total=False):
@@ -33992,6 +34001,10 @@ class MemoryListEntry(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[

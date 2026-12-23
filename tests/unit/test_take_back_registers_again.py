@@ -196,12 +196,14 @@ async def _code_add(join_policy: str = "open") -> Any:
         git_remote="https://github.com/acme/p",
         provider="github",
         branch="master",
-        classification="standard",
-        join_policy=join_policy,
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
         remote_head="abc",
+        entry=repo_admin.EntryKeywords(
+            classification="standard",
+            join_policy=join_policy,
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+        ),
     )
 
 

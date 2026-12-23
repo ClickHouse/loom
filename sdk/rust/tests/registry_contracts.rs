@@ -615,6 +615,11 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.list:next_cursor"
     );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.list:degraded"
+    );
 }
 #[test]
 fn memory_related() {
@@ -2439,6 +2444,16 @@ fn memory_get_by_id() {
         encoded["check_flags"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:check_flags"
+    );
+    assert_eq!(
+        encoded["code_state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.get_by_id:code_state"
+    );
+    assert_eq!(
+        encoded["changed_since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.get_by_id:changed_since"
     );
     assert_eq!(
         encoded["verdict"],
@@ -21635,7 +21650,7 @@ fn tracker_source_remove() {
     assert!(encoded.is_object());
     assert_eq!(
         encoded["deactivated"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "tracker.source.remove:deactivated"
     );
     assert_eq!(

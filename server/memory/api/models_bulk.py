@@ -569,9 +569,9 @@ class MemoryBulkSetOutput(AudienceEcho):
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
     written: list[_BulkSetResult]
-    # Keys whose live row is pinned: skipped (result version=0) rather than
-    # overwritten, since overwriting would also unpin (entries default pinned=False).
-    # An entry that pins too replaces the value, as on memory.set.
+    # Keys a pinned row holds in the entry's scope, this writer's own or another agent's or
+    # session's: skipped (result version=0) rather than overwritten or contradicted, where
+    # memory.set would answer 409 PINNED_CONFLICT. An entry that pins too is written.
     skipped_pinned: list[str] = Field(default_factory=list)
     # Keys whose live row is locked read_only: skipped (result version=0), where memory.set
     # would answer 423 LOCKED. Unlocking is the owner's act (memory.unlock).

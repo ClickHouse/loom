@@ -1027,6 +1027,24 @@ def _no_review_rules(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_pinned_holders(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory write that does not pin reads the pinned row that holds its key and scope
+    under any identity (`conflict_candidates.pinned_key_holders`). The unit fakes hold none,
+    unless a test is marked `pinned_holders`. No `monkeypatch`, as `_no_page_documents`."""
+    from server.memory.store import conflict_candidates
+
+    before = conflict_candidates.pinned_key_holders
+    if not request.node.get_closest_marker("pinned_holders"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+            return {}
+
+        conflict_candidates.pinned_key_holders = _none  # type: ignore[assignment]
+    yield
+    conflict_candidates.pinned_key_holders = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_document_drafts(request: pytest.FixtureRequest) -> Iterator[None]:
     """A document read, and the drafts effect of a document write, read the document's
     drafts (`document_drafts`). The unit fakes hold none, so every document reads as
@@ -1454,7 +1472,8 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends, the export
-# reader's steps) outlive every test by design.
+# reader's steps, a local embedder's loads and a budgeted or large one's inferences)
+# outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1464,6 +1483,8 @@ _SHARED_THREAD_PREFIXES = (
     "loom-rename-parse",
     "loom-rename-pass",
     "loom-mail",
+    "loom-embed-inference",
+    "loom-embed-load",
 )
 _THREAD_JOIN_SECONDS = 2.0
 

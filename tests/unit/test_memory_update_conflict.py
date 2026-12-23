@@ -324,6 +324,33 @@ async def test_pinned_contradiction_answers_409_and_writes_nothing(wired) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.pinned_holders
+async def test_a_new_text_for_a_key_another_row_pins_is_refused_before_it_is_embedded(
+    wired, monkeypatch
+) -> None:
+    asked: list[Any] = []
+
+    async def holders(_ch: Any, _writer: Any, keys: Any, scope_ids: Any) -> dict[Any, Any]:
+        asked.append((keys, scope_ids))
+        pin = conflict_candidates.PinnedHolder("everywhere", _ID_P, "-", "-", "p" * 64, own=False)
+        return {("deploy_day", "everywhere"): pin}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]))
+    with pytest.raises(HTTPException) as refused:
+        await update_mod.handle_memory_update(_input())
+    assert refused.value.detail["pinned_blocker_id"] == _ID_P
+    assert not ch.inserts and not calls.check  # the check takes the text's embedding
+    # A retired head's new status is the conflict check's to give, so its text is asked about
+    # after it, and once.
+    asked.clear()
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), _row(status="superseded"))
+    with pytest.raises(HTTPException):
+        await update_mod.handle_memory_update(_input())
+    assert not ch.inserts and calls.check and asked == [(["deploy_day"], ["everywhere"])]
+
+
+@pytest.mark.asyncio
 async def test_merge_and_duplicate_are_written_as_a_duplicate_of_the_other_row(wired) -> None:
     ch, calls = wired(ConflictResult(verdict="merge", peers=[_peer()], existing_memory_id=_ID_P))
     out = await update_mod.handle_memory_update(_input())
