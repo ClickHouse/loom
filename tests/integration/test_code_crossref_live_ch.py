@@ -42,6 +42,7 @@ _SETTINGS = (
 _STORAGE = 'factory.registerStorage("Log", create);\n'
 _RETIRED = 'static constexpr auto name = "retiredFunc";\n'
 _OTHER_NS = 'static constexpr auto name = "elsewhereFunc";\n'
+_TWIN_TEST = "SELECT arrayJoin([1]);\n"
 
 _TESTS = {
     "tests/queries/0_stateless/01_a.sql": "SELECT arrayJoin([1]), toString(1) SETTINGS max_threads = 2;\n",
@@ -61,6 +62,7 @@ def _row(
     path: str,
     content: str,
     *,
+    model: str = "m",
     chunk_id: uuid.UUID | None = None,
     version: int = 1,
     tombstoned_at: dt.datetime | None = None,
@@ -68,7 +70,7 @@ def _row(
     return [
         org,
         ns,
-        "m",
+        model,
         path,
         chunk_id or uuid.uuid4(),
         "function",
@@ -107,11 +109,14 @@ async def test_crossref_answers_over_stored_chunks(ch_client: Any) -> None:
         _row(org, other_ns, "tests/queries/0_stateless/03_c.sql", "SELECT elsewhereFunc(1);\n"),
     ]
     rows += [_row(org, ns, path, text) for path, text in _TESTS.items()]
+    # a second label's rows, of another commit, reach no link either
+    twin = {"src/Functions/x.cpp": _OTHER_NS, "tests/queries/0_stateless/04_d.sql": _TWIN_TEST}
+    rows += [_row(org, ns, path, text, model="m+ctx2") for path, text in twin.items()]
     ch_client.insert("loom.code_chunks", rows, column_names=_COLUMNS)
 
     await get_client().connect()
     repo = CodeRepo()
-    res = await run_crossref_pass(repo, org, ns)
+    res = await run_crossref_pass(repo, org, ns, "m")
 
     got = {
         (r["src_path"], r["test_path"]): (

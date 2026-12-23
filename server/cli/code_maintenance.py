@@ -393,10 +393,13 @@ async def _crossref(args: argparse.Namespace) -> int:
     from server.code.domain.extract.crossref import run_crossref_pass
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
 
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    res = await run_crossref_pass(CodeRepo(), org, ns)
+    model = served_model_label(settings.embedding_model)
+    res = await run_crossref_pass(CodeRepo(), org, ns, model)
     print(
         f"crossref: registrations={res.registrations} "
         f"test_files_linked={res.test_files_linked} rows={res.rows_written} "

@@ -52,6 +52,8 @@ async def _run_entry(repo: CodeRepo, cfg: RepoConfig, result: CodeCrossrefResult
     from server.code.app.index.producer_inference import HEAD_KEYS, worker_owns
     from server.code.domain.extract.crossref import run_crossref_pass
     from server.code.domain.index.repos import externally_indexed
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
 
     org, ns, external = cfg.org, cfg.namespace, externally_indexed(cfg)
     keys = [*HEAD_KEYS, WATERMARK, SLICE_KEY, CURSOR_KEY, SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY]
@@ -70,7 +72,8 @@ async def _run_entry(repo: CodeRepo, cfg: RepoConfig, result: CodeCrossrefResult
     async def still() -> bool:
         return _settled(await repo.get_states(org, ns, keys), external=external) == at
 
-    res = await run_crossref_pass(repo, org, ns, still=still)
+    model = served_model_label(settings.embedding_model)
+    res = await run_crossref_pass(repo, org, ns, model, still=still)
     if res.moved:
         return
     await repo.set_state(org, ns, WATERMARK, at[0])

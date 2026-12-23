@@ -104,6 +104,7 @@ class CrossrefStore(Protocol):
         self,
         org: str,
         ns: str,
+        model: str,
         *,
         registration_re: str,
         name_const_re: str,
@@ -113,17 +114,23 @@ class CrossrefStore(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     async def crossref_test_uses(
-        self, org: str, ns: str, names: list[str], *, call_re: str, setting_re: str
+        self, org: str, ns: str, model: str, names: list[str], *, call_re: str, setting_re: str
     ) -> list[dict[str, Any]]: ...
 
     async def write_crossref_links(self, org: str, ns: str, links: list[CrossrefLink]) -> None: ...
 
 
 async def run_crossref_pass(
-    store: CrossrefStore, org: str, ns: str, *, still: Callable[[], Awaitable[bool]] | None = None
+    store: CrossrefStore,
+    org: str,
+    ns: str,
+    model: str,
+    *,
+    still: Callable[[], Awaitable[bool]] | None = None,
 ) -> CrossrefResult:
-    """The pass over one namespace. `still` says, after the reads, whether the index is the
-    one they began on; when it is not the pass writes no link (`moved`)."""
+    """The pass over one namespace's chunks under the embedding label `model`; another
+    label's can be of another commit. `still` says, after the reads, whether the index is
+    the one they began on; when it is not the pass writes no link (`moved`)."""
     res = CrossrefResult()
 
     # 1) registration whitelist: name -> registering path (first-seen path
@@ -132,6 +139,7 @@ async def run_crossref_pass(
     reg_rows = await store.crossref_registrations(
         org,
         ns,
+        model,
         registration_re=_REGISTRATION_RE,
         name_const_re=_NAME_CONST_RE,
         settings_decl_re=_SETTINGS_DECL_RE,
@@ -149,7 +157,7 @@ async def run_crossref_pass(
     # whitelist-intersected server-side. Combinator suffixes (countIf,
     # sumMap) fold onto their base aggregate by longest-prefix match below.
     use_rows = await store.crossref_test_uses(
-        org, ns, sorted(whitelist), call_re=_SQL_CALL_RE, setting_re=_SQL_SETTING_RE
+        org, ns, model, sorted(whitelist), call_re=_SQL_CALL_RE, setting_re=_SQL_SETTING_RE
     )
 
     # 3) document frequency -> damped confidence; write test-map rows.

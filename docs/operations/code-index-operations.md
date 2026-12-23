@@ -1198,7 +1198,8 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **SQL ↔ C++ crossref.** `code_crossref` rebuilds `code_test_map`'s content-reference
   rows (test queries to the files that register the functions and settings they use)
   for each C/C++ entry whose `git_head` moved since its last run. It reads the parser
-  tier's chunks only. It waits while a commit, a backfill or a shipment is partly written.
+  tier's chunks only, under the served embedding label. It waits while a commit, a
+  backfill or a shipment is partly written.
   A backfill that stopped keeps it waiting until a later run ends.
 - **Checkout housekeeping.** The full C/C++ pass (under the entry lock) and the
   Python, TypeScript and Go passes repack their entry's checkout with

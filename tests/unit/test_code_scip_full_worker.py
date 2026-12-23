@@ -21,9 +21,12 @@ from server.code.app.index import scip_full as full_index_app
 from server.code.app.index.disk_reserve import DiskReserveReached
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
+from server.code.store.index import CodeRepo
 from server.code.workers import crossref, scip_full
 from server.core.ch import sequential_reads_active
+from server.embedding.embedder import served_model_label
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import ample_disk_space, repo_config
 from tests.unit.test_cli_backfill_second_pass import _backfill, _harness, _Interrupted
 
@@ -206,10 +209,11 @@ _USES = [{"test_path": "tests/queries/t.sql", "names": ["abc"]}]
 
 
 async def _crossref_over(
-    cfg: Any, state: dict[str, str], during: dict[str, str] | None = None
+    cfg: Any, state: dict[str, str], during: dict[str, str] | None = None, reads: Any = None
 ) -> tuple[Any, AsyncMock, list[bool]]:
-    """A crossref pass over a store whose chunks link t.sql to f.cpp. `during` lands in the
-    state while the pass reads the chunks. The last item: whether each read was sequential."""
+    """A crossref pass over a store whose chunks link t.sql to f.cpp, or over the chunk reads
+    of `reads`. `during` lands in the state while the pass reads the chunks. The last item:
+    whether each read was sequential."""
     repo, sequential = AsyncMock(), []
 
     async def uses(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
@@ -228,6 +232,9 @@ async def _crossref_over(
     repo.set_state.side_effect = set_state
     repo.crossref_registrations.return_value = _REG
     repo.crossref_test_uses.side_effect = uses
+    if reads is not None:
+        repo.crossref_registrations = reads.crossref_registrations
+        repo.crossref_test_uses = reads.crossref_test_uses
     repo.live_paths_present.return_value = {"CMakeLists.txt"}
     repo.live_paths_named.return_value = []
     with (
@@ -310,6 +317,36 @@ def test_crossref_waits_for_a_backfill_interrupted_in_its_first_batch(
     assert state["crossref_commit"] == state["git_head"] == "f" * 40
 
 
+def test_crossref_reads_no_row_of_a_second_label(monkeypatch, tmp_path) -> None:
+    """At A t.sql calls abc. B drops t.sql and its f.cpp registers abc. A backfill of B under
+    `+ctx2` ends in its first batch, so rows of both commits stand side by side. The pass
+    over A reads the served label alone: it links nothing and records A."""
+    paths = ["src/f.cpp", "tests/queries/t.sql"]
+    store, plan = _harness(monkeypatch, tmp_path, paths)
+    cfg, state = _cfg(tmp_path, "code-a"), store.state
+    state["git_head"] = A
+    plan["fail_batch"] = paths[0]
+    with pytest.raises(_Interrupted):
+        _backfill(embedding_model_suffix="+ctx2")
+    assert state["backfill_cursor:index+ctx2"] == "0"
+    served = served_model_label(settings.embedding_model)
+
+    def under(label: str, rows: list[dict[str, Any]]) -> Any:
+        """`rows` for a statement that reads `label`, or that names no label."""
+
+        def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows if params.get("model", label) == label else []
+
+        return answer
+
+    ch = RecordingCH()
+    ch.on("AS test_path", under(served, _USES))
+    ch.on("any(path) AS path", under(f"{served}+ctx2", _REG))
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state, reads=CodeRepo(ch)))
+    assert repo.write_crossref_links.await_count == 0
+    assert state["crossref_commit"] == A
+
+
 @pytest.mark.asyncio
 async def test_crossref_reads_past_a_lagging_replica(tmp_path) -> None:
     _, _, sequential = await _crossref_over(_cfg(tmp_path, "code-a"), {"git_head": A})
@@ -326,7 +363,7 @@ async def test_crossref_with_no_registration_records_no_head_that_moved() -> Non
 
     store = AsyncMock()
     store.crossref_registrations.return_value = []
-    assert (await extract.run_crossref_pass(store, "o", "n", still=moved)).moved
+    assert (await extract.run_crossref_pass(store, "o", "n", "m", still=moved)).moved
 
 
 @pytest.mark.asyncio
