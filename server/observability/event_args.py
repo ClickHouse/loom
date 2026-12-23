@@ -866,14 +866,16 @@ def _read(
     An argument named for a SHA-256 (`if_match_sha256`, `approved_sha256`, a suite
     result's `content_sha256`), at any depth, is left out under any op, declared or not:
     it holds a hash the server answered of a stored text."""
-    sent: dict[Any, Any] = _without_hashes(without_credentials(model, raw, keep=_ANY_OP_KEYS))
+    unhashed = without_credentials(model, raw, keep=_ANY_OP_KEYS)
+    sent: dict[Any, Any] = _without_hashes(unhashed)
     if model is None:
         return sent, {}
     known = _declared(model)
     hidden = _ledger_hidden(model)
     # A model that marks a field `LEDGER_HIDDEN` drops every argument it does not declare.
     drops_undeclared = bool(hidden)
-    withheld = _withheld(sent, model)
+    # Measured as sent: a withheld value keeps its own length, a hash inside it included.
+    withheld = _withheld(unhashed, model)
     kept = {
         key: value
         for key, value in sent.items()

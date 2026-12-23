@@ -369,7 +369,7 @@ class RunBeginInput(BaseModel):
     # (a repeated id is refused, 422). Stored on the run; a re-sent begin that sends none
     # keeps the stored list, which no call clears. Hidden over MCP: a run's caller, not
     # the agent that runs it, sets them.
-    requirements: list[Requirement] = Field(
+    requirements: Annotated[list[Requirement], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=20, json_schema_extra=MCP_HIDDEN
     )
     # The repository the run works in: `host/owner/name`, a remote URL, `repo:<id>`, the
@@ -655,7 +655,7 @@ class RunProgressInput(BaseModel):
     # acts on the run an X-Loom-Run-Id header names.
     run_id: str = Field(min_length=1, max_length=128)
     # What the run is doing now, one sentence; null keeps the stored value, "" clears it.
-    doing: str | None = Field(default=None, max_length=DOING_CHARS)
+    doing: Annotated[str | None, LEDGER_WITHHELD] = Field(default=None, max_length=DOING_CHARS)
     # True between a person's prompt and the agent's reply; false after it; null keeps.
     turn_open: bool | None = None
     # A prompt waiting on the person: `permission` or `asked_in_session`; "" clears; null
@@ -666,7 +666,9 @@ class RunProgressInput(BaseModel):
     # not applied. Null: the values apply in the order they arrive.
     signal_seq: int | None = Field(default=None, ge=0, le=9_007_199_254_740_991)
     # The last action, a few words ("ran pytest"); null keeps.
-    last_action: str | None = Field(default=None, max_length=LAST_ACTION_CHARS)
+    last_action: Annotated[str | None, LEDGER_WITHHELD] = Field(
+        default=None, max_length=LAST_ACTION_CHARS
+    )
     # The repository, as run.begin takes it; stored only while the run has none.
     repo: OptionalRepoReference = Field(default=None, max_length=REF_MAX)
     # The branch the run works on now; null keeps.
@@ -751,7 +753,7 @@ class RunIntentInput(PerItemInput, AudienceInput):
     # touch and their callers are recorded too.
     diff: str = Field(default="", max_length=INTENT_DIFF_CHARS)
     # What the run plans to change, one sentence; stored on declared intents only.
-    summary: str = Field(default="", max_length=INTENT_SUMMARY_CHARS)
+    summary: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=INTENT_SUMMARY_CHARS)
     # `declared` for what the run plans (the answer then also lists `changed_on_trunk`),
     # `edited` for what it has changed.
     source: IntentSource = "edited"

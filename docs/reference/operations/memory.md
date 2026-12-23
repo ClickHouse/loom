@@ -814,7 +814,7 @@ Write a live copy of a memory into another namespace now, with no review.
 | `to_namespace` | `str` | required | Target namespace. |
 | `target_key` | `str \| None` | `None` | Destination memory_key. |
 | `target_agent` | `str` | `'-'` | Attribution in the target; '-' reads as namespace-owned. |
-| `rationale` | `str` | `''` | Human-readable reason; the audit row keeps only its SHA-256 and length. |
+| `rationale` | `str` | `''` | Human-readable reason; the audit and ledger rows keep only its length. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -837,7 +837,7 @@ Cross-namespace promotion with provenance.
 | `to_namespace` | `str` | required | The namespace the copy is written into, in the same org; the caller needs ADMIN on it. |
 | `target_key` | `str \| None` | `None` | Override the destination memory_key. |
 | `target_agent` | `str` | `'-'` | Agent identity to attribute the target row to. |
-| `rationale` | `str` | `''` | Human-readable reason; the audit row keeps only its SHA-256 and length. |
+| `rationale` | `str` | `''` | Human-readable reason; the audit and ledger rows keep only its length. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3429,7 +3429,7 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `tags` | `list[str] \| None` | `None` | Replace the row's tags (lowercased); None keeps them, [] clears them. |
 | `concepts` | `list[str] \| None` | `None` | Replace the row's code concepts (symbol, library and error names); None keeps them. |
 | `confidence` | `float \| None` | `None` | New confidence for the written version (None = keep the row's). |
-| `reason` | `str` | `''` | Why the fact changed — lands in the audit row (audit=True), not on the memory. |
+| `reason` | `str` | `''` | Why the fact changed. |
 | `if_match_sha256` | `str` | `''` | Content hash the live row must still carry, else 409 PRECONDITION_FAILED; '' skips the check. |
 | `char_limit` | `int \| None` | `None` | Char cap on the new value (422 on exceed); None = no cap on the new version, so pass the row's cap back to keep it. |
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |

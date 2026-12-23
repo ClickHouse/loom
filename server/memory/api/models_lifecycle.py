@@ -357,7 +357,7 @@ class MemoryCrossPromoteInput(BaseModel):
     )
     rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 
@@ -414,7 +414,7 @@ class MemoryCopyToInput(BaseModel):
     )
     rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 

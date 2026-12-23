@@ -17113,42 +17113,43 @@ in ClickHouse as before.
      document's text, title, description and bytes (`knowledge.add`, `knowledge.upsert`,
      `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`), the texts of a
      call whose handler writes a memory row or a decision record (reaches
-     `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, or
-     the Postgres commit of a revision: `memory.set`, `memory.pin`, `memory.move`,
-     `memory.import_curated`, `memory.lock`, `memory.touch`, `memory.apply`, `memory.link`,
-     `observe.record`, the record, profile, procedure and promotion ops,
-     `learnings.review`, `question.answer`, `run.complete`, `run.grade` and the correction
-     ops among them) but a correction's reason and an update's or an amend's reason, which
-     the audit row keeps and the memory does not, and a revision's, a batch's, a merge's or
-     a restore's value and `relations` (`memory.update`, `memory.update_by_id`,
+     `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, a
+     redaction of a stored version, or the Postgres commit of a revision: `memory.set`,
+     `memory.pin`, `memory.move`, `memory.import_curated`, `memory.lock`, `memory.touch`,
+     `memory.apply`, `memory.link`, `observe.record`, the record, profile, procedure and
+     promotion ops, `learnings.review`, `question.answer`, `run.complete`, `run.grade` and
+     the correction ops among them) but a correction's reason and an amend's reason, which
+     the audit row keeps as sent and no row holds, and a revision's, a batch's, a merge's
+     or a restore's value and `relations` (`memory.update`, `memory.update_by_id`,
      `memory.amend`, `memory.bulk_set`, `memory.append_batch`, `memory.import`,
      `memory.consolidate_apply`, `namespace.restore`), whose tier can carry over from a
-     stored row or reads a statement the server composes; a run's checks and commits sent
-     with its progress, as with its report (`run.progress`); and a question's texts, which
-     the store keeps masked
-     (`question.ask`). It withholds a text that reads as high elsewhere: a conversation's
-     text, a capture's messages, a correction's reason and sources and a set-aside note;
-     and, unread, any such text over 4 KiB. N also leaves an argument named for a SHA-256
-     out of every call, at any depth, keeps an answer's `content_sha256` on a `skill.get`
-     row alone, digests a caller's `outcome` text where the op declares no fixed words, and
-     keeps no `out_extract_prompt_keys` where it withholds a capture's text or a restricted
-     namespace's redaction left out a text the mark would withhold. N's audit subject built
-     from an op's input keeps a marked field, and an argument named for a SHA-256 at any
-     depth, as lengths alone; its `memory.set`, `memory.update`, `memory.update_by_id`,
-     `memory.bulk_set`, `memory.append_batch` and `memory.revision` receipts of a `high`
-     row leave `content_sha256` out (`''` in a bulk row's list); its `memory.amend`,
-     `decision.review` and `knowledge.suites.submit_results` rows keep no content hash; and
-     its `memory.user_corrections.undecline` row keeps a subject's length, and its
-     `memory.cross_promote`, `memory.copy_to` and proposal rows a rationale's or a
-     reason's, in place of a digest. N-1 keeps all of these. So the two builds store
-     another map and `_sha256` for a call that sends a field N withholds, every
-     `memory.set`, `memory.pin`, `memory.lock` and `memory.apply` among them, an argument
-     named for a SHA-256, a record's text or a free-text `outcome`, a conditional text over
-     4 KiB included, and for an answer that holds a `content_sha256` but on `skill.get`;
-     they store the same map only for a call with none of these. Each build writes its own
-     rows and no build rewrites one, so a row N-1 wrote, or a build before it, keeps its
-     hash of such a text, which a reader can test a guess against, until the ledger's
-     retention removes it (the window of rule 712) or, for an audit row, the audit
+     stored row or reads a statement the server composes; a run's requirements
+     (`run.begin`), what its progress reports it doing, its last action, checks and commits
+     (`run.progress`) and a declared intent's summary (`run.intent`), which the run stores
+     masked and the namespace's blacklist can empty; and a question's texts, which the
+     store keeps masked (`question.ask`). It withholds a text that reads as high elsewhere:
+     a conversation's text, a capture's messages, a correction's reason and sources and a
+     set-aside note; and, unread, any such text over 4 KiB. N also leaves an argument named
+     for a SHA-256 out of every call, at any depth, keeps an answer's `content_sha256` on a
+     `skill.get` row alone, digests a caller's `outcome` text where the op declares no
+     fixed words, and keeps no `out_extract_prompt_keys` where it withholds a capture's
+     text or a restricted namespace's redaction left out a text the mark would withhold.
+     N's audit subject built from an op's input keeps a marked field, and an argument named
+     for a SHA-256 at any depth, as lengths alone; its `memory.set`, `memory.update`,
+     `memory.update_by_id`, `memory.bulk_set`, `memory.append_batch` and `memory.revision`
+     receipts of a `high` row leave `content_sha256` out (`''` in a bulk row's list); its
+     `memory.amend`, `decision.review` and `knowledge.suites.submit_results` rows keep no
+     content hash; and its `memory.user_corrections.undecline` row keeps a subject's
+     length, and its `memory.cross_promote`, `memory.copy_to` and proposal rows a
+     rationale's or a reason's, in place of a digest. N-1 keeps all of these. So the two
+     builds store another map and `_sha256` for a call that sends a field N withholds,
+     every `memory.set`, `memory.pin`, `memory.lock` and `memory.apply` among them, an
+     argument named for a SHA-256, a record's text or a free-text `outcome`, a conditional
+     text over 4 KiB included, and for an answer that holds a `content_sha256` but on
+     `skill.get`; they store the same map only for a call with none of these. Each build
+     writes its own rows and no build rewrites one, so a row N-1 wrote, or a build before
+     it, keeps its hash of such a text, which a reader can test a guess against, until the
+     ledger's retention removes it (the window of rule 712) or, for an audit row, the audit
      retention. Readers change while both builds serve. A history rule whose leaf names
      `_sha256` in `args_equal` matches such a call only against the rows of the build that
      judges it, until every replica runs N and the leaf's window has passed. A leaf whose

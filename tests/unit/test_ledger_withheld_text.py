@@ -37,15 +37,19 @@ from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, namespace_classification, policy_gate
 from server.knowledge.domain import screen
 from server.memory.api.models_apply import ApplyTarget
+from server.memory.app import bulk_set, update
+from server.memory.app.bulk_verdicts import BulkVerdictPlan
 from server.memory.app.decision import handle_decision_record
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import record_kinds, sensitivity
 from server.memory.domain.sensitivity import holds_high_text, receipt_hash, resolve_sensitivity
+from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import insert_versions_over_heads
-from server.memory.store.pg_memory import commit_versions
+from server.memory.store.pg_memory import commit_versions, redact
+from server.memory.store.redaction import redact_versions
 from server.memory.store.rows import build_embedding_row, build_memory_version_row
-from server.observability import events, ledger
+from server.observability import audit, events, ledger
 from server.observability.audit import input_subject, names_a_hash
 from server.observability.event_args import IDENTITY_KEYS, WITHHELD_KEY, project_args
 from server.observability.events import AgentEvent, EventEmitter
@@ -333,6 +337,22 @@ def _snapshot(text: str) -> dict[str, Any]:
     }
 
 
+def test_a_declared_run_intent_leaves_no_guess_to_confirm(stored: Stored) -> None:
+    """Fails when the row of a `run.intent` that declares a summary holding a PIN, which
+    the run's intent row stores blacklist-masked, differs with the PIN, keeps a digest of
+    the summary or of the call, or keeps the summary other than by its length."""
+
+    def body(pin: str) -> dict[str, Any]:
+        summary = _SECRET.format(pin=pin)
+        return {**_SCOPE, "agent": "a", "run_id": "r1", "source": "declared", "summary": summary}
+
+    row = stored("run.intent", body("4471"))
+    assert row == stored("run.intent", body("9052"))
+    assert _confirmed(row, body) == []
+    assert "summary" not in row
+    assert _withheld_lengths(row) == {"summary": len(_SECRET.format(pin="4471"))}
+
+
 def test_a_set_aside_note_that_reads_high_as_the_row_keeps_it_is_withheld(
     stored: Stored,
 ) -> None:
@@ -398,6 +418,7 @@ _SHAPES: dict[str, Callable[[str], Any]] = {
     "evidence": lambda text: [text],
     "session_values": lambda text: [text],
     "last_messages": lambda text: [{"role": "user", "content": text}],
+    "requirements": lambda text: [{"id": "R1", "text": text}],
 }
 # Where an entry of a field holds the text another way than `_SHAPES` gives it.
 _OP_SHAPES: dict[tuple[str, str], Callable[[str], Any]] = {
@@ -405,6 +426,7 @@ _OP_SHAPES: dict[tuple[str, str], Callable[[str], Any]] = {
     ("knowledge.bulk_add", "entries"): lambda text: [
         {"source_uri": "notes/door.md", "content": text}
     ],
+    ("run.intent", "summary"): lambda text: text,
 }
 
 
@@ -499,6 +521,7 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("memory.set_from_messages", "session_values", "always"),
     ("memory.suggestion_decide", "note", "always"),
     ("memory.touch", "expire_reason", "always"),
+    ("memory.update", "reason", "always"),
     ("memory.update", "relations", "always"),
     ("memory.update", "value", "always"),
     ("memory.update_by_id", "relations", "always"),
@@ -533,6 +556,7 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("requirement.record", "rationale", "always"),
     ("requirement.record", "source", "always"),
     ("requirement.record", "statement", "always"),
+    ("run.begin", "requirements", "always"),
     ("run.complete", "checks", "always"),
     ("run.complete", "commits", "always"),
     ("run.complete", "final_response", "always"),
@@ -540,8 +564,11 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("run.complete", "reflection", "always"),
     ("run.complete", "summary", "always"),
     ("run.grade", "reason", "always"),
+    ("run.intent", "summary", "always"),
     ("run.progress", "checks", "always"),
     ("run.progress", "commits", "always"),
+    ("run.progress", "doing", "always"),
+    ("run.progress", "last_action", "always"),
 ]
 _WITHHELD_IDS = [f"{op}:{field}" for op, field, _ in _WITHHELD]
 
@@ -578,7 +605,6 @@ _A_ADDRESS = "an address: a path, a URI, a commit, a provenance tag or a check's
 _A_WHO = "who acted or graded: a person's, an agent's, a tool's or an integration's name"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
-_AN_AUDIT_REASON = "the caller's reason for the change, which the audit row keeps, not the memory"
 _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "blacklist.add": {"created_by": _A_WHO},
     "blacklist.sweep": {"pattern_id": _A_KEY},
@@ -616,7 +642,11 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "knowledge.corrections.close": {"audience": _A_SCOPE, "correction_id": _A_KEY},
     "knowledge.restore": {"source_uri": _A_ADDRESS},
     "learnings.review": {"approver": _A_WHO, "candidate_id": _A_KEY},
-    "memory.amend": {"memory_key": _A_KEY, "reason": _AN_AUDIT_REASON, "source_trace": _A_ADDRESS},
+    "memory.amend": {
+        "memory_key": _A_KEY,
+        "reason": "the caller's reason, which the audit row keeps as sent and no row holds",
+        "source_trace": _A_ADDRESS,
+    },
     "memory.append_batch": {"audience": _A_SCOPE},
     "memory.apply": {
         "label": _A_LABEL,
@@ -698,6 +728,13 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "target_key": _A_KEY,
     },
     "memory.proposal_decide": {"memory_keys": _A_KEY},
+    "memory.move_to_team": {"memory_key": _A_KEY, "new_key": _A_KEY},
+    "memory.redact": {
+        "memory_id": _A_KEY,
+        "reason": "the redaction's reason, which memory.history serves as written",
+        "redacted_by": _A_WHO,
+        "version": _A_KEY,
+    },
     "memory.reindex": {"cursor": _A_KEY},
     "memory.reject": {"memory_key": _A_KEY},
     "memory.restore": {"if_superseded_by": _A_KEY, "memory_key": _A_KEY},
@@ -731,7 +768,6 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "concepts": _A_LABEL,
         "entities": _A_LABEL,
         "memory_key": _A_KEY,
-        "reason": _AN_AUDIT_REASON,
         "tags": _A_LABEL,
     },
     "memory.update_by_id": {
@@ -811,7 +847,8 @@ def _holds_text(annotation: Any, seen: frozenset[type] = frozenset()) -> bool:
 
 
 # What writes a memory row or a decision record: the point write, the record, the
-# Postgres commit, the row builders and the row inserts.
+# Postgres commit, the row builders, the row inserts, and the redactions that rewrite
+# stored versions in place.
 _ROW_WRITERS = frozenset(
     {
         handle_memory_set,
@@ -821,6 +858,8 @@ _ROW_WRITERS = frozenset(
         build_embedding_row,
         insert_memory_versions,
         insert_versions_over_heads,
+        redact_versions,
+        redact,
     }
 )
 # The calls the census does not follow, each of which writes nothing the caller sent: a
@@ -925,6 +964,16 @@ def test_a_text_too_long_to_read_is_withheld_unread(stored: Stored) -> None:
 
     assert row(WITHHELD_READ_CHARS + 1)[WITHHELD_KEY] == f"content={WITHHELD_READ_CHARS + 1}"
     assert WITHHELD_KEY not in row(WITHHELD_READ_CHARS)
+
+
+def test_a_withheld_value_keeps_its_length_as_sent(stored: Stored) -> None:
+    """Fails when the length a row keeps of a withheld value leaves out what a key named for
+    a SHA-256 inside it holds, which the row drops: the length is that of the value sent."""
+    metadata = {"build_sha256": "a" * 64, "note": "lobby"}
+    sent = {**_SCOPE, "agent": "a", "run_id": "r1", "status": "done", "metadata": metadata}
+    row = stored("run.complete", sent)
+    as_sent = json.dumps(metadata, sort_keys=True, separators=(",", ":"))
+    assert "metadata" not in row and _withheld_lengths(row)["metadata"] == len(as_sent)
 
 
 def test_a_check_that_fails_withholds_the_text(
@@ -1270,6 +1319,73 @@ def test_a_receipt_keeps_no_hash_of_a_high_row() -> None:
     assert receipt_hash({"content_sha256": full, "tags": ["sensitivity:high"]}) == {}
     plain = {"content_sha256": full, "sensitivity": "medium", "tags": ["x"]}
     assert receipt_hash(plain) == {"content_sha256": full}
+
+
+async def _update_receipt(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> Any:
+    """The subject of the audit row `memory.update` records for the revision `row`."""
+    emitted: list[Any] = []
+
+    async def emit(**kw: Any) -> None:
+        emitted.append(kw["subject"])
+
+    async def announce(events: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(update.webhooks, "announce", announce)
+    await update._record_revision(row, op="memory.update", conflict_result=None, duplicate_of_id="")
+    (subject,) = emitted
+    return subject
+
+
+async def _bulk_receipt(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> Any:
+    """The subject of the audit row `memory.bulk_set` records for a batch of `row`."""
+    emitted: list[Any] = []
+
+    async def emit(**kw: Any) -> None:
+        emitted.append(kw["subject"])
+
+    monkeypatch.setattr(audit, "emit", emit)
+    await bulk_set._audit_bulk_write(SimpleNamespace(**_SCOPE), [row], BulkVerdictPlan())
+    (subject,) = emitted
+    return subject
+
+
+async def _revision_receipt(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> Any:
+    """The subject of the `memory.revision` audit row a Postgres commit writes for `row`."""
+    return json.loads(pg_publish.audit_row_for(row, request_id="r", writer="w")["subject"])
+
+
+@pytest.mark.parametrize(
+    ("receipt", "hashes_of"),
+    [
+        (_update_receipt, lambda subject: subject.get("content_sha256")),
+        (_bulk_receipt, lambda subject: subject["content_sha256"][0] or None),
+        (_revision_receipt, lambda subject: subject.get("content_sha256")),
+    ],
+    ids=["memory.update", "memory.bulk_set", "memory.revision"],
+)
+async def test_each_write_receipt_keeps_no_hash_of_a_high_row(
+    monkeypatch: pytest.MonkeyPatch,
+    receipt: Callable[[pytest.MonkeyPatch, dict[str, Any]], Any],
+    hashes_of: Callable[[Any], str | None],
+) -> None:
+    """Fails when the audit receipt a revision, a batch or a Postgres commit writes keeps
+    the hash of a `high` row, or loses the hash of another: each builds its subject with
+    `receipt_hash`, which a builder that read `row["content_sha256"]` would bypass."""
+    full = sha256_value(_SECRET.format(pin="4471"))
+    row = {
+        **_SCOPE,
+        "memory_key": "door",
+        "memory_id": "m1",
+        "version": 1,
+        "content_sha256": full,
+        "tags": [],
+        "source_class": "asserted",
+    }
+    high = await receipt(monkeypatch, {**row, "sensitivity": "high"})
+    assert hashes_of(high) is None and full not in json.dumps(high, default=str)
+    assert hashes_of(await receipt(monkeypatch, {**row, "sensitivity": "medium"})) == full
 
 
 @pytest.mark.parametrize(

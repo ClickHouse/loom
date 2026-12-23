@@ -1836,8 +1836,8 @@ class MemoryUpdateInput(BaseModel):
     concepts: list[str] | None = Field(default=None, fail_fast=True)
     # New confidence for the written version (None = keep the row's).
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
-    # Why the fact changed — lands in the audit row (audit=True), not on the memory.
-    reason: str = Field(default="", max_length=500)
+    # Why the fact changed. Nothing stores it: the call's ledger row keeps its length.
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=500)
     # Content hash the live row must still carry, else 409 PRECONDITION_FAILED;
     # '' skips the check.
     if_match_sha256: str = ""
