@@ -2630,6 +2630,11 @@ async def sources_lease(
         yield
 
 
+# The sources lease's TTL: it outlives the few reads and inserts of one write with room to
+# spare (a holder that dies is taken over after it).
+SOURCES_LEASE_TTL_S = 60.0  # not a setting: a bound on one write, not a knob
+
+
 @contextlib.asynccontextmanager
 async def sources_leases(
     org: str,
@@ -2670,11 +2675,6 @@ async def sources_leases(
                 # lock, or a frame could pass its reread before that write lands.
                 if rmt_carry.unanswered_claim_writes():
                     lock.keep_s = rmt_carry.send_bound_s()
-
-
-# The sources lease's TTL: it outlives the few reads and inserts of one write with room to
-# spare (a holder that dies is taken over after it).
-SOURCES_LEASE_TTL_S = 60.0  # not a setting: a bound on one write, not a knob
 
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:
