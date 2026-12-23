@@ -625,13 +625,13 @@ string the server serves, as only a hand-edited report holds, is refused by name
 
 Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
 server does, a leg not named weighing 1, so two spellings of one set of weights are one
-arm. It refuses a change that weighs only legs the runs do not fuse, and names what
-fuses each: `live`, which no document search fuses; the lexical, exact-key and literal
-legs outside hybrid mode; the lexical leg under `lexical_weight: 0`; the literal leg
-without `literal: "auto"`, the default of `search.query` but not of `knowledge.search`,
-or when both reports count no query whose literal passes ran (`literal_ran: 0`), which
-asks for queries that name an identifier; the recency leg without `prefer: ["recent"]`;
-the rewrite leg without `rewrite: "on"`.
+arm. It refuses a change that weighs only legs the runs do not fuse, and names the runs
+that would fuse them. The runs do not fuse `live`, which no document search fuses; the
+lexical, exact-key and literal legs outside hybrid mode; the lexical leg under
+`lexical_weight: 0`; the literal leg without `literal: "auto"`, the default of
+`search.query` but not of `knowledge.search`, or when both reports count no query whose
+literal passes ran (`literal_ran: 0`), which asks for queries that name an identifier;
+the recency leg without `prefer: ["recent"]`; the rewrite leg without `rewrite: "on"`.
 
 It checks no other setting, nor what the queries or the corpus decide: a weight for the
 exact-key leg when no query names a key, `search_prior_max_boost` on documents that no

@@ -432,11 +432,10 @@ def check_pair(
     if arm_setting is not None:
         recorded = all(arm_setting in r.get("settings", {}) for r in (baseline, treatment))
         # The params, and the settings outside the arm, are equal, so the baseline speaks
-        # for both, and for the literal passes their queries ran when neither ran one;
-        # asked before a missing record, so no run is repeated only to record a setting it
-        # cannot measure.
-        none = all(r.get("literal_ran") == 0 for r in (baseline, treatment))
-        speaks = {**baseline, "literal_ran": 0 if none else None}
+        # for both, with `literal_ran` 0 only when both reports count 0; asked before a
+        # missing record, so no run is repeated only to record a setting it cannot measure.
+        neither_ran = all(r.get("literal_ran") == 0 for r in (baseline, treatment))
+        speaks = {**baseline, "literal_ran": 0 if neither_ran else None}
         cannot = unmeasurable(arm_setting, speaks, (one, other) if recorded else None)
         # Two recorded values the server serves as one changed nothing: said with whatever
         # else the runs cannot measure, so the rerun it asks for is not refused in turn.
