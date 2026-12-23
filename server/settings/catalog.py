@@ -6299,6 +6299,53 @@ class ObservabilitySettings(BaseModel):
     compliance_export_max_bytes: Annotated[int, LIVE] = Field(
         default=2_147_483_648, ge=67_108_864, le=21_474_836_480
     )
+    # The security canary: a round per interval of requests the deployment must refuse,
+    # sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs one.
+    security_canary_enabled: Annotated[bool, LIVE] = False
+    # The org that holds the canary's principal and its two namespaces. '' with the canary
+    # on: no round runs, and Health warns security_canary_org_unset.
+    security_canary_org: Annotated[str, LIVE] = ""
+    # JSON array of the canary's two namespaces: A, which the principal reads, then B,
+    # which it must not. A name that already holds anything not the canary's is never used.
+    security_canary_namespaces: Annotated[str, JsonArray, LIVE] = (
+        '["loom-canary-a", "loom-canary-b"]'
+    )
+    # Seconds between two scheduled security canary rounds, 3600 to 604800.
+    security_canary_interval_s: Annotated[int, LIVE] = Field(default=86400, ge=3600, le=604800)
+    # A round's deadline, seconds; a check it did not finish is not_run. The revoked-token
+    # check first waits jwt_revocation_cache_ttl_seconds plus 5 s.
+    security_canary_round_timeout_s: Annotated[int, LIVE] = Field(default=300, ge=30, le=1800)
+    # The most probe requests one round sends, 5 to 30, plus the removal of any webhook a
+    # probe registered; a check past it is not_run (request_cap).
+    security_canary_round_requests_max: Annotated[int, LIVE] = Field(default=30, ge=5, le=30)
+
+    @field_validator("security_canary_namespaces")
+    @classmethod
+    def _check_canary_namespaces(cls, value: str) -> str:
+        from server.core.naming import fits_namespace, is_reserved_name, is_sso_namespace_name
+        from server.core.principals import COLLECTION_PREFIX
+
+        names = json.loads(value or "[]")
+        if (
+            not isinstance(names, list)
+            or len(names) != 2
+            or not all(isinstance(n, str) for n in names)
+            or names[0] == names[1]
+        ):
+            raise ValueError("security_canary_namespaces names exactly two distinct namespaces")
+        for name in names:
+            if (
+                not fits_namespace(name)
+                or is_reserved_name(name)
+                or is_sso_namespace_name(name)
+                or name.startswith((COLLECTION_PREFIX, "personal-"))
+            ):
+                raise ValueError(
+                    f"security_canary_namespaces: {name!r} is no name for an ordinary "
+                    "namespace (lowercase letters, digits and hyphens; not a collection, "
+                    "personal, single sign-on, mirror or code store name)"
+                )
+        return value
 
     # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
     # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -8151,7 +8198,8 @@ class StorageSettings(BaseModel):
     # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
     # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
     # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
-    # days after they are written.
+    # days after they are written. A governance journal on the bucket sits beside it under
+    # `<prefix>-governance-journal/`.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""
@@ -8169,6 +8217,14 @@ class StorageSettings(BaseModel):
     # document_object_store is s3, else Postgres under the Postgres memory authority, else
     # none, and no governance outbox row is written. Read at startup.
     governance_journal_store: Literal["", "bucket", "postgres"] = ""
+    # The failure domain the journal store sits in, as the operator declares it (another
+    # zone or account for a bucket, another cluster for Postgres). Shown by Health and
+    # loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at
+    # startup.
+    governance_journal_failure_domain: str = Field(default="", max_length=200)
+    # Days each bucket journal object is kept under compliance-mode object lock: at least
+    # the longest backup retention. Read at startup.
+    governance_journal_object_lock_days: int = Field(default=400, ge=1, le=36_500)
 
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
@@ -9466,9 +9522,18 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "grants.create": 50,
     # A mail server's round trip when an invitation or notice is emailed.
     "grants.invite": 3000,
-    "grants.list": 80,
+    # Two statements, or three when an alias is found: the verified aliases at the addresses
+    # granted on the namespace, their admission, then the folded page. Against a local
+    # server, a namespace of 2,000 grants in an org of 20,000 accounts, 200 calls in process
+    # after 20 warm-up calls measured p50 67 to 84 ms and p99 85 to 106 ms over seven runs.
+    "grants.list": 150,
     "grants.list_invites": 80,
     "grants.pending_for_me": 150,
+    # grants.list's statements, the aliases at up to 500 spellings among them, read past
+    # another replica's write. Measured as grants.list, 500 spellings a call: p50 78 to
+    # 93 ms, p99 98 to 218 ms over seven runs (median 161 ms), the statements' own p99 71 ms
+    # over 1,000 calls; the rest of the tail is building and reading 500 rows in process.
+    "grants.resolve": 250,
     "grants.revoke": 80,
     "grants.share_agent": 80,
     "grants.unshare_agent": 80,

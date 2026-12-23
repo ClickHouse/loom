@@ -436,9 +436,10 @@ async def test_the_people_map_reads_the_registry_and_links_heads_in_one_statemen
         return accounts
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    found, persons = await grants._persons("acme", ["ns"])
+    found, (persons, stranded) = await grants._persons("acme", ["ns"], {})
     assert found == subjects
     assert persons == ["ann", "ann", "bob", "agent:bot", "carol@x.io"]
+    assert stranded == [False] * 5
     (_, people), (sql, args) = sent
     assert people == ("acme", ["ns"])
     assert "loom.sso_links" in sql and "loom.namespaces" in sql

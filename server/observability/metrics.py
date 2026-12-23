@@ -141,6 +141,7 @@ _audit_windows_unsigned: Any = None
 _audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
 _compliance_exports: Any = None
+_security_canary_checks: Any = None
 _compliance_export_bytes: Any = None
 _compliance_export_duration: Any = None
 _auth_refusals: Any = None
@@ -1072,9 +1073,11 @@ def _init_worker_instruments(meter: Any) -> None:
 
 
 def _init_audit_instruments(meter: Any) -> None:
-    """The audit plane's instruments: the checkpoint chain's and the evidence pack's."""
+    """The audit plane's instruments: the checkpoint chain's, the evidence pack's and the
+    security canary's."""
     _init_audit_chain_instruments(meter)
     _init_compliance_instruments(meter)
+    _init_security_canary_instruments(meter)
 
 
 def _init_audit_chain_instruments(meter: Any) -> None:
@@ -1096,6 +1099,18 @@ def _init_audit_chain_instruments(meter: Any) -> None:
         name="loom.audit.receipts_sealed",
         description="Read receipts the audit checkpoint chain sealed, erased and revoked ones "
         "included",
+        unit="1",
+    )
+
+
+def _init_security_canary_instruments(meter: Any) -> None:
+    """The security canary's check counter; its two gauges are state gauges
+    (`metrics_gauges.set_security_canary`)."""
+    global _security_canary_checks
+    _security_canary_checks = meter.create_counter(
+        name="loom.security_canary.checks",
+        description="Security canary checks by check and result: pass, fail or not_run (the "
+        "check could not run: no answer, a server error, the round's deadline or request cap)",
         unit="1",
     )
 
@@ -1194,9 +1209,10 @@ def _init_auth_instruments(meter: Any) -> None:
             " none of the several the consent binds), person_unknown, not_member and"
             " opted_out (a person assertion named no person, one no group consent of the"
             " bot holds, or one who opted out), inactive (delegation off, the bot or the"
-            " person not active, or the person left the group) or unavailable (what decides"
-            " it could not be read). A redemption or exchange that waits for every replica"
-            " to run the build that serves it is not counted"
+            " person not active, the person left the group, or the bot's group-consent"
+            " tokens for the person revoked) or unavailable (what decides it could not be"
+            " read). A redemption or exchange that waits for every replica to run the build"
+            " that serves it is not counted"
         ),
         unit="1",
     )
@@ -2439,6 +2455,17 @@ def record_receipts_sealed(count: int) -> None:
     try:
         if _audit_receipts_sealed is not None and count:
             _audit_receipts_sealed.add(count)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_security_canary_check(check: str, result: str) -> None:
+    """One security canary check's result: `loom.security_canary.checks`. `check` is one of
+    the canary's fixed names. Never raises."""
+    try:
+        if _security_canary_checks is not None:
+            _security_canary_checks.add(1, attributes={"check": check, "result": result})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

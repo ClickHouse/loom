@@ -76,6 +76,7 @@ CORE_IO = (
     "server.core.leases",
     "server.core.sealed_keys",
     "server.core.governance_journal",
+    "server.core.governance_journal_store",
     "server.core.store",
     "server.core.object_store",
     "server.core.vectors.index.state",

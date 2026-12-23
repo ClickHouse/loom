@@ -1191,6 +1191,94 @@ completed after the point, and after a Postgres restore copies its refusals back
 ClickHouse first. On a ClickHouse-only server and on Lite, a backup from before the erasure
 brings the scope back until `erasure.request` is sent again with the same scope.
 
+## Governance journal store
+
+The [governance journal](../architecture/governance-journal.md#the-journal-store) is the
+signed, append-only copy of every removal and governance change, which a restore reads to
+take out again what a removal took out after the point. Its store has to survive what
+ClickHouse loses, so it lives on the document bucket or in Postgres, never in ClickHouse.
+`governance_journal_store` names it (`bucket`, `postgres`, or `''` for the bucket when
+originals go to S3, else Postgres under the Postgres authority, else none), and
+`governance_journal_failure_domain` declares where it runs: another zone or account for
+the bucket, another cluster for Postgres. With an empty failure domain or one named
+`clickhouse`, `ops.health` and `loom doctor` warn that the recovery target is not met, and
+readiness passes. With no store (Loom Lite, or ClickHouse alone with originals outside S3),
+they warn the same way, and readiness lists `governance_journal` as failing, not required,
+which `ops.incidents` shows as a standing `warn` incident.
+
+On the document bucket the journal writes beside the originals, under
+`<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/`: `seq/` holds the notes, 64 to an object,
+`id/` one marker per record, `control/` one per genesis, coverage or key rotation note, and
+`keys/data/` the month data keys. The bucket needs:
+
+- object lock and versioning, which object lock needs. A new bucket takes both at
+  creation (`--object-lock-enabled-for-bucket`, below). An existing bucket, such as one
+  that already holds the originals, takes versioning first and then object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket));
+- no default retention rule, which would lock document originals an erasure must delete.
+  Each object under `seq/`, `id/` and `control/` is written once, create-if-absent, under a
+  compliance-mode retention of `governance_journal_object_lock_days` (400 by default; at
+  least the longest backup retention);
+- a bucket policy that lets only the server's identity put or delete objects under the
+  journal's prefix: `seq/`, `id/` and `control/`, whose lock a delete marker would hide,
+  and `keys/`, where any other writer could replace or destroy a month's data key;
+- the one-day noncurrent-version lifecycle on the document prefixes, with delete-marker
+  replication on a replicated bucket ([above](#the-portable-dump));
+- `keys/` outside the lock: a month's data key seals the person fields of that month's
+  records, so destroying the key leaves the notes whole and their person fields unreadable.
+  `loom secrets reseal` seals each key again under the current root, writing it only over
+  the version it read, and deletes its earlier versions.
+
+```bash
+aws s3api create-bucket --bucket acme-loom-documents --object-lock-enabled-for-bucket
+```
+
+A bucket without object lock refuses each locked write, the journal's first record
+included. Until it has object lock, `loom doctor` and `ops.health` fail the
+`governance_journal` check, and `LoomGovernanceJournalFailing` fires once the oldest
+outbox row is older than 60 seconds and keeps firing. The outbox keeps every row
+meanwhile, and the drainer journals each one once the bucket takes its writes. A store
+that cannot hold object lock, or does not refuse a second create-if-absent write, cannot
+hold the journal: under the Postgres authority, set `governance_journal_store` to
+`postgres`; with ClickHouse alone, move the originals to a bucket that can.
+
+In Postgres the journal is `loom.governance_journal`, with its head and the month data keys
+beside it. Triggers refuse every update, delete and truncate. An owner can disable them, so
+give the journal table to a role the server does not run as, and grant the server's role
+what it needs on it:
+
+```sql
+ALTER TABLE loom.governance_journal OWNER TO loom_journal_owner;
+GRANT SELECT, INSERT ON loom.governance_journal TO loom_server;
+```
+
+The head and the month data keys stay the server role's. The chain ends at the journal
+table's last row, so a head row moved off it fails verification, the drainer's passes and
+the health check. A later migration that changes the journal table runs as its owner.
+`loom doctor` warns while the server's role owns the table and fails while that role lacks a
+privilege it needs on any of the three tables. A Postgres store covers restores of
+ClickHouse only: a restore of that Postgres to an earlier point takes the journal back with
+it, and replays none of it.
+
+`loom doctor` prints a `governance_journal` line: the store, its genesis and coverage
+start, the declared failure domain, then the store's setup (object lock with no default
+retention, versioning and the create-if-absent refusal on a bucket; both triggers, the
+journal table's owner and the server role's privileges in Postgres), once the store
+answers. `FAIL` when the store is unreachable or misset, `WARN` when the recovery target is
+not met. Its `document_bucket_lifecycle` line checks the lifecycle rule.
+
+`loom reconcile` verifies the journal before any step: the key history whole, then each
+note from the last one appended an hour before the point, less the write margin, through
+the head. On the bucket an object of that range with a second version or a delete marker
+fails it too (`overwritten`), whatever its current version says. A journal that does not
+verify exits 4 and names the record and the fault, with the bucket object or the head row
+that shows a fault of the store; one that cannot be read exits 2; in both cases nothing is
+applied.
+
+`loom governance-journal export --out DIR` verifies the chain from record 1, then writes
+each note to `DIR/seq/<n>` and each audit key of the key history to `DIR/keys/<kid>.vkey`,
+so a third party checks the journal offline with a standard signed-note verifier.
+
 ## The Postgres journal and a ClickHouse restore
 
 Under the Postgres authority, the journal (`loom.memory_journal`) holds each revision for

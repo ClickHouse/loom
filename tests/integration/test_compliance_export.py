@@ -135,13 +135,18 @@ def _rows(raw: bytes) -> list[dict[str, Any]]:
     return [json.loads(line) for line in raw.splitlines()]
 
 
-def test_the_default_plan_names_three_sections_and_its_pack_verifies(
+def test_the_default_plan_names_every_section_and_its_pack_verifies(
     control_plane_url: str, ch_client: Any, tokens: dict[str, str], tmp_path: Path
 ) -> None:
     planned = _plan(control_plane_url, tokens["org_admin"], {"org": ORG, **_window()})
     assert planned.status_code == 200, planned.text
     plan = planned.json()
-    assert [s["section"] for s in plan["sections"]] == ["audit", "reads_summary", "erasures"]
+    assert [s["section"] for s in plan["sections"]] == [
+        "audit",
+        "reads_summary",
+        "erasures",
+        "canaries",
+    ]
     assert plan["role"] == "org_admin" and plan["scope"] == "caller_reach"
     assert plan["stream"]["path"] == "/v1/compliance/pack"
 
@@ -159,9 +164,12 @@ def test_the_default_plan_names_three_sections_and_its_pack_verifies(
             "audit.jsonl",
             "reads_summary.jsonl",
             "erasures.jsonl",
+            "canaries.jsonl",
             "manifest.json",
             "manifest.sig",
         ]
+        # An org admin reads no security canary row.
+        assert z.read("canaries.jsonl") == b""
         manifest_raw = z.read("manifest.json")
     manifest = json.loads(manifest_raw)
     digest = hashlib.sha256(manifest_raw).hexdigest()

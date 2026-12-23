@@ -1306,6 +1306,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "One deployment-wide enablement timestamp; no identity or content. Tenant erasure "
         "cannot lift protection; only the deployment mirror eraser clears this row last."
     ),
+    "loom.security_canaries": (
+        "Security canary results: one row per check of a round with its name, pass, fail or "
+        "not_run, and a status code or a reason word; no content, token or secret."
+    ),
     "loom.analysis_canary": (
         "One constant row in a reserved scope (org '', namespace '') that insights.query's "
         "probe reads; no content."

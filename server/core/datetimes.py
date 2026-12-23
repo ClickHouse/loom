@@ -162,8 +162,8 @@ def as_aware_utc(value: datetime) -> datetime: ...
 @overload
 def as_aware_utc(value: Any) -> datetime | None: ...
 def as_aware_utc(value: Any) -> datetime | None:
-    """A datetime read back from ClickHouse (naive UTC) as aware UTC; None for
-    anything that is not a datetime."""
+    """A datetime as aware UTC: a naive one (as ClickHouse reads it back) taken as UTC, an
+    aware one converted; None for anything that is not a datetime."""
     if not isinstance(value, datetime):
         return None
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)

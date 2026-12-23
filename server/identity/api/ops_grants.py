@@ -19,6 +19,8 @@ from server.identity.api.models_grants import (
     GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
+    GrantsResolveInput,
+    GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
     GrantsShareAgentInput,
@@ -35,6 +37,7 @@ from server.identity.app.grants import (
     handle_grants_create,
     handle_grants_list,
     handle_grants_pending_for_me,
+    handle_grants_resolve,
     handle_grants_revoke,
 )
 from server.identity.app.invites import (
@@ -69,6 +72,21 @@ grants_list = Operation(
     # and get 403.
     required_role=Role.VIEWER,
     audit=False,
+)
+
+# A reconciler's question, an admin's as the grants it then writes are: which people a live
+# grant on the namespace already covers. Nothing is written, so nothing is audited; no
+# replay, since a stored answer would outlive the grants it describes.
+grants_resolve = Operation(
+    name="grants.resolve",
+    maturity="experimental",
+    input_model=GrantsResolveInput,
+    output_model=GrantsResolveOutput,
+    handler=handle_grants_resolve,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=False,
+    replays=False,
 )
 
 grants_pending_for_me = Operation(
@@ -198,6 +216,7 @@ grants_accept_invite = Operation(
 OPERATIONS: list[Operation] = [
     grants_create,
     grants_list,
+    grants_resolve,
     grants_pending_for_me,
     grants_revoke,
     grants_approve,

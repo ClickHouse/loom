@@ -43,6 +43,7 @@ const FILE_LABELS: Record<Section | "reads", string> = {
   reads_summary: "Read receipts, summarized by day",
   reads: "Read receipts, one per line",
   erasures: "Erasures",
+  canaries: "Security canary checks",
 };
 
 function fileLabel(name: string): string {
@@ -114,10 +115,10 @@ export function AuditEvidencePack({ org }: { org: string }) {
     setCheck({ state: "estimating" });
     setExported({ state: "idle" });
     const ordered = SECTIONS.filter((s) => sections.includes(s));
-    compliancePlan(
-      { org, since: span.since, until: span.until, sections: ordered, read_rows: readRows },
-      ctrl.signal,
-    ).then(
+    // Every section chosen sends none, so each server applies its own default: during a
+    // rollout, a replica of an older build refuses a section it does not know.
+    const chosen = ordered.length < SECTIONS.length ? { sections: ordered } : {};
+    compliancePlan({ org, since: span.since, until: span.until, ...chosen, read_rows: readRows }, ctrl.signal).then(
       (plan) => {
         if (checking.current === ctrl) setCheck({ state: "done", plan });
       },
