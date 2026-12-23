@@ -63,6 +63,7 @@ class _Taken(AbsorbRefused):
     ) -> None:
         super().__init__(f"{fact}{sep}{advice}")
         self.fact = fact
+        self.advice = advice
         self.at = at
         self.orgs = orgs
 
@@ -1027,14 +1028,18 @@ def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> Abso
     """`refused`, a refusal of a source or orgs another deployment took, with what to do
     here. Where this deployment serves any of those orgs from the source as well
     (`_served_from`), the deletion of each on one of the two deployments, in place of the
-    refusal's own advice. Else the abandon of the absorb `absorb_id` while one lets it go."""
+    refusal's own advice; a refusal of the whole source keeps that advice for the source's
+    other orgs, which no absorb brought here. Else the abandon of the absorb `absorb_id`
+    while one lets it go."""
     taken = refused.orgs
     both = [o for o in _served_from(checked, absorb_id, refused) if taken is None or o in taken]
     if not both:
         return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
+    rest = [o for o in checked.held_there if o not in both] if taken is None else []
+    others = f". For {', '.join(rest)}: {refused.advice}" if rest else ""
     return AbsorbRefused(
         f"{refused.fact}. An absorb brought {', '.join(both)} here as well: keep each org on "
-        "one deployment, and delete it on the other with org.delete"
+        f"one deployment, and delete it on the other with org.delete{others}"
     )
 
 

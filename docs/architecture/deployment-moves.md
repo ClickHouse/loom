@@ -501,7 +501,9 @@ merge`.
   key: that landing passed its last check before the fence was written. One whose
   `copied` fence the source holds left the source refusing its orgs, except those an
   admin reactivated in the source's directory since. The source served none of the
-  others' orgs when it was taken, so none of them is named.
+  others' orgs when it was taken, so none of them is named. A refusal of the whole source
+  keeps its own advice for the source's other orgs, which are absorbed from where they
+  went.
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after
