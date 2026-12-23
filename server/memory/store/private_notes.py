@@ -13,7 +13,8 @@ from server.core.naming import SENTINEL
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import pg_memory
 
-# A person owns few namespaces of their own form: a bound, not a page.
+# not a setting: a person owns few namespaces of their own form, so this bounds
+# one person's list rather than paging it
 _OWNED_MAX = 20
 
 _OWNED_SQL = f"""

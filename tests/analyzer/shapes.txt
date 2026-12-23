@@ -6064,6 +6064,7 @@ f0d65eee4c8c	SELECT memory_id, org, namespace, agent, user_id, session_id, memor
 f0e13f039554	ALTER TABLE loom.knowledge_source_listings DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 f0e2041137a5	SELECT org, agent, count() AS calls, countIf(if(consumer = ?, args[?], consumer) NOT IN {untagged:Array(String)}) AS tagged, calls - tagged AS untagged, round(tagged / calls, ?) AS tagged_ratio, anyIf
 f0f27b0a552a	DELETE FROM loom.run_state WHERE (org = {org:String} AND (user_id = {uid:String} OR actor IN {label_actors:Array(String)})) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS
+f0f828d1e6c6	SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND created_at >= now() - INTERVAL ? DAY
 f1073362f2e1	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
 f11bb39c02c6	SELECT n, said, ts, [writer] AS writers, turn_text, total FROM (SELECT *, max(n) OVER () AS total FROM ( SELECT namespace, session_id, said, sha, ts, writer, turn_text, row_number() OVER (PARTITION BY
 f1524ff224eb	SELECT toString(evidence_id) AS eid, session_id, said, actor, toString(observed_at) AS observed, content, matched FROM ( WITH splitByNonAlpha(content_lc) AS words, length(arrayFilter(t -> length(t) >=

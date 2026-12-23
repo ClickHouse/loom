@@ -708,8 +708,13 @@ def test_a_collection_move_compares_the_parents_reach(
         "loom.collections", {**row, "parent": ("team", old)}, {**row, "parent": ("lab", new)}
     )
     assert {e for e in ("restrictive", "widening") if getattr(found, e)} == effects
-    fragment = (found.restrictive or found.widening)["parent"]
-    assert fragment == {"old_parent": "team", "new_parent": "lab"}
+    moved = {"old_parent": "team", "new_parent": "lab"}
+    if effects == {"restrictive", "widening"}:
+        # Its detach restricts, and its attach under the new parent widens.
+        assert found.restrictive["parent"] == {**moved, "new_parent": ""}
+        assert found.widening["parent"] == moved
+    else:
+        assert (found.restrictive or found.widening)["parent"] == moved
 
 
 def test_a_presence_record_never_carries_the_value() -> None:

@@ -903,6 +903,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.written_7d(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
 

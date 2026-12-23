@@ -367,10 +367,9 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # request named several namespaces or a repository group of several members.
     fanout: dict[str, Any] = Field(default_factory=dict)
     # Set when an audience cut namespaces the request named: the code leg read partly
-    # (`audience`), and `withheld.audience` the lexical candidates of those namespaces, at
-    # most 200 each, left out when the count is zero or failed. Absent (off the wire)
-    # otherwise. A count that failed or did not finish in time is named in `degraded`
-    # (`code_index: audience_uncounted`).
+    # (`audience`), and `withheld.audience` their lexical candidates, at most 200 each,
+    # unless zero or uncounted (`code_index: audience_uncounted` in `degraded`). Absent
+    # (off the wire) otherwise.
     coverage: Coverage | None = None
     # Caller-facing warning when retrieval is unavailable or vector indexing is
     # incomplete; empty when neither limitation applies.

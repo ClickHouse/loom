@@ -349,7 +349,8 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
     namespace, so the sentence states that condition first, and for a repository no add
     takes (one whose path holds a square bracket) it names an entry of the operator's
     over a path on the server. The user info of a `file` URL, which can be a credential,
-    has its own sentence; no entry is read or stored with a network URL that holds one."""
+    has its own sentence; no entry is read or stored with an `https` or `ssh` URL
+    `parse_remote` refuses for one."""
     from server.code.app.index.gitrepo import is_local_remote
 
     file_url = git_remote.startswith("file://")

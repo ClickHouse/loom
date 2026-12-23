@@ -5401,12 +5401,13 @@ class Scenario:
         a later build that serves `ivf` writes them, in an org of its own so that no
         build holds its state from before the rows. Each build reads a method it does
         not serve as the scan: a search returns what one that asks for brute force
-        returns. Each answers the namespace's status, N with a default method for every
-        vector class (a base build that predates them answers without them). A
-        `brute_force` set through N writes its row over `ivf`, which a base build that
-        compares the request with `hnsw` alone would answer as no change, and the base
-        build then searches by the scan. A base build with no vector search method is
-        checked for nothing here."""
+        returns. Each answers the namespace's status: N one block per vector class with
+        its default, and the documents namespace-wide scope configured `ivf` by its
+        override, in a phase of an `ivf` build; a base build that predates the blocks
+        its flat `brute_force` method. A `brute_force` set through N writes the class's
+        scan over `ivf`, which a base build that compares the request with `hnsw` alone
+        would answer as no change, and the base build then searches by the scan. A base
+        build with no vector search method is checked for nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
@@ -5447,16 +5448,25 @@ class Scenario:
 
         added = answered("N", "knowledge.bulk_add", {**scope, "entries": entries}) or {}
         self.check(len(added.get("written") or []) == len(texts), "N adds the documents")
+        # An `ivf` scope's phases before, during and after its build: a worker can take
+        # the namespace's turn while the builds read it.
+        ivf_phases = ("queued", "clustering", "verifying", "ready", "failed")
         scans: dict[str, list[tuple[Any, Any]]] = {}
         for label in self.builds:
             status = answered(label, "knowledge.vector_search_status", scope)
             if status is None and label == "N-1":
                 print("  skipped: N-1 has no vector search method")
                 continue
-            defaults = [d.get("vector_class") for d in (status or {}).get("class_defaults") or []]
+            blocks = (status or {}).get("classes") or []
+            documents = next((c for c in blocks if c.get("vector_class") == "documents"), {})
+            whole = next((s for s in documents.get("scopes") or [] if s.get("scope") == ""), {})
             self.check(
-                (status or {}).get("method") == "brute_force"
-                and (defaults == list(VECTOR_CLASSES) or (label == "N-1" and not defaults)),
+                (
+                    [c.get("vector_class") for c in blocks] == list(VECTOR_CLASSES)
+                    and (whole.get("configured"), whole.get("source")) == ("ivf", "override")
+                    and whole.get("phase") in ivf_phases
+                )
+                or (label == "N-1" and (status or {}).get("method") == "brute_force"),
                 f"{label} answers the status of a namespace whose stored method is ivf",
             )
             served = answered(label, "knowledge.search", search)
@@ -5476,8 +5486,8 @@ class Scenario:
             {"org": org, "ns": scope["namespace"]},
         )
         self.check(
-            (changed or {}).get("changed") is True and stored == "brute_force",
-            "N writes a brute_force set over a stored ivf",
+            (changed or {}).get("changed") is True and stored in ("exact", "codes_first"),
+            "N writes a brute_force set over a stored ivf as the class's scan",
         )
         if "N-1" in scans:
             after = answered("N-1", "knowledge.search", search)

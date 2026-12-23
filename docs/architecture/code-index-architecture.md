@@ -3049,7 +3049,9 @@ for every file when the first answer has a `neighbours` block, which comes from 
 and names callers without their files, and when the second lists changes without
 `overlay_changes_known`, counts more calls it could not bind without saying where they
 are, or lists no change and gives another count of the symbols of a hop or of the callers
-beside a definition. Consent is read from the process environment alone, and is refused
+beside a definition. `tests/integration/test_edit_drift.py` makes 20 edits in a checkout and
+holds both modes to this: every place an answer gives is on disk as the answer says, or the
+note names it or its file. Consent is read from the process environment alone, and is refused
 while a tracked settings file names the option: the host merges a repository's settings
 into that environment, where the two cannot be told apart.
 
