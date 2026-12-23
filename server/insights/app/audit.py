@@ -313,7 +313,7 @@ async def _mirrors_of(org: str, namespace: str) -> list[str]:
     """Every mirror `namespace` has had, a forgotten one included, read from every replica's
     writes: a purge in one stays in the audit trail after the mirror is forgotten."""
     with sequential_reads():
-        return sorted(await mirrors.mirrors_of(org, [namespace]))
+        return list(await mirrors.mirrors_of(org, [namespace]))
 
 
 def _under_namespace(rows: list[AuditListRow], held: list[str], namespace: str) -> None:
@@ -346,7 +346,8 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         await gate_row("audit.list")
         scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
-        held = await _mirrors_of(input.org, input.namespace) if input.mirror_purges else []
+        if input.mirror_purges:
+            held = await _mirrors_of(input.org, input.namespace)
         if held:
             # The mirrors' purge rows beside the namespace's own, in the sort key's ranges
             # of (org, mirror, event_type).

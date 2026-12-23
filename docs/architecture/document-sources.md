@@ -2376,11 +2376,10 @@ return included, and `namespace.register` and `namespace.restore` refuse the for
 `erasure.request` refuses an `acl-` name in its scope for every caller but a platform
 admin with auth on, and `erasure.export` for every caller; with auth off both refuse it
 for everyone. So no token searches, reads or exports a mirror, and the threat model's
-rows hold for every token. One record of a mirror reaches a token: a platform admin's
-`audit.list` that names a namespace with `mirror_purges` adds the
-`knowledge.document.purged` rows of every mirror the namespace has had, a forgotten one
-included, each answered under the namespace with `mirror: true`, never under the
-mirror's name. A row names its document by the sha256 of its address, its cause and the
+rows hold for every token. A platform admin's `audit.list` that names a namespace with
+`mirror_purges` also reaches the `knowledge.document.purged` rows of every mirror the
+namespace has had, a forgotten one included, each answered under the namespace with
+`mirror: true`, never under the mirror's name. A row names its document by the sha256 of its address, its cause and the
 pass that purged it (an erasure's id), so an operator can take the documents an erasure
 purged in a mirror out of backups and snapshots kept outside Loom. Every other caller,
 and every caller with auth off, is refused the field with the same 403 whatever the
@@ -5283,6 +5282,14 @@ Each implementing pull request lists its own; these pin the model:
     reader's `get`, `search` and `ask`.
   - An erased namespace's name registered again with a new mirror.
   - N reporting a below-schema heartbeat while a mirror holds rows.
+  - `audit.list` with `mirror_purges` refusing a namespace admin, an org admin and a
+    viewer with one 403 for every namespace before any read, a platform admin with auth
+    off, and a call that names no namespace; answering a platform admin the purge rows
+    of a live and a forgotten mirror under the namespace with `mirror: true`, every
+    field as written and no mirror's name, without the mirror's other rows or another
+    namespace's mirror; keeping `mirror` under a `fields` projection; and answering a
+    namespace the gate refuses as one that holds nothing
+    (`tests/unit/test_audit_mirror_purges.py`).
 - Unit: the list and who may read:
   - The access rule of each kind, mode and `access` under both switches, a worker row
     and an `access` this build does not write stating no rule, and no rule naming a

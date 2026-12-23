@@ -498,17 +498,19 @@ to a platform admin alone. While Loom cannot tell what to hide, no erasure row u
 shown. The audit section of `erasure.export` follows the same rule.
 
 A namespace's mirror, where its mirrored sources' documents live, is a namespace no token
-names ([the mirror](../../architecture/document-sources.md#the-mirror)), so its rows are
-in no answer. A platform admin that names a namespace and sends `mirror_purges: true`
-gets, beside the namespace's own rows, the `knowledge.document.purged` rows of every
-mirror the namespace has had, each answered with `namespace` set to the namespace named
-and `mirror: true`, never with the mirror's name. Those rows say which documents an
-erasure purged in a mirror, by the sha256 of each address and the erasure's id as
-`pass_id`. Any other caller, and every caller with auth off, is refused the field with
-the same 403 whatever the namespace, and a call that names no namespace is refused with
-422 `mirror_purges_without_namespace`. A server that does not know the field answers the
-namespace's rows alone and names `mirror_purges` in `ignored_args`; the Python and
-TypeScript SDKs raise `NotAppliedError` on that answer.
+names ([the mirror](../../architecture/document-sources.md#the-mirror)), so no other
+`audit.list` call answers its rows. A platform admin that names a namespace and sends
+`mirror_purges: true` gets, beside the namespace's own rows, the
+`knowledge.document.purged` rows of every mirror the namespace has had, each answered
+with `namespace` set to the namespace named and `mirror: true`, never with the mirror's
+name. Every row carries `mirror`, `false` on the namespace's own, unless a `fields`
+projection leaves it out; a call that sends `mirror_purges` keeps it whatever the
+projection. Those rows say which documents an erasure purged in a mirror, by the sha256
+of each address and the erasure's id as `pass_id`. Any other caller, and every caller
+with auth off, is refused the field with the same 403 whatever the namespace, and a call
+that names no namespace is refused with 422 `mirror_purges_without_namespace`. A server
+that does not know the field answers the namespace's rows alone and names
+`mirror_purges` in `ignored_args`; the SDKs raise their not-applied error on that answer.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

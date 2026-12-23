@@ -298,8 +298,9 @@ async def test_a_namespace_the_gate_refuses_answers_as_one_holding_nothing(
     auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a namespace whose mirrors hold purges, which the gate refuses the caller
-    (a restricted namespace without its grant, a history rule), answers anything a
-    namespace with no row and no mirror does not: the page would tell what it holds."""
+    (a restricted namespace without its grant), answers anything a namespace with no row
+    and no mirror does not: the page would tell what it holds. A policy rule that refuses
+    the read answers its own 403 (`gate_row`) before any mirror is looked up."""
 
     async def in_scope(org: str, namespace: str, *_: Any, **__: Any) -> bool:
         return namespace != NS
