@@ -2065,13 +2065,13 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `repo` | `str` | The repository's GitHub owner/name. |
 | `classification` | `str` | The classification as written (lower-cased). |
 | `join_policy` | `str` | The join policy as written (lower-cased). |
-| `previous_classification` | `str` | The entry's classification before this call: `restricted` when either the entry, as this process last read it, or its directory row said so. |
-| `previous_join_policy` | `str` | The directory row's join policy before this call (when it had none: `open` for a public entry, else `approval`). |
+| `previous_classification` | `str` | The entry's classification before this call: `restricted` when its directory row or its registry row said so (an operator entry with no registry row: as configured). |
+| `previous_join_policy` | `str` | The join policy before this call: the directory row's, and with no directory row the registry row's, which can be `closed` (where none is stored: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
 | `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
 | `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
-| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches it wrote, of those `code.repos` lists to the caller: those that take its readers, with the same access, and those a restriction restricted under their own stricter join policy. |
 | `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
 | `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
 | `audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list after it, as it stays after a dry run. [] on any other call, which changes the list only when a restriction drops `public`; `code.repos` lists it. |
