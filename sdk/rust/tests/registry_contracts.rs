@@ -6311,6 +6311,11 @@ fn knowledge_source_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.list:revoked_sources"
     );
+    assert_eq!(
+        encoded["extractor_defaults"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list:extractor_defaults"
+    );
 }
 #[test]
 fn knowledge_source_inspect() {

@@ -4119,6 +4119,13 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
         detail.pop("dependency_hold", None)
+    # Each reference extractor's counts since its version first ran: a new version's
+    # label starts at zero, and a label the turn's derives no longer run is dropped.
+    extractors = turn.links.extractor_counts(detail.get("extractor_counts"))
+    if extractors:
+        detail["extractor_counts"] = extractors
+    else:
+        detail.pop("extractor_counts", None)
     detail.update(turn.kind_state)
     if turn.rederived:
         prior = detail.get(rolling.REDERIVED_KEY)

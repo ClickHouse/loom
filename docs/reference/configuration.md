@@ -1387,6 +1387,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_HOPS` | `int` | `3` | live | The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_SEEDS` | `int` | `50` | live | The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. |
+| `LOOM_KNOWLEDGE_EXTRACTORS_PER_SOURCE_MAX` | `int` | `64` | live | The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`. |
+| `LOOM_KNOWLEDGE_EXTRACTOR_MATCHES_PER_ITEM_MAX` | `int` | `500` | live | The distinct extractor matches one item keeps across its extractors, in profile order, 10 to 10,000; the rest are counted per item and extractor (`capped`). |
 
 ## Live
 

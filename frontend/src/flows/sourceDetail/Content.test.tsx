@@ -1,13 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/knowledgeSources";
-import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
+import {
+  type ExtractorListing,
+  extractorListing,
+  type KnowledgeSourceDetail,
+  type KnowledgeSourceList,
+  type SourceCaller,
+} from "../../lib/knowledgeSources";
 import { renderAsRoles, type TestRole } from "../../test/renderAsRoles";
-import { cleanup, render, screen } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { axeViolations } from "../../test/axe";
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
+import { EXTRACTORS_SINCE } from "./Content";
 
 vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
   inspectKnowledgeSource: vi.fn(),
+  listKnowledgeSources: vi.fn(),
+  previewSourceProfile: vi.fn(),
+  setSourceProfile: vi.fn(),
 }));
 
 const DETAIL: KnowledgeSourceDetail = {
@@ -31,8 +43,33 @@ const DETAIL: KnowledgeSourceDetail = {
     error: "",
   },
   documents: [],
-  profile: { link_edges: true, person_edges: false, links: [], trust: [] },
+  profile: { link_edges: true, person_edges: false, links: [], trust: [], extractors: [], container: null },
   profile_version: 0,
+};
+
+/** The namespace's list answer: the source with its extractors, and the shipped ones. */
+const LIST: KnowledgeSourceList = {
+  sources: [
+    {
+      ...DETAIL,
+      extractors: [
+        {
+          id: "closing_references",
+          version: 2,
+          origin: "default",
+          matched: 1204,
+          linked: 1180,
+          dropped: { capped: 3, negated: 21 },
+        },
+        { id: "ticket_refs", version: 4, origin: "deployment", matched: 0, linked: 0, dropped: {} },
+      ],
+    },
+  ],
+  enabled: true,
+  extractor_defaults: [
+    { id: "closing_references", version: 2 },
+    { id: "code_references", version: 1 },
+  ],
 };
 
 /** The source's standing for each role of the matrix. */
@@ -44,7 +81,7 @@ const CALLERS: Record<TestRole, SourceCaller> = {
   platform_admin: { subject: "platform", admin: true, writer: true, platformAdmin: true, closed: false },
 };
 
-const dialog = (caller: SourceCaller, detail = DETAIL) => {
+const dialog = (caller: SourceCaller, detail = DETAIL, listed?: ExtractorListing, onChanged = () => {}) => {
   vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(detail);
   return (
     <SourceDetailsDialog
@@ -53,14 +90,41 @@ const dialog = (caller: SourceCaller, detail = DETAIL) => {
       name={detail.name}
       noun="namespace"
       caller={caller}
-      onChanged={() => {}}
+      onChanged={onChanged}
       onClose={() => {}}
+      listed={listed}
     />
   );
 };
 
+/** Turns person edges on and applies the change, which the server says it stored. */
+const applyChange = async () => {
+  vi.mocked(api.previewSourceProfile).mockResolvedValue({
+    sampled: 0,
+    items: [],
+    totals: {},
+    rules: {},
+    truncated: false,
+  });
+  vi.mocked(api.setSourceProfile).mockResolvedValue({ profile_version: 1, digest: "d", changed: true });
+  await userEvent.click(screen.getByRole("switch", { name: "Write person edges" }));
+  await userEvent.click(screen.getByRole("button", { name: "Dry run" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+};
+
+/** The extractors' rows, as their text. */
+const extractorRows = async () =>
+  within(await screen.findByRole("list", { name: EXTRACTORS_SINCE }))
+    .getAllByRole("listitem")
+    .map((i) => i.textContent);
+
 beforeEach(() => {
   vi.mocked(api.inspectKnowledgeSource).mockReset();
+  vi.mocked(api.previewSourceProfile).mockReset();
+  vi.mocked(api.setSourceProfile).mockReset();
+  vi.mocked(api.listKnowledgeSources).mockReset();
+  vi.mocked(api.listKnowledgeSources).mockResolvedValue(LIST);
 });
 afterEach(() => cleanup());
 
@@ -91,5 +155,81 @@ describe("Content", () => {
     render(dialog(CALLERS.admin, { ...DETAIL, kind: "mcp", credential_mode: "worker", profile: undefined }));
     expect(await screen.findByRole("heading", { name: "Content" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Link profile" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Reference extractors" })).not.toBeInTheDocument();
+    expect(api.listKnowledgeSources).not.toHaveBeenCalled();
+  });
+
+  it("lists each extractor's version, origin and counters since that version first ran", async () => {
+    const { baseElement } = render(dialog(CALLERS.admin));
+    const list = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
+    const [closing, tickets] = within(list).getAllByRole("listitem");
+    expect(closing).toHaveTextContent("closing_referencesversion 2default");
+    expect(closing).toHaveTextContent("matched 1,204, linked 1,180; dropped: capped 3, negated 21");
+    expect(tickets).toHaveTextContent("ticket_refsversion 4deployment");
+    expect(tickets).toHaveTextContent("matched 0, linked 0");
+    expect(tickets).not.toHaveTextContent("dropped");
+    expect(api.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    // The list answer's defaults reach the editor's Extractors list.
+    await userEvent.click(screen.getByRole("button", { name: "Add rule to Extractors" }));
+    const menu = await screen.findByRole("menu", { name: "Add rule to Extractors" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toContain("Default code_references v1");
+    await userEvent.keyboard("{Escape}");
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  it("takes the page's list answer, and an apply that changed the profile has the page read it again", async () => {
+    const onChanged = vi.fn();
+    const { rerender } = render(dialog(CALLERS.admin, DETAIL, extractorListing(LIST, "tickets"), onChanged));
+    expect(await extractorRows()).toHaveLength(2);
+    await applyChange();
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(api.listKnowledgeSources).not.toHaveBeenCalled();
+    // The page's fresh answer is what the section shows, opened again or not.
+    const [, tickets] = LIST.sources[0].extractors ?? [];
+    const fresh = { ...LIST, sources: [{ ...DETAIL, extractors: [tickets] }] };
+    rerender(dialog(CALLERS.admin, DETAIL, extractorListing(fresh, "tickets"), onChanged));
+    await waitFor(async () => expect(await extractorRows()).toHaveLength(1));
+    expect((await extractorRows())[0]).toContain("ticket_refs");
+    expect(api.listKnowledgeSources).not.toHaveBeenCalled();
+  });
+
+  it("reads the list itself without the page's answer, and again once an apply changed the profile", async () => {
+    render(dialog(CALLERS.admin));
+    expect(await extractorRows()).toHaveLength(2);
+    expect(api.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    const [, tickets] = LIST.sources[0].extractors ?? [];
+    vi.mocked(api.listKnowledgeSources).mockResolvedValue({
+      ...LIST,
+      sources: [{ ...DETAIL, extractors: [tickets] }],
+    });
+    await applyChange();
+    await waitFor(() => expect(api.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    await waitFor(async () => expect(await extractorRows()).toHaveLength(1));
+  });
+
+  it("counts the items an extractor's scan read in part apart from its drops", async () => {
+    const [closing] = LIST.sources[0].extractors ?? [];
+    const cut = { ...closing, dropped: { capped: 3 }, read_in_part: 2 };
+    const one = { ...closing, id: "url_references", dropped: {}, read_in_part: 1 };
+    render(dialog(CALLERS.admin, DETAIL, { extractors: [cut, one], defaults: LIST.extractor_defaults ?? null }));
+    const [row, single] = await extractorRows();
+    expect(row).toContain("matched 1,204, linked 1,180; dropped: capped 3; 2 items read in part");
+    expect(single).toContain("matched 1,204, linked 1,180; 1 item read in part");
+  });
+
+  it("lists no extractor for an older server, and says when the list could not be read", async () => {
+    vi.mocked(api.listKnowledgeSources).mockResolvedValue({ sources: [DETAIL], enabled: true });
+    render(dialog(CALLERS.admin));
+    expect(await screen.findByRole("heading", { name: "Link profile" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Reference extractors" })).not.toBeInTheDocument();
+    cleanup();
+    vi.mocked(api.listKnowledgeSources).mockRejectedValue(new Error("offline"));
+    render(dialog(CALLERS.admin));
+    expect(await screen.findByRole("heading", { name: "Link profile" })).toBeInTheDocument();
+    expect(await screen.findByText(/offline|could not/i)).toBeInTheDocument();
   });
 });

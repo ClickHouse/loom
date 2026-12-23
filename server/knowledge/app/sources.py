@@ -45,6 +45,7 @@ from collections.abc import (
     Iterator,
     Mapping,
     Sequence,
+    Set,
 )
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -89,6 +90,7 @@ from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
+    ExtractorDefault,
     KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -124,9 +126,11 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
     ListingDecision,
+    ProfilePreview,
     ReadsAsLabel,
     RetirementCount,
     SourceDecisions,
+    SourceExtractor,
     SourceRetirements,
 )
 from server.knowledge.app import (
@@ -161,7 +165,7 @@ from server.knowledge.app.source_reads_as import (
     refusal,
     target_counts,
 )
-from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, rolling
+from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, reference_rules, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
@@ -179,6 +183,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.legal_holds import hold_label
@@ -215,6 +220,7 @@ from server.knowledge.store import store_check as check_store
 from server.knowledge.store.source_retirements import REMOVED, Retirement
 from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import records_receipts
 from server.observability import audit, degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -1625,11 +1631,14 @@ async def handle_knowledge_source_list(
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
+    counted: set[str] = set()  # the sources whose sync counts the caller is shown
     for s in found:
         owned, details = await _source_access(s, caller)
         shown_details.append(details)
         if _rate_shown(s, details):
             rated.append(s)
+        if details and domain.served(s):
+            counted.add(s.name)
         detail = sync_details[s.name]
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
@@ -1708,6 +1717,7 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    await _fill_extractors(input.org, input.namespace, found, entries, states, counted)
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -1719,6 +1729,10 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=self_service,
         slack_private_channels=await _private_channels_offered(input, accepts and self_service),
+        extractor_defaults=[
+            ExtractorDefault(id=r.id, version=r.version)
+            for r in sorted(reference_rules.default_rules(), key=lambda r: r.id)
+        ],
     )
 
 
@@ -1731,6 +1745,51 @@ async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool)
     from server.knowledge.app import source_controls  # it imports this module
 
     return await source_controls.is_admin(input.org, input.namespace)
+
+
+async def _fill_extractors(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+    states: Mapping[str, Mapping[str, str]],
+    counted: Set[str],
+) -> None:
+    """Each listed source's reference extractors, from its stored profile, read for every
+    source this server syncs in one statement per batch of sources
+    (`source_profile.read_profile_rows`): id, version and origin wherever the source is
+    listed, and the counters its sync state holds since each version first ran for the
+    sources in `counted`, zero for the others.
+    A failed read, or a source's row that does not decode, leaves its extractors empty
+    and is noted."""
+    synced = [s for s in found if not domain.is_worker_source(s)]
+    if not synced:
+        return
+    try:
+        rows = await source_profile.read_profile_rows(org, namespace, [s.name for s in synced])
+    except Exception as e:  # noqa: BLE001 — the extractors must not fail the source list
+        degradations.partial("knowledge.source.list", "profile_unread", e)
+        return
+    shipped = reference_rules.default_rules()
+    by_name = {e.name: e for e in entries}
+    for s in synced:
+        try:
+            stored = source_profile.stored_of(rows.get(s.name, []), s.source_id)
+        except profiles.ProfileUnreadable as e:
+            degradations.partial("knowledge.source.list", "profile_unread", e)
+            continue
+        detail = _state_detail(states.get(s.name)) if s.name in counted else {}
+        counts = detail.get("extractor_counts")
+        counts = counts if isinstance(counts, Mapping) else {}
+        by_name[s.name].extractors = [
+            SourceExtractor(
+                id=spec.rule.id,
+                version=spec.rule.version,
+                origin=spec.origin,
+                **ExtractorCount.stored(counts.get(spec.label)).stored_form(),
+            )
+            for spec in profiles.extractor_specs(stored.profile.extractors, shipped)
+        ]
 
 
 async def _governance(
@@ -3147,11 +3206,17 @@ async def _set_profile(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, sent: profiles.SourceProfile
 ) -> KnowledgeSourceUpdateOutput:
     """Preview (`dry_run`) or apply a profile change of a source this server syncs. A
-    worker source's items are its worker's: it takes no profile."""
+    worker source's items are its worker's: it takes no profile. A preview answers the
+    text of the items it lists, so it leaves a read receipt of each, at the revision it
+    read, as a read of the items would (`records_receipts`)."""
     _require_native(src)
     registration = await card_update_registration(src)
     if input.dry_run:
-        preview = await source_profile.preview(src, sent)
+
+        async def dry_run(_: KnowledgeSourceUpdateInput) -> ProfilePreview:
+            return await source_profile.preview(src, sent)
+
+        preview = await records_receipts()(dry_run)(input)
         return KnowledgeSourceUpdateOutput(name=src.name, preview=preview, **registration)
     answer = await source_profile.apply(src, sent)
     return KnowledgeSourceUpdateOutput(name=src.name, profile=answer, **registration)

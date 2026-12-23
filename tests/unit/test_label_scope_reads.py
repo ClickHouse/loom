@@ -401,6 +401,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
+            "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
             "server.knowledge.store.vector_index:live_chunks",

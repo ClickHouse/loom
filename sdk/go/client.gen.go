@@ -14,6 +14,9 @@ type AccessListIn = wire.AccessListIn
 // ActiveRun is a model used by Loom operations.
 type ActiveRun = wire.ActiveRun
 
+// AddressSpec is a model used by Loom operations.
+type AddressSpec = wire.AddressSpec
+
 // AdminConsent is a model used by Loom operations.
 type AdminConsent = wire.AdminConsent
 
@@ -109,6 +112,9 @@ type AppendBatchEntry = wire.AppendBatchEntry
 
 // Applied is a model used by Loom operations.
 type Applied = wire.Applied
+
+// AppliesTo is a model used by Loom operations.
+type AppliesTo = wire.AppliesTo
 
 // ApplyDemote is a model used by Loom operations.
 type ApplyDemote = wire.ApplyDemote
@@ -421,6 +427,9 @@ type CheckoutLinesOut = wire.CheckoutLinesOut
 
 // ChecksHeld is a model used by Loom operations.
 type ChecksHeld = wire.ChecksHeld
+
+// Checksum is a model used by Loom operations.
+type Checksum = wire.Checksum
 
 // ChunkModelCount is a model used by Loom operations.
 type ChunkModelCount = wire.ChunkModelCount
@@ -1178,6 +1187,9 @@ type ConsolidationsListInput = wire.ConsolidationsListInput
 // ConsolidationsListOutput is the response from consolidations.list.
 type ConsolidationsListOutput = wire.ConsolidationsListOutput
 
+// ContainerRule is a model used by Loom operations.
+type ContainerRule = wire.ContainerRule
+
 // ContextBlock is a model used by Loom operations.
 type ContextBlock = wire.ContextBlock
 
@@ -1661,6 +1673,9 @@ type DedupCollapsePair = wire.DedupCollapsePair
 // DedupDuplicate is a model used by Loom operations.
 type DedupDuplicate = wire.DedupDuplicate
 
+// DefaultExtractor is a model used by Loom operations.
+type DefaultExtractor = wire.DefaultExtractor
+
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim = wire.DefinitionClaim
 
@@ -1913,6 +1928,9 @@ type EvidenceEdge = wire.EvidenceEdge
 // ExampleResult is a model used by Loom operations.
 type ExampleResult = wire.ExampleResult
 
+// Exclusions is a model used by Loom operations.
+type Exclusions = wire.Exclusions
+
 // ExpandLinks is a model used by Loom operations.
 type ExpandLinks = wire.ExpandLinks
 
@@ -1969,6 +1987,9 @@ type ExtractionQueueRow = wire.ExtractionQueueRow
 
 // ExtractionTotals is a model used by Loom operations.
 type ExtractionTotals = wire.ExtractionTotals
+
+// ExtractorDefault is a model used by Loom operations.
+type ExtractorDefault = wire.ExtractorDefault
 
 // ExtractorRoute is a model used by Loom operations.
 type ExtractorRoute = wire.ExtractorRoute
@@ -2416,6 +2437,9 @@ type KeepCallArguments = wire.KeepCallArguments
 
 // KeptOldEdge is a model used by Loom operations.
 type KeptOldEdge = wire.KeptOldEdge
+
+// KeyOutput is a model used by Loom operations.
+type KeyOutput = wire.KeyOutput
 
 // KindAssessment is a model used by Loom operations.
 type KindAssessment = wire.KindAssessment
@@ -3254,6 +3278,9 @@ type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
 
+// KnownSet is a model used by Loom operations.
+type KnownSet = wire.KnownSet
+
 // LagBoundsInput is a model used by Loom operations.
 type LagBoundsInput = wire.LagBoundsInput
 
@@ -3304,6 +3331,9 @@ type LineageSupporter = wire.LineageSupporter
 
 // LinkFieldRule is a model used by Loom operations.
 type LinkFieldRule = wire.LinkFieldRule
+
+// LinkOutput is a model used by Loom operations.
+type LinkOutput = wire.LinkOutput
 
 // LinkPatternView is a model used by Loom operations.
 type LinkPatternView = wire.LinkPatternView
@@ -4217,6 +4247,9 @@ type MemoryVerifyInput = wire.MemoryVerifyInput
 // MemoryVerifyOutput is the response from memory.verify.
 type MemoryVerifyOutput = wire.MemoryVerifyOutput
 
+// MentionOutput is a model used by Loom operations.
+type MentionOutput = wire.MentionOutput
+
 // MentorAdoption is a model used by Loom operations.
 type MentorAdoption = wire.MentorAdoption
 
@@ -4504,6 +4537,9 @@ type NamespaceWorklistInput = wire.NamespaceWorklistInput
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
+
+// NegationWindow is a model used by Loom operations.
+type NegationWindow = wire.NegationWindow
 
 // NextCall is a model used by Loom operations.
 type NextCall = wire.NextCall
@@ -4937,6 +4973,9 @@ type PreviewItem = wire.PreviewItem
 // PreviewLink is a model used by Loom operations.
 type PreviewLink = wire.PreviewLink
 
+// PreviewMatch is a model used by Loom operations.
+type PreviewMatch = wire.PreviewMatch
+
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
@@ -5228,6 +5267,9 @@ type QueueRow = wire.QueueRow
 // QuoteOut is a model used by Loom operations.
 type QuoteOut = wire.QuoteOut
 
+// Range is a model used by Loom operations.
+type Range = wire.Range
+
 // Ratio is a model used by Loom operations.
 type Ratio = wire.Ratio
 
@@ -5269,6 +5311,9 @@ type ReduceOrder = wire.ReduceOrder
 
 // ReducePlan is a model used by Loom operations.
 type ReducePlan = wire.ReducePlan
+
+// ReferenceRule is a model used by Loom operations.
+type ReferenceRule = wire.ReferenceRule
 
 // RefusedFact is a model used by Loom operations.
 type RefusedFact = wire.RefusedFact
@@ -5848,6 +5893,9 @@ type SourceCoverage = wire.SourceCoverage
 
 // SourceDecisions is a model used by Loom operations.
 type SourceDecisions = wire.SourceDecisions
+
+// SourceExtractor is a model used by Loom operations.
+type SourceExtractor = wire.SourceExtractor
 
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs
