@@ -1153,9 +1153,15 @@ joining it, and mirrored sources read as for no one. `/v1/whoami` with the heade
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
 call, and `holds_own_grant`: whether the person holds a grant of their own (not through a
 group, `everyone` or a public grant) of at least viewer on a namespace of the caller's
-token, or on a collection above one; null when it cannot be read. It names none of the
-person's groups or grants. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to
-act for anyone; `loom bot create` warns when it is not.
+token, or on a collection above one; null when a read it needs fails. It names none of
+the person's groups or grants. A trusted caller also gets `acted_for_active`, whether a
+call for the person passes the acted-for check (false once they are revoked or
+deprovisioned; 503 when the check cannot be read), and with `?ceiling_access=true`,
+`ceiling_access`: for each namespace of its own roles that it may read, whether it is open
+to everyone and whether a person or a group holds a grant there
+([chat app identity](../architecture/security.md#chat-app-identity)).
+A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone; `loom bot
+create` warns when it is not.
 
 ## Act for a service's end users
 
