@@ -25,7 +25,8 @@ vector or a namespace name does not make a new shape), and
                         `SYSTEM …`, `OPTIMIZE` and VALUES inserts are listed
                         as unchecked.
 
-CLI (from the repo root, LOOM_CH_* pointing at a migrated ClickHouse):
+CLI (from the repo root; only `--check` needs LOOM_CH_* pointing at a migrated
+ClickHouse):
 
     python -m tests.analyzer.corpus --report              # coverage table
     LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # rewrite shapes.txt

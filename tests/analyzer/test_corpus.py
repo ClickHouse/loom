@@ -15,8 +15,9 @@ in the reason (fails under `CI`, where the migrate step precedes it).
 
 `test_shapes_file_matches_builders` needs no ClickHouse: it renders every
 case and compares the shape set with `shapes.txt`. When a builder changes
-shape on purpose, regenerate the file (`python -m tests.analyzer.corpus
---write`) and review the diff — a new line is a new statement shape.
+shape on purpose, regenerate the file
+(`LOOM_ENV_FILE= python -m tests.analyzer.corpus --write`) and review the
+diff — a new line is a new statement shape.
 """
 
 from __future__ import annotations

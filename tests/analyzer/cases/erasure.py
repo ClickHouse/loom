@@ -1,10 +1,10 @@
 """The erasure saga (server/erasure/store/): every step's
 count + mutation under the user and namespace scopes, as a single namespace and a
 namespace list, and under the session scope, lightweight vs part-rewrite; the vector copy
-step's re-centre reads and its delete a namespace and model at a time; the census (the
-Substrate registry), the exports, the request ledger reads; under a legal hold, the reads
-of what it keeps, the document steps and counts under each filter mode, and the hold-wait
-rows."""
+step's re-centre reads, its centroid generation reads and delete, and its delete of the
+rows a namespace and model at a time; the census (the Substrate registry), the exports,
+the request ledger reads; under a legal hold, the reads of what it keeps, the document
+steps and counts under each filter mode, and the hold-wait rows."""
 
 from __future__ import annotations
 
@@ -240,21 +240,17 @@ def _ivf_filter(mode: str) -> Any:
     }[mode]
 
 
-def _ivf_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    # The means read holds "count()", which `_ROWS` answers with a count row.
-    return [] if "avgForEach" in sql else _ROWS(sql, params)
-
-
 async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vector copy step of a user's or a namespace's erasure, and its re-verify
     (`before`, the rows written before the census): the (namespace, model) pairs that
     hold an erased row, a namespace's clusters that hold one and the mean of each
-    cluster's rows left, then the delete of the rows a namespace and model at a time,
-    and for a user the namespaces where they wrote a document. A namespace's step with
-    no legal-hold filter deletes its rows whole (`delete_chunk_ivf_by_namespace`)."""
+    cluster's rows left, the centroid generation reads and the delete of every other
+    generation, then the delete of the rows a namespace and model at a time, and for a
+    user the namespaces where they wrote a document. A namespace's step with no
+    legal-hold filter deletes its rows whole (`delete_chunk_ivf_by_namespace`)."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory as memory
-    from server.knowledge.store import vector_copy
+    from server.knowledge.store import vector_centroids, vector_copy
 
     user = c["scope"] == "user_id"
     before = datetime(2026, 1, 1) if c["before"] else None
@@ -272,9 +268,19 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
         erased = memory.erasable(scope)
         where, params = erased.where, dict(erased.params)
         await vector_copy.erased_namespaces(ORG, where=where, params=params, ch=ch)
+        # The generation statements take no erasure condition: one form each. The stub
+        # answers no width, so the generation's rows (a `raw_bytes` read) are not read.
+        await vector_centroids.read_generation(
+            ORG, "n", "documents", "", model="m", generation=1, ch=ch
+        )
         await vector_copy.touched_clusters(ORG, "n", model="m", where=where, params=params, ch=ch)
         await vector_copy.survivor_means(
             ORG, "n", model="m", cids=[1, 2], where=where, params=params, rows={1: 1}, ch=ch
+        )
+        await vector_centroids.latest_generation(ORG, "n", "documents", "", ch=ch)
+        await vector_centroids.generation_span(ORG, "n", "documents", "", ch=ch)
+        await vector_centroids.delete_other_generations(
+            ORG, "n", "documents", "", generation=2, ch=ch
         )
         await memory.delete_chunk_ivf(ORG, "n", "m", scope, ch=ch)
     if user:
@@ -872,7 +878,7 @@ def cases() -> list[Case]:
                 "before": (False, True),
                 "filter": ("none", "exclude", "outside", "include"),
             },
-            rows=_ivf_rows,
+            rows=_ROWS,
         ),
         Case(
             "erasure.steps_lineage",
