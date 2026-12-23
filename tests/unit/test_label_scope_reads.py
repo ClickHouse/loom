@@ -77,6 +77,10 @@ _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
     "ClickHouse read of the same report takes the condition"
 )
+_PAIR = (
+    "pair read for supersession: a row outside the request's scope is never served, "
+    "compared or counted"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -137,7 +141,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
-            "server.memory.app.blacklist_sweep:sweep_pattern",
             "server.memory.app.bulk_set:_bulk_identity_dupes",
             "server.memory.app.edge_links:_restore_kept_links",
             "server.memory.app.edge_links:_rows_still_high",
@@ -159,7 +162,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.restore:_undelete_left_unmirrored",
             "server.memory.app.run_retention:load_run_rows",
             "server.memory.app.set_chunks:_key_chunks",
-            "server.memory.app.trajectory_notes:supersede_session_procedures",
             "server.memory.app.update:live_rows_for_key",
             "server.memory.store.conflicts:pair_still_held",
             "server.memory.store.copy_rules:candidates",
@@ -568,6 +570,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.pg_reports:reporters",
         ),
         _PG_REPORT,
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.reads:live_heads_of_key",
+            "server.memory.store.records:active_records_of_key",
+        ),
+        _PAIR,
     ),
 }
 

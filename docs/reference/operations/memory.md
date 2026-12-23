@@ -2334,6 +2334,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a field the server sets 422: a hypothesis record's stated_status, stated_at and stated_by, which a write keeps, or an experiment's assessment_id. |
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world, between 1970 and 2106; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true, between 1970 and 2106; None = open-ended. |
+| `if_record_version` | `str \| None` | `None` | The `version` memory.record.query served for the key's active record, or "absent" for a key it served none: the write is refused 409 PRECONDITION_FAILED when the active record the caller is served differs. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

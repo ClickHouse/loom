@@ -102,6 +102,32 @@ def auth_account_lifecycle(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _pair_read_follows_a_faked_head_read() -> Iterator[None]:
+    """A test that fakes the keyed head read (`server.memory.store.get_by_key`) fakes the
+    keyed writes' pair read (`live_heads_of_key`) with it: the key's live head under the
+    one name the fake holds. A test that fakes the pair read itself keeps its own. Set and
+    restored here rather than through `monkeypatch`, whose teardown would then run after
+    the settings leak check."""
+    import server.memory.store as memory_repo
+
+    real_head, real_pair = memory_repo.get_by_key, memory_repo.live_heads_of_key
+
+    async def pair_read(identity: Any, memory_key: str, *, scope: Any, **kw: Any) -> Any:
+        if memory_repo.get_by_key is real_head:
+            return await real_pair(identity, memory_key, scope=scope, **kw)
+        head = await memory_repo.get_by_key(
+            identity, memory_key, scope=scope, fresh=True, strong=True
+        )
+        return [] if head is None or getattr(head, "tombstoned_at", None) else [head]
+
+    memory_repo.live_heads_of_key = pair_read  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        memory_repo.live_heads_of_key = real_pair  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_search_scope_state() -> Iterator[None]:
     """The scope-size flag keeps each namespace's vector count per process, and a write
     starts a count beside its answer; the vector-scan slots are counted per org. Each test

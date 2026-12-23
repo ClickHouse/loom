@@ -16918,6 +16918,7 @@ export interface MemoryRecordWriteInput {
   fields: Record<string, RecordFieldInput>;
   valid_at?: string | null;
   valid_to?: string | null;
+  if_record_version?: string | null;
 }
 
 export interface MemoryRecordWriteOutput {

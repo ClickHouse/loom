@@ -36,15 +36,17 @@ from server.memory.api.models_admin import (
     MemoryConsolidateResult,
 )
 from server.memory.api.models_common import _Identity
-from server.memory.app import blacklist_guard, identity, suite_holds
+from server.memory.app import blacklist_guard, identity, labels, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.for_file import value_text
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.triple_projections import link_carried_facts
 from server.memory.domain import fact_scope
+from server.memory.domain import labels as label_rules
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.lock import refuses_cross_key_retirement
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.proposal_review import pending_review
@@ -195,6 +197,8 @@ def _consolidation_canonical_row(
 ) -> dict[str, Any]:
     """The merged loom.memory row, carrying EVERY persisted column, labelled `sensitivity`
     (`_summary_sensitivity`) with its `sensitivity:<level>` tag beside the sources' tags.
+    Its label is the union of the merged rows' labels (`_merged_label`), whose columns the
+    row carries, in the target's derived shadow when it names a namespace.
 
     Facets are the UNION of the sources (tags/entities/files/concepts) and
     the validity anchors the EARLIEST (valid_at/temporal_anchor) — the
@@ -205,7 +209,9 @@ def _consolidation_canonical_row(
     """
     from server.memory.store import MEMORY_PERSISTED_COLS
 
-    same_key = _canonical_member(cluster, canonical_key)
+    label = _merged_label(cluster)
+    stored_in = input.namespace if label is None else labels.store_namespace(input.namespace, label)
+    same_key = _canonical_member(cluster, canonical_key, stored_in)
     tags = _union_preserving_order(cluster, "tags")
     memory_id = (
         str(same_key["memory_id"])
@@ -219,7 +225,7 @@ def _consolidation_canonical_row(
     )
     row: dict[str, Any] = {
         "org": input.org,
-        "namespace": input.namespace,
+        "namespace": stored_in,
         "agent": input.agent,
         "user_id": input.user_id,
         "session_id": _CANONICAL_SESSION,
@@ -298,8 +304,8 @@ def _consolidation_canonical_row(
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",
-        # Built from rows of its own namespace, never from a labelled row.
-        **label_scope.head_defaults(),
+        # The union of the merged rows' labels, which a summary of them keeps.
+        **(label_scope.head_defaults() if label is None else labels.label_columns(label)),
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard
@@ -398,6 +404,8 @@ SELECT
     m.temporal_anchor,
     m.temporal_confidence,
     m.sensitivity,
+    m.input_namespaces,
+    m.reach_removed,
     e.embedding,
     -- Aliased: `loom.memory` has an `entities` column too, so ClickHouse names the
     -- unaliased item `e.entities`, which no reader of these rows takes. The entity
@@ -708,15 +716,40 @@ class _EmbedFailed(_Unmerged):
     drop, reason = "embed_failed", "the summary could not be embedded"
 
 
-def _canonical_member(cluster: list[dict[str, Any]], canonical_key: str) -> dict[str, Any] | None:
-    """The merged row the canonical row writes over: the one at its identity key."""
+def _canonical_member(
+    cluster: list[dict[str, Any]], canonical_key: str, namespace: str | None = None
+) -> dict[str, Any] | None:
+    """The merged row the canonical row writes over: the one at its identity key, under
+    `namespace` when given, the name the summary is stored under."""
     return next(
         (
             r
             for r in cluster
-            if r["memory_key"] == canonical_key and r.get("session_id") == _CANONICAL_SESSION
+            if r["memory_key"] == canonical_key
+            and r.get("session_id") == _CANONICAL_SESSION
+            and (namespace is None or r.get("namespace", namespace) == namespace)
         ),
         None,
+    )
+
+
+async def _summary_label(input: _Identity, cluster: list[dict[str, Any]]) -> str:
+    """The name a summary of `cluster` is stored under: the target's derived shadow when
+    the label it keeps (`_merged_label`) names a namespace. That label's set and removal
+    entries are stored first (`labels.record_write`)."""
+    label = _merged_label(cluster)
+    if label is None:
+        return input.namespace
+    actor = writer_actor(fallback="process:consolidation") or ""
+    await labels.record_write(input.org, input.namespace, label, actor=actor)
+    return labels.store_namespace(input.namespace, label)
+
+
+def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
+    """The label of a summary of `cluster`: every entry and removal a merged row carries
+    (`labels.stored_label`); None when no merged row names or drops a namespace."""
+    return label_rules.stored_label(
+        label_rules.joined(*(label_rules.row_label(r) for r in cluster)), None
     )
 
 
@@ -753,16 +786,19 @@ async def _summary_target(
     the cluster's own (`_cluster_key`) when another cluster of the pass claimed it or it
     holds a live row the merge never read. A merged row at the key must still be as the
     merge read it (`_held_since`). A `high` summary never takes a merged row's key: that
-    row's vectors are retired with it rather than left for a fence to hide."""
+    row's vectors are retired with it rather than left for a fence to hide. The head is
+    read under the name the summary is stored under (`_summary_label`), the target's
+    derived shadow for a labelled one, alone."""
+    namespace = await _summary_label(input, cluster)
     for key in (canonical_key, _cluster_key(canonical_key, cluster)):
-        over = _canonical_member(cluster, key)
+        over = _canonical_member(cluster, key, namespace)
         if key in claimed or (high and over is not None):
             continue
         claimed.add(key)  # before the read: the pass's clusters run concurrently
         head = await memory_repo.get_by_key(
             memory_repo.Identity(
                 org=input.org,
-                namespace=input.namespace,
+                namespace=namespace,
                 agent=input.agent,
                 user_id=input.user_id,
                 session_id=_CANONICAL_SESSION,
@@ -772,6 +808,7 @@ async def _summary_target(
             strong=True,
             scope=WHOLE_NAMESPACE,
             include_tombstoned=True,  # a deleted head is written over, above it
+            stored_only=namespace != input.namespace,
         )
         live = head if head is not None and head.tombstoned_at is None else None
         if over is None and live is not None:
@@ -892,7 +929,7 @@ async def _write_canonical(
         raise _Forgotten() from e
     except _VectorOwed as owed:  # the delivery worker builds it
         log.warning("consolidate: the summary's vector is left owed: %s", owed)
-    if _canonical_member(cluster, canonical_key) is not None:
+    if _canonical_member(cluster, canonical_key, canonical_row["namespace"]) is not None:
         await _link_carried(ch, input, str(canonical_row["memory_id"]))
     return canonical_row
 
@@ -936,7 +973,7 @@ def _canonical_embedding_row(
 ) -> dict[str, Any]:
     return memory_repo.build_embedding_row(
         org=input.org,
-        namespace=input.namespace,
+        namespace=row["namespace"],
         agent=input.agent,
         user_id=input.user_id,
         session_id=_CANONICAL_SESSION,
@@ -958,6 +995,7 @@ def _canonical_embedding_row(
         valid_at=row["valid_at"],
         files=list(row["files"]),
         concepts=list(row["concepts"]),
+        **label_scope.carried(row, label_scope.DEPENDENT_COLUMNS),
     )
 
 
@@ -976,6 +1014,7 @@ async def _retire_merged(
     *,
     canonical_key: str,
     now_naive: datetime,
+    namespace: str | None = None,
 ) -> _Retired:
     """Tombstone the merged-from rows (except the canonical itself) and answer the ids
     tombstoned, with the keys of those left live beside the summary: held since the
@@ -986,12 +1025,13 @@ async def _retire_merged(
     restore."""
     from server.memory.app.set_chunks import tombstone_set_chunks_fail_open
 
-    kept = _canonical_member(cluster, canonical_key)
+    namespace = namespace or input.namespace  # the name the summary is stored under
+    kept = _canonical_member(cluster, canonical_key, namespace)
     if kept is not None:
         # The summary wrote over it and has no verbatim chunks: the old value's go.
         await tombstone_set_chunks_fail_open(
             org=input.org,
-            namespace=input.namespace,
+            namespace=namespace,
             memory_key=canonical_key,
             user_id=input.user_id,
             ch=ch,
@@ -1318,7 +1358,12 @@ async def handle_memory_consolidate(
             )
             with governance_journal.not_journalled("memory.consolidate"):
                 retired = await _retire_merged(
-                    ch, input, cluster, canonical_key=canonical_key, now_naive=now_naive
+                    ch,
+                    input,
+                    cluster,
+                    canonical_key=canonical_key,
+                    now_naive=now_naive,
+                    namespace=canonical_row.get("namespace"),
                 )
             await _record_consolidation_run(
                 ch,

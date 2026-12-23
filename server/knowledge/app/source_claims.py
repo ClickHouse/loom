@@ -3,8 +3,9 @@ across every Loom process.
 
 Every route that writes `loom.documents` rows of a source (text writes, metadata edits,
 deletes, ingests, restores, moves, dataset approvals, source rewrites) holds
-`knowledge-source:{org}:{namespace}:{source_uri}` from its re-read of the source's head to
-the end of its inserts, and decides from that re-read alone. So no write of the source
+`knowledge-source:{org}:{namespace}:{source_uri}` (a derived shadow's source under its
+target's name) from its re-read of the source's head to the end of its inserts, and
+decides from that re-read alone. So no write of the source
 lands between another's read and its insert, whoever wrote it, and a revision number is
 taken once under either storage authority. Embedding and uploads run before the claim.
 A claim is not re-entrant: a task that asks again for one it holds, or one the task that
@@ -17,11 +18,12 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from server.core import leases
+from server.core import label_scope, leases, naming
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from server.memory.domain import labels as label_rules
 from server.observability.otel import traced
 
 # The claim's key TTL: the block it covers gets 24 s of it, each statement 9 s.
@@ -38,8 +40,9 @@ _WAVE_MAX = 100  # not a setting: a bound on one statement's size
 
 
 def claim_name(org: str, namespace: str, source_uri: str) -> str:
-    """The key every build takes for the source."""
-    return f"knowledge-source:{org}:{namespace}:{source_uri}"
+    """The key every build takes for the source, the same for a namespace and its derived
+    shadow: a source has one current document across both names."""
+    return f"knowledge-source:{org}:{naming.target_of(namespace)}:{source_uri}"
 
 
 class ClaimNested(RuntimeError):
@@ -214,3 +217,30 @@ async def heads_under_claim(
         rows=rows,
         moved=frozenset(u for u in whole if version_of(rows[u]) != version_of(read[u])),
     )
+
+
+async def served_document(
+    org: str, namespace: str, source_uri: str, *, include_superseded: bool = False
+) -> DocumentRow | None:
+    """The document at `source_uri` the request is served under `namespace`'s target and
+    the target's derived shadow: of the head under each name, read as an own write is, the
+    newest the request's label scope of the target admits
+    (`server.memory.domain.labels.pair_of`). The shadow is read only when the scope admits
+    a label set there, since no other shadow row could be served. `include_superseded`
+    keeps a deleted head, as `documents.get_one` does."""
+    # served: the caller serves the row returned, which the scope admits
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    shadow = naming.shadow_of(target)
+    names = [target, shadow] if scope.shadows.get(shadow) else [target]
+    rows = [
+        row
+        for name in names
+        if (
+            row := await documents_repo.get_one(
+                org, name, source_uri, include_superseded=include_superseded, own_write=True
+            )
+        )
+        is not None
+    ]
+    return label_rules.pair_of(rows, scope).served

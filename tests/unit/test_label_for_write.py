@@ -484,8 +484,12 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     async def upsert(input: Any, **_: Any) -> Any:
         return KnowledgeUpsertOutput.model_construct(written=written, outcome=outcome, revision=2)
 
+    async def no_document(*_: Any, **__: Any) -> Any:
+        return None
+
     world.records["tok:jti-x::"] = _reads("c")
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(writes.source_claims, "served_document", no_document)
     monkeypatch.setattr(writes.audit, "emit", emit)
     monkeypatch.setattr(writes, "writer_actor", lambda: "sa:x")
     monkeypatch.setattr(

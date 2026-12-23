@@ -164,7 +164,10 @@ class ValidationError(LoomServerError):
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
     `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
     for `labels` or `derived_from` naming a derived shadow, and
-    `declares_derivation_required` for `derived_from_complete`. Nothing was written."""
+    `declares_derivation_required` for `derived_from_complete`. Nothing was written.
+    `memory.promote` answers it with `reason` `labelled_row` for a row that carries a label
+    or a removal: the shared layer carries neither, so the copy would reach readers the
+    label leaves out; nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -766,7 +769,10 @@ class PreconditionFailedError(LoomServerError):
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
     `curator.status` reports it closed. `code.repo_group.set` answers it with
     `current_version` when `if_version` is stale, 0 where no live group has the name: list
-    the group again and send that version, or 0 to create it. `org.sso.set`, `org.sso.get`
+    the group again and send that version, or 0 to create it. `memory.record.write`
+    answers it with `current_version` when `if_record_version` is not the version of the
+    key's active record the caller is served, '' where it is served none: query the
+    record again and send that version, or `absent`. `org.sso.set`, `org.sso.get`
     and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
     an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
     an issuer that is the deployment's own or not a public https host, and for a second

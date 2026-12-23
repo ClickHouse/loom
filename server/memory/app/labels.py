@@ -16,19 +16,28 @@ A write whose label names a namespace is stored in its target's derived shadow
 and serves labelled rows; until then it is refused with the fleet gate's one refusal. Its
 label set and removal entries are written first (`record_write`), so no row is stored
 without them.
+
+A key, a record key and a memory id have one current version across a target and its
+shadow: `key_pair` and `record_pair` read the live versions under both names and split
+them into the one the request is served and the rest (`server.memory.domain.labels.Pair`).
+A keyed write compares against the served version alone, stores the union of its label
+and the label of the version it replaces, and tombstones the rest.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth import namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import grant_cache, naming, pg
+from server.core import grant_cache, label_scope, naming, pg, request_work
+from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
     DerivationRequiredError,
@@ -41,7 +50,16 @@ from server.core.ttl_cache import TtlCache
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
-from server.memory.domain.labels import Evidence, LabelSet, Principal, Refusal, TargetFacts, ns_of
+from server.memory.domain.labels import (
+    Evidence,
+    LabelSet,
+    Pair,
+    Principal,
+    Refusal,
+    RowLabel,
+    TargetFacts,
+    ns_of,
+)
 from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
 from server.memory.store import label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
@@ -49,9 +67,14 @@ from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
 
+log = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.api.models_labels import LabelFields
+    from server.memory.store import Identity, MemoryRow
+    from server.memory.store.records import ActiveRecord
     from server.operations.base import Operation
 
 DERIVATION_REQUIRED_TEXT: Final = (
@@ -182,7 +205,9 @@ class WriteContext:
         )
 
 
-async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
+async def label_for_write(
+    ctx: WriteContext, declared: Declared, *, replaced: RowLabel | None = None
+) -> LabelSet:
     """The write's label, or its refusal: 422 `label_shadow` for a declaration that names a
     derived shadow, `derivation_unknown` for a run it may not cite, `derived_from_mirror`,
     `label_too_wide` and, on an op that is not stable, `derivation_required`; 503
@@ -190,7 +215,18 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     op stores a bot's undeclared write without a label (`checked` false). Last, a label
     that names a namespace waits for every live build to store labelled rows, and one that
     drops a namespace for every reader of the target for every build to apply removals:
-    503 `rollout_incomplete` until then."""
+    503 `rollout_incomplete` until then. `replaced`: the label of the version the write
+    revises, when that version is served to the writer, which the answer keeps
+    (`labels.union`). The writer rule and kind go on the call's ledger row."""
+    label = await _computed(ctx, declared)
+    if replaced is not None:
+        label = rules.union(replaced, label)
+    request_work.note_writer(label.writer_rule, label.writer_kind)
+    return label
+
+
+async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
+    """`label_for_write`'s label from the write's own evidence and declarations."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
@@ -405,6 +441,94 @@ async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str
             if owner and owner.lower() == person:
                 return n
     return ""
+
+
+# --- One current version per key --------------------------------------------------------
+
+
+async def key_pair(
+    identity: Identity,
+    memory_key: str,
+    *,
+    scope: ReadFilters,
+    strong: bool = True,
+    own_actor: str = "",
+) -> Pair[MemoryRow]:
+    """The key's live versions under its target and the target's derived shadow, split by
+    the request's label scope of the target: the version it is served, and the rest.
+    `own_actor`, a write's writer (`memory.update_by_id`, `memory.delete`,
+    `memory.unpin`), is served its own shadow versions too."""
+    import server.memory.store as memory_repo
+
+    rows = await memory_repo.live_heads_of_key(identity, memory_key, scope=scope, strong=strong)
+    current = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
+    return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
+
+
+async def record_pair(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    *,
+    identity: tuple[str, str, str] | None = None,
+    ch: Any = None,
+) -> Pair[ActiveRecord]:
+    """The key's active records under its target and the target's derived shadow (the
+    writer `identity`'s alone when given), split by the request's label scope of the
+    target as `key_pair` splits a memory key's versions."""
+    from server.memory.store import records as records_store
+
+    rows = await records_store.active_records_of_key(
+        org, namespace, schema_name, memory_key, identity=identity, ch=ch
+    )
+    current = await label_scope.scope(org, [naming.target_of(namespace)])
+    return rules.pair_of(rows, current)
+
+
+async def supersede(rows: Sequence[MemoryRow], *, trace: str) -> int:
+    """Tombstone each of `rows`, live versions of a key under the other name than the one
+    a keyed write just stored, with their vectors and chunks, so no read or search leg
+    serves the replaced text. Each tombstone is drawn over the version read and sends no
+    webhook, writes no audit row and refuses no value: a reader the version was hidden
+    from learns nothing of it. A version that moved since the read is left: a newer write
+    stands, and reads resolve the pair by its served version. Returns how many were
+    tombstoned."""
+    import server.memory.store as memory_repo
+    from server.memory.app import set_chunks
+    from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+    from server.memory.store.rows import version_over
+
+    done = 0
+    for row in rows:
+        version = version_over(row)
+        tombstone = memory_repo.build_memory_version_row(
+            row,
+            version=version,
+            updated_at=memory_repo.written_now(),
+            tombstoned_at=datetime.now(UTC),
+            source_trace=trace,
+            expires_at=None,
+        )
+        try:
+            await memory_repo.insert_versions_over_heads([tombstone], [row], exact=True)
+        except (AdmissionContendedError, HeadMoved):
+            continue
+        done += 1
+        await memory_repo.tombstone_embeddings_for_key(
+            row.org,
+            row.namespace,
+            row.agent,
+            row.user_id,
+            row.session_id,
+            row.memory_key,
+            ts=naive_utc_now(),
+            version=version,
+        )
+        await set_chunks.tombstone_row_chunks_fail_open(row)
+    if done:
+        log.debug("label pair: %d hidden version(s) superseded", done)
+    return done
 
 
 # The label sets and removal entries this process stored, so a later write of the same
