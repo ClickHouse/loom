@@ -191,8 +191,8 @@ row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
-row's `on_expire` and `expire_reason` with it, and so does a `memory.restore`. With
-`memory_keys`, an agent's touch leaves each
+row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of a deleted
+memory. With `memory_keys`, an agent's touch leaves each
 [protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
 lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
 namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.

@@ -390,15 +390,17 @@ def _wait(ctx: pass_context.PassContext) -> float:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["first", "last"])
 @pytest.mark.parametrize("count", [4, 5])
 async def test_every_namespace_has_its_turn_a_day_however_many_there_are(
-    world: _World, monkeypatch: pytest.MonkeyPatch, count: int
+    world: _World, monkeypatch: pytest.MonkeyPatch, count: int, failing: str
 ) -> None:
-    """A page that leaves some is followed soon, though a namespace of it failed; the last
-    page, a full one too, by the next day's first."""
+    """A page that leaves some is followed soon and the last page, a full one too, by the
+    next day's first, whichever of them a namespace failed on."""
+    away = "n0" if failing == "first" else f"n{count - 1}"
 
     async def window_days(org: str, namespace: str) -> int | None:
-        if namespace == "n0":
+        if namespace == away:
             raise TimeoutError("the retention could not be read")
         return None
 

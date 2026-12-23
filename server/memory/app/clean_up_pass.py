@@ -111,6 +111,10 @@ async def run() -> dict[str, int]:
         pass_context.mark_behind(despite_failures=True)
     else:
         pass_context.set_cursor(json.dumps(["", ""]))
+        if after != ("", ""):
+            # A round of several passes: a sooner retry would run all of it again without
+            # backing off, since its clean passes reset the failure streak.
+            pass_context.skip_partial_retry()
     return done
 
 
