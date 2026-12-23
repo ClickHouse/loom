@@ -443,14 +443,14 @@ def _strip_subqueries(pred: str) -> str:
     return "".join(out)
 
 
-_LAMBDA = re.compile(r"\b[a-z_]+\s*->")
+_LAMBDA = re.compile(r"\b([a-z_]+)\s*->")
 
 
 def _strip_lambdas(pred: str) -> str:
-    """Remove every `name -> body`, up to the `,` or `)` that ends its body: a lambda's
-    parameter names no column inside its body (`CONSENT_NS` names its parameter
+    """Blank each lambda's parameter inside its body, up to the `,` or `)` that ends the
+    body: the parameter names no column there (`CONSENT_NS` names its parameter
     `namespace`, so a list scope's rewrite of `namespace = {ns:String}` reaches it), and
-    names a column again outside it."""
+    names a column again outside it. Every other name in the body is still read."""
     while (found := _LAMBDA.search(pred)) is not None:
         depth = 0
         end = found.end()
@@ -460,25 +460,27 @@ def _strip_lambdas(pred: str) -> str:
                 break
             depth += {"(": 1, "{": 1, "[": 1, ")": -1, "}": -1, "]": -1}.get(char, 0)
             end += 1
-        pred = pred[: found.start()] + pred[end:]
+        body = re.sub(rf"\b{found.group(1)}\b", "0", pred[found.end() : end])
+        pred = pred[: found.start()] + body + pred[end:]
     return pred
 
 
 def _compared_columns(pred: str) -> set[str]:
-    """The names a predicate compares with `=`, `IS` or `IN`, outside its subqueries and
-    its lambdas' bodies."""
+    """The names a predicate compares with `=`, `IS` or `IN`, outside its subqueries,
+    leaving out a lambda's parameter inside its body."""
     outer = _strip_lambdas(_strip_subqueries(pred))
     return set(re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer))
 
 
 def test_a_lambda_parameter_names_no_column_only_inside_its_body() -> None:
     """Fails when the column check reads a lambda's parameter as a column, or skips the
-    name outside the lambda, where it is one."""
+    name outside the lambda, where it is one, or a column the lambda's body compares."""
     from server.erasure.store.predicates import CONSENT_NS
 
     assert _compared_columns(CONSENT_NS) == set()
     assert _compared_columns(f"{CONSENT_NS} OR namespace = {{ns:String}}") == {"namespace"}
     assert _compared_columns("has(xs, x -> x = 1) AND x IN {v:Array(String)}") == {"x"}
+    assert _compared_columns("arrayExists(t -> bogus = t, tags)") == {"bogus"}
 
 
 def test_every_predicate_column_exists_on_its_table() -> None:
