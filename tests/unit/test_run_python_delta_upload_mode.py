@@ -334,6 +334,39 @@ def test_a_python_checkout_another_entry_names_is_left_alone(repos, monkeypatch,
     assert not Path(str(repos["calls"])).exists()
 
 
+def test_a_go_checkout_named_for_the_manual_pass_is_left_alone(repos, monkeypatch, capsys) -> None:
+    """An entry that names no producer and whose tree calls for Go and Python gets the manual
+    pass in the checkout the caller names. The Go worker moves its own without the entry
+    lock, so the pass stops there before git writes."""
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from tests.unit.code_fixtures import repo_config
+
+    base = Path(str(repos["tmp"])) / "entry"
+    go = Path(str(repos["checkout"])).rename(f"{base}.go")
+    (go / "a.py").write_text("edited\n")
+    cfg = repo_config(
+        org="org", namespace="code-x", git_dir=str(repos["bare"]), scip_checkout_dir=str(base)
+    )
+    head = str(repos["c2"])
+    monkeypatch.setenv("CHECKOUT_ARG", str(go))
+    ident = _real_ident(
+        monkeypatch,
+        capsys,
+        cfg,
+        py_worker=False,
+        wm=str(repos["c1"]),
+        head=head,
+        extra={TREE_KEY: f"{head}:{tree_scope(cfg)}:go,python"},
+    )
+
+    done = _script({**repos, "checkout": go}, **_replay(repos, ident))
+
+    assert done.returncode != 0, done.stdout
+    assert "it is the go tier's checkout of org/code-x" in done.stderr
+    assert _git(go, "rev-parse", "HEAD") == repos["c1"]
+    assert (go / "a.py").read_text() == "edited\n"
+
+
 def _worker_checkout(path: Path, bare: Path, sha: str) -> None:
     """A checkout made as the compiler worker makes one: `git init`, then one commit
     fetched from the bare clone onto `refs/loom/scip-head`. It names no origin."""

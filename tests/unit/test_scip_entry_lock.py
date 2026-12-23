@@ -287,6 +287,64 @@ async def test_scip_full_judges_the_head_it_builds_not_the_branch_tip(capsys) ->
     assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("named", "why"),
+    [
+        ("checkout", "the go tier's checkout of acme/code-web"),
+        ("link", "the go tier's checkout of acme/code-web"),
+        ("checkout/src", "the go tier's checkout of acme/code-web"),
+        ("shares-git", "the go tier's checkout of acme/code-web"),
+        ("api", "the clang tier's checkout of acme/code-api"),
+        ("checkout.clang", ""),
+        ("mine", ""),
+    ],
+)
+def test_scip_full_builds_in_no_checkout_another_tier_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, named: str, why: str
+) -> None:
+    """Go is the primary tier and the tree published with A calls for Go and C++. The Go
+    worker moves its checkout without the entry lock scip-full holds, so a --checkout that
+    leads there is refused before the build, as is another entry's."""
+    from server.cli import code_scip
+    from server.code.app.index import scip_full
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    go = tmp_path / "checkout"
+    for name in ("checkout/src", "checkout.clang", "shares-git", "api", "mine", "bare.git"):
+        (tmp_path / name).mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(go)], check=True)
+    (tmp_path / "link").symlink_to(go, target_is_directory=True)
+    (tmp_path / "shares-git" / ".git").symlink_to(go / ".git", target_is_directory=True)
+    (tmp_path / "scip-clang").touch()
+    monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
+    monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: "")
+    web, api = (
+        repo_config(
+            org="acme",
+            namespace=f"code-{name}",
+            git_dir=str(tmp_path / "bare.git"),
+            scip_producer=producer,
+            scip_checkout_dir=str(tmp_path / checkout),
+        )
+        for name, producer, checkout in (("web", "go", "checkout"), ("api", "clang", "api"))
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [web, api])
+    build = AsyncMock(side_effect=scip_full.FullIndexFailed(1, "the build ran"))
+    monkeypatch.setattr(scip_full, "full_index", build)
+    head, repo = "a" * 40, AsyncMock()
+    repo.get_states.return_value = {
+        "git_head": head,
+        TREE_KEY: f"{head}:{tree_scope(web)}:go,clang",
+    }
+    args = argparse.Namespace(checkout=str(tmp_path / named), jobs=0, apply_delta="", keep_delta="")
+    with patch("server.code.store.index.CodeRepo", return_value=repo):
+        code = asyncio.run(code_scip._scip_full_locked(args, "acme", "code-web", web))
+    assert (code, build.await_count) == ((2, 0) if why else (1, 1))
+    assert why in capsys.readouterr().err
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("producer", ["go", "none"])
 async def test_scip_full_skips_an_entry_that_can_never_run_clang_before_its_first_index(

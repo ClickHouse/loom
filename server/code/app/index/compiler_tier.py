@@ -38,12 +38,13 @@ from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
 from server.code.app.index.local_paths import path_entry_reason
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
-from server.code.app.index.producer_inference import worker_owns
+from server.code.app.index.producer_inference import runnable_producers, worker_owns
 from server.code.app.index.repo_modes import make_repo_dir, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, data_limited, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
 from server.code.domain.index.repos import (
     checkout_for,
     entry_checkout,
@@ -667,6 +668,26 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
         return "it is the entry's own checkout; give the tier a directory of its own"
     if any(_same_tree(tree, entry_checkout(c)) for c in configured_repos()):
         return "it is another entry's checkout; give each entry a directory of its own"
+    return ""
+
+
+def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
+    """Why `producer` must not move `tree`, a checkout the caller names, '' when it may: a
+    tier that does not work under the entry lock the caller holds (each of the entry's but
+    clang's, any of another entry's) moves it. A folder inside such a tree counts, and so
+    does one whose `.git` leads to it. Run in a thread, as `shared_tree`."""
+    from server.code.domain.index.repos import local_repos
+
+    git_dir = _checkout_git_path(tree, "--absolute-git-dir")
+    named = {str(tree), str(git_dir.parent if git_dir else tree)}
+    for c in (cfg, *local_repos()):
+        own = ("clang", producer) if (c.org, c.namespace) == (cfg.org, cfg.namespace) else ()
+        for p in runnable_producers(c):
+            if p in own or p not in TIER_PRODUCERS:
+                continue
+            # a tier `shared_tree` keeps out of its checkout moves nothing there
+            if any(_same_tree(t, checkout_for(c, p)) for t in named) and not shared_tree(c, p):
+                return f"it is the {p} tier's checkout of {c.label}"
     return ""
 
 

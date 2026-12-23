@@ -136,15 +136,18 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
     """The checkout, bare repository and scip-clang binary, and what is missing.
 
     Absolute, as every path the sandbox mounts must be: bwrap runs the job in
-    another directory. Without --checkout the tier's own tree, made if missing."""
+    another directory. Without --checkout the tier's own tree, made if missing. A
+    --checkout another tier works in is refused (`compiler_tier.others_tree`)."""
     from server.code.app.index import scip_full
-    from server.code.app.index.compiler_tier import resolve_binary, resolve_checkout
+    from server.code.app.index.compiler_tier import others_tree, resolve_binary, resolve_checkout
     from server.settings import settings
 
     bare, missing = Path(cfg.git_dir), []
     if args.checkout:
         checkout = Path(args.checkout)
         missing = [str(p) for p in (checkout, bare) if not p.exists()]
+        if not missing and (taken := others_tree(cfg, scip_full.PRODUCER, checkout)):
+            missing = [f"a checkout for clang other than {checkout} ({taken})"]
     else:
         checkout, bare, why = resolve_checkout(cfg, scip_full.PRODUCER)
         missing = [why] if why else []

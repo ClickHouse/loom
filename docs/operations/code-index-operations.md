@@ -1185,7 +1185,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   the harness and six more for the checkout move, the apply and the repack.
   `loom code scip-full` runs the same index by hand (`--keep-delta` saves the delta so an
   interrupted apply can be re-run with `--apply-delta`), and `loom code scip-delta` one
-  delta pass, which prints a `RESULT:` line.
+  delta pass, which prints a `RESULT:` line. `--checkout` names another tree for that run.
+  A tree that another tier or another entry works in is refused, also through a link, and
+  `run_python_delta.sh` refuses one too.
 - **C/C++ submodules.** The tier fetches submodule pins with the entry's access
   token, so a private submodule whose `.gitmodules` URL is an absolute https URL under
   the remote's owner needs no other credential. The owner is matched as written, case
