@@ -118,6 +118,11 @@ class SourceRef(BaseModel):
     status: str
 
 
+# `FactRow` names `SourceRef`, defined below it. Built here, a reader of its fields
+# finds their types and tags before the first call validates one.
+FactRow.model_rebuild()
+
+
 class FactsListOutput(OmitsEmptyIdentity, AudienceEcho):
     # The matching triples in `sort_by` order. Without `as_of`, only the triples a live
     # memory's current value states and whose interval has not ended.
