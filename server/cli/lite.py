@@ -769,8 +769,8 @@ def _llm_kept(
     elif elsewhere and (_llm_chosen(settings, named) or (data / "metadata").is_dir()):
         said = []  # their fix is the option, which refuses there
     elif settings.llm_provider == "none":
-        # An explicit opt-out, which no key infers (so an LLM chosen); one in Lite's
-        # environment is named above (`_llm_shadowing`).
+        # An explicit opt-out: no model or key infers none, so `_llm_chosen` holds for
+        # it too. One in Lite's environment is named above (`_llm_shadowing`).
         where = SETTINGS_FILE
         if "llm_provider" not in settings.loaded_from("env_file"):
             where = "the file LOOM_SETTINGS_FILE names"
