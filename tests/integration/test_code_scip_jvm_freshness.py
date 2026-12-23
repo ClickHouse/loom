@@ -25,7 +25,7 @@ from server.code.workers import scip_apply
 from server.code.workers import scip_jvm_delta as w
 from server.core.ch import get_client
 from server.workers import pass_context
-from tests.integration._resources import unique_org
+from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
 
 A, B, EARLIER = "a" * 40, "b" * 40, "c" * 40
@@ -43,7 +43,11 @@ def _files(ch_client: Any, org: str, ns: str, rows: list[tuple[str, datetime, st
     )
 
 
-async def _upload_and_apply(org: str, ns: str, delta: ScipDelta) -> scip_apply.CodeScipApplyResult:
+async def _upload_and_apply(
+    org: str, ns: str, delta: ScipDelta, monkeypatch: pytest.MonkeyPatch
+) -> scip_apply.CodeScipApplyResult:
+    """Stage `delta` as a batch of one part and run an apply pass over the batches `org`
+    staged: another test's pending batch in the same ClickHouse is not this one's."""
     repo, batch_id = CodeRepo(), str(uuid.uuid4())
     await repo.insert_scip_part(org, ns, batch_id, 0, delta.model_dump_json(), "")
     await repo.upsert_scip_batch(
@@ -51,7 +55,8 @@ async def _upload_and_apply(org: str, ns: str, delta: ScipDelta) -> scip_apply.C
     )
     pass_context.begin("code_scip_apply")
     try:
-        return await scip_apply.run_pass()
+        with own_scip_batches(monkeypatch, org):
+            return await scip_apply.run_pass()
     finally:
         pass_context.clear()
 
@@ -99,7 +104,7 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
             for n, p in enumerate((OLD, SAME, CHANGED, CHANGED_KT))
         ],
     )
-    result = await _upload_and_apply(org, ns, delta)
+    result = await _upload_and_apply(org, ns, delta, monkeypatch)
     assert (result.batches_applied, result.errors) == (1, [])
     state = await repo.all_state(org, ns)
     mark = state["scip_commit_jvm"]
@@ -111,7 +116,7 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
 
     # the build for B applies: every file the fast tier holds is the content it read
     later = ScipDelta(delta_version=3, commit=B, indexed_at=indexed_at + 60, files=[])
-    assert (await _upload_and_apply(org, ns, later)).batches_applied == 1
+    assert (await _upload_and_apply(org, ns, later, monkeypatch)).batches_applied == 1
     assert await repo.scip_stale_paths(org, ns, asked) == set()
 
 
@@ -143,7 +148,7 @@ async def test_a_rebuild_dates_the_cleared_watermark(
         indexed_at=indexed_at,
         files=[ScipFile(path=path, symbols=[ScipSymbol(qualified_name="q", line_start=1)])],
     )
-    assert (await _upload_and_apply(org, ns, delta)).batches_applied == 1
+    assert (await _upload_and_apply(org, ns, delta, monkeypatch)).batches_applied == 1
     assert (await repo.all_state(org, ns))["scip_commit_jvm"]["updated_at"] == reached_a
     if keyed:
         key = {"rules": 1, "tools": ["mvn"], "at": A, "left_out": True}

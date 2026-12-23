@@ -5561,7 +5561,8 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
     is written as `C2`'s and the watermark does not move. Where the upload's record of
     `C1` has landed too, the batch stays pending, and the next pass applies `C1`'s delta at
     `C1`; where the record still names `C2`, the batch is recorded failed, and where it
-    cannot be read again, the batch stays pending."""
+    cannot be read again, the batch stays pending until a pass that reads it records it
+    failed, so no pass of another test meets it."""
     org, ns = unique_org("scip-ts-rebound"), "code-ts-rebound"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
@@ -5595,6 +5596,11 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
     if record == "unread":
         assert (result.batches_held, result.batches_failed) == (1, 0)
         assert status.get("status") == "pending"
+        after = scip_apply.CodeScipApplyResult()
+        with own_scip_batches(monkeypatch, org):  # the record reads again
+            await scip_apply._run(after)
+        assert after.batches_failed == 1
+        assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "failed"
         return
     if record == "kept":
         assert result.batches_failed == 1
