@@ -603,3 +603,16 @@ async def test_a_whole_identifier_search_an_older_server_answered_raises(
     assert sent[1]["contains_whole"] is True and sent[1]["contains"] == "x-ab-12"
     err = raised.value
     assert (err.fields, err.stored, err.code) == (("contains_whole",), False, "NOT_APPLIED")
+
+
+def test_an_import_whose_entries_labels_an_older_server_dropped_raises() -> None:
+    """Fails when an import whose entries sent `labels` is taken from an answer without
+    `labels_applied`: a server a release behind drops each entry's `labels` unnamed."""
+    payload = {"entries": [{"value": "a", "labels": []}, {"value": "b"}]}
+    older = {"totals": {"written": 2}, "results": [], "dry_run": True}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("memory.import", payload, older)
+    assert raised.value.fields == ("labels",)
+    applied = {**older, "labels_applied": 1}
+    assert _post("memory.import", payload, applied) == applied
+    assert _post("memory.import", {"entries": [{"value": "b"}]}, older) == older

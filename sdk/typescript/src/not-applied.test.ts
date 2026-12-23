@@ -63,6 +63,18 @@ describe("an answer that did not apply a sent field", () => {
     expect((err as OlderReplicaError).fields).toEqual(["expected_revision"]);
   });
 
+  it("an import whose entries' labels an older server dropped throws", async () => {
+    const body = { entries: [{ value: "a", labels: [] }, { value: "b" }] };
+    const older = { totals: { written: 2 }, results: [], dry_run: true };
+    const err = await transport(older)
+      .post("memory.import", body)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect((err as NotAppliedError).fields).toEqual(["labels"]);
+    const applied = { ...older, labels_applied: 1 };
+    expect(await transport(applied).post("memory.import", body)).toEqual(applied);
+  });
+
   it("an answer that names a sent field throws even with its proof", async () => {
     const err = await transport({ ...N_UPSERT, ...N1_UPSERT })
       .post("knowledge.upsert", { expected_revision: 6 })

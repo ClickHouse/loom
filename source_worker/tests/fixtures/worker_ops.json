@@ -935,10 +935,32 @@
           "maxLength": 40,
           "type": "string"
         },
+        "derived_from_run": {
+          "default": "",
+          "maxLength": 128,
+          "type": "string"
+        },
         "document_id": {
           "maxLength": 2048,
           "minLength": 1,
           "type": "string"
+        },
+        "labels": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "mime_type": {
           "pattern": "^text/(plain|markdown)$",

@@ -10,9 +10,16 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.datetimes import to_naive_utc
 from server.memory.api.models_common import _Identity
+from server.memory.api.models_labels import (
+    DERIVED_FROM_REFS_MAX,
+    DerivedRef,
+    LabelFields,
+    LabelReply,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
 from server.memory.domain.sensitivity import Sensitivity
+from server.operations.base import MCP_HIDDEN
 
 # The most entries one call takes; the bulk write conflict-checks every one of them,
 # whatever LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES caps a memory.bulk_set at.
@@ -28,7 +35,7 @@ MAX_IMPORT_TRACE_CHARS = 512  # not a setting: a wire bound
 MAX_IMPORT_CATEGORY_CHARS = 256  # not a setting: a wire bound
 
 
-class _MemoryImportEntry(BaseModel):
+class _MemoryImportEntry(LabelFields):
     # The item's text, stored verbatim (at least one non-whitespace character).
     value: str = Field(..., max_length=MAX_IMPORT_VALUE_CHARS, pattern=r"\S")
     # Labels stored with the item, filterable at recall.
@@ -44,6 +51,16 @@ class _MemoryImportEntry(BaseModel):
     category: str = Field(default="", max_length=MAX_IMPORT_CATEGORY_CHARS)
     # Sensitivity tier; '' = detect from the value, as memory.bulk_set does.
     sensitivity: Sensitivity = ""
+    derived_from: list[DerivedRef] | None = Field(
+        default=None,
+        max_length=DERIVED_FROM_REFS_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Items this entry was derived from, as memory:<namespace>/<key> or "
+            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the "
+            "entry's label. Default none."
+        ),
+    )
 
     @field_validator("source_trace")
     @classmethod
@@ -68,8 +85,11 @@ class MemoryImportInput(_Identity):
     """
 
     # The items to import, 1 to 200: each one's text, and optionally its tags, the time
-    # the source first knew it, its source pointer, a category and a sensitivity tier.
-    entries: list[_MemoryImportEntry] = Field(..., min_length=1, max_length=MAX_IMPORT_ENTRIES)
+    # the source first knew it, its source pointer, a category, a sensitivity tier and
+    # what it was derived from. Validation stops at the first invalid entry.
+    entries: list[_MemoryImportEntry] = Field(
+        ..., min_length=1, max_length=MAX_IMPORT_ENTRIES, fail_fast=True
+    )
     # Make every check and answer each entry's outcome; no memory, link or audit row is written.
     dry_run: bool = False
 
@@ -85,7 +105,7 @@ class MemoryImportInput(_Identity):
         return self
 
 
-class _MemoryImportResult(BaseModel):
+class _MemoryImportResult(LabelReply):
     # The entry's position in the request's `entries`.
     index: int
     # The key the item is stored under, or would be.
@@ -126,3 +146,6 @@ class MemoryImportOutput(BaseModel):
     # True for a dry run: each outcome is what the import would do; no memory, link or audit
     # row was written.
     dry_run: bool = False
+    # How many entries sent `labels` and had their label computed from them, on a dry run
+    # too; a server that does not take per-entry labels answers none.
+    labels_applied: int = 0

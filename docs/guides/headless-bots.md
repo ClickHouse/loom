@@ -523,8 +523,9 @@ A bot's write carries what its run read. When the run read nothing, or the conte
 from elsewhere, the write says so:
 
 - `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin` or `knowledge.upsert` that declares nothing after reading nothing is
-  refused 422 `derivation_required`; a `memory.set` is stored with `label_checked: false`.
+  `memory.pin`, `knowledge.upsert` or `memory.import` entry that declares nothing after
+  reading nothing is refused 422 `derivation_required`; a `memory.set`, or an entry of
+  `memory.bulk_set` or `knowledge.bulk_add`, is stored with `label_checked: false`.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's.
@@ -539,6 +540,22 @@ served only to a reader of every namespace it names; its answer lists them in
 `write_labels` from `ops.capabilities` and holds its writes until it reads `enforced`.
 [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
 [labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
+
+### Ingest writes and derived sources
+
+The bulk writes take the same fields on each entry, and label each entry on its own: an
+entry whose label is refused answers that refusal on its own result, and the other
+entries are stored. Each result carries `label_checked` and `input_namespaces`, and
+`memory.import` answers how many entries' `labels` it applied in `labels_applied`.
+
+A source worker's upload (`knowledge.source.worker.put`) is an ingest write: it stores
+what the upstream holds, so it declares `labels: []` for itself while neither its run nor
+its token recorded a read, and is stored unlabelled with the declaration `implicit`. Once
+the worker's run or token read a namespace, that read labels the upload, as it would any
+write. A source registered as `derived` carries content built from Loom reads: each of
+its uploads sends `labels` (`[]` for one from outside Loom) or `derived_from_run`, and one
+that sends neither is refused 422 `derivation_required` with `cause: derived_source`,
+while the turn goes on.
 
 ## 5. When the bot is quiet
 

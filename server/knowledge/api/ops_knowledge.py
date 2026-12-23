@@ -76,7 +76,7 @@ from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.app.synthesize import handle_knowledge_synthesize
 from server.knowledge.app.writes import (
     handle_knowledge_add,
-    handle_knowledge_bulk_add,
+    handle_knowledge_bulk_add_op,
     handle_knowledge_bulk_delete,
     handle_knowledge_delete,
     handle_knowledge_update_metadata,
@@ -198,9 +198,10 @@ knowledge_bulk_add = Operation(
     name="knowledge.bulk_add",
     input_model=KnowledgeBulkAddInput,
     output_model=KnowledgeBulkAddOutput,
-    handler=handle_knowledge_bulk_add,
+    handler=handle_knowledge_bulk_add_op,
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
     criticality="batch",
 )

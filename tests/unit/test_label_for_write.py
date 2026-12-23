@@ -535,3 +535,42 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
             "derived_from_run": "",
             "derived_from": ["knowledge:c/b.md", "knowledge:r1/d.md"],
         }
+
+
+async def test_an_ingest_writes_implicit_empty_label_stands_while_no_run_read(
+    world: World,
+) -> None:
+    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    assert (got.checked, got.entries, got.declaration) == (True, (), "implicit")
+    assert world.counted == [("knowledge.upsert", "implicit")]
+    assert labels.audit_fields(got, ())["declaration"] == "implicit"
+
+
+async def test_an_ingest_writes_runs_reads_label_it_in_place_of_the_implicit_label(
+    world: World,
+) -> None:
+    world.records["tok:jti-x::"] = _reads("r1")
+    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    assert (got.entries, got.declaration) == (("r1#0",), "")
+    assert world.counted == []
+
+
+async def test_one_call_reads_the_run_evidence_once_for_every_entry(world: World) -> None:
+    world.records["tok:jti-x::"] = _reads("r1")
+    declared = labels.Declared(labels=("r2",))
+    with labels.one_call():
+        first = await labels.label_for_write(_ctx(), declared)
+        second = await labels.label_for_write(_ctx(), labels.Declared())
+    assert world.read_keys.count("tok:jti-x::") == 1
+    assert first.entries == ("r1#0", "r2#0") and second.entries == ("r1#0",)
+    await labels.label_for_write(_ctx(), declared)
+    await labels.label_for_write(_ctx(), declared)
+    assert world.read_keys.count("tok:jti-x::") == 3
+
+
+async def test_a_bulk_entry_answers_its_own_refusal(world: World) -> None:
+    refused = await labels.entry_label(_ctx(op=EXPERIMENTAL), labels.Declared())
+    assert isinstance(refused, DerivationRequiredError)
+    world.fail_records = True
+    with pytest.raises(DerivationPendingError):
+        await labels.entry_label(_ctx(op=EXPERIMENTAL), labels.Declared(labels=()))

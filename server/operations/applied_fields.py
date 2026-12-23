@@ -272,6 +272,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # unlabelled. memory.pin takes memory.set's fields.
     "memory.pin": _LABEL_FIELDS,
     "memory.set": _LABEL_FIELDS,
+    # A server that labels each entry answers `labels_applied`, on a dry run too; one a
+    # release behind drops the entries' `labels` without naming them and answers none.
+    "memory.import": {"entries[].labels": "labels_applied"},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

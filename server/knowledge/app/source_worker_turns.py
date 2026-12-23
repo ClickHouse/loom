@@ -86,12 +86,13 @@ from typing import Any, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
-from server.core import leases, request_work, source_context
+from server.core import leases, naming, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
+    DerivedFromMirrorError,
     ModelCallDeferred,
     ModelCallRefused,
     SecretRefusedError,
@@ -135,6 +136,7 @@ from server.knowledge.app import (
     document_gate,
     mirrors,
     private_sync,
+    removal_audit,
     screening,
     source_claims,
     source_controls,
@@ -178,7 +180,10 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
-from server.observability import metrics
+from server.memory.app import labels as write_labels
+from server.memory.app.provenance import writer_actor
+from server.memory.domain.labels import LabelSet
+from server.observability import audit, metrics
 from server.observability.budget_shape import note_budget_shape
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
@@ -197,6 +202,13 @@ REVOKED_RETIRE_SECONDS = 10.0  # not a setting: bounds the commit's answer
 RECORD_LEASE_WAIT_SECONDS = 1.0  # not a setting: bounds what a record adds to a put's answer
 # The end of a copy's address, which a page of `stored` names as its cursor.
 _ADDRESS_END = re.compile(r"[0-9a-f]{64}")
+# The op whose uploads are labelled (`_upload_label`).
+WORKER_PUT = "knowledge.source.worker.put"
+MIRROR_COPY_LABEL_TEXT = (
+    "This source's copies are read through each document's own access list and carry no "
+    "label: send labels: [] or none, and write a copy derived from Loom reads to a "
+    "namespace source."
+)
 # Why the audit row of a retirement a commit's observations asked for says it happened.
 _REPORTED = retirement_queue.REPORTED
 # The word a claim adds to `server_features` once every live process stores the access
@@ -1394,6 +1406,7 @@ async def _screen_policy(turn: Turn) -> screening.ScreenPolicy:
 
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     now = utc_now()
+    declared = write_labels.source_entry_declaration(_source_options(turn.src), input)
     try:
         turn, permissions, home = await _write_home(turn, input, now)
     except AccessRefused as e:
@@ -1424,8 +1437,28 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         # Counted here, with no source or address, as the write's private scope drops
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
+    label = await _upload_label(turn.src.org, home, declared)
     async with _mirror_scope(turn.src, home):
-        return await _store_upload(turn, input, text, permissions, home, now)
+        return await _store_upload(turn, input, text, permissions, home, now, label)
+
+
+def _source_options(src: KnowledgeSource) -> dict[str, Any]:
+    """The options a worker source's registration stored; {} for any other row."""
+    history = src.worker_history
+    return domain.json_object(history.options_json) if history is not None else {}
+
+
+async def _upload_label(org: str, home: str, declared: write_labels.Declared) -> LabelSet:
+    """The label of an upload stored at `home` (`labels.label_for_write`), from the
+    source's declaration for it (`labels.source_entry_declaration`). A source's copy holds
+    the upstream's text, so its label is the upload's own, never unioned with the copy it
+    replaces. A mirror's copy is read through its own access list and stores no label:
+    one that would carry a label is refused (422 `derived_from_mirror`)."""
+    ctx = write_labels.WriteContext.current(org, home, WORKER_PUT)
+    label = await write_labels.label_for_write(ctx, declared)
+    if write_labels.carries_label(label) and naming.is_mirror_name(home):
+        raise DerivedFromMirrorError(MIRROR_COPY_LABEL_TEXT, namespaces=())
+    return label
 
 
 async def _write_home(
@@ -1491,13 +1524,18 @@ async def _store_upload(
     permissions: access_list.AccessList | None,
     home: str,
     now: datetime,
+    label: LabelSet,
 ) -> KnowledgeSourceWorkerPutOutput:
     """Store the checked upload `text` as the source's copy at `home`, with
-    `permissions` for a mirrored source's copy. A copy with the upload's hash and
-    revision is left as it is, unless the list it holds admits other readers, or is
-    past half the source's bound, so a list the worker reads again keeps the copy
-    readable."""
+    `permissions` for a mirrored source's copy, under `label`: in the derived shadow of
+    `home` for a label that names a namespace, its set and removal entries stored first.
+    A copy with the upload's hash and revision is left as it is, unless the list it holds
+    admits other readers, or is past half the source's bound, so a list the worker reads
+    again keeps the copy readable. A stored copy whose label names a namespace, or rests
+    on a declaration the item sent, leaves one audit row with its label's fields; a plain
+    copy leaves none, as the turn's commit carries the counts."""
     src = turn.src
+    stored_in = write_labels.store_namespace(home, label)
     upload = _checked_upload(input)
     uri = copy_uri(src, input.document_id)
     # No status of its own for either: a worker that does not know one fails its turn on
@@ -1546,7 +1584,7 @@ async def _store_upload(
         # A code every worker build counts against the one document and goes on past.
         raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
     with sequential_reads():  # a replica behind a person's write would say free
-        held = await store.document_at(src.org, home, uri)
+        held = await store.document_at(src.org, stored_in, uri)
         if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
             raise SourceAddressTakenError(
                 "a document the source does not own is at this document's address"
@@ -1577,9 +1615,10 @@ async def _store_upload(
             >= turn.config.max_documents
         ):
             return KnowledgeSourceWorkerPutOutput(status="over_cap")
+    await write_labels.record_write(src.org, home, label, actor=writer_actor() or "")
     request = KnowledgeUpsertInput(
         org=src.org,
-        namespace=home,
+        namespace=stored_in,
         source_uri=uri,
         content=seen.content,
         title=seen.title,
@@ -1588,6 +1627,7 @@ async def _store_upload(
         metadata=metadata,
         source_class="imported",
     )
+    request._label_columns = write_labels.label_columns(label)
     try:
         with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
             await writes.handle_knowledge_upsert(
@@ -1613,6 +1653,19 @@ async def _store_upload(
         await _record(turn, lambda detail, full: holds.hold(detail, entry, full=full))
         raise
     await _admitted(turn, uri)
+    if write_labels.carries_label(label) or label.declaration not in ("", "implicit"):
+        # The address only by its hash: the audit log outlives the document.
+        await audit.emit(
+            event_type=WORKER_PUT,
+            org=src.org,
+            namespace=home,
+            actor=writer_actor() or "-",
+            subject={
+                "source_id": src.source_id,
+                "address_sha256": removal_audit.address_sha256(uri),
+                **write_labels.audit_fields(label, ()),
+            },
+        )
     return KnowledgeSourceWorkerPutOutput(status="stored", source_uri=uri)
 
 

@@ -8521,6 +8521,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.get_by_id": {"audience": "audience"},
     "memory.health": {"audience": "audience"},
     "memory.history": {"audience": "audience"},
+    "memory.import": {"entries[].labels": "labels_applied"},
     "memory.import_curated": {"audience": "audience"},
     "memory.inspect": {"audience": "audience"},
     "memory.instructions_plan": {"audience": "audience"},
@@ -18736,6 +18737,9 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     content: Required[str]
     source_uri: Required[str]
     title: NotRequired[str]
@@ -18811,6 +18815,9 @@ class DocumentChecksHeld(TypedDict, total=False):
 
 
 class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     source_uri: Required[str]
     outcome: Required[Literal["published", "unchanged", "conflict", "refused", "draft"]]
     revision: Required[int]
@@ -24398,6 +24405,8 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_run: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24422,6 +24431,8 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_run: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -26422,6 +26433,9 @@ class MemoryBulkSetOutput(TypedDict, total=False):
 
 
 class BulkSetResult(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     memory_key: Required[str]
     version: Required[int]
     memory_id: NotRequired[str]
@@ -27418,6 +27432,9 @@ class MemoryBulkSetInput(TypedDict, total=False):
 
 
 class BulkSetEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
@@ -27442,6 +27459,7 @@ class BulkSetEntry(TypedDict, total=False):
     evidence: NotRequired[str]
     grounding: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemoryBulkSetBody(TypedDict, total=False):
@@ -29317,12 +29335,16 @@ class MemoryImportInput(TypedDict, total=False):
 
 
 class MemoryImportEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     value: Required[str]
     tags: NotRequired[list[str]]
     valid_at: NotRequired[Optional[str]]
     source_trace: NotRequired[str]
     category: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemoryImportBody(TypedDict, total=False):
@@ -29342,6 +29364,7 @@ class MemoryImportOutput(TypedDict, total=False):
     totals: Required["MemoryImportTotals"]
     results: Required[list["MemoryImportResult"]]
     dry_run: NotRequired[bool]
+    labels_applied: NotRequired[int]
 
 
 class MemoryImportTotals(TypedDict, total=False):
@@ -29352,6 +29375,9 @@ class MemoryImportTotals(TypedDict, total=False):
 
 
 class MemoryImportResult(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     index: Required[int]
     key: Required[str]
     outcome: Required[Literal["written", "held", "skipped", "refused"]]
@@ -29379,6 +29405,13 @@ class MemoryImportResult(TypedDict, total=False):
             "duplicate",
             "conflicted",
             "refines",
+            "derivation_required",
+            "derivation_unknown",
+            "derived_from_mirror",
+            "label_too_wide",
+            "label_shadow",
+            "declares_derivation_required",
+            "person_entry_user",
         ]
     ]
     held_by: NotRequired[str]

@@ -27,6 +27,12 @@ from server.memory.api.models_common import (
     _Identity,
 )
 from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_labels import (
+    DERIVED_FROM_REFS_MAX,
+    DerivedRef,
+    LabelFields,
+    LabelReply,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
@@ -67,7 +73,7 @@ class MemoryAppendBatchInput(_Identity, AudienceInput):
     entries: list[_AppendBatchEntry] = Field(..., min_length=1, max_length=MAX_BULK_ENTRIES)
 
 
-class _BulkSetEntry(BaseModel):
+class _BulkSetEntry(LabelFields):
     memory_key: str
     memory_type: MemoryType = "semantic"
     value: dict[str, Any] | list[Any] | str | int | float | bool
@@ -126,6 +132,16 @@ class _BulkSetEntry(BaseModel):
     grounding: str = ""
     # Sensitivity tier; '' = detect from the value.
     sensitivity: Sensitivity = ""
+    derived_from: list[DerivedRef] | None = Field(
+        default=None,
+        max_length=DERIVED_FROM_REFS_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Items this entry was derived from, as memory:<namespace>/<key> or "
+            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the "
+            "entry's label. Default none."
+        ),
+    )
 
     @field_validator("source_trace")
     @classmethod
@@ -525,7 +541,7 @@ REFUSED = frozenset(
 )
 
 
-class _BulkSetResult(BaseModel):
+class _BulkSetResult(LabelReply):
     memory_key: str
     version: int
     # The id of the row this entry wrote; empty when nothing was inserted.
@@ -541,8 +557,12 @@ class _BulkSetResult(BaseModel):
     # or `review_required` (the namespace requires independent review and the key holds
     # an accepted fact, or, for a capture held for its writer's review (proposed), the
     # key holds an accepted fact, version 0), or `rejected_before` (a fact held for its
-    # writer's review whose text that writer dropped in review before, version 0).
-    # Empty when the entry was not checked (non-searchable, past the cap).
+    # writer's review whose text that writer dropped in review before, version 0), or
+    # the reason a write of the entry alone would be refused for its label
+    # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
+    # `label_too_wide`, `label_shadow`, `declares_derivation_required`,
+    # `person_entry_user`; version 0, `next` says why). Empty when the entry was not
+    # checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     next: str = ""

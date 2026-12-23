@@ -1,0 +1,237 @@
+"""How each background worker treats the label of what it writes (docs/architecture/labels.md,
+"Derivation census").
+
+A labelled row is stored in its target's derived shadow and served only to readers of
+every namespace it came from. A worker that writes rows from rows it read must not carry
+a labelled row's content into an unlabelled one. Each row of the worker registry
+(`server.workers.registry`) takes one rule here, with the reason it holds:
+
+- `no_content`: it writes no row of a labelled or dependent table (`label_scope`);
+- `carries`: it rewrites, copies, republishes or retires rows, each keeping the label
+  columns of the row it replaces;
+- `skips_shadow`: it writes new rows from what it reads, and reads a namespace's own rows
+  and never its derived shadow, so nothing it writes holds labelled content;
+- `union`: it writes new rows from rows it read, each labelled with the union of their
+  labels;
+- `ingest`: it stores content an upstream or a caller carried in, as the ingest ops do.
+
+`tests/unit/test_label_derivation_census.py` holds the table to the registry: a worker
+added without a row, or a row left for a worker that is gone, fails it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Final, Literal
+
+DerivationRule = Literal["no_content", "carries", "skips_shadow", "union", "ingest"]
+
+_SWEEP: Final = "deletes or expires rows, and writes none"
+_ERASURE: Final = "deletes or scrubs rows in place within an erasure, keeping their columns"
+_GRAPH: Final = "writes graph, link or suggestion side tables, none of them labelled"
+_CODE: Final = "writes code index tables, which hold no labelled row"
+_TASKS: Final = "writes task, run or delivery state, none of it a labelled row"
+_INDEX: Final = "builds, checks or drops an index copy of rows, which is never labelled"
+_DIRECTORY: Final = "writes org, directory or usage state, none of it a labelled row"
+_STAMPS: Final = "rewrites retention stamps of stored rows, keeping their label columns"
+_PUBLISH: Final = (
+    "publishes rows a request committed to the Postgres authority, with the label columns "
+    "the request stored"
+)
+_MARKS: Final = "marks rows whose code or decisions changed, in side tables"
+
+DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProxyType(
+    {
+        "embedding_worker": (
+            "carries",
+            "writes the vector rows of stored memories, each with its memory row's label set "
+            "and removals",
+        ),
+        "audit_verifier": ("no_content", "verifies the audit log's signatures"),
+        "adoption_telemetry": ("no_content", "counts usage"),
+        "recalibration": ("no_content", "stores the embedder calibration"),
+        "code_calibration": ("no_content", _CODE),
+        "erasure_recovery": ("carries", _ERASURE),
+        "org_delete": ("no_content", _SWEEP),
+        "erasure_reclaim": ("no_content", _SWEEP),
+        "retention_reconcile": ("no_content", "rewrites table retention clauses"),
+        "retention_recalc": ("no_content", "recalculates the expiry stored parts record"),
+        "retention_backfill": ("carries", _STAMPS),
+        "retention_restamp": ("carries", _STAMPS),
+        "document_blob_gc": ("no_content", _SWEEP),
+        "context_offload_gc": ("no_content", _SWEEP),
+        "knowledge_ingest": (
+            "ingest",
+            "stores an upload's extracted text as the source's document",
+        ),
+        "knowledge_transcribe": (
+            "ingest",
+            "stores a recording's transcript as the source's document",
+        ),
+        "namespace_gc": ("no_content", _SWEEP),
+        "projection_repair": (
+            "carries",
+            "replays a memory write's raw chunks and side rows with the memory row's label "
+            "set and removals",
+        ),
+        "pg_delivery": ("carries", _PUBLISH),
+        "knowledge_pg_delivery": ("carries", _PUBLISH),
+        "pg_retention_sweep": ("no_content", _SWEEP),
+        "knowledge_pg_retention_sweep": ("no_content", _SWEEP),
+        "auth_pg_retention_sweep": ("no_content", _SWEEP),
+        "identity_pg_retention_sweep": ("no_content", _SWEEP),
+        "code_pg_retention_sweep": ("no_content", _SWEEP),
+        "tasks_pg_retention_sweep": ("no_content", _SWEEP),
+        "pg_journal_partitions": ("no_content", "adds and drops journal partitions"),
+        "usage_fold": ("no_content", "folds usage totals onto counter side tables"),
+        "usage_reconcile": ("no_content", "raises usage counter rows"),
+        "curator": (
+            "no_content",
+            "stores finding counts and opinions on pending proposals, beside the rows",
+        ),
+        "namespace_reminder": ("no_content", "writes reminder tasks"),
+        "copy_rule_runs": (
+            "skips_shadow",
+            "copies a rule's source rows, read in the source namespace and never in its "
+            "derived shadow",
+        ),
+        "keeper_sweep": ("no_content", _SWEEP),
+        "org_directory_sync": ("no_content", _DIRECTORY),
+        "org_backfill": ("no_content", _DIRECTORY),
+        "identity_index_reconcile": ("no_content", _DIRECTORY),
+        "org_usage_recount": ("no_content", _DIRECTORY),
+        "usage_cost_rollup": ("no_content", _DIRECTORY),
+        "instance_transfers": (
+            "carries",
+            "imports an export's rows with the label columns they were exported with",
+        ),
+        "conflict_resolver": (
+            "carries",
+            "retires or revises the rows a verdict names, each keeping its label columns",
+        ),
+        "link_suggestions": ("no_content", _GRAPH),
+        "graph_relink": ("no_content", _GRAPH),
+        "entity_redecide": ("no_content", _GRAPH),
+        "orphan_vector_reconcile": (
+            "carries",
+            "tombstones vector rows of deleted memories, keeping their label columns",
+        ),
+        "sensitivity_sweep": (
+            "carries",
+            "rewrites a memory's sensitivity in a new version that keeps its label columns",
+        ),
+        "conversation_titler": (
+            "skips_shadow",
+            "titles a thread from its turns, read in the thread's namespace and never in its "
+            "derived shadow",
+        ),
+        "query_history": (
+            "skips_shadow",
+            "drafts definitions from grouped queries, which no derived shadow holds",
+        ),
+        "knowledge_gaps": ("no_content", "groups unanswered queries into gap rows"),
+        "profile_consolidation": (
+            "skips_shadow",
+            "folds a user's memories into a profile section, read in the namespace and "
+            "never in its derived shadow",
+        ),
+        "structured_profile": (
+            "skips_shadow",
+            "fills a user's structured profile from memories read in the namespace and never "
+            "in its derived shadow",
+        ),
+        "reflection_distill": (
+            "skips_shadow",
+            "distils reflections from sessions' memories, read in the namespace and never "
+            "in its derived shadow",
+        ),
+        "entity_extractor": (
+            "carries",
+            "stores extracted entities on a memory's new version, keeping its label columns",
+        ),
+        "memory_code_links": ("no_content", _GRAPH),
+        "code_doc_anchors": ("no_content", _MARKS),
+        "code_doc_anchors_reconcile": ("no_content", _MARKS),
+        "ontology_code_refs": ("no_content", _MARKS),
+        "ontology_code_refs_reconcile": ("no_content", _MARKS),
+        "doc_decision_links": ("no_content", _MARKS),
+        "memory_expiry_sweep": (
+            "carries",
+            "applies an expired row's post-action in a version that keeps its label columns",
+        ),
+        "delete_version_check": (
+            "carries",
+            "finishes a delete's checks on rows that keep their label columns",
+        ),
+        "observe_extract": (
+            "skips_shadow",
+            "extracts memories from a session's observations, read in the namespace and "
+            "never in its derived shadow",
+        ),
+        "extraction_queue": (
+            "ingest",
+            "replays a queued memory.set_from_messages request: the messages its caller sent, "
+            "stored as that op stores them",
+        ),
+        "code_ingest": ("no_content", _CODE),
+        "code_scip_apply": ("no_content", _CODE),
+        "code_scip_delta": ("no_content", _CODE),
+        "code_scip_ts_delta": ("no_content", _CODE),
+        "code_scip_py_delta": ("no_content", _CODE),
+        "code_scip_go_delta": ("no_content", _CODE),
+        "code_scip_jvm_delta": ("no_content", _CODE),
+        "code_scip_full": ("no_content", _CODE),
+        "code_crossref": ("no_content", _CODE),
+        "code_pr_history": ("no_content", _CODE),
+        "code_pr_decisions": ("no_content", _CODE),
+        "knowledge_source_sync": (
+            "ingest",
+            "stores a registered source's changed files as its documents",
+        ),
+        "discussion_turn_backfill": (
+            "no_content",
+            "writes the turn maps of stored transcripts, beside their documents",
+        ),
+        "knowledge_store_check": ("no_content", "checks a recording source's stored transcripts"),
+        "knowledge_source_requests": ("no_content", "starts the sync turns requests wait on"),
+        "knowledge_source_retire": (
+            "carries",
+            "retires a removed source's copies in versions that keep their label columns",
+        ),
+        "worker_account_link_sweep": ("no_content", _SWEEP),
+        "knowledge_retired_purge": ("no_content", _SWEEP),
+        "knowledge_document_purge": ("no_content", _SWEEP),
+        "knowledge_source_governance": (
+            "carries",
+            "retires documents past retention and retags copies in versions that keep their "
+            "label columns",
+        ),
+        "decision_cascade": (
+            "carries",
+            "retires, restores or repairs mined decisions in versions that keep their label "
+            "columns",
+        ),
+        "knowledge_vector_index": ("no_content", _INDEX),
+        "knowledge_chunk_terms": ("no_content", _INDEX),
+        "memory_vector_index": ("no_content", _INDEX),
+        "knowledge_source_push": ("no_content", "renews upstream change channels"),
+        "code_embed_recovery": ("no_content", _CODE),
+        "entity_communities": ("no_content", _GRAPH),
+        "code_graph_stats": ("no_content", _CODE),
+        "tracker_test_daily": ("no_content", "writes tracker rollups"),
+        "code_summary": ("no_content", _CODE),
+        "task_lease_sweep": ("no_content", _TASKS),
+        "task_event_send": ("no_content", _TASKS),
+        "oauth_signin_state_sweep": ("no_content", _SWEEP),
+        "mcp_session_run_sweep": ("no_content", _TASKS),
+        "task_webhook_deliver": ("no_content", _TASKS),
+        "memory_webhook_deliver": ("no_content", _TASKS),
+        "tracker_links": ("no_content", "writes tracker links"),
+        "tracker_embed": ("no_content", "writes tracker vectors"),
+        "code_backport_gaps": ("no_content", _CODE),
+        "code_coverage_notify": ("no_content", _CODE),
+        "code_coverage_import": ("no_content", _CODE),
+        "live_registration_check": ("no_content", "checks live registrations"),
+    }
+)

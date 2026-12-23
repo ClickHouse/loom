@@ -41,6 +41,7 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TITLE_CHARS,
 )
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
+from server.memory.api.models_labels import LABELS_MAX, RUN_ID_MAX_CHARS, LabelName
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
 STORED_PAGE_MAX = 500  # not a setting: the stored op's wire contract
@@ -731,6 +732,20 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         None,
         description="Who may read the document, as the upstream listed it: required on a "
         "mirrored source, refused on a namespace source.",
+    )
+    labels: list[LabelName] | None = Field(
+        None,
+        max_length=LABELS_MAX,
+        description="Namespaces the document's content came from beyond the run's reads; "
+        "[] for content from outside Loom. Default none, read as []; a source that carries "
+        "content built from Loom reads refuses a document that sends neither this nor "
+        "derived_from_run.",
+    )
+    derived_from_run: str = Field(
+        "",
+        max_length=RUN_ID_MAX_CHARS,
+        description="A run whose recorded reads the document derives from; they join its "
+        "label. Default none.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

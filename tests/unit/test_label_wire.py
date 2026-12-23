@@ -4,7 +4,10 @@ MCP answer names only the fields MCP lists, and each label field is proven appli
 
 from __future__ import annotations
 
+from typing import get_args
+
 import pytest
+from pydantic.fields import Field
 
 from server.core.errors import (
     DerivationPendingError,
@@ -148,4 +151,20 @@ def test_the_ops_that_take_label_fields_store_content() -> None:
         "working_memory.append",
         "working_memory.replace",
     }
-    assert labelled == {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}
+    per_entry = {
+        op.name
+        for op in OPERATIONS_BY_NAME.values()
+        if any(
+            "labels" in getattr(item, "model_fields", {})
+            for item in get_args(op.input_model.model_fields.get("entries", Field()).annotation)
+        )
+    }
+    assert per_entry == {"memory.bulk_set", "memory.import", "knowledge.bulk_add"}
+    stores = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}
+    assert labelled | per_entry == stores
+
+
+def test_each_entrys_label_fields_are_proven_by_labels_applied_on_an_import() -> None:
+    assert APPLIED_FIELDS["memory.import"] == {"entries[].labels": "labels_applied"}
+    model = OPERATIONS_BY_NAME["memory.import"].output_model
+    assert model.model_fields["labels_applied"].default == 0

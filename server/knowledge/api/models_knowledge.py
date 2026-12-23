@@ -910,7 +910,7 @@ class KnowledgeSearchOutput(AudienceEcho):
         return data
 
 
-class _KnowledgeBulkEntry(BaseModel):
+class _KnowledgeBulkEntry(LabelFields):
     content: str
     source_uri: str
     title: str = ""
@@ -995,10 +995,11 @@ class _KnowledgeEntryRefusal(BaseModel):
     declared: str = ""
 
 
-class _KnowledgeBulkEntryOutcome(BaseModel):
+class _KnowledgeBulkEntryOutcome(LabelReply):
     source_uri: str
     # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
-    # `refused` says why.
+    # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as
+    # `derivation_required`, for an entry whose label a write of it alone would refuse).
     outcome: BulkOutcome
     # The entry's live revision after the call; 0 when none is live.
     revision: int

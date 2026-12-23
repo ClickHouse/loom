@@ -5,11 +5,13 @@ docs/features/memory/writing.md#importing-from-another-memory-system.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
-from typing import NamedTuple
+from typing import Any, NamedTuple, cast
 
 import server.memory.store as memory_repo
+from server.core import naming
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -33,10 +35,13 @@ from server.memory.api.models_import import (
     _MemoryImportResult,
     _MemoryImportTotals,
 )
-from server.memory.app.bulk_set import handle_memory_bulk_set
+from server.memory.app import labels
+from server.memory.app.bulk_labels import write_labelled
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.import_keys import import_key
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_import import (
+    LABEL_REFUSALS,
     Outcome,
     Reason,
     category_note,
@@ -47,6 +52,8 @@ from server.memory.store import categories
 from server.observability import audit
 
 log = logging.getLogger(__name__)
+
+MEMORY_IMPORT = "memory.import"
 
 # The check behind each verdict of `models_bulk.REFUSED`, the entries a bulk write refuses.
 _CHECK_OF: dict[str, Reason] = {
@@ -95,9 +102,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
         k for k, e in zip(keys, input.entries, strict=True) if e.category in category_ids
     ]
     stored_links = await categories.link_states(input.org, input.namespace, categorized)
-    heads = await memory_repo.key_heads_across_sessions(
-        input.org, input.namespace, input.agent, input.user_id, list(first), scope=scope
-    )
+    heads = await _key_heads(input, list(first), scope)
     content_shas = {key: sha256_value(input.entries[i].value) for key, i in first.items()}
     sensitivities = {key: input.entries[i].sensitivity for key, i in first.items()}
     skip = skip_reasons(heads, content_shas, sensitivities)
@@ -108,10 +113,11 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
             len(unknown),
             unknown[:5],
         )
-    answers = await _write(input, keys, first, skip)
+    answers, labelled = await _write(input, keys, first, skip)
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
         outcome, reason, held_by = answers[key]
+        label = labelled.get(key) if first[key] == i else None
         if first[key] != i:
             outcome, reason = repeat_outcome(outcome, reason)
         results.append(
@@ -123,10 +129,34 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
                 held_by=held_by,
                 # The hash results are recorded under, for an entry a required suite holds.
                 content_sha256=content_shas[key] if reason == "checks_required" else "",
+                **(labels.reply_fields(label) if label is not None else {}),
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
-    return _output(input, results)
+    applied = sum(
+        e.labels is not None and k in labelled for e, k in zip(input.entries, keys, strict=True)
+    )
+    return _output(input, results, labels_applied=applied)
+
+
+async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> list[dict[str, Any]]:
+    """The newest version of each key across the identity's sessions, under the namespace
+    or, where it holds no live one, under its derived shadow: a labelled entry an earlier
+    run stored there is left as it is, as a plain one is."""
+    target, shadow = await asyncio.gather(
+        *(
+            memory_repo.key_heads_across_sessions(
+                input.org, ns, input.agent, input.user_id, keys, scope=scope
+            )
+            for ns in (input.namespace, naming.shadow_of(input.namespace))
+        )
+    )
+    heads = {str(r["memory_key"]): r for r in target}
+    for r in shadow:
+        held = heads.get(str(r["memory_key"]))
+        if not r["deleted"] and (held is None or held["deleted"]):
+            heads[str(r["memory_key"])] = r
+    return list(heads.values())
 
 
 async def _write(
@@ -134,9 +164,10 @@ async def _write(
     keys: list[str],
     first: dict[str, int],
     skip: dict[str, Reason],
-) -> dict[str, _Answer]:
+) -> tuple[dict[str, _Answer], dict[str, LabelSet]]:
     """Key → the answer of the first entry of its text: skipped with its `skip` reason,
-    or written through memory.bulk_set."""
+    or written through memory.bulk_set, each entry labelled first; and key → the label
+    computed for its entry."""
     answers: dict[str, _Answer] = {}
     pending: list[int] = []
     for key, i in first.items():
@@ -146,14 +177,15 @@ async def _write(
         else:
             pending.append(i)
     if not pending:
-        return answers
+        return answers, {}
     # The source exports in any order, and under newest_wins the later of two statements
     # of one attribute in a batch retires the earlier: oldest first, an undated item
     # counting as said now.
     now = naive_utc_now()
     pending.sort(key=lambda i: input.entries[i].valid_at or now)  # stable
-    bulk = await handle_memory_bulk_set(
+    bulk, found = await write_labelled(
         _bulk_input(input, [(input.entries[i], keys[i]) for i in pending]),
+        op=MEMORY_IMPORT,
         dry_run=input.dry_run,
         # Every entry is checked, whatever bulk_conflict_check_max_entries caps a bulk at.
         conflict_check_cap=len(pending),
@@ -166,7 +198,9 @@ async def _write(
         answers[key] = _entry_outcome(
             key, result, bulk.identity_duplicates.get(key), proposed=key in proposed
         )
-    return answers
+    return answers, {
+        keys[i]: label for i, label in zip(pending, found, strict=True) if label is not None
+    }
 
 
 def _entry_outcome(
@@ -181,6 +215,8 @@ def _entry_outcome(
         return _Answer("written", "proposed" if proposed else _STORED_AS.get(verdict, ""))
     if verdict in REFUSED:
         return _Answer("refused", _CHECK_OF[verdict])
+    if verdict in LABEL_REFUSALS:
+        return _Answer("refused", cast("Reason", verdict))
     if verdict == "merge":
         return _Answer("held", "merge")
     if held_by is not None and held_by != key:
@@ -212,6 +248,10 @@ def _bulk_input(
                 # Copied from another system: a declared downgrade, never `asserted`.
                 source_class="imported",
                 sensitivity=entry.sensitivity,
+                derived_from=entry.derived_from,
+                derived_from_run=entry.derived_from_run,
+                labels=entry.labels,
+                derived_from_complete=entry.derived_from_complete,
             )
             for entry, key in entries
         ],
@@ -261,8 +301,11 @@ async def _categorize(
     )
 
 
-def _output(input: MemoryImportInput, results: list[_MemoryImportResult]) -> MemoryImportOutput:
-    """The response: the totals and each entry's result."""
+def _output(
+    input: MemoryImportInput, results: list[_MemoryImportResult], *, labels_applied: int
+) -> MemoryImportOutput:
+    """The response: the totals, each entry's result and how many entries' `labels` were
+    applied."""
     counts = Counter(r.outcome for r in results)
     return MemoryImportOutput(
         totals=_MemoryImportTotals(
@@ -273,4 +316,5 @@ def _output(input: MemoryImportInput, results: list[_MemoryImportResult]) -> Mem
         ),
         results=results,
         dry_run=input.dry_run,
+        labels_applied=labels_applied,
     )

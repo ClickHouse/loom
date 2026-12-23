@@ -163,7 +163,7 @@ def token_run_key(p: Principal, audience: str) -> str:
 
 # --- Computing a write's label ------------------------------------------------------------
 
-Declaration = Literal["", "external", "complete"]
+Declaration = Literal["", "external", "implicit", "complete"]
 RefusalReason = Literal[
     "derived_from_mirror", "label_too_wide", "derivation_required", "derivation_pending"
 ]
@@ -179,8 +179,10 @@ class Evidence:
     bot's token run for the write's delegator and audience (`token_run`); a cited run
     (`cited_run`, accepted when `cited`), and the audiences of one a companion writer cites
     (`cited_audiences`); the entries the readable `derived_from` items contribute; the
-    declared `labels` (`declared`, sent when `labels_given`, `[]` included); the audience
-    the write is made for (`request_audience`); and `derived_from_complete` (`complete`)."""
+    declared `labels` (`declared`, sent when `labels_given`, `[]` included); whether that
+    `[]` is an ingest op's own, given only when no run of the write recorded a read
+    (`implicit`); the audience the write is made for (`request_audience`); and
+    `derived_from_complete` (`complete`)."""
 
     run: tuple[str, ...] = ()
     run_recorded: bool = False
@@ -196,6 +198,7 @@ class Evidence:
     derived_from_given: bool = False
     declared: tuple[str, ...] = ()
     labels_given: bool = False
+    implicit: bool = False
     request_audience: str = ""
     complete: bool = False
 
@@ -238,8 +241,9 @@ class Refusal:
 class LabelSet:
     """A write's label: the entries a reader must hold, the removal entries
     ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind, the
-    declaration it rests on (`external` for content from outside Loom, `complete` for one
-    built from its declarations alone), whether it was computed (`checked`; false with
+    declaration it rests on (`external` for content from outside Loom, `implicit` for an
+    ingest write whose runs recorded no read, `complete` for one built from its
+    declarations alone), whether it was computed (`checked`; false with
     `unchecked_reason` when the write is stored without one), and the run it cites. For
     the audit row: the namespaces only the bot's token run read, left out because its run
     recorded reads (`token_run_excluded`), those its runs read that a declared-complete
@@ -364,6 +368,9 @@ def compute(
                 return Refusal("derivation_required")
             if not entries and not persons:
                 declaration = "external"
+    if ev.implicit and not ev.complete and not ev.declared:
+        # An ingest write's own `labels: []`, given only when no run of it recorded a read.
+        declaration = "implicit"
     kept = {ns_of(e) for e in entries}
     return LabelSet(
         tuple(sorted({*entries, *persons})),

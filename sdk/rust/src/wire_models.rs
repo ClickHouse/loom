@@ -3283,6 +3283,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.get_by_id", &[("audience", "audience")]),
     ("memory.health", &[("audience", "audience")]),
     ("memory.history", &[("audience", "audience")]),
+    ("memory.import", &[("entries[].labels", "labels_applied")]),
     ("memory.import_curated", &[("audience", "audience")]),
     ("memory.inspect", &[("audience", "audience")]),
     ("memory.instructions_plan", &[("audience", "audience")]),
@@ -43619,6 +43620,12 @@ pub struct KnowledgeEntryRefusal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeBulkEntryOutcome {
+    #[serde(default = "default_knowledge_bulk_entry_outcome_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_label_unchecked_reason")]
+    pub label_unchecked_reason: String,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub source_uri: String,
     pub outcome: KnowledgeBulkEntryOutcomeOutcome,
     pub revision: Integer,
@@ -43757,6 +43764,24 @@ impl AccessListIn {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeBulkEntry {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
     pub content: String,
     pub source_uri: String,
     #[serde(
@@ -43835,6 +43860,9 @@ pub struct KnowledgeBulkEntry {
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
         Self {
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             content: content.into(),
             source_uri: source_uri.into(),
             title: None,
@@ -43850,6 +43878,22 @@ impl KnowledgeBulkEntry {
             expected_draft_sha256: None,
             access: None,
         }
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
+        self
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
@@ -59847,6 +59891,18 @@ pub struct KnowledgeSourceWorkerPutInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub budget_want_rps: Option<Option<f64>>,
     #[serde(
         default,
@@ -59875,6 +59931,8 @@ impl KnowledgeSourceWorkerPutInput {
             payload: required.payload,
             payload_encoding: None,
             access: None,
+            labels: None,
+            derived_from_run: None,
             budget_want_rps: None,
             rate_limit_answers: None,
         }
@@ -59920,6 +59978,18 @@ impl KnowledgeSourceWorkerPutInput {
     }
     pub fn access_null(mut self) -> Self {
         self.access = Some(None);
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
         self
     }
     pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
@@ -67259,6 +67329,12 @@ impl MemoryAmendInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BulkSetResult {
+    #[serde(default = "default_bulk_set_result_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_bulk_set_result_label_unchecked_reason")]
+    pub label_unchecked_reason: String,
+    #[serde(default = "default_bulk_set_result_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub memory_key: String,
     pub version: Integer,
     #[serde(default = "default_bulk_set_result_memory_id")]
@@ -71078,6 +71154,24 @@ pub enum BulkSetEntrySensitivity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BulkSetEntry {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
     pub memory_key: String,
     #[serde(
         default,
@@ -71212,10 +71306,19 @@ pub struct BulkSetEntry {
         deserialize_with = "present_value"
     )]
     pub sensitivity: Option<BulkSetEntrySensitivity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived_from: Option<Option<Vec<String>>>,
 }
 impl BulkSetEntry {
     pub fn new(memory_key: impl Into<String>, value: impl Into<Value>) -> Self {
         Self {
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             memory_key: memory_key.into(),
             memory_type: None,
             value: value.into(),
@@ -71240,7 +71343,24 @@ impl BulkSetEntry {
             evidence: None,
             grounding: None,
             sensitivity: None,
+            derived_from: None,
         }
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
+        self
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
         self.memory_type = Some(memory_type.into());
@@ -71352,6 +71472,17 @@ impl BulkSetEntry {
     }
     pub fn sensitivity(mut self, sensitivity: BulkSetEntrySensitivity) -> Self {
         self.sensitivity = Some(sensitivity);
+        self
+    }
+    pub fn derived_from(
+        mut self,
+        derived_from: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.derived_from = Some(Some(derived_from.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
 }
@@ -76804,6 +76935,20 @@ pub enum MemoryImportResultReason {
     Conflicted,
     #[serde(rename = "refines")]
     Refines,
+    #[serde(rename = "derivation_required")]
+    DerivationRequired,
+    #[serde(rename = "derivation_unknown")]
+    DerivationUnknown,
+    #[serde(rename = "derived_from_mirror")]
+    DerivedFromMirror,
+    #[serde(rename = "label_too_wide")]
+    LabelTooWide,
+    #[serde(rename = "label_shadow")]
+    LabelShadow,
+    #[serde(rename = "declares_derivation_required")]
+    DeclaresDerivationRequired,
+    #[serde(rename = "person_entry_user")]
+    PersonEntryUser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76824,6 +76969,12 @@ pub enum MemoryImportResultNote {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryImportResult {
+    #[serde(default = "default_memory_import_result_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_memory_import_result_label_unchecked_reason")]
+    pub label_unchecked_reason: String,
+    #[serde(default = "default_memory_import_result_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub index: Integer,
     pub key: String,
     pub outcome: MemoryImportResultOutcome,
@@ -76844,6 +76995,8 @@ pub struct MemoryImportOutput {
     pub results: Vec<MemoryImportResult>,
     #[serde(default = "default_memory_import_output_dry_run")]
     pub dry_run: bool,
+    #[serde(default = "default_memory_import_output_labels_applied")]
+    pub labels_applied: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76862,6 +77015,24 @@ pub enum MemoryImportEntrySensitivity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryImportEntry {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
     pub value: String,
     #[serde(
         default,
@@ -76893,17 +77064,43 @@ pub struct MemoryImportEntry {
         deserialize_with = "present_value"
     )]
     pub sensitivity: Option<MemoryImportEntrySensitivity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived_from: Option<Option<Vec<String>>>,
 }
 impl MemoryImportEntry {
     pub fn new(value: impl Into<String>) -> Self {
         Self {
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             value: value.into(),
             tags: None,
             valid_at: None,
             source_trace: None,
             category: None,
             sensitivity: None,
+            derived_from: None,
         }
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
+        self
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
@@ -76927,6 +77124,17 @@ impl MemoryImportEntry {
     }
     pub fn sensitivity(mut self, sensitivity: MemoryImportEntrySensitivity) -> Self {
         self.sensitivity = Some(sensitivity);
+        self
+    }
+    pub fn derived_from(
+        mut self,
+        derived_from: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.derived_from = Some(Some(derived_from.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
 }
@@ -126041,6 +126249,15 @@ fn default_document_checks_held_content_sha256() -> String {
 fn default_knowledge_bulk_add_output_skipped_checks_required() -> Vec<DocumentChecksHeld> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_bulk_entry_outcome_label_unchecked_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_bulk_entry_outcome_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_bulk_entry_outcome_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -130223,6 +130440,15 @@ fn default_memory_amend_output_head_valid_from() -> Option<String> {
 fn default_memory_bulk_set_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_bulk_set_result_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_bulk_set_result_label_unchecked_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_bulk_set_result_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_bulk_set_result_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -131966,6 +132192,15 @@ fn default_memory_import_totals_skipped() -> Integer {
 fn default_memory_import_totals_refused() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_import_result_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_import_result_label_unchecked_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_import_result_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_import_result_reason() -> MemoryImportResultReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -131980,6 +132215,9 @@ fn default_memory_import_result_note() -> MemoryImportResultNote {
 }
 fn default_memory_import_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_import_output_labels_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_import_curated_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -273,8 +273,12 @@ by hand.
 
 `memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label once, in the
 op's wire handler, before any lock or retry (`server/memory/app/labels.py`, with the pure
-rules in `server/memory/domain/labels.py`). Internal callers of the same write paths
-compute none.
+rules in `server/memory/domain/labels.py`); `memory.bulk_set`, `memory.import` and
+`knowledge.bulk_add` compute one per entry ([each entry of a bulk
+write](#each-entry-of-a-bulk-write)), and an ingest op one per item it stores ([ingest
+writes](#ingest-writes)). Internal callers of the same write paths compute none. Which
+ops, workers and statements store content, and how each labels it, is held by the
+[derivation census](#derivation-census).
 
 ### Writer rules
 
@@ -382,6 +386,88 @@ A write whose label is empty is stored in its target, with the label's removals 
 one built from its declarations alone) and the cited run, with `token_run_excluded`,
 `excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
 write sent when there are any, never content.
+
+### Each entry of a bulk write
+
+`memory.bulk_set`, `memory.import` and `knowledge.bulk_add` take `derived_from`,
+`derived_from_run`, `labels` and `derived_from_complete` on each entry, and compute every
+entry's label before anything is written (`bulk_labels.write_labelled`,
+`writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
+`labels.one_call`, the request run's record, the token run's, a cited run's and whether
+the target labels people's writes are each read once, and each entry adds its own items
+and declarations. `LOOM_WRITE_LABEL_MAX_NAMESPACES` bounds each entry's label.
+
+- **Refused alone.** An entry whose label a write of it alone would refuse is answered
+  with that refusal's reason and is not written; the other entries are. `memory.bulk_set`
+  answers it as the entry's `conflict_verdict` with `version: 0`, `memory.import` as a
+  `refused` result with the reason, and `knowledge.bulk_add` as a `refused` outcome with
+  the code and reason. A record or label state that cannot be read refuses the whole call
+  503 `derivation_pending` before any entry is written.
+- **Written apart.** An entry whose label names no namespace and drops none is written
+  with the rest by the batch path. One whose label does is written alone, as a single
+  write stores a labelled one: its label stored first, then the row in the target's
+  shadow, over the one current version of its key, with the same checks, and a refusal of
+  it is answered on the entry as the batch answers one. A memory entry written alone
+  stores no extraction-only field (`topics`, `concepts`, `derived`, `question_topic`,
+  `temporal_anchor`, `temporal_confidence`), and its result's `next` names any it sent.
+- **Answered.** Each result carries `label_checked` and `input_namespaces`;
+  `memory.import` also answers `labels_applied`, the entries whose `labels` were applied,
+  on a dry run too, which `APPLIED_FIELDS` names as the proof of `entries[].labels`.
+- **Unchecked.** On the stable ops, `memory.bulk_set` and `knowledge.bulk_add`, a bot's
+  entry that declares nothing after its runs read nothing is stored with
+  `label_checked: false`, as a `memory.set` is; `memory.import` refuses it.
+
+An import's re-run reads each key's head under the target and its shadow, so an entry an
+earlier run stored apart is left as it is.
+
+### Ingest writes
+
+An op marked `ingest` stores content an upstream carries in:
+`knowledge.source.worker.put` stores a source's copies. An item that sends `labels` or
+`derived_from_run` is labelled from them, as any write is; one that sends neither declares
+an implicit `labels: []` (`Declared.implicit_empty`). The implicit declaration stands only
+when neither the request run nor the token run recorded a read; otherwise those reads
+label the item. When it stands, the
+label's declaration is `implicit`, which
+`loom.write.label_declared_empty{declaration="implicit"}` counts.
+
+A source whose stored options say `derived: true` carries content built from Loom reads:
+its items take no implicit declaration, and one that sends neither `labels` nor
+`derived_from_run` is refused 422 `VALIDATION_FAILED`, reason `derivation_required`,
+`cause: derived_source` (`labels.source_entry_declaration`); the turn goes on. A copy is
+labelled from its upload alone, never unioned with the copy it replaces, since it holds
+the upstream's text. A copy whose label names a namespace is stored in the home's shadow;
+a mirror's copy is read through its own access list, so one that would carry a label is
+refused 422 `derived_from_mirror`. A copy stored under a label that names a namespace or
+rests on a declaration the item sent leaves one audit row with the label's fields and the
+sha256 of the copy's address; a plain copy leaves none, as the turn's commit carries the
+counts.
+
+## Derivation census
+
+`tests/unit/test_label_derivation_census.py` holds every path content takes into a
+labelled or dependent table (`label_scope.LABELLED_TABLES`, `DEPENDENT_TABLES`) to an
+account of its label:
+
+- **Statements.** Each function under `server/` that inserts into such a table (a
+  `.insert("loom.<table>", ...)` call or an `INSERT INTO loom.<table>` statement, through a
+  module's named constants) is listed with what labels its rows: one op, one worker, a
+  rewrite or copy that carries the label columns of the rows it replaces, or a table's one
+  insert that stores the label columns its callers computed.
+- **Ops.** An op that writes and takes content (`content_fields`) is marked
+  `stores_content` (it computes a label per write or per entry, takes `labels` and answers
+  `label_checked`) or `ingest` (it takes `labels`), or is listed with why: it stores no row
+  of such a table, or it stores content without a computed label yet. An op sets at most
+  one mark, and every marked op has an integration case
+  (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
+  each item through `labels.source_entry_declaration`.
+- **Workers.** Each row of the worker registry has one row in
+  `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
+  the label columns of what it rewrites (`carries`), reads no shadow so writes nothing
+  labelled (`skips_shadow`), labels what it derives with the union of its inputs'
+  (`union`), or stores what an upstream carries in (`ingest`).
+
+A new op, worker or insert fails the census until it is classified.
 
 ## Storing a labelled write
 

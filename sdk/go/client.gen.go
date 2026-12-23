@@ -15073,6 +15073,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.get_by_id":                       {{"audience", "audience"}},
 	"memory.health":                          {{"audience", "audience"}},
 	"memory.history":                         {{"audience", "audience"}},
+	"memory.import":                          {{"entries[].labels", "labels_applied"}},
 	"memory.import_curated":                  {{"audience", "audience"}},
 	"memory.inspect":                         {{"audience", "audience"}},
 	"memory.instructions_plan":               {{"audience", "audience"}},

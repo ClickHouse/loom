@@ -1,0 +1,103 @@
+"""An ingest write's label against a real ClickHouse (`labels.label_for_write` with
+`Declared.implicit_empty()`, as `knowledge.source.worker.put` declares an upload of a
+plain source): with no read recorded for its run or its token it is stored unlabelled,
+declared `implicit` and counted; once its token or its run read a namespace, that read
+labels it in place of the implicit declaration, and a child run carries its parent's
+reads. The cases write the run records to ClickHouse, so they skip under the Postgres
+authority."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import machines, namespace_labels
+from server.core import ch, pg
+from server.memory.app import labels, run_reads
+from server.memory.domain.labels import Claims, principal_of
+from server.observability import run_context
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.asyncio
+
+WORKER = principal_of(Claims("sa:sync", token_id="jti-sync", is_service_account=True))
+PUT = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental")
+
+
+async def _no_machine(name: str, **_: Any) -> None:
+    return None
+
+
+async def _ready() -> bool:
+    return True
+
+
+@pytest.fixture
+async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    from server.core.ch import CHClient
+
+    if pg.enabled():
+        pytest.skip("the cases write the run records to ClickHouse")
+    connected = CHClient()
+    await connected.connect()
+    monkeypatch.setattr(ch, "get_client", lambda: connected)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "")
+    monkeypatch.setattr(machines, "get", _no_machine)
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", _ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", _ready)
+    run_reads._families.clear()
+    yield connected
+    run_reads._families.clear()
+    await connected.disconnect()
+
+
+async def _read(org: str, key: str, *names: str) -> None:
+    ident = run_reads.Ident(actor=WORKER.subject)
+    await run_reads.store.insert(
+        [run_reads._row(org, key, "read", n, 0, "", WORKER, ident) for n in names]
+    )
+
+
+async def _put_label(org: str) -> Any:
+    ctx = labels.WriteContext(org, "c", PUT, None, WORKER, "")
+    return await labels.label_for_write(ctx, labels.Declared.implicit_empty())
+
+
+async def test_an_upload_no_run_read_for_is_declared_implicit_and_counted(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        labels.metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
+    org = unique_org("ingest")
+    got = await _put_label(org)
+    assert (got.checked, got.entries, got.declaration) == (True, (), "implicit")
+    assert labels.audit_fields(got, ())["declaration"] == "implicit"
+    assert counted == [("knowledge.source.worker.put", "implicit")]
+
+
+async def test_a_read_of_the_workers_token_labels_its_upload(client: Any) -> None:
+    org = unique_org("ingest")
+    await _read(org, "tok:jti-sync::", "r1")
+    got = await _put_label(org)
+    assert ([e.split("#", 1)[0] for e in got.entries], got.declaration) == (["r1"], "")
+
+
+async def test_a_child_run_carries_its_parents_reads(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("ingest")
+    await run_reads.begin(org, "x0", WORKER)
+    await _read(org, "run:x0", "r1")
+    await run_reads.begin(org, "x1", WORKER, parent="x0")
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "x1")
+    got = await _put_label(org)
+    assert [e.split("#", 1)[0] for e in got.entries] == ["r1"]
+    assert got.declaration == ""

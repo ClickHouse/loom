@@ -3514,3 +3514,32 @@ def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
     UNKNOWN_ARGUMENT, instead of naming the field in `ignored_args`."""
     before = sorted(set(KnowledgeSourceWorkerCommitInput.model_fields) - {"qualification"})
     assert arg_check.closest_field("qualification", before) is None
+
+
+def test_a_derived_sources_upload_declares_what_it_came_from(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload of a source whose options say `derived` is stored without
+    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, or when
+    its audit row names the copy's address."""
+    src = world.assign()
+    assert src.worker_history is not None
+    options = json.dumps({"derived": True})
+    world.write(
+        dataclasses.replace(
+            src, worker_history=dataclasses.replace(src.worker_history, options_json=options)
+        )
+    )
+    claim = _claim().claim
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail()["reason"] == "derivation_required"
+    assert refused.value.to_detail()["cause"] == "derived_source"
+    assert library.copies(src.source_id) == []
+    assert _put(claim, _upload("page-1", labels=[])).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    # The declaration is audited, the copy named by its address's hash alone.
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
+    assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)

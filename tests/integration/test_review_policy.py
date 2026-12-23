@@ -1698,7 +1698,11 @@ def test_an_import_by_a_service_account_stores_proposals(space: _Space) -> None:
     from server.memory.domain.import_keys import import_key
 
     held, new = "The office closes at six.", "The lift is out of order on Mondays."
-    body = {"agent": AGENT, "entries": [{"value": held}, {"value": new}]}
+    # Text from outside Loom, as a bot's import declares it.
+    body = {
+        "agent": AGENT,
+        "entries": [{"value": held, "labels": []}, {"value": new, "labels": []}],
+    }
     # The same text under the key the import derives for it, as another agent's fact.
     other = {"agent": "other-agent", "memory_key": import_key(held)}
     wrote = space.post("memory.set", {**other, "value": "It closes at five."}, "alice")
@@ -2304,7 +2308,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
             ],
         }
     ],
-    "memory.import": [{"agent": AGENT, "entries": [{"value": MARK}]}],
+    "memory.import": [{"agent": AGENT, "entries": [{"value": MARK, "labels": []}]}],
     "memory.set_from_messages": [
         {"agent": AGENT, "messages": [{"role": "user", "content": f"Note marker reads {MARK}."}]}
     ],

@@ -181,8 +181,10 @@ class DerivationRequiredError(ValidationError):
     (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
     read nothing. A personal agent's write that sends no run and declares nothing, into a
     namespace that labels people's writes, names that setting in `setting`
-    (`label_person_writes`). Over MCP the message is `mcp_message`, which names only the
-    fields MCP lists."""
+    (`label_person_writes`). An entry of a source that carries content built from Loom
+    reads that sends neither `labels` nor `derived_from_run` names `cause`
+    `derived_source`. Over MCP the message is `mcp_message`, which names only the fields
+    MCP lists."""
 
     def __init__(
         self,
@@ -191,8 +193,11 @@ class DerivationRequiredError(ValidationError):
         namespaces: Sequence[str] = (),
         mcp_message: str = "",
         setting: str = "",
+        cause: str = "",
     ) -> None:
         extra: dict[str, Any] = {"setting": setting} if setting else {}
+        if cause:
+            extra["cause"] = cause
         super().__init__(
             message, reason="derivation_required", namespaces=list(namespaces), **extra
         )
