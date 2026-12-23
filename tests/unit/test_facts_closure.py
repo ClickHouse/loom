@@ -271,10 +271,22 @@ REQUIRES = replace(DEPENDS, aliases=("requires",))
 OWNS = RelationDef("owns", inverse="owned_by", aliases=("own_by",), transitive=True)
 IS_A = RelationDef("is_a", inverse="has_instance", transitive=True)
 RETIRE = "`loom ontology retire {} --kind relation_verb --namespace n --apply`"
+TAKEN_OFF = (
+    "namespace n, so a closure cannot tell which relation those facts state until all but "
+    "one of them are taken off it: "
+)
 COLLISION = (
-    "depend_on and depends_on are stored as the same verb depend_on in namespace n; a "
-    "closure follows none of them until all but one are retired: "
-    f"{RETIRE.format('depend_on')} or {RETIRE.format('depends_on')}"
+    "relation depend_on and relation depends_on are stored as the same verb depend_on in "
+    f"{TAKEN_OFF}{RETIRE.format('depend_on')} or {RETIRE.format('depends_on')}"
+)
+# `owned_by`, the inverse of `owns`, and the alias `own_by` of `belongs_to` store as one.
+OWNER = RelationDef("owns", inverse="owned_by", transitive=True)
+BELONGS = RelationDef("belongs_to", aliases=("own_by",), transitive=True)
+ALIAS_AND_INVERSE = (
+    "the alias own_by of belongs_to and the inverse owned_by of owns are stored as the same "
+    f"verb own_by in {TAKEN_OFF}`loom ontology set belongs_to --kind relation_verb "
+    "--remove-alias own_by --namespace n --apply` or another inverse for owns "
+    "(namespace.register_ontology inverse=<name>)"
 )
 OWN_BY = (
     "relation owns stores own_by and its inverse owned_by as the same verb own_by in "
@@ -301,6 +313,10 @@ NO_VERB = (
         # would otherwise walk the alias's facts alone and look whole.
         ((REQUIRES, RelationDef("depend_on")), "requires", "depends_on", COLLISION),
         ((REQUIRES, RelationDef("depend_on")), "needed_by", "depends_on", COLLISION),
+        # An alias of one verb stored as another's inverse: the change is to the alias or
+        # the inverse, not a retire.
+        ((OWNER, BELONGS), "owned_by", "owned_by", ALIAS_AND_INVERSE),
+        ((OWNER, BELONGS), "belongs_to", "belongs_to", ALIAS_AND_INVERSE),
         # One verb reading a form both ways: the fix is on that verb, however it is asked.
         ((OWNS,), "owned_by", "owns", OWN_BY),
         ((OWNS,), "owns", "owns", OWN_BY),
@@ -334,6 +350,42 @@ async def test_a_relation_the_map_leaves_out_is_refused_with_its_cause(
     assert refused.value.extra == {"reason": "relation_not_transitive", "relation": relation}
     assert str(refused.value) == text
     assert not ch.calls
+
+
+@pytest.mark.asyncio
+async def test_a_verb_whose_inverse_alone_collides_walks_by_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The facts stored under its name are its own: only its inverse's spelling is refused.
+    _verbs(monkeypatch, OWNER, BELONGS)
+    ch = ClosureCH(GRAPH)
+    await _closure(monkeypatch, ch, relations=["owns"])
+    assert ch.hops() and all(h["rels"] == ["own"] for h in ch.hops())
+
+
+@pytest.mark.asyncio
+async def test_a_relation_sent_is_stemmed_outside_the_registrys_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the spelling sent reaches `stored_form`, whose cache keeps each argument:
+    # a reader sending long relations would hold a replica's memory.
+    _verbs(monkeypatch, replace(DEPENDS, aliases=("requires",)))
+    stemmed: list[str] = []
+    cached = relation_map.stored_form
+
+    def recorded(spelling: str) -> str:
+        stemmed.append(spelling)
+        return cached(spelling)
+
+    monkeypatch.setattr(relation_map, "stored_form", recorded)
+    monkeypatch.setattr(facts_closure, "stored_form", recorded)
+    ch = ClosureCH(GRAPH)
+    await _closure(monkeypatch, ch, relations=["Requires"])  # the alias, as a caller spells it
+    assert ch.hops() and all(h["rels"] == ["depend_on", "requir"] for h in ch.hops())
+    long = "x" * 5000 + "_of"
+    with pytest.raises(ValidationError):
+        await _closure(monkeypatch, ch, relations=[long])  # no such relation
+    assert stemmed and not {"Requires", long} & set(stemmed)
 
 
 @pytest.mark.asyncio

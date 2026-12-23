@@ -79,11 +79,12 @@ edges of the entities its writer declared, never its text.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
-   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
+   cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected. A
+   verb is compared in the form triples store it with the stored form of each accepted name and alias.
    A verb entry can also carry the fields links read (an inverse, a direction, an authority class, endpoint types,
    attributes and aliases: [relation registry](../architecture/links.md#relation-registry)). Triples are stored as
-   stated; a verb's declared cardinality covers its aliases, and a closure reads its aliases and its inverse
-   ([below](#following-one-transitive-relation)).
+   stated; a verb's declared cardinality covers its aliases, a closure over it walks its aliases' facts too, and a
+   closure over its inverse walks its facts the other way ([below](#following-one-transitive-relation)).
    Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
@@ -514,17 +515,20 @@ recorded in memories, not code imports: for code dependencies use `code.impact` 
 counts once the namespace stores an entry of its name, which takes the seed's aliases and inverse when it sets no
 relation field: `references` marked transitive walks the `related_to` facts too. An alias walks as the name does.
 The inverse walks the other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed.
-Every hop reads the facts stored under the relation's name and each alias. Otherwise the call is refused 422 with reason
+Every hop reads the facts stored under the relation's name and each alias, not those stated under its inverse: a fact
+written `payment needed_by checkout` is not walked. Otherwise the call is refused 422 with reason
 `relation_not_transitive` and `detail.relation`. The message says why: not marked, pending, retired, no such
 relation, two relations stored as one verb, one relation that stores a spelling both as stated and from the other end
 (an alias, or its name, stored as its inverse is), or a name stored as no verb (one character or none, under which no
 fact is stored). A relation whose name or an alias is stored as one of those two collisions is refused however it is
-asked, by its other aliases and its inverse too, since a walk over its other forms would miss that form's facts. It
-gives the `loom ontology` command that changes it, with `--namespace`: the mark, accept or restore, the retire of all
-but one of the relations stored as one verb, or the removal of the alias. A relation whose name stores as its inverse
-takes another inverse through `namespace.register_ontology`, which `loom ontology set` does not send, and a name
-stored as no verb has no command. An alias or the inverse of a relation is refused in that relation's name, a seed
-relation's with no entry too: `causes` is refused as `caused_by`, with the command that marks it.
+asked, by its other aliases and its inverse too, since a walk over its other forms would miss that form's facts; a
+relation whose inverse alone is stored as another relation's spelling still walks by its name and aliases. It gives the
+`loom ontology` command that changes it, with `--namespace`: the mark, accept or restore, and for spellings stored as
+one verb, what takes the verb off all but one of them: the retire of a relation whose name is stored so, or the
+removal of an alias. An inverse stored so, or a name stored as its own inverse, takes another inverse through
+`namespace.register_ontology`, which `loom ontology set` does not send, and a name stored as no verb has no command.
+An alias or the inverse of a relation is refused in that relation's name, a seed relation's with no entry too: `causes`
+is refused as `caused_by`, with the command that marks it.
 
 A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity

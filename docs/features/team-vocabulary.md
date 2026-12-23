@@ -218,7 +218,7 @@ What checkout reaches by depends_on (facts recorded in memories):
     pricing  via: checkout -depends_on-> cart -depends_on-> pricing
 ```
 
-A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. An alias of the relation walks as its name does, and its inverse walks the other way; every hop reads the facts stored under the name and each alias. A relation not marked transitive is refused with the command that marks it ([every cause](entity-graph.md#following-one-transitive-relation)), and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
+A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. An alias of the relation walks as its name does, and its inverse walks the other way; every hop reads the facts stored under the name and each alias, not those stated under the inverse. A relation not marked transitive is refused with the command that marks it ([every cause](entity-graph.md#following-one-transitive-relation)), and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
 
 On the dashboard, the Graph's **Follow one relation** lists the namespace's transitive relations and draws the closure from the walked seed.
 

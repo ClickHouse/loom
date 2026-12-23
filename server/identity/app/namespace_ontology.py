@@ -1425,11 +1425,23 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
 
 
 async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
-    """{kind: [accepted names]} for the namespace; empty lists on a cold one. A failed read
+    """{kind: [accepted names]} for the namespace, but under `relation_verb` the form
+    triples store each accepted verb's name and alias in (`relation_map.stored_form`), as
+    declared cardinality and a closure read them; empty lists on a cold one. A failed read
     raises, for the warnings check that reports it."""
-    out: dict[str, list[str]] = {"entity_type": [], "relation_verb": []}
-    for entry in await load_ontology(org, namespace):
-        out.setdefault(entry.kind, []).append(entry.name)
+    snapshot = await load_snapshot(org, namespace)
+    out: dict[str, list[str]] = {"entity_type": []}
+    for entry in snapshot.entries:
+        if entry.kind != "relation_verb":
+            out.setdefault(entry.kind, []).append(entry.name)
+    out["relation_verb"] = sorted(
+        {
+            relation_map.stored_form(spelling)
+            for d in snapshot.relation_map.defs.values()
+            for spelling, inverse in d.spellings()
+            if not inverse
+        }
+    )
     return out
 
 

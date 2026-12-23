@@ -301,16 +301,17 @@ async def _verb_drafts(
 
 def _stems_again(verb: str) -> str:
     """The limit of a drafted form that a register stems again (`found_by` to `find_by`):
-    what the entry declares covers the triples of the second stem, not the ones the draft
-    counts. "" for a form that stems to itself."""
+    the entry covers the triples of the second stem, not the ones the draft counts, for
+    what it declares and for the ontology warnings. "" for a form that stems to itself."""
     again = lemma_relation(verb)
     if again == verb:
         return ""
     return (
         f" A registered name is stemmed as a stated verb is, and `{verb}` stems again to "
-        f"`{again}`, so a cardinality or a transitive mark on this entry covers the triples "
-        f"stored as `{again}`, not the ones counted here; the verb as the memories state it "
-        f"(the spelling stored as `{verb}`), added as an alias, covers them."
+        f"`{again}`, so this entry covers the triples stored as `{again}`, not the ones "
+        "counted here: a cardinality or a transitive mark on it does not reach them, and "
+        "extraction still warns for them. The verb as the memories state it (the spelling "
+        f"stored as `{verb}`), added as an alias, covers them."
     )
 
 

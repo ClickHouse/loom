@@ -25,8 +25,10 @@ from server.memory.domain.graph_quality import CARDINALITY_MANY, CARDINALITY_ONE
 
 @lru_cache(maxsize=65_536)
 def stored_form(spelling: str) -> str:
-    """A spelling as the triple writer stores it (`lemma_relation`). Memoised: every
-    snapshot build and every resolve stems the same few names again."""
+    """A registry spelling as the triple writer stores it (`lemma_relation`). Memoised:
+    every snapshot build stems the same few names again. The cache keeps each argument,
+    so it takes only spellings a register bounded (`relations.NAME_RE`); a spelling a
+    caller sends is stemmed with `lemma_relation`."""
     return lemma_relation(spelling)
 
 
@@ -51,10 +53,10 @@ class RelationMap:
     # `cardinality()`, built once with the map: every write with relations reads it
     _cardinality: Mapping[str, str] = field(repr=False)
 
-    def resolve(self, spelling: str) -> Resolved | None:
-        """The accepted verb a spelling names in its stored form, with the orientation it
-        reads; None for a form no accepted verb holds, or a collision."""
-        stored = stored_form(spelling)
+    def resolve(self, stored: str) -> Resolved | None:
+        """The accepted verb with a spelling stored as `stored` (`lemma_relation` of the
+        spelling sent), with the orientation it reads; None for a form no accepted verb
+        holds, or a collision."""
         hit = self.by_stored.get(stored)
         if hit is None:
             return None

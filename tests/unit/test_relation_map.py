@@ -27,10 +27,16 @@ def test_a_verbs_name_aliases_and_inverse_resolve_to_it() -> None:
         "custom": ("customer_of", True),
     }
     assert rmap.forward == {"customer_of": frozenset({"custom_of", "client_of"})}
-    assert rmap.resolve("Customer Of") == Resolved("customer_of", "customer", False, "name")
-    assert rmap.resolve("client of") == Resolved("customer_of", "customer", False, "alias")
-    assert rmap.resolve("customers") == Resolved("customer_of", "customer", True, "inverse")
-    assert rmap.resolve("supplier_of") is None
+    assert rmap.resolve(lemma_relation("Customer Of")) == Resolved(
+        "customer_of", "customer", False, "name"
+    )
+    assert rmap.resolve(lemma_relation("client of")) == Resolved(
+        "customer_of", "customer", False, "alias"
+    )
+    assert rmap.resolve(lemma_relation("customers")) == Resolved(
+        "customer_of", "customer", True, "inverse"
+    )
+    assert rmap.resolve(lemma_relation("supplier_of")) is None
 
 
 def test_no_accepted_verb_builds_an_empty_map() -> None:
@@ -42,14 +48,16 @@ def test_no_accepted_verb_builds_an_empty_map() -> None:
     )
     assert not rmap.by_stored and not rmap.forward and not rmap.defs and not rmap.collisions
     assert rmap.cardinality() == {}
-    assert rmap.resolve("pending_of") is None
+    assert rmap.resolve(lemma_relation("pending_of")) is None
 
 
 def test_a_symmetric_verb_reads_as_stated() -> None:
     rmap = relation_map.build([RelationDef("married_to", inverse="married_to")])
     assert dict(rmap.by_stored) == {"marri_to": ("married_to", False)}
     assert not rmap.collisions
-    assert rmap.resolve("married_to") == Resolved("married_to", "married_to", False, "name")
+    assert rmap.resolve(lemma_relation("married_to")) == Resolved(
+        "married_to", "married_to", False, "name"
+    )
 
 
 def test_a_form_two_verbs_store_as_is_left_out_for_both() -> None:
@@ -64,10 +72,10 @@ def test_a_form_two_verbs_store_as_is_left_out_for_both() -> None:
     )
     assert rmap.collisions == {"depend_on": ("depend_on", "depends_on")}
     assert "depend_on" not in rmap.by_stored
-    assert rmap.resolve("depends on") is None
-    assert rmap.resolve("requires") == Resolved("depends_on", "", False, "alias")
+    assert rmap.resolve(lemma_relation("depends on")) is None
+    assert rmap.resolve(lemma_relation("requires")) == Resolved("depends_on", "", False, "alias")
     assert rmap.cardinality() == {"requir": "one"}
-    assert rmap.resolve("blocks") == Resolved("blocks", "", False, "name")
+    assert rmap.resolve(lemma_relation("blocks")) == Resolved("blocks", "", False, "name")
 
 
 def test_an_alias_that_stores_as_the_verbs_inverse_is_a_collision() -> None:

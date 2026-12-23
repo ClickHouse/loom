@@ -24,7 +24,7 @@ from server.core.errors import ValidationError
 from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import OntologySnapshot
 from server.identity.domain.relation_map import RelationMap, Resolved, stored_form
-from server.identity.domain.relations import RelationIndex
+from server.identity.domain.relations import RelationDef, RelationIndex
 from server.memory.api.models_facts import (
     FactsTraverseInput,
     FactsTraverseOutput,
@@ -40,6 +40,7 @@ from server.memory.app.facts import (
 )
 from server.memory.domain.graph_closure import ClosureNode, ClosureWalk
 from server.memory.domain.graph_path import Side
+from server.memory.domain.graph_quality import lemma_relation
 from server.memory.store.fact_graph import _traverse_hop_sql
 
 NEEDS_ONE_RELATION = (
@@ -165,34 +166,37 @@ async def require_transitive(input: FactsTraverseInput) -> Closure:
     if len(input.relations) != 1 or input.labeled:
         raise ValidationError(NEEDS_ONE_RELATION, reason="closure_needs_one_relation")
     sent = input.relations[0].strip()
+    # Not `stored_form`, whose cache would keep every spelling a caller sends.
+    stored = lemma_relation(sent)
     snapshot = await namespace_ontology.load_snapshot(input.org, input.namespace)
     rmap = snapshot.relation_map
-    hit = rmap.resolve(sent)
+    hit = rmap.resolve(stored)
     if hit is not None and rmap.defs[hit.canonical].transitive:
         forms = rmap.forward.get(hit.canonical)
         if forms and _collided(hit.canonical, rmap) is None:
             asked = input.closure
             assert asked is not None  # only a closure is checked
             return Closure(tuple(sorted(forms)), _REVERSED[asked] if hit.is_inverse else asked)
-    text, name = _refusal_text(sent, hit, snapshot, input.namespace)
+    text, name = _refusal_text(sent, stored, hit, snapshot, input.namespace)
     raise ValidationError(text, reason="relation_not_transitive", relation=name)
 
 
 def _refusal_text(
-    sent: str, hit: Resolved | None, snapshot: OntologySnapshot, namespace: str
+    sent: str, stored: str, hit: Resolved | None, snapshot: OntologySnapshot, namespace: str
 ) -> tuple[str, str]:
-    """(the refusal's words, the relation they name) for a closure over `sent`, which the
-    relation map resolves to `hit`. An alias or the inverse of an accepted verb is refused
-    in the verb's name."""
+    """(the refusal's words, the relation they name) for a closure over `sent`, stored as
+    `stored`, which the relation map resolves to `hit`. An alias or the inverse of an
+    accepted verb is refused in the verb's name."""
     rmap = snapshot.relation_map
     if hit is None:
-        return _left_out_text(sent, rmap, namespace) or not_transitive_text(
-            stored_form(sent), sent, snapshot.relations, namespace
+        return _left_out_text(sent, stored, rmap, namespace) or not_transitive_text(
+            stored, sent, snapshot.relations, namespace
         )
     if not rmap.defs[hit.canonical].transitive:
         return _unmarked_text(hit.canonical, namespace), hit.canonical
     # Marked, and a spelling of its name or aliases is a collision, or none stores a verb.
-    refusal = _left_out_text(_collided(hit.canonical, rmap) or hit.canonical, rmap, namespace)
+    spelling = _collided(hit.canonical, rmap) or hit.canonical
+    refusal = _left_out_text(spelling, stored_form(spelling), rmap, namespace)
     assert refusal is not None  # a collision, or the verb's name stores as no verb
     return refusal[0], hit.canonical
 
@@ -211,12 +215,14 @@ def _collided(name: str, rmap: RelationMap) -> str | None:
     )
 
 
-def _left_out_text(spelling: str, rmap: RelationMap, namespace: str) -> tuple[str, str] | None:
-    """(the refusal's words, the relation they name) when the relation map leaves out the
-    stored form of `spelling`, with the command that changes it where one does: the form
-    is no verb, two verbs claim it, or one verb reads it both as stated and from the other
-    end, which is refused in that verb's name. None for a form no accepted verb spells."""
-    stored = stored_form(spelling)
+def _left_out_text(
+    spelling: str, stored: str, rmap: RelationMap, namespace: str
+) -> tuple[str, str] | None:
+    """(the refusal's words, the relation they name) when the relation map leaves out
+    `stored`, the stored form of `spelling`, with what changes it where something does:
+    the form is no verb, two verbs claim it, or one verb reads it both as stated and from
+    the other end, which is refused in that verb's name. None for a form no accepted verb
+    spells."""
     ns = shlex.quote(namespace)
     if len(stored) < 2:
         # No command helps: the triple writer keeps no fact under such a verb.
@@ -227,13 +233,11 @@ def _left_out_text(spelling: str, rmap: RelationMap, namespace: str) -> tuple[st
     if names is None:
         return None
     if len(names) > 1:
-        retire = (
-            f"`loom ontology retire {shlex.quote(n)} --kind relation_verb --namespace {ns} --apply`"
-            for n in names
-        )
-        text = f"{' and '.join(names)} are stored as the same verb {stored} in namespace "
-        text += f"{namespace}; a closure follows none of them until all but one are retired: "
-        return text + " or ".join(retire), spelling
+        claims = [_claim(rmap.defs[n], stored, ns) for n in names]
+        text = f"{' and '.join(c for c, _ in claims)} are stored as the same verb {stored} in "
+        text += f"namespace {namespace}, so a closure cannot tell which relation those facts "
+        text += "state until all but one of them are taken off it: "
+        return text + " or ".join(change for _, change in claims), spelling
     rel = rmap.defs[names[0]]
     if stored_form(rel.name) == stored:
         # `loom ontology set` sends no inverse.
@@ -242,13 +246,40 @@ def _left_out_text(spelling: str, rmap: RelationMap, namespace: str) -> tuple[st
         text += "its facts read; an admin gives it another inverse "
         return text + "(namespace.register_ontology inverse=<name>)", rel.name
     aliases = [a for a in rel.aliases if stored_form(a) == stored]
-    remove = " ".join(f"--remove-alias {shlex.quote(a)}" for a in aliases)
-    command = f"loom ontology set {shlex.quote(rel.name)} --kind relation_verb {remove}"
     held = " and ".join(aliases)
     text = f"relation {rel.name} stores {held} and its inverse {rel.inverse} as the same verb "
     text += f"{stored} in namespace {namespace}, so a closure cannot tell which way those facts "
-    text += f"read; an admin removes {held} from its aliases with `{command} "
-    return text + f"--namespace {ns} --apply`", rel.name
+    text += f"read; an admin removes {held} from its aliases with "
+    return text + _remove_aliases(rel.name, aliases, ns), rel.name
+
+
+def _claim(rel: RelationDef, stored: str, ns: str) -> tuple[str, str]:
+    """(the spellings of `rel` stored as `stored`, what takes the form off `rel`): the
+    retire of a relation whose name is stored so, else the removal of its aliases stored
+    so and another inverse when its inverse is. `ns` is quoted."""
+    if stored_form(rel.name) == stored:
+        retire = f"loom ontology retire {shlex.quote(rel.name)} --kind relation_verb"
+        return f"relation {rel.name}", f"`{retire} --namespace {ns} --apply`"
+    spellings: list[str] = []
+    changes: list[str] = []
+    aliases = [a for a in rel.aliases if stored_form(a) == stored]
+    if aliases:
+        spellings.append(f"alias {' and '.join(aliases)}")
+        changes.append(_remove_aliases(rel.name, aliases, ns))
+    if rel.inverse and stored_form(rel.inverse) == stored:
+        # `loom ontology set` sends no inverse.
+        spellings.append(f"inverse {rel.inverse}")
+        changes.append(
+            f"another inverse for {rel.name} (namespace.register_ontology inverse=<name>)"
+        )
+    return f"the {' and '.join(spellings)} of {rel.name}", " and ".join(changes)
+
+
+def _remove_aliases(name: str, aliases: list[str], ns: str) -> str:
+    """The command that removes `aliases` from relation `name`; `ns` is quoted."""
+    remove = " ".join(f"--remove-alias {shlex.quote(a)}" for a in aliases)
+    command = f"loom ontology set {shlex.quote(name)} --kind relation_verb {remove}"
+    return f"`{command} --namespace {ns} --apply`"
 
 
 def _mark(name: str, namespace: str, *, accept: bool = False) -> str:

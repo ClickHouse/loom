@@ -2268,7 +2268,7 @@ async def test_a_seed_relation_reaches_the_relation_map_only_under_a_namespace_e
     assert not snapshot.relation_map.by_stored
     await _register(name="caused_by", cardinality="one")
     rmap = (await onto.load_snapshot("acme", "eng")).relation_map
-    assert rmap.resolve("causes") == relation_map.Resolved(
+    assert rmap.resolve("caus") == relation_map.Resolved(  # `causes` as stored
         "caused_by", "causes", is_inverse=True, via="inverse"
     )
 

@@ -13,6 +13,9 @@ from typing import Any
 
 import pytest
 
+from server.identity.app import namespace_ontology
+from server.identity.domain import relation_map, relations
+from server.identity.domain.relations import RelationDef
 from server.llm.client import LLMResult
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.api.models_crud import MemorySetInput
@@ -428,16 +431,24 @@ def test_a_customer_relation_keeps_its_own_key_beside_the_users_in_one_batch() -
     assert keep_latest_relation_keyed(facts) == (facts, [])
 
 
-async def _warnings(accepted: list[str], *verbs: str) -> list[str]:
+async def _warnings(accepted: list[str | RelationDef], *verbs: str) -> list[str]:
     """The ontology warnings for an extracted fact stating each verb, under these accepted
-    verbs."""
+    verbs, each a name or a whole definition."""
+    defs = [RelationDef(a) if isinstance(a, str) else a for a in accepted]
+    snapshot = namespace_ontology.OntologySnapshot(
+        entries=tuple(
+            namespace_ontology.OntologyEntry("relation_verb", d.name, "", "") for d in defs
+        ),
+        relations=relations.index(defs),
+        relation_map=relation_map.build(defs),
+    )
     state = SimpleNamespace(extracted_facts=[{"relations": [("acme", v, "ann") for v in verbs]}])
 
-    async def ontology(org: str, namespace: str) -> dict[str, list[str]]:
-        return {"entity_type": [], "relation_verb": accepted}
+    async def load(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
+        return snapshot
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("server.identity.app.namespace_ontology.load_namespace_ontology", ontology)
+        mp.setattr(namespace_ontology, "load_snapshot", load)
         scope = SimpleNamespace(org="o", namespace="ns")
         return await handler._ontology_warnings(scope, state)  # type: ignore[arg-type]
 
@@ -447,14 +458,16 @@ async def _warnings(accepted: list[str], *verbs: str) -> list[str]:
     ("accepted", "extracted"),
     [
         ("manag_by", "managed by"),  # a tune draft names the stored form
-        ("found_by", "founded by"),  # a draft whose stored form stems again, to find_by
         ("founded_by", "founded by"),  # a registered name, as said
         ("owns", "owns"),
         ("depends_on", "depends on"),
+        (RelationDef("depends_on", aliases=("requires",)), "requires"),
+        # A draft whose stored form stems again, with the verb as said as its alias.
+        (RelationDef("found_by", aliases=("founded_by",)), "founded by"),
     ],
 )
-async def test_an_accepted_name_accepts_each_verb_stored_as_it(
-    accepted: str, extracted: str
+async def test_an_accepted_name_or_alias_accepts_each_verb_stored_as_it(
+    accepted: str | RelationDef, extracted: str
 ) -> None:
     assert await _warnings([accepted], extracted) == []
 
@@ -470,9 +483,19 @@ async def test_an_unaccepted_verb_warns_once_under_its_stored_form() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_accepted_draft_also_accepts_its_own_second_stem() -> None:
-    # `found by` (located) is stored as `find_by`, the stem of an accepted `found_by`.
+async def test_an_accepted_name_is_read_as_a_stated_verb() -> None:
+    # Fails when the warnings read a name in another form than declared cardinality and a
+    # closure do: an accepted `found_by` is stored `find_by`, so it covers `found by`
+    # (located), and `founded by`, stored `found_by`, warns.
     assert await _warnings(["found_by"], "found by") == []
-    assert await _warnings(["manag_by"], "found by") == [
-        "relation_verb:find_by not in accepted ontology"
+    assert await _warnings(["found_by"], "founded by") == [
+        "relation_verb:found_by not in accepted ontology"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_verb_stated_by_its_inverse_warns() -> None:
+    # No declaration of `depends_on` reads a fact stored under `need_by`.
+    assert await _warnings([RelationDef("depends_on", inverse="needed_by")], "needed by") == [
+        "relation_verb:need_by not in accepted ontology"
     ]

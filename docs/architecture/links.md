@@ -236,8 +236,10 @@ Loom ships. The registry is pure code over those rows: `server/identity/domain/r
 checks a registration and turns a stated link into its stored form, and
 `server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
 relation words extraction is offered for a fact's triples, are `relation_verb` entries
-too. Their aliases count for declared cardinality and for a closure, and a closure also
-reads their inverse; the other relation fields apply to links only.
+too. Their aliases count for declared cardinality, for a closure and for the ontology
+warnings. A closure also accepts a verb's inverse, which walks the verb's facts the other
+way; facts stated under the inverse are not walked. The other relation fields apply to
+links only.
 
 ### Fields
 
