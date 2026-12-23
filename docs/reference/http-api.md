@@ -755,6 +755,9 @@ however often it is sent with its key:
   refuses it the same way. Send it again with the same key. A stored answer or a
   conflicting body needs no claim, so it is still answered while only the claim store is
   down.
+- A call of `knowledge.source.update` sent with `dry_run: true` stores no answer and
+  takes no claim: it changes nothing and answers what its caller may read then, so a
+  retry with the same key runs it again and a key sent again is never a conflict.
 - The answer is stored once the call has run. When that store fails, a retry runs the
   call again, except for the writes that record their key with what they write:
   `memory.update` and `memory.update_by_id` (on the revision they write, or in its
@@ -805,7 +808,7 @@ however often it is sent with its key:
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a
-read-only op, and the server ignores it where it keeps no replay of the op; it resends a
+read-only op, and the server ignores it where it keeps no replay of the call; it resends a
 call refused with `reason: "idempotency_unavailable"` with the same key.
 Neither sends a key for a read-only op unless the caller passes one. Pass your
 own key to make a retry across processes replay.

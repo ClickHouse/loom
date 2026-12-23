@@ -26,8 +26,8 @@ candidates, at most `_POOL` each, inside the fan-out's deadline, and the reply's
 marks the code leg partly read and carries the count as `withheld.audience`, left out
 when it is zero or was not counted. A count that fails or does not finish in time is
 named in `degraded` (`code_index: audience_uncounted`), so a reply with no count says
-whether the audience lost nothing or went uncounted. A count names no namespace, row or
-score.
+whether the audience cost no lexical candidate or went uncounted. A count names no
+namespace, row or score.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
