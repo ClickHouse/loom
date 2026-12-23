@@ -3617,14 +3617,18 @@ one reached: a round ends in the pass whose lookups reach the page it started af
 that pass starts the next. While pages wait, the bound counts from the start of the first
 pass of the last round to end, or before one has, from the start of the pass before the
 first that left pages. A rate limit, a refused token or the end of the pass's time stops
-the pass; the next turn resumes it from the search's cursor.
+the pass; the next turn resumes it from the search's cursor. A rate limit stops the pass
+alone: the turn keeps what its own reading completed (its stamp, a full listing's
+retirement, a workspace's generation), and its `error` names the pass
+(`unshare id pass: ...`). A refused token ends the turn `credential_invalid`.
 
-A pass spends one search request for each 100 pages the search returns and one lookup for
-each 100 pages the source stores, and two passes a bound must fit in a quarter of the
-source's rate budget: its declared `default` rate, else the store's published one (about
-2.9 requests a second). The search returns every page the integration shares, so a source
-whose items are a few pages or databases of a large workspace lists far more pages than it
-stores; the last pass's count of them is what the budget is checked against. A pass due
+A pass spends one search request for each 100 pages the search returns. The rate check
+counts one lookup for each 100 pages the source stores (a pass looks up as many as 4 for
+each 100), and two passes a bound must fit in a quarter of the source's rate budget: its
+declared `default` rate, else the store's published one (about 2.9 requests a second).
+The search returns every page the integration shares, so a source whose items are a few
+pages or databases of a large workspace lists far more pages than it stores; the last
+pass's count of them is what the budget is checked against. A pass due
 runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
 plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
 turn may start its sync pass and the next end its own. So no bound below twice that holds:

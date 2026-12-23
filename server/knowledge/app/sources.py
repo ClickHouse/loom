@@ -3343,11 +3343,9 @@ async def _set_profile(
 async def _require_options_taken(
     src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
 ) -> None:
-    """Refuse kind options an update `sent` until every process runs the build that reads
-    them, and a page store source's unshare bound it cannot hold at its rate for the pages
-    it stores and those its last id pass listed."""
-    # The items a change writes are gated in `_update_plan`, after it builds them.
-    await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
+    """Refuse a page store source's unshare bound an update `sent` that it cannot hold at
+    its rate for the pages it stores and those its last id pass listed, then kind options
+    until every process runs the build that reads them: the value first, as on an add."""
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
         pages = await store.count_documents(src.org, *domain.home(src))
         last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
@@ -3357,6 +3355,8 @@ async def _require_options_taken(
             notion_kind.unshare_min_bound(pages, last.listed, rps),
             max(pages, last.listed),
         )
+    # The items a change writes are gated in `_update_plan`, after it builds them.
+    await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
 
 
 def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
@@ -3369,8 +3369,8 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
     binds = notion_kind.unshare_binds(smallest)
     if binds == "rate":
         why = (
-            f"two id passes a bound list the {listing:,} pages its integration shares within "
-            "a quarter of its rate budget"
+            f"two id passes a bound must list the {listing:,} pages its integration shares "
+            "within a quarter of its rate budget"
         )
     else:
         why = (
@@ -3379,7 +3379,7 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
             "(knowledge_source_sync_interval_seconds plus twice "
             "knowledge_source_sync_max_pass_seconds)"
         )
-    raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds)
+    raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds=binds)
 
 
 async def _update(

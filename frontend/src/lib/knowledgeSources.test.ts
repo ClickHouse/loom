@@ -1218,16 +1218,16 @@ describe("a page store source's unshare bound", () => {
   });
 
   it("names the smallest bound a refusal gives and what sets it, and nothing for another error", () => {
-    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 2700, binds: "rate" } })).toEqual({
-      smallest_s: 2700,
+    expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 5340, binds: "rate" } })).toEqual({
+      smallest_s: 5340,
       binds: "rate",
     });
     expect(cadenceRefusal({ detail: { reason: "cadence_unmeetable", smallest_s: 9600, binds: "turns" } })).toEqual({
       smallest_s: 9600,
       binds: "turns",
     });
-    expect(cadenceRefusalLine({ smallest_s: 2700, binds: "rate" })).toBe(
-      "This source's rate budget holds an unshare bound of 45 min at the least for the pages an id pass lists. Set at least 45 min.",
+    expect(cadenceRefusalLine({ smallest_s: 5340, binds: "rate" })).toBe(
+      "This source's rate budget holds an unshare bound of 1 h 29 min at the least for the pages an id pass lists. Set at least 1 h 29 min.",
     );
     expect(cadenceRefusalLine({ smallest_s: 9600, binds: "turns" })).toBe(
       "The server's sync turns hold an unshare bound of 2 h 40 min at the least. Set at least 2 h 40 min.",
@@ -1241,8 +1241,8 @@ describe("a page store source's unshare bound", () => {
       bound_s: 7200,
       last_pass_at: "",
       pass_age_s: 720,
-      pages: 50_000,
-      smallest_bound_s: 2700,
+      pages: 100_000,
+      smallest_bound_s: 5340,
       binds: "rate" as const,
       missed: 0,
     };
@@ -1250,9 +1250,11 @@ describe("a page store source's unshare bound", () => {
     expect(unshareLine({ sync: { unshare: { ...held, deferred: 1_200 } } })?.text).toBe(
       "2 h · last id pass 12 min ago · 1,200 pages left to a later pass",
     );
-    expect(unshareLine({ sync: { unshare: { ...held, pass_age_s: null, smallest_bound_s: 10_680 } } })).toEqual({
+    expect(
+      unshareLine({ sync: { unshare: { ...held, pass_age_s: null, pages: 200_000, smallest_bound_s: 10_680 } } }),
+    ).toEqual({
       text: "2 h · no id pass yet",
-      warn: "The unshare bound 2 h is below the smallest this source's rate budget holds for the 50,000 pages an id pass lists (2 h 58 min).",
+      warn: "The unshare bound 2 h is below the smallest this source's rate budget holds for the 200,000 pages an id pass lists (2 h 58 min).",
     });
     // A source that stores a few of the pages its integration shares: the pass lists them all.
     expect(

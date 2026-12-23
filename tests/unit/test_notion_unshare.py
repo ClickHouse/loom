@@ -332,7 +332,9 @@ def test_a_rate_limit_mid_search_resumes_from_its_cursor_with_the_ids_kept(
     world.now += timedelta(seconds=BOUND)
     _run()
     held = _pass(world)
-    assert world.detail()["status"] == "rate_limited"
+    # The pass's own: the turn keeps what its reading of the changes completed.
+    assert world.detail()["status"] == "ok"
+    assert world.detail()["error"] == "unshare id pass: search page: rate_limited"
     assert (held["step"], held["cursor"]) == ("pages", "100")
     seen = world.detail()["unshare_seen"]
     assert len(seen) == 95 and set(seen) <= world.written()
@@ -347,7 +349,7 @@ def test_a_rate_limit_mid_search_resumes_from_its_cursor_with_the_ids_kept(
     assert (_pass(world)["listed"], _pass(world)["listing"]) == (159, 0)
 
 
-def test_a_rate_limit_on_a_lookup_ends_the_turn_and_keeps_the_rest_to_look_up(
+def test_a_rate_limit_on_a_lookup_stops_the_pass_and_keeps_the_rest_to_look_up(
     world: Workspace,
 ) -> None:
     _add_pages(world, range(10, 36))
@@ -356,7 +358,8 @@ def test_a_rate_limit_on_a_lookup_ends_the_turn_and_keeps_the_rest_to_look_up(
     world.unshared.update({first, second})
     world.answers[f"/pages/{second}"] = httpx.Response(429)
     _turns(world, 2)
-    assert world.detail()["status"] == "rate_limited"
+    assert world.detail()["status"] == "ok"
+    assert world.detail()["error"].startswith("unshare id pass: ")
     assert first not in world.written() and second in world.written()
     assert (_pass(world)["step"], _pass(world)["missing"]) == ("lookup", [second])
     del world.answers[f"/pages/{second}"]
@@ -453,9 +456,9 @@ def test_an_overdue_pass_and_a_late_retirement_each_log_the_source_never_a_page(
         assert gone not in record.getMessage() and gone.replace("-", "") not in record.getMessage()
 
 
-def test_a_database_row_unshared_before_a_full_turn_is_looked_up_once_and_retired_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _database_source(monkeypatch: pytest.MonkeyPatch) -> tuple[Workspace, str, list[str]]:
+    """A source of one database item whose one data source holds three rows, every one
+    written: the store, the data source and the rows."""
     w = Workspace().install(monkeypatch)
     database, data_source = oid(1, "d"), oid(1, "5")
     w.source()
@@ -471,6 +474,13 @@ def test_a_database_row_unshared_before_a_full_turn_is_looked_up_once_and_retire
         w.add_row(row, data_source)
     _run()
     assert w.written() == set(rows)
+    return w, data_source, rows
+
+
+def test_a_database_row_unshared_before_a_full_turn_is_looked_up_once_and_retired_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w, data_source, rows = _database_source(monkeypatch)
     gone = rows[1]
     old = w.uri(gone)
     w.unshared.add(gone)
@@ -483,6 +493,31 @@ def test_a_database_row_unshared_before_a_full_turn_is_looked_up_once_and_retire
     assert _lookups(w) == [gone]
     assert [(uri, d.mechanism) for uri, d in w.removals] == [(old, "lookup")]
     assert w.written() == {rows[0], rows[2]} and _pass(w)["step"] == "done"
+
+
+def test_a_rate_limit_in_the_id_pass_leaves_a_full_turn_its_listing_and_retirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w, _, rows = _database_source(monkeypatch)
+    gone = rows[1]
+    old = w.uri(gone)
+    w.unshared.add(gone)
+    w.answers["/search"] = httpx.Response(429)
+    held = {k: v for k, v in w.detail().items() if k not in ("full_listed_at", "last_complete_at")}
+    w.states["wiki"]["detail"] = json.dumps(held)
+    w.now += timedelta(seconds=BOUND // 2)
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = w.detail()
+    assert (detail["status"], detail["error"]) == (
+        "ok",
+        "unshare id pass: search page: rate_limited",
+    )
+    # The turn completed its full listing: its own retirement looked the row up and
+    # retired it, and the listing and the turn are recorded complete.
+    assert [(uri, d.mechanism) for uri, d in w.removals] == [(old, "listing")]
+    assert detail["full_listed_at"] and detail["last_complete_at"]
+    # The pass resumes at the next turn.
+    assert (_pass(w)["step"], _pass(w)["cursor"]) == ("pages", "")
 
 
 def test_the_smallest_bound_two_passes_fit_in_a_quarter_of_the_rate_and_the_turns(
@@ -569,7 +604,7 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
         "rate",
     )
     assert detail["message"] == (
-        "unshare_bound_s: two id passes a bound list the 100,000 pages its integration "
+        "unshare_bound_s: two id passes a bound must list the 100,000 pages its integration "
         "shares within a quarter of its rate budget; set at least 5,340 s"
     )
     assert "unshare_bound_s" not in _stored(fake).kind_options
@@ -585,13 +620,17 @@ def test_an_update_below_what_the_rate_budget_meets_is_refused_naming_the_smalle
     listing = _refusal(_update(kind_options={"unshare_bound_s": 7200}))
     assert (listing["smallest_s"], listing["message"]) == (
         13_380,
-        "unshare_bound_s: two id passes a bound list the 500,000 pages its integration "
+        "unshare_bound_s: two id passes a bound must list the 500,000 pages its integration "
         "shares within a quarter of its rate budget; set at least 13,380 s",
     )
     fake.states.clear()
     # Before every process runs the build that holds the bound, the option is not set.
     fleet["at"] = NOTION_UNSHARE_MIGRATION - 1
     assert _rollout(_update(kind_options={"unshare_bound_s": 7200})) == ROLLOUT
+    # A bound the source cannot hold is refused before the rollout, as on an add.
+    assert _refusal(_update(kind_options={"unshare_bound_s": 900}))["reason"] == (
+        "cadence_unmeetable"
+    )
     assert _stored(fake).kind_options["unshare_bound_s"] == 5340
 
 
@@ -610,6 +649,9 @@ def test_an_add_below_what_the_sync_turns_hold_is_refused(
     # Before every process runs the build that holds the bound, no source is added with it.
     fleet["at"] = NOTION_UNSHARE_MIGRATION - 1
     assert _rollout(_added(page, kind_options={"unshare_bound_s": 4200})) == ROLLOUT
+    assert _refusal(_added(page, kind_options={"unshare_bound_s": 900}))["reason"] == (
+        "cadence_unmeetable"
+    )
     assert not fake.rows
     fleet["at"] = NOTION_UNSHARE_MIGRATION
     asyncio.run(_added(page, kind_options={"unshare_bound_s": 4200}))

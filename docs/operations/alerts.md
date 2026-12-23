@@ -605,11 +605,13 @@ Causes and remedies:
    the longer a round and the further the source falls behind. It is back inside its bound
    once a pass leaves none or the rounds are short again; pages the search keeps leaving
    out show as `kept` on the workers' INFO line of the pass's lookups.
-4. Turns of the source that end `rate_limited` or `credential_invalid` stop the pass
-   until the next turn: the source's `status` and `error` in `inspect` say which. A turn
-   cut short resumes the pass at the next one, and its `cut_reason` in `inspect` says what
-   cut it. `documents`: the turn's writes spent its document budget, which the pass's
-   lookups share, so a source that keeps writing leaves them waiting; raise
+4. A rate limit or a refused token stops the pass until the next turn. A refused token
+   ends the turn `credential_invalid`; a turn that ends `rate_limited` before the pass
+   runs none; a rate limit in the pass stops the pass alone, and the turn's `error` names
+   it (`unshare id pass: ...`). The source's `status` and `error` in `inspect` say which.
+   A turn cut short resumes the pass at the next one, and its `cut_reason` in `inspect`
+   says what cut it. `documents`: the turn's writes spent its document budget, which the
+   pass's lookups share, so a source that keeps writing leaves them waiting; raise
    `knowledge_source_sync_documents_per_turn`. `time`: the pass ran out of time; raise
    `knowledge_source_sync_max_pass_seconds`, which also raises the smallest bound the
    sync turns hold.

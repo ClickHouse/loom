@@ -94,17 +94,20 @@ def check_rate_budget(kind: str, budget: Mapping[str, Any]) -> None:
         )
 
 
-def cadence_refusal(smallest_s: int, what: str, binds: Literal["turns", "rate"]) -> ValidationError:
+def cadence_refusal(
+    smallest_s: int, what: str, *, binds: Literal["turns", "rate"] | None = None
+) -> ValidationError:
     """The refusal of a cadence or bound a source cannot meet: 422 `cadence_unmeetable`,
-    naming the smallest one it meets, `smallest_s` seconds, in `detail.smallest_s`, and
-    what sets that one in `detail.binds`: the source's rate budget (`rate`) or the sync
-    turns it runs in (`turns`). `what` names the field refused and what keeps it from a
-    smaller one, and the text ends with the value to set."""
+    naming the smallest one it meets, `smallest_s` seconds, in `detail.smallest_s`. `what`
+    names the field refused and what keeps it from a smaller one, and the text ends with
+    the value to set. `binds`, when given, says in `detail.binds` what sets that smallest
+    one: the source's rate budget (`rate`) or the sync turns it runs in (`turns`)."""
+    named = {} if binds is None else {"binds": binds}
     return ValidationError(
         f"{what}; set at least {smallest_s:,} s",
         reason="cadence_unmeetable",
         smallest_s=smallest_s,
-        binds=binds,
+        **named,
     )
 
 

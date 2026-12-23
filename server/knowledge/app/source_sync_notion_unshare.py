@@ -12,7 +12,9 @@ absence alone retires nothing. A lookup that fails decides nothing and is asked 
 the next turn, and the pass is not done until every one is decided. The search cursor, the
 stored pages listed so far (`kinds.notion.UNSHARE_SEEN`) and the pages left to look up
 live in the sync state, so a rate limit, a refused token or the pass's budget stops the
-pass and the next turn resumes it.
+pass and the next turn resumes it. A rate limit stops the pass alone: the turn keeps what
+its own reading completed, and the legs after the pass wait out the budget's pause
+themselves. A refused token ends the turn.
 
 Pages a pass leaves to a later one are looked up in rounds, each pass starting after the
 page the last one reached: a round ends in the pass whose lookups reach the page it
@@ -39,7 +41,6 @@ from server.clients import notion
 from server.clients._checked_access import Credential
 from server.knowledge.app import source_draw
 from server.knowledge.app import source_sync as sync
-from server.knowledge.app import source_sync_notion as pages
 from server.knowledge.domain import kinds
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.notion import UNSHARE, UNSHARE_SEEN, UnsharePass
@@ -183,8 +184,8 @@ class _Go:
 async def _list(t: _Go, stored: set[str]) -> bool:
     """The search's page ids from the stored cursor, a request at a time while the pass's
     time lasts, those of `stored` pages into `seen`: only a stored page's absence is looked
-    up. True once the search has no page left. A rate limit or a refused token ends the
-    turn; any other failure leaves the pass for the next turn."""
+    up. True once the search has no page left. A failure leaves the pass for the next turn
+    (`_stop`)."""
     p = t.p
     while True:
         if t.run.budget.exhausted():
@@ -192,14 +193,11 @@ async def _list(t: _Go, stored: set[str]) -> bool:
         try:
             found = await notion.search(t.token, object_type="page", cursor=p.cursor)
         except notion.VendorError as e:
-            if pages.ends_turn(e):
-                pages.fail_turn(t.result, e)
-                return False
             if e.status == 400 and p.cursor:
                 # An expired cursor: the listing starts over, its ids kept, its count not.
                 p.cursor, p.listing = "", 0
                 continue
-            t.result.note = t.result.note or f"unshare id pass: {sync.client_error(e)}"
+            _stop(t, e)
             return False
         t.seen.update(i for o in found.results if (i := str(o.get("id") or "")) in stored)
         p.listing += len(found.results)
@@ -282,7 +280,8 @@ async def _look_up(t: _Go) -> bool:
 async def _gone(t: _Go, file_id: str) -> bool | None:
     """Whether a stored page the search did not list is gone, by its own lookup, as
     `sync.retire_absent` asks: not found, in the trash or archived. A refusal keeps it; a
-    failure keeps it and is asked again; a rate limit or a refused token ends the turn."""
+    failure keeps it and is asked again; a rate limit or a refused token ends the lookups,
+    which would all meet it (`_stop`)."""
     if (known := t.answers.get(file_id)) is not None:
         return known == "gone"
     if not notion.valid_id(file_id):
@@ -294,14 +293,25 @@ async def _gone(t: _Go, file_id: str) -> bool | None:
         t.answers[file_id] = "gone"
         return True
     except notion.VendorError as e:
-        if pages.ends_turn(e):
-            pages.fail_turn(t.result, e)
+        if isinstance(e, notion.RateLimited) or e.status == 401:
+            _stop(t, e)
             return None
         t.answers[file_id] = "kept" if e.refused else "failed"
         return False
     gone = bool(page.get("in_trash") or page.get("archived"))
     t.answers[file_id] = "gone" if gone else "kept"
     return gone
+
+
+def _stop(t: _Go, e: notion.VendorError) -> None:
+    """A request of the pass failed on `e`: the pass stops, and the next turn resumes it. A
+    refused token ends the turn. Any other failure, a rate limit among them, is the pass's
+    alone, named in the turn's note: the turn keeps what its own reading completed (its
+    stamp, its retirement), and a leg after the pass waits out the budget's pause itself."""
+    if e.status == 401:
+        t.result.fail("credential_invalid", sync.client_error(e))
+    else:
+        t.result.note = t.result.note or f"unshare id pass: {sync.client_error(e)}"
 
 
 def _count_missed(t: _Go, retired: int) -> None:

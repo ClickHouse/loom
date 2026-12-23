@@ -384,7 +384,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "A page store source is past its unshare bound: a page unshared from the integration may still be served"
-              description: "The workers log a WARNING naming the source (unshare pass of <org>/<namespace>/<source>). loom knowledge source inspect prints its unshare line: the bound, the last id pass's age, the smallest bound it holds and the pages left to a later pass. Set kind_options.unshare_bound_s to at least that smallest bound, or raise the source's rate budget. Turns that end rate_limited or credential_invalid stop the pass until the next turn."
+              description: "The workers log a WARNING naming the source (unshare pass of <org>/<namespace>/<source>). loom knowledge source inspect prints its unshare line: the bound, the last id pass's age, the smallest bound it holds and the pages left to a later pass. Set kind_options.unshare_bound_s to at least that smallest bound, or raise the source's rate budget. A rate limit or a refused token stops the pass until the next turn: the source's status or error names it. With no WARNING line, the source's turns are not running (loom knowledge source list shows its status); a lookup the store fails on every turn holds the pass (failed=<n> on the INFO line of its lookups)."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomunshareboundmissed
   - name: pages retired past the unshare bound
     interval: 1m
@@ -400,7 +400,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "A page store source is past its unshare bound: a page unshared from the integration may still be served"
-              description: "The workers log a WARNING naming the source (unshare pass of <org>/<namespace>/<source>). loom knowledge source inspect prints its unshare line: the bound, the last id pass's age, the smallest bound it holds and the pages left to a later pass. Set kind_options.unshare_bound_s to at least that smallest bound, or raise the source's rate budget. Turns that end rate_limited or credential_invalid stop the pass until the next turn."
+              description: "The workers log a WARNING naming the source (unshare pass of <org>/<namespace>/<source>). loom knowledge source inspect prints its unshare line: the bound, the last id pass's age, the smallest bound it holds and the pages left to a later pass. Set kind_options.unshare_bound_s to at least that smallest bound, or raise the source's rate budget. A rate limit or a refused token stops the pass until the next turn: the source's status or error names it. With no WARNING line, the source's turns are not running (loom knowledge source list shows its status); a lookup the store fails on every turn holds the pass (failed=<n> on the INFO line of its lookups)."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomunshareboundmissed
   - name: a recording source 1.9 full-listing intervals behind stays quiet
     interval: 1m

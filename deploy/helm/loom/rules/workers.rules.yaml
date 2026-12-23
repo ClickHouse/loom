@@ -109,7 +109,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "A page store source is past its unshare bound: a page unshared from the integration may still be served"
-          description: "The workers log a WARNING naming the source (unshare pass of <org>/<namespace>/<source>). loom knowledge source inspect prints its unshare line: the bound, the last id pass's age, the smallest bound it holds and the pages left to a later pass. Set kind_options.unshare_bound_s to at least that smallest bound, or raise the source's rate budget. Turns that end rate_limited or credential_invalid stop the pass until the next turn. With no WARNING line, the source's turns are not running (loom knowledge source list shows its status); a lookup the store fails on every turn holds the pass (failed=<n> on the INFO line of its lookups)."
+          description: "The workers log a WARNING naming the source (unshare pass of <org>/<namespace>/<source>). loom knowledge source inspect prints its unshare line: the bound, the last id pass's age, the smallest bound it holds and the pages left to a later pass. Set kind_options.unshare_bound_s to at least that smallest bound, or raise the source's rate budget. A rate limit or a refused token stops the pass until the next turn: the source's status or error names it. With no WARNING line, the source's turns are not running (loom knowledge source list shows its status); a lookup the store fails on every turn holds the pass (failed=<n> on the INFO line of its lookups)."
           runbook_url: __RUNBOOK_URL__#loomunshareboundmissed
       # A recording source that reads by scope and has listed no window to its end for two
       # full-listing intervals: its turns fail, are rate limited, or never get their share.
