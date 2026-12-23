@@ -154,8 +154,8 @@ def test_the_local_embedder_embeds_only_with_fastembed(
     model: str,
     provider: str,
 ) -> None:
-    """Without the package building the local embedder raises ImportError, so nothing
-    embeds, as for a missing key; the fake does not serve it either."""
+    """Without the package, building the local embedder raises `EmbedderExtraMissing`, so
+    nothing embeds, as for a missing key; the fake does not serve it either."""
     monkeypatch.setattr(settings, "embedding_model", model)
     monkeypatch.setattr(settings, "embedding_provider", provider)
     fastembed_installed(installed)
