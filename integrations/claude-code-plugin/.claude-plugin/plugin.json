@@ -65,7 +65,7 @@
     "no_recall_agents": {
       "type": "string",
       "title": "Subagents without memory",
-      "description": "Subagent types that get no memory from Loom, separated by commas, for example `code-reviewer,verifier`; `all` for every subagent. Empty (default): subagents follow `prompt_recall`. Holds at the subagent's start and on its file reads and edits (LOOM_NO_RECALL_AGENTS does the same). A subagent can still call Loom itself unless its `tools:` list leaves Loom out.",
+      "description": "Subagent types that get no memory from Loom, separated by commas, for example `code-reviewer,verifier`; `all` for every subagent. Empty (default): subagents follow `prompt_recall`. Holds at the subagent's start, on its file reads and edits and after its `gh pr create` or `gh pr edit` (LOOM_NO_RECALL_AGENTS does the same). A subagent can still call Loom itself unless its `tools:` list leaves Loom out.",
       "default": ""
     },
     "prompt_context": {

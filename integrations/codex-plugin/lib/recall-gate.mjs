@@ -1,5 +1,6 @@
-// Whether a hook may read memory for its event. Every hook that adds memory on its
-// own asks here first, so what stops one of them stops them all.
+// Whether a hook may read memory for its event. The prompt, subagent and file hooks ask
+// `mayRecall` before they read. loom-pr-offer, which runs in every mode, asks `memoryFree`
+// alone. loom-session-start asks neither: a session starts in the main thread.
 import { planeEnabled, promptContextOn } from "./loom-client.mjs";
 import { noRecallNow, offView } from "./session-switches.mjs";
 
@@ -17,9 +18,10 @@ export function noRecallAgents(env = process.env) {
   );
 }
 
-/** Whether the payload is of a subagent that `noRecallAgents` names. A main thread
- *  started as an agent type has `agent_type` and no `agent_id`: it keeps its memory. */
-function memoryFree(payload, kind, env) {
+/** Whether the payload is of a subagent that `noRecallAgents` names: one with an
+ *  `agent_id`, or of the `kind` `subagent`, its start. A main thread started as an agent
+ *  type has `agent_type` and no `agent_id`: it keeps its memory. */
+export function memoryFree(payload, env = process.env, kind = "") {
   if (kind !== "subagent" && !payload.agent_id) return false;
   const types = noRecallAgents(env);
   return types.has("all") || types.has(String(payload.agent_type ?? "").toLowerCase());
@@ -33,7 +35,7 @@ function silence({ env, payload, kind, view }) {
   if (kind !== "start" && noRecallNow(payload, view, event)) return "no_recall";
   // The primer and a file's memory have switches of their own.
   if (kind !== "start" && kind !== "file" && !promptContextOn(env)) return "context_off";
-  return memoryFree(payload, kind, env) ? "agent" : "";
+  return memoryFree(payload, env, kind) ? "agent" : "";
 }
 
 /** Whether the hook that handles `payload` may read memory, `{ ok, why }`. `kind` is what

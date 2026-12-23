@@ -80,9 +80,13 @@ test("LOOM_NO_RECALL_AGENTS outranks the option, a blank one does not, and `none
 
 test("every hook that reads memory asks the gate", () => {
   const READS =
-    /"context\.pack"|\b(?:lookupFileContext|askVocabulary|ROW_LINES|savedBriefsLine|userCorrectionsReply|workPointerProvider)\b/;
-  // A session starts in the main thread, which no agent type makes memory-free.
-  const UNGATED = ["loom-session-start.mjs"];
+    /"context\.pack"|\b(?:lookupFileContext|askVocabulary|ROW_LINES|savedBriefsLine|userCorrectionsReply|workPointerProvider|offerFor)\b/;
+  const UNGATED = [
+    // Offers come in code mode too: lib/pr-offer.mjs asks `memoryFree` alone (pr-offer.test.mjs).
+    "loom-pr-offer.mjs",
+    // A session starts in the main thread, which no agent type makes memory-free.
+    "loom-session-start.mjs",
+  ];
   const hooks = new URL("../hooks/", import.meta.url);
   const source = (name) => fs.readFileSync(new URL(name, hooks), "utf8");
   const readers = fs.readdirSync(hooks).filter((name) => name.endsWith(".mjs") && READS.test(source(name)));

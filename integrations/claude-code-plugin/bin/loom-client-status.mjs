@@ -383,17 +383,17 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
               LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
               CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
             }),
-      // Codex names no subagent in a tool event, so the list has no effect there.
-      memoryFreeAgents:
-        memory && !fixed
-          ? [
-              ...noRecallAgents({
-                LOOM_NO_RECALL_AGENTS: process.env.LOOM_NO_RECALL_AGENTS,
-                CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS:
-                  process.env.CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS || installNoRecallAgents(),
-              }),
-            ]
-          : [],
+      // In every mode, as the list also stops a pull request's offer. Codex names no
+      // subagent in a tool event, so the list has no effect there.
+      memoryFreeAgents: fixed
+        ? []
+        : [
+            ...noRecallAgents({
+              LOOM_NO_RECALL_AGENTS: process.env.LOOM_NO_RECALL_AGENTS,
+              CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS:
+                process.env.CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS || installNoRecallAgents(),
+            }),
+          ],
       // The state file the SessionStart sync wrote: useHooksServer above made
       // this process name the hooks' server, which keys it.
       instructionsSync: memory && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,

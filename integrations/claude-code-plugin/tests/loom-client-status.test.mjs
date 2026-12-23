@@ -958,8 +958,8 @@ test("status names the memory-free subagents of the variable, else of the option
   });
   assert.equal((await agents({ LOOM_NO_RECALL_AGENTS: "all" }, saved)).detail, "all");
   assert.equal(await agents({}, plugin), undefined);
-  // Code mode gives no subagent memory, and Codex names no subagent in a tool event.
-  assert.equal(await agents({ LOOM_MODE: "code", LOOM_NO_RECALL_AGENTS: "all" }, {}), undefined);
+  // Code mode still offers a pull request's decisions; Codex names no subagent in a tool event.
+  assert.equal((await agents({ LOOM_MODE: "code", LOOM_NO_RECALL_AGENTS: "all" }, {})).detail, "all");
   assert.equal(await agents({ LOOM_NO_RECALL_AGENTS: "all" }, {}, "codex-plugin"), undefined);
 });
 
