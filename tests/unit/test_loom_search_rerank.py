@@ -6,6 +6,7 @@ listing while a call that sends it is served."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -99,8 +100,10 @@ async def test_a_search_whose_only_hits_are_live_makes_no_call(
         return [namespace], []
 
     hit = LiveProviderHit("page-1", "Lamp wicks", "https://example.com/p1", "notion", "Trim.")
+    # The live section names each hit's source from the contribution's authority.
+    authority = SimpleNamespace(source=SimpleNamespace(namespace="team", name="notion"))
     found = live_search.LiveResult(
-        (live_search.Contribution(None, (hit,), principal="p"),),  # type: ignore[arg-type]
+        (live_search.Contribution(authority, (hit,), principal="p"),),  # type: ignore[arg-type]
         0.0,
     )
 
@@ -149,10 +152,11 @@ def test_rerank_is_hidden_from_the_mcp_listing() -> None:
 @pytest.mark.parametrize("toolset", MCP_TOOLSETS)
 def test_no_tier_lists_rerank_on_loom_search(toolset: str) -> None:
     """Fails when a tier's `loom_search` lists `rerank`, a property every turn of every
-    session pays for; `assistant` lists no `loom_search`."""
+    session pays for; every tier lists one `loom_search`, `assistant` with the inputs
+    `ASSISTANT_OP_INPUTS` names."""
     tools = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
     searches = [d for d in tools if d["name"] == "loom_search"]
-    assert len(searches) == (toolset != "assistant")
+    assert len(searches) == 1
     for search in searches:
         assert "query" in search["inputSchema"]["properties"]
         assert "rerank" not in search["inputSchema"]["properties"]
