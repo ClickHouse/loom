@@ -600,8 +600,8 @@ says; then:
    version ClickHouse holds, and refuses a write or a delete of its source (409, or
    `conflict` for a write with `expected_revision`); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
-   removal record reads `purged`, with its deliveries and its source's content key, and
-   takes a live one from the org's document count; the dry run counts them
+   removal record reads `purged`, with the deliveries of its address and its source's
+   content key, and takes a live one from the org's document count; the dry run counts them
    ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
    which that restore left as it was. The reconcile of a ClickHouse restore does not
    publish such a head. With both stores restored, reconcile Postgres first, then
@@ -871,11 +871,18 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   kept. The dry run prints the count;
 - after a Postgres restore, after those requests (step `purged_heads`): deletes the head,
   live or deleted, of each document whose privacy removal record in ClickHouse reads
-  `purged`, with its deliveries and its source's content key, keeps the document's id as
-  deletion evidence, takes a live head from the org's document count and rewrites the key
-  partition of each org a key went from. A head that carries another document id than
-  the record names, as a document written again at the address does, is kept. The dry
-  run prints the count. If the step fails, nothing else runs, and the reconcile exits 1;
+  `purged`, with the deliveries of its address and its source's content key, keeps the
+  document's id as deletion evidence and takes a live head from the org's document
+  count. A head is such a document's when it carries the document id the record names,
+  or when it was committed before the record entered `purged` and ClickHouse holds no
+  row of the address at or above its version, as the head of a text written before the
+  one the record names is. A document written at the address between the removal and
+  the purge, whose row ClickHouse holds, or since the purge, is kept; under a head
+  committed before the purge that is kept, the deliveries of older versions are
+  deleted. The step ends by rewriting every key partition that holds a deleted key no
+  rewrite has taken out, those of an earlier run that failed after a delete among them.
+  The dry run prints the count. If the step fails, nothing else runs, and the reconcile
+  exits 1;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where

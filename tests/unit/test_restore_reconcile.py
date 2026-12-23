@@ -4863,15 +4863,16 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
 ) -> None:
     """A document head ClickHouse holds at an older version, or not at all, is held; one
     it holds at the same version is not, and neither is the head of a document whose
-    privacy removal record reads `purged`; the next page starts after the last key of the
-    one before."""
+    privacy removal record reads `purged`: one that carries the document id the record
+    names, and one the record does not name that was committed before the record entered
+    that state. The next page starts after the last key of the one before."""
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import pg_documents
 
     def head(uri: str, version: int) -> dict[str, Any]:
         return {"org": "o", "namespace": "n", "source_uri": uri, "version": version}
 
-    docs = [[head("kb://a", 2), head("kb://b", 3)], [head("kb://c", 1)], []]
+    docs = [[head("kb://a", 2), head("kb://b", 3)], [head("kb://c", 1), head("kb://d", 4)], []]
     doc_afters: list[Any] = []
 
     async def doc_page(after: Any, limit: int) -> list[dict[str, Any]]:
@@ -4885,26 +4886,37 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
         return len(keys)
 
     asked: list[Any] = []
+    at = _now()
 
-    async def purged_heads(org: str, ns: str, found: Any) -> set[str]:
-        asked.append((org, ns, list(found)))
-        return {uri for uri, _ in found}
+    async def purged_heads(org: str, ns: str, found: Any) -> dict[str, tuple[int, bool]]:
+        asked.append((org, ns, sorted(found)))
+        # The record names the head at kb://c; the one at kb://d carries another id and
+        # was committed before the record entered `purged`.
+        return {"kb://c": (1, True), "kb://d": (4, False)}
+
+    hashes = {address_sha256(u): u for u in ("kb://c", "kb://d")}
+    newest_of: list[Any] = []
 
     class _Documents:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             if "loom.document_removals" not in sql:
+                newest_of.append(sorted(k[2] for k in params["keys"]))
                 return [{"org": "o", "namespace": "n", "source_uri": "kb://a", "v": 2}]
-            purged = {"org": "o", "namespace": "n", "address_sha256": address_sha256("kb://c")}
-            at = (purged["org"], purged["namespace"], purged["address_sha256"])
-            return [purged | {"doc_id": "d-1"}] if at in params["at"] else []
+            return [
+                {"org": o, "namespace": n, "address_sha256": a, "doc_id": "d-1", "purged_at": at}
+                for o, n, a in params["at"]
+                if a in hashes
+            ]
 
     monkeypatch.setattr(pg_documents, "head_page", doc_page)
     monkeypatch.setattr(pg_documents, "hold_heads", hold_heads)
     monkeypatch.setattr(pg_documents, "purged_heads", purged_heads)
     assert asyncio.run(knowledge_reconcile.hold_documents_behind(_Documents(), page=2)) == 1
     assert held_docs == [("o", "n", "kb://b")]
-    assert asked == [("o", "n", [("kb://c", "d-1")])]
-    assert doc_afters == [None, ("o", "n", "kb://b"), ("o", "n", "kb://c")]
+    assert asked == [("o", "n", [("kb://c", "d-1", at), ("kb://d", "d-1", at)])]
+    # Each page's heads, then the newest version of the head no record names.
+    assert newest_of == [["kb://a", "kb://b"], ["kb://c", "kb://d"], ["kb://d"]]
+    assert doc_afters == [None, ("o", "n", "kb://b"), ("o", "n", "kb://d")]
 
 
 def test_the_hold_of_the_heads_committed_since_leaves_out_those_of_purged_documents(
@@ -4944,72 +4956,144 @@ def test_the_hold_of_the_heads_committed_since_leaves_out_those_of_purged_docume
     assert held == [(since, [("o", "n", "kb://a"), ("o", "n", "kb://c")])]
 
 
-def test_the_heads_of_purged_documents_are_counted_or_deleted_a_page_at_a_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """After a Postgres restore, a head that carries the document id a purged privacy
-    removal record names at its address is counted, and with `apply` deleted; an org a
-    content key went from has its key partition rewritten once, after every page."""
+def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> Any:
+    """Stores for `delete_purged_heads`: heads at kb://a to kb://e in three pages, a
+    purged record at each address but kb://b, and ClickHouse holding kb://d alone, at its
+    head's version. Every Postgres call is appended to `calls`. Answers the ClickHouse
+    client and a function that starts the heads' pages again."""
     from server.core import key_rewrite
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import pg_documents
 
-    uris = {address_sha256(u): u for u in ("kb://a", "kb://b", "kb://c")}
+    at = _now()
+    uris = {address_sha256(u): u for u in ("kb://a", "kb://b", "kb://c", "kb://d", "kb://e")}
     pages = [
-        [{"org": "o", "namespace": "n", "source_uri": u, "version": 1} for u in ("kb://a", "kb://b")],
-        [{"org": "o", "namespace": "n", "source_uri": "kb://c", "version": 1}],
+        [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://a", "kb://b")],
+        [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://c", "kb://d")],
+        [{"org": "o", "namespace": "n", "source_uri": "kb://e", "version": 7}],
         [],
     ]  # fmt: skip
-    calls: list[Any] = []
 
-    def paged() -> Any:
+    def paged() -> None:
         afters: list[Any] = []
 
         async def page(after: Any, limit: int) -> list[dict[str, Any]]:
             afters.append(after)
             return pages[len(afters) - 1]
 
-        return page
+        monkeypatch.setattr(pg_documents, "head_page", page)
 
-    class _Records:
+    class _Stores:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if "loom.document_removals" not in sql:
+                held = [k for k in params["keys"] if k[2] == "kb://d"]
+                return [{"org": o, "namespace": n, "source_uri": u, "v": 7} for o, n, u in held]
             assert "state = 'purged'" in sql and "kind = 'privacy'" in sql
             return [
-                {"org": o, "namespace": n, "address_sha256": a, "doc_id": f"d-{uris[a][-1]}"}
+                {
+                    "org": o,
+                    "namespace": n,
+                    "address_sha256": a,
+                    "doc_id": f"d-{uris[a][-1]}",
+                    "purged_at": at,
+                }
                 for o, n, a in params["at"]
                 if uris[a] != "kb://b"
             ]
 
-    async def found(org: str, ns: str, docs: Any) -> set[str]:
-        calls.append(("found", org, ns, list(docs)))
-        return {uri for uri, _ in docs}
+    async def found(org: str, ns: str, purged: Any) -> dict[str, tuple[int, bool]]:
+        calls.append(("found", org, ns, [(uri, doc_id) for uri, doc_id, _ in purged]))
+        # The record names the heads at kb://a and kb://c; those at kb://d and kb://e
+        # carry another id and were committed before their record entered `purged`.
+        return {uri: (7, uri in ("kb://a", "kb://c")) for uri, _, _ in purged}
 
-    async def dropped(org: str, ns: str, docs: Any) -> tuple[int, bool]:
-        calls.append(("dropped", org, ns, list(docs)))
-        return len(docs), docs[0][0] == "kb://c"
+    async def dropped(org: str, ns: str, floors: Any) -> int:
+        calls.append(("dropped", org, ns, list(floors)))
+        return sum(floor == 8 for _, floor in floors)
 
-    async def rewrite(org: str) -> None:
-        calls.append(("rewrite", org))
+    async def rewrite_owed() -> int:
+        calls.append(("rewrite_owed",))
+        return 1
 
     monkeypatch.setattr(pg_documents, "purged_heads", found)
     monkeypatch.setattr(pg_documents, "drop_purged", dropped)
-    monkeypatch.setattr(key_rewrite, "rewrite", rewrite)
-    monkeypatch.setattr(pg_documents, "head_page", paged())
-    counted = _delete_purged_heads(_Records(), apply=False, page=2)
-    assert asyncio.run(counted) == 2
+    monkeypatch.setattr(key_rewrite, "rewrite_owed", rewrite_owed)
+    return _Stores(), paged
+
+
+def test_the_heads_of_purged_documents_are_counted_or_deleted_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a Postgres restore, a head that carries the document id a purged privacy
+    removal record names at its address, and one the record does not name that was
+    committed before the record entered that state and that ClickHouse holds no row at or
+    above, is counted, and with `apply` deleted with every delivery of its address: its
+    floor is one past its version. A head committed before the record that ClickHouse
+    holds stays, and only the deliveries below its version go. The key partitions that
+    owe a rewrite are rewritten once, after every page, and not by the count."""
+    calls: list[Any] = []
+    stores, paged = _purged_heads_world(monkeypatch, calls)
+    paged()
+    assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == 3
     assert calls == [
         ("found", "o", "n", [("kb://a", "d-a")]),
-        ("found", "o", "n", [("kb://c", "d-c")]),
+        ("found", "o", "n", [("kb://c", "d-c"), ("kb://d", "d-d")]),
+        ("found", "o", "n", [("kb://e", "d-e")]),
     ]
     calls.clear()
-    monkeypatch.setattr(pg_documents, "head_page", paged())
-    deleted = _delete_purged_heads(_Records(), apply=True, page=2)
-    assert asyncio.run(deleted) == 2
+    paged()
+    assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == 3
     assert calls == [
-        ("dropped", "o", "n", [("kb://a", "d-a")]),
-        ("dropped", "o", "n", [("kb://c", "d-c")]),
-        ("rewrite", "o"),
+        ("found", "o", "n", [("kb://a", "d-a")]),
+        ("dropped", "o", "n", [("kb://a", 8)]),
+        ("found", "o", "n", [("kb://c", "d-c"), ("kb://d", "d-d")]),
+        ("dropped", "o", "n", [("kb://c", 8), ("kb://d", 7)]),
+        ("found", "o", "n", [("kb://e", "d-e")]),
+        ("dropped", "o", "n", [("kb://e", 8)]),
+        ("rewrite_owed",),
     ]
+
+
+def test_a_run_after_one_whose_rewrite_failed_rewrites_the_partitions_it_left_owed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that deleted heads and their keys and then failed at the rewrite of the key
+    partitions leaves the deletes counted. The next run finds no head of a purged
+    document and still rewrites every partition that owes one. Fails when a run rewrites
+    only the partitions of the orgs it deleted a key from itself: the deleted keys then
+    stay in their partitions' files."""
+    from server.core import key_rewrite
+    from server.knowledge.store import pg_documents
+
+    calls: list[Any] = []
+    stores, paged = _purged_heads_world(monkeypatch, calls)
+
+    async def failing() -> int:
+        raise RuntimeError("loom.content_keys_7 was not rewritten in 3 tries")
+
+    monkeypatch.setattr(key_rewrite, "rewrite_owed", failing)
+    paged()
+    with pytest.raises(RuntimeError, match="was not rewritten"):
+        asyncio.run(_delete_purged_heads(stores, apply=True, page=2))
+    assert [c[0] for c in calls].count("dropped") == 3
+
+    async def no_head(after: Any, limit: int) -> list[dict[str, Any]]:
+        return []
+
+    rewritten: list[str] = []
+
+    async def rewrite_owed() -> int:
+        rewritten.append("owed")
+        return 1
+
+    calls.clear()
+    monkeypatch.setattr(pg_documents, "head_page", no_head)
+    monkeypatch.setattr(key_rewrite, "rewrite_owed", rewrite_owed)
+    assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == 0
+    assert calls == [] and rewritten == ["owed"]
+    # The dry run rewrites nothing.
+    assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == 0
+    assert rewritten == ["owed"]
 
 
 def test_a_replay_s_audit_row_names_no_mirror_of_its_list_scope(

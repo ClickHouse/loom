@@ -75,6 +75,7 @@ from server.knowledge.app import (
     access_explain,
     copy_freshness,
     item_links_write,
+    restore_reconcile,
     revocation_purge,
     source_access,
     source_search,
@@ -1025,6 +1026,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "purged removal records": lambda c: document_removals.purged_at(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether ClickHouse holds a row at or above a head committed before a purge: a row
+    # the read misses makes a published head the head of a purged document.
+    "heads a purge may have left": lambda c: restore_reconcile._unpublished(
+        c, {("acme", "docs", "kb://a"): 3}
     ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c

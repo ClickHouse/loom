@@ -389,6 +389,33 @@ async def test_a_rewrite_tries_the_partition_lock_and_never_waits_in_postgres(
     assert rewriting == ["loom.content_keys_7"]
 
 
+async def test_every_key_partition_that_owes_a_rewrite_is_rewritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The partitions whose count of key deletes is above what their last finished rewrite
+    covered are read in one statement that leaves out the table of answer keys, and each
+    is rewritten for the count it owes. Fails when a deleter cut off after its delete
+    committed has no way to rewrite the partition on its next run."""
+    read: list[tuple[str, tuple[Any, ...]]] = []
+    asked: list[tuple[str, int, int]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[tuple[str, int, int]]:
+        read.append((sql, args))
+        return [("loom.content_keys_3", 2, 1), ("loom.content_keys_40", 5, 0)]
+
+    async def rewrite(table: str, owed: int, covered: int) -> bool:
+        asked.append((table, owed, covered))
+        return table.endswith("_3")  # another caller's rewrite covered the other meanwhile
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(key_rewrite, "_rewrite", rewrite)
+    assert await key_rewrite.rewrite_owed() == 1
+    assert asked == [("loom.content_keys_3", 2, 1), ("loom.content_keys_40", 5, 0)]
+    ((sql, args),) = read
+    assert "deletes > covered" in sql and "relation <> $1" in sql
+    assert args == (key_rewrite.ANSWER_KEYS,)
+
+
 @pytest.mark.parametrize("ask", [(0, 0), (3, 3)])
 async def test_a_caller_that_finds_the_partition_count_covered_opens_no_session(
     monkeypatch: pytest.MonkeyPatch, rewriting: list[str], ask: tuple[int, int]
@@ -678,7 +705,8 @@ def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only
     # (`delete_pg_knowledge_by_uris`), which `document_purge.purge_documents` alone calls
     # and follows with the partition's rewrite, whichever erasure, worker or sync runs it,
     # and the reconcile after a Postgres restore (`drop_purged`), whose one caller,
-    # `restore_reconcile.delete_purged_heads`, rewrites the partition after its pages. A
+    # `restore_reconcile.delete_purged_heads`, ends by rewriting every partition that owes
+    # a rewrite (`key_rewrite.rewrite_owed`), one an earlier run left owed among them. A
     # new caller an erasure runs names its step in KEY_DELETING_STEPS. A replay answer's key
     # is not among them: its step rewrites `loom.answer_keys` itself.
     def files(text: str) -> list[str]:

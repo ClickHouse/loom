@@ -94,6 +94,13 @@ _COUNT_ANSWER_KEY_DELETE = _count_delete(f"SELECT '{ANSWER_KEYS}'")
 _COUNTS = _counts(_PARTITION_TABLE)
 _ANSWER_KEY_COUNTS = _counts(f"SELECT '{ANSWER_KEYS}'")
 
+# The key partitions with a counted delete no finished rewrite covers, 64 at most: every
+# counted table but the answer keys' ($1).
+_OWED_PARTITIONS = (
+    "SELECT relation, deletes, covered FROM loom.content_key_rewrites "
+    "WHERE relation <> $1 AND deletes > covered ORDER BY relation"
+)
+
 _COVERED = "SELECT covered FROM loom.content_key_rewrites WHERE relation = $1"
 
 # Read before `pg_repack` starts: the count holds only deletes committed by then, which its
@@ -134,6 +141,19 @@ async def rewrite(org: str) -> None:
     table, owed, covered = await pg.fetchrow(_COUNTS, org)
     if await _rewrite(table, owed, covered):
         log.info("content keys: %s rewritten for org %s", table, org)
+
+
+async def rewrite_owed() -> int:
+    """Rewrite every key partition that holds a counted key delete no finished rewrite's
+    copy left out, as `rewrite` does one org's; returns how many it rewrote. For a deleter
+    that may have been cut off after a delete committed: its next run rewrites what that
+    one left owed, whichever orgs it deletes from itself."""
+    done = 0
+    for table, owed, covered in await pg.fetch(_OWED_PARTITIONS, ANSWER_KEYS):
+        if await _rewrite(table, owed, covered):
+            log.info("content keys: %s rewritten, which held a key delete not yet left out", table)
+            done += 1
+    return done
 
 
 async def rewrite_answer_keys() -> None:

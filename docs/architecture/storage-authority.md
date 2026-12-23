@@ -684,7 +684,9 @@ partition after its deletes, before it reports a document done or audits it `pur
 (`document_purge.purge_documents`), as a decision purge does before its edges. The
 `knowledge_document_purge` worker purges an org's batches of a pass first and rewrites once
 for all of them, so a pass rewrites a partition once an org, not once a batch; the
-reconcile rewrites the partition of each org a key went from once, after its last page; a
+reconcile ends that step by rewriting every key partition that holds a counted delete no
+rewrite covers (`key_rewrite.rewrite_owed`), so a run that deleted a key and then failed
+leaves its partition to the next run; a
 take-back is no erasure's and rewrites nothing. The head's row lock alone would not keep a commit
 out: a first commit of the source, which found no head to lock, may hold the key of a head
 another first commit wrote since, and once that head and its key are deleted, the first
@@ -2912,10 +2914,16 @@ does not retry it. A user or namespace erasure deletes such a head; a speaker er
 fails its `speaker.rewrite` step while a document it lists has one, and completes once
 the head is published. After a Postgres restore,
 `loom reconcile --restored postgres --point <time> --apply` deletes the head, live or
-deleted, of each document whose privacy removal record reads `purged`, with its
-deliveries and its source's content key, and the reconcile of a ClickHouse restore does
-not publish such a head; a document written again at the address since carries another
-id and keeps its head. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+deleted, of each document whose privacy removal record reads `purged`, with the
+deliveries of its address and its source's content key, and the reconcile of a
+ClickHouse restore does not publish such a head. A head is such a document's when it
+carries the document id the record names, or when it was committed before the record
+entered `purged` and ClickHouse holds no row of the address at or above its version:
+the record names the id of the text it removed, and a restore can bring back the head
+of an earlier text. A document written between the removal and the purge keeps its
+ClickHouse row through the purge, and one written since is committed later, so both keep
+their heads; under one committed before the purge the reconcile deletes only the
+deliveries of older versions, which the purge deleted. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in
 the head, so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so

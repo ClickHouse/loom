@@ -2449,25 +2449,36 @@ async def test_a_delete_before_the_reconcile_is_refused_over_the_older_row_a_res
     assert await d.unchanged()
 
 
-async def _purged(org: str, ns: str, uri: str, tag: str) -> None:
+async def _purged(org: str, ns: str, uri: str, tag: str, *, then: Any = None) -> None:
     """The document at `uri` removed for privacy and purged: no head, no row in
-    ClickHouse, and its removal record `purged`."""
+    ClickHouse, and its removal record `purged`. `then` runs between the removal and the
+    purge: a document it writes at the address is one the purge keeps."""
     from server.knowledge.app import document_removals
     from tests.integration import _lineage
 
     await _lineage.privacy_remove(org, ns, uri)
+    if then is not None:
+        then()
     removed = await document_removals.removals_where(org, ns, state="removed", limit=10)
     batch = await document_removals.purge_batch(org, ns, removed, f"p_{tag}")
     assert await document_removals.record_purged(batch, f"p_{tag}") == (1, 0, 0)
 
 
 async def _purged_then_restored(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any, prefix: str
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    prefix: str,
+    *,
+    text_written_again: bool = False,
 ) -> tuple[Any, str, str, str, datetime, tuple[Any, int]]:
     """(admin, org, namespace, address, point, head and count): a Postgres restore drill
     of one org, to a point before its one document was removed for privacy and purged.
     The restore brings the settled live head and the org's document count back;
-    ClickHouse holds no row of the document, and its removal record reads `purged`."""
+    ClickHouse holds no row of the document, and its removal record reads `purged`. With
+    `text_written_again` the document's text was written again after the point and
+    before the removal: the record names the id of that later text, and the head the
+    restore brings back carries the earlier one."""
     from server.core import pg
     from tests.integration.test_erasure_legal_holds import _admin, _rows
 
@@ -2486,6 +2497,11 @@ async def _purged_then_restored(
     copy = await _copy_authority_rows(org, tables=tables)
     point = datetime.now(UTC)
 
+    restored = api.ok("knowledge.get", source_uri=uri)["doc_id"]
+    if text_written_again:
+        text = "A later text of it.\n\nIt names another owner."
+        assert api.ok("knowledge.upsert", source_uri=uri, title=uri, content=text)["written"]
+        assert api.ok("knowledge.get", source_uri=uri)["doc_id"] != restored
     await _purged(org, ns, uri, tag)
     assert await _head_and_count(org, ns, uri) == (None, 0)
     assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
@@ -2513,20 +2529,31 @@ async def _source_rows(org: str, ns: str, uri: str) -> dict[str, int]:
     return counts | {"content_keys": int(keys)}
 
 
+@pytest.mark.parametrize("text_written_again", [False, True])
 async def test_the_postgres_reconcile_deletes_the_head_of_a_document_whose_removal_reads_purged(
-    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    text_written_again: bool,
 ) -> None:
-    """A document removed for privacy and purged after the point Postgres is restored to.
-    A full read answers as for a missing document and leaves the head and the org's
-    document count, and so does the reconcile without `--apply`. With `--apply` the
+    """A document removed for privacy and purged after the point Postgres is restored to,
+    with its text as the point held it or written again between the point and the
+    removal. A full read answers as for a missing document and leaves the head and the
+    org's document count, and so does the reconcile without `--apply`. With `--apply` the
     reconcile deletes the head, its deliveries and the source's content key, takes the
     document from the count and keeps its id as deletion evidence; the record still
-    reads `purged`. Fails when the reconcile leaves the head."""
+    reads `purged`. Fails when the reconcile leaves the head: one that carries the id of
+    an earlier text than the record names is such a head."""
     from server.core import pg
     from server.knowledge.app import document_removals
 
     api, org, ns, uri, point, before = await _purged_then_restored(
-        control_plane_url, mint_test_token, ch_client, "restorepgpurged"
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        "restorepgpurged",
+        text_written_again=text_written_again,
     )
     doc_id = await pg.fetchval(
         "SELECT row->>'doc_id' FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
@@ -2564,19 +2591,30 @@ async def test_the_postgres_reconcile_deletes_the_head_of_a_document_whose_remov
     assert (record.source_uri, record.kind) == (uri, "privacy")
 
 
+@pytest.mark.parametrize("text_written_again", [False, True])
 async def test_the_clickhouse_reconcile_publishes_no_head_of_a_document_whose_removal_reads_purged(
-    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    text_written_again: bool,
 ) -> None:
     """A document removed for privacy and purged after the point Postgres is restored to,
-    and the reconcile of a ClickHouse restore run over it: the head ClickHouse holds no
-    row of is not owed again, nothing of the document is published, and a full read still
-    answers as for a missing document. Fails when that reconcile publishes the head: the
-    last read then finds the document."""
+    with its text as the point held it or written again between the point and the
+    removal, and the reconcile of a ClickHouse restore run over it: the head ClickHouse
+    holds no row of is not owed again, nothing of the document is published, and a full
+    read still answers as for a missing document. Fails when that reconcile publishes the
+    head: the last read then finds the document, with its earlier text when the record
+    names the id of a later one."""
     from server.core import pg
     from tests.integration.test_erasure_legal_holds import _rows
 
     api, org, ns, uri, point, before = await _purged_then_restored(
-        control_plane_url, mint_test_token, ch_client, "restorechpurged"
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        "restorechpurged",
+        text_written_again=text_written_again,
     )
     rc = await _reconcile_clickhouse(point, stores, org)
     assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
@@ -2589,14 +2627,19 @@ async def test_the_clickhouse_reconcile_publishes_no_head_of_a_document_whose_re
     assert await _head_and_count(org, ns, uri) == before
 
 
+@pytest.mark.parametrize("written_again", ["after the purge", "before the purge"])
 async def test_the_reconciles_keep_the_head_of_a_document_written_again_after_its_purge(
-    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any, written_again: str
 ) -> None:
-    """A document removed for privacy and purged, then written again at its address: the
-    new document carries another id than the `purged` record names. The reconcile of a
-    Postgres restore, with `--apply`, leaves its head, its content key and the org's
-    document count, the hold of a ClickHouse restore does not leave it out, and it reads
-    with its text. Fails when the record is matched by its address alone."""
+    """A document removed for privacy and purged, and another written at its address,
+    after the purge or between the removal and the purge, which keeps it: the new
+    document carries another id than the `purged` record names. Written after the purge,
+    its head is committed after the record entered that state; written before it, its
+    head is committed earlier and ClickHouse holds its row. The reconcile of a Postgres
+    restore, with `--apply`, leaves its head, its content key and the org's document
+    count, the hold of a ClickHouse restore does not leave it out, and it reads with its
+    text. Fails when the record is matched by its address alone, or by its address and
+    the time it entered `purged`."""
     from server.knowledge.app import restore_reconcile
     from tests.integration.test_erasure_legal_holds import _admin
 
@@ -2605,10 +2648,14 @@ async def test_the_reconciles_keep_the_head_of_a_document_written_again_after_it
     api = _admin(control_plane_url, mint_test_token, org, ns)
     api.add(uri)
     first = api.ok("knowledge.get", source_uri=uri)["doc_id"]
-    await _purged(org, ns, uri, tag)
-    assert await _head_and_count(org, ns, uri) == (None, 0)
-    point = datetime.now(UTC)
-    api.add(uri)
+    if written_again == "before the purge":
+        await _purged(org, ns, uri, tag, then=lambda: api.add(uri))
+        point = datetime.now(UTC)
+    else:
+        await _purged(org, ns, uri, tag)
+        assert await _head_and_count(org, ns, uri) == (None, 0)
+        point = datetime.now(UTC)
+        api.add(uri)
     written = api.ok("knowledge.get", source_uri=uri)
     assert written["found"] and written["doc_id"] != first
     before = await _head_and_count(org, ns, uri)

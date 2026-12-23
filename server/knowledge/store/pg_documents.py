@@ -1100,65 +1100,89 @@ async def release_held() -> int:
     return int(done.split()[-1])
 
 
-# The sources of namespace $2 with the document id a removal record in state `purged` names
-# at each ($3 addresses, $4 ids, the zero UUID for a document stored without one).
-_PURGED = "unnest($3::text[], $4::text[]) AS p(source_uri, doc_id)"
-# The document id a row of such a source carries, as its record names it: a source written
-# again carries another.
+# The document id a head carries, as a removal record names it: the zero UUID for a
+# document stored without one.
 _HEAD_DOC = f"COALESCE(NULLIF(h.row->>'doc_id', ''), '{NIL_DOC_ID}')"
-_DELIVERY_DOC = f"COALESCE(NULLIF(d.row->>'doc_id', ''), '{NIL_DOC_ID}')"
 
 
-async def purged_heads(org: str, namespace: str, docs: Sequence[tuple[str, str]]) -> set[str]:
-    """The sources among `docs` (address, document id) whose head, live or deleted,
-    carries that document id: the heads of documents their removal records read `purged`.
-    Postgres reads the row of a head only at an address `docs` names."""
-    if not docs:
-        return set()
+async def purged_heads(
+    org: str, namespace: str, purged: Sequence[tuple[str, str, datetime]]
+) -> dict[str, tuple[int, bool]]:
+    """The heads, live or deleted, that the purged documents of `purged` (address,
+    document id, when its privacy removal record entered state `purged`) may have left,
+    as source to (version, named): `named` for a head that carries the document id a
+    record names at its address, which is the purged document's. A head committed before
+    the record entered the state is answered too, since each text write of the removed
+    document stored another id: it is the purged document's unless ClickHouse holds a row
+    of the address at or above its version, one the purge kept or a later write. A head
+    written since the purge carries another id and was committed later, and is not
+    answered. Postgres reads a head only at an address `purged` names."""
+    if not purged:
+        return {}
     rows = await pg.fetch(
-        f"SELECT DISTINCT h.source_uri FROM loom.knowledge_heads h JOIN {_PURGED} "
-        f"ON h.source_uri = p.source_uri AND {_HEAD_DOC} = p.doc_id "
-        "WHERE h.org = $1 AND h.namespace = $2",
+        f"SELECT h.source_uri, h.version, bool_or({_HEAD_DOC} = p.doc_id) AS named "
+        "FROM loom.knowledge_heads h "
+        "JOIN unnest($3::text[], $4::text[], $5::timestamptz[]) "
+        "AS p(source_uri, doc_id, purged_at) ON h.source_uri = p.source_uri "
+        f"AND ({_HEAD_DOC} = p.doc_id OR h.committed_at < p.purged_at) "
+        "WHERE h.org = $1 AND h.namespace = $2 GROUP BY h.source_uri, h.version",
         org,
         namespace,
-        [uri for uri, _ in docs],
-        [doc_id for _, doc_id in docs],
+        [uri for uri, _, _ in purged],
+        [doc_id for _, doc_id, _ in purged],
+        [at for _, _, at in purged],
     )
-    return {str(r["source_uri"]) for r in rows}
+    return {str(r["source_uri"]): (int(r["version"]), bool(r["named"])) for r in rows}
 
 
-async def drop_purged(
-    org: str, namespace: str, docs: Sequence[tuple[str, str]]
-) -> tuple[int, bool]:
-    """Delete each head `purged_heads` finds among `docs`, live or deleted, and every
-    delivery of those documents, in one transaction under the namespace's document lock
-    held alone, waited for as a commit waits for a lock. The key of a source left with no
+# The sources of namespace $2 a purge emptied below a version ($3 addresses, $4 versions).
+_BELOW = "unnest($3::text[], $4::bigint[]) AS p(source_uri, floor)"
+
+
+async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]]) -> int:
+    """Delete, for each (address, version floor) of `floors`, the head below the floor,
+    live or deleted, and every delivery below it, in one transaction under the namespace's
+    document lock held alone, waited for as a commit waits for a lock. The floor of a
+    purged document's head is one past its version, so the head goes with every delivery
+    of the address, whichever write each is of. The floor of a head that stays is its
+    version, so only the deliveries of older versions go, which the purge deleted. A head
+    committed since is at or above its floor and stays. The key of a source left with no
     head or owed delivery goes with them (`DROP_KEYS`), counted on the org's key partition
-    (`key_rewrite.count_delete`), which the caller rewrites. Each document id is kept as
-    deletion evidence, so no write built from the document commits, and a live head goes
-    from the org's document count. A head written since carries another id and stays.
-    Returns how many heads went and whether a key did."""
-    if not docs:
-        return 0, False
-    args = (org, namespace, [uri for uri, _ in docs], [doc_id for _, doc_id in docs])
+    (`key_rewrite.count_delete`), which the caller rewrites (`key_rewrite.rewrite_owed`).
+    Each document id is kept as deletion evidence, so no write built from the document
+    commits, but the id of a head that stays, and a live head goes from the org's
+    document count. Returns how many heads went."""
+    if not floors:
+        return 0
+    uris = [uri for uri, _ in floors]
+    args = (org, namespace, uris, [int(floor) for _, floor in floors])
     async with pg.transaction() as conn:
         await pg.bound_lock_waits(conn)
         await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace)
         heads = await conn.fetch(
-            f"DELETE FROM loom.knowledge_heads h USING {_PURGED} WHERE h.org = $1 "
-            f"AND h.namespace = $2 AND h.source_uri = p.source_uri AND {_HEAD_DOC} = p.doc_id "
+            f"DELETE FROM loom.knowledge_heads h USING {_BELOW} WHERE h.org = $1 "
+            "AND h.namespace = $2 AND h.source_uri = p.source_uri AND h.version < p.floor "
             "RETURNING h.source_uri, h.row->>'doc_id' AS doc_id, NOT h.deleted AS live",
             *args,
         )
         sent = await conn.fetch(
-            f"DELETE FROM loom.knowledge_deliveries d USING {_PURGED} WHERE d.org = $1 "
-            f"AND d.namespace = $2 AND d.source_uri = p.source_uri AND {_DELIVERY_DOC} = p.doc_id "
+            f"DELETE FROM loom.knowledge_deliveries d USING {_BELOW} WHERE d.org = $1 "
+            "AND d.namespace = $2 AND d.source_uri = p.source_uri AND d.version < p.floor "
             f"RETURNING d.source_uri, d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
             *args,
         )
         gone = sorted({str(r["source_uri"]) for r in [*heads, *sent]})
         dropped = await conn.execute(DROP_KEYS, org, [namespace] * len(gone), gone)
         left = [float(r["left_s"]) for r in sent]
+        # A head that stays may carry the id of an older delivery of its document.
+        kept = await conn.fetch(
+            "SELECT row->>'doc_id' AS doc_id FROM loom.knowledge_heads "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])",
+            org,
+            namespace,
+            uris,
+        )
+        fenced = {str(r["doc_id"]) for r in [*heads, *sent] if r["doc_id"]}
         await conn.execute(
             "INSERT INTO loom.erased_documents AS e (org, namespace, doc_id, quiet_at) "
             "SELECT $1, $2, id, now() + make_interval(secs => $3) "
@@ -1168,7 +1192,7 @@ async def drop_purged(
             org,
             namespace,
             max(left) + pg.insert_bound_s() if left else 0.0,
-            sorted({str(r["doc_id"]) for r in [*heads, *sent] if r["doc_id"]}),
+            sorted(fenced - {str(r["doc_id"]) for r in kept}),
         )
         # Last: the counter row and then the key partition's are held only to the commit.
         live = sum(1 for r in heads if r["live"])
@@ -1176,7 +1200,7 @@ async def drop_purged(
             await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=gone[0])
         if dropped != "DELETE 0":
             await key_rewrite.count_delete(conn, org)
-    return len(heads), dropped != "DELETE 0"
+    return len(heads)
 
 
 # A purge's addresses with their floors: every revision below `floor` goes, every
