@@ -783,6 +783,33 @@ test("a subagent starts with the recall of its pending task, every start, and le
   );
 });
 
+test("under LOOM_PROMPT_RECALL_FORMAT=pointers a prompt and a subagent get one line for each record, and a read of its file adds it", async (t) => {
+  const { run, start, tmp } = await checkoutFixture(t, { switches: { LOOM_PROMPT_RECALL_FORMAT: "pointers" } });
+  const line = "- [memory:n/k by=you] `load_rows` dropped the last row of a file with no final newline.";
+  const read = "Read one in full with loom_memory_get (namespace and key are in the brackets).";
+  const isPointer = (context) => {
+    assert.ok(context.includes(`\n${line}\n</loom-recalled-data`), context);
+    assert.ok(context.endsWith(`>\n${read}`), context);
+  };
+  // The prompt names the file: a whole recall would hold the record for the read of it.
+  isPointer(recalled(await run("why does loader.py drop a row?")));
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "agent-7" };
+  isPointer(recalled(await start(SUBAGENT_HOOK, "SubagentStart", started)));
+  assert.deepEqual([shownIn(tmp), shownIn(tmp, "agent-7")], [["memory:n/k"], ["memory:n/k"]]);
+  const fileRead = {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+  };
+  for (const agent of [{}, { agent_id: "agent-7" }]) {
+    assert.match(
+      recalled(await start(FILE_HOOK, "PostToolUse", { ...fileRead, ...agent })),
+      /- k: `load_rows` dropped/,
+    );
+  }
+});
+
 test("a subagent asks for nothing with no pending call of its type, off the record, under no-recall or with recall off", async (t) => {
   const lines = [
     agentCall("t1", "Review the diff", "loom-reviewer"),

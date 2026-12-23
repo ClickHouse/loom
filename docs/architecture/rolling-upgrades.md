@@ -15888,13 +15888,21 @@ in ClickHouse as before.
      `BACKEND_UNAVAILABLE` and stores nothing, rather than a chunk the copy lacks. A
      workers child of N, which reads no replica list, reads it for its chunk writes
      alone, so its read opens no other gate of the process. N's erasure, legal-hold
-     release, purges and retention reach the table from its first row. N's embedding
-     rebuild stages the table (`derive_copy`), so its table list differs from N-1's and
-     each build refuses a rebuild the other planned: change or reset the embedder only
-     once every replica runs N
+     release, purges and retention reach the table from its first row. The rows written
+     before the gate opened are copied by N's back-fill (rule 722), so no N-1 writer is
+     left to store a chunk without its copy row. A search reads a namespace's copy in
+     place of `loom.chunks` only once its `copy/documents` row says `ready`, which the
+     back-fill writes after a catch-up walk, begun past the settle wait, copied nothing;
+     N-1 reads no copy. N's embedding rebuild stages the table (`derive_copy`), so its
+     table list differs from N-1's and each build refuses a rebuild the other planned:
+     change or reset the embedder only once every replica runs N
      ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
-     Before a rollback, stop the last process of N and empty the table
-     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     Before a rollback, stop the last process of N, empty the table and delete its
+     namespaces' `copy/documents` and `generation` state rows
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach the
+     table, and a `ready` row kept over the emptied table would have N, once upgraded to
+     again, read the namespace from a copy that lacks its rows. With them gone, N
+     copies every namespace again and trains its clusters again.
      `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
      checks that a document N adds beside N-1 has no copy row and that one N adds once
      N-1 stops has one for each chunk that carries a vector.
@@ -16205,7 +16213,9 @@ in ClickHouse as before.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
-       as not computed.
+       as not computed: its link worker computes the changed callees of such a link when
+       the repository's indexed head next moves. N-1's worker computes none, so a
+       repository it rechecks waits for N's.
      - `plugin_version`, `recall_mode` and `recall_arm` of `cost.record_turns`: N-1
        ignores them (rule 12), so a turn it records, one N recorded before included, reads
        `''`. N-1 also drops them, `recall_gate` and `subagents` when it cuts a run's
@@ -16661,10 +16671,55 @@ in ClickHouse as before.
      `tests/unit/test_speaker_saga_steps.py`,
      `tests/unit/test_purge_keeps_held_originals.py` and
      `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
+
+722. **The copy back-fill and the whole-copy reads start once every process erases what
+     it copies and empties no copy a search still reads**
+     (`370_copy_backfill_gate.sql`, no statement; `vector_copy.COPY_BACKFILL_MIGRATION`):
+     N's user and namespace erasure of `loom.chunk_ivf` waits out every back-fill batch
+     and training begun inside `vi.COPY_FILL_LIMIT_SECONDS` of its start, which the
+     back-fill stamps on the namespace's `copy/documents` row, and the user erasure has
+     that row forget the generation a back-fill trained before it deletes the
+     namespace's centroids. N-1, a build that runs migrations 361 and 363 but not this
+     one, waits out neither: beside it a batch that read a user's chunk rows before the
+     erasure would write their copy rows back after its delete, and a training that
+     sampled them would write its centroids back. So N's back-fill begins only once
+     every live replica of every deployment runs migration 370
+     (`machines.fleet_at_cached`), which also puts every writer past 361; until then
+     the status, the gauge and `loom doctor` count its namespaces `waiting`. The
+     fleet's read of the heartbeats is its own, so the gate opens in a workers child,
+     which keeps no replica list. N's publication of an embedding rebuild clears the
+     copies' `copy/documents` rows `vi.SEARCH_HOLD_SECONDS` before it swaps the emptied
+     copy in, so no search whose cached state still says `ready` reads it; N-1 swaps
+     at once. So N reads a namespace through its whole copy only behind the same gate
+     (`vector_index_read._copy_ready`); N's clustered reads, as N-1's, read the row
+     again when they come back short. A rollback to N-1 stops the back-fill and the
+     whole-copy reads, and N-1's writers and erasure keep the copy whole, so its
+     `ready` rows still hold when N serves again. A rollback below migration 361
+     empties the copy and deletes those rows with its `generation` rows (rule 694),
+     so the upgrade that follows copies every namespace again; one below 363 empties
+     the trained centroids (rule 698). `tests/unit/test_vector_copy_backfill.py` and
+     `tests/unit/test_vector_index_read.py` check N's gate, and the mixed-version gate
      does not check this rule.
 
-722. **A person erasure reads an included mirror by every stored version**
-     (`370_speaker_mirror_versions_gate.sql`, no statement;
+722. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
+     N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
+     names both in `ignored_args` and searches unfiltered, and the SDKs raise their
+     not-applied error on such an answer (`APPLIED_FIELDS`). A cursor's digest gains the
+     two fields only when they are set, so a cursor either build issued without them
+     reads on the other. N-1 refuses a cursor N issued for a filtered search with 422
+     `CURSOR_INVALID`, as N refuses one N-1 issued for a request that sent a filter, and
+     the caller starts the search again. A page N parks holds the filters among the
+     call's arguments: N reads its refs again under them, compiled for the documents
+     those refs name, and N-1 drops them as unknown arguments and serves the refs, which
+     the first answer filtered, with no link term. N-1 parks no filter, so N serves the
+     pages N-1 parked unfiltered, as N-1 served their first answer. Until every live
+     replica runs the link tables' migration (`LINK_STORE_MIGRATION`), `linked_to` keeps
+     no document and `not_linked` leaves none out. Nothing is stored, so a rollback
+     leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
+     digest and N's pages; the mixed-version gate does not check this rule.
+
+724. **A person erasure reads an included mirror by every stored version**
+     (`371_speaker_mirror_versions_gate.sql`, no statement;
      `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
      N's saga reads every document any stored version of which names the person by
      email, Slack id or upstream id, not only those whose head does. It records `erased`
@@ -16675,7 +16730,7 @@ in ClickHouse as before.
      alone: it leaves the versions below a head edited or deleted since the preview, and
      its census counts none of them. So N's confirmation that includes a mirror line
      answers 503 `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at`
-     says every live replica runs migration 370, which implies 327 (rule 607), erasing
+     says every live replica runs migration 371, which implies 327 (rule 607), erasing
      nothing; and N stores such a scope with `mirror_versions: true`, a top-level key
      N-1's parser refuses, as it refuses any key it does not know (rule 695). An N-1
      replica that resumes a saga N started fails it before any step, having erased
@@ -16693,7 +16748,7 @@ in ClickHouse as before.
      while N-1 serves, a head that names the person by a name alone is rewritten, or
      removed for good when deleted, as is a deleted head written since the hold, where N
      keeps the head and purges only the rows below it. The fence form of a speaker saga
-     is unchanged, so N-1's fences hold N's sagas as before. A saga a build before 370
+     is unchanged, so N-1's fences hold N's sagas as before. A saga a build before 371
      completed with a mirror included may have left such versions: once N serves alone,
      `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
      steps that own them again. `tests/unit/test_speaker_prepare_refusals.py`,

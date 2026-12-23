@@ -76,7 +76,7 @@ SECTION_MIN_WINDOW_S = 0.5
 _CANCEL_WAIT_S = 0.1
 
 
-# A literal or document filter of the request (`plan_filters`), which a section either
+# A literal, document or link filter of the request (`plan_filters`), which a section either
 # honours or reports itself skipped for (`filter_skip`).
 PlanFilter = Literal[
     "contains",
@@ -87,11 +87,13 @@ PlanFilter = Literal[
     "source_classes",
     "formats",
     "block_types",
+    "linked_to",
+    "not_linked",
 ]
 
 
 def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
-    """The literal and document filters `input` sets. `contains_whole` without
+    """The literal, document and link filters `input` sets. `contains_whole` without
     `contains` sets none."""
     on: dict[PlanFilter, bool] = {
         "contains": input.contains is not None,
@@ -102,6 +104,8 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
         "source_classes": bool(input.source_classes),
         "formats": bool(input.formats),
         "block_types": bool(input.block_types),
+        "linked_to": input.linked_to is not None,
+        "not_linked": input.not_linked is not None,
     }
     return frozenset(name for name, set_ in on.items() if set_)
 

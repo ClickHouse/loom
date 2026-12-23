@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 
@@ -24,6 +25,30 @@ def _load_dotenv_like_the_container(env_file: str | None) -> None:
     os.environ.update(dotenv_copies(env_file))
 
 
+# The variables naming the files `server.settings` reads at import besides the environment:
+# the dotenv file and the YAML settings file. Empty reads none (`server.core.env_file`).
+_SETTINGS_FILES = ("LOOM_ENV_FILE", "LOOM_SETTINGS_FILE")
+
+
+def _load_settings_without_their_files() -> None:
+    """Import `server.settings` with LOOM_ENV_FILE and LOOM_SETTINGS_FILE empty, so its
+    process-wide `settings` reads neither file: Lite and the SDK's commands take nothing
+    from it that those files should set (Lite loads its own, `lite._settings`), and a file
+    that is missing or does not decode would end them in a traceback. Both are put back
+    before the command runs: Lite chooses its own files by them (`lite._env_file`) and
+    hands them to the server it starts."""
+    held = {name: os.environ.get(name) for name in _SETTINGS_FILES}
+    os.environ.update(dict.fromkeys(_SETTINGS_FILES, ""))
+    try:
+        importlib.import_module("server.settings")
+    finally:
+        for name, value in held.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
     if raw[:2] == ["cell", "each"]:
@@ -32,8 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         return each_main(raw[2:])
     from server.cli.login import runs_sdk_command
 
-    # SDK commands use their session; Lite's child reads its data directory's file.
-    if raw[:1] != ["lite"] and not runs_sdk_command(raw):
+    # SDK commands use their session; Lite reads its data directory's file (`lite._settings`).
+    if raw[:1] == ["lite"] or runs_sdk_command(raw):
+        _load_settings_without_their_files()
+    else:
         env_file = env_file_path()
         try:
             _load_dotenv_like_the_container(env_file)

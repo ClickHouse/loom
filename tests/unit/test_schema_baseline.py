@@ -447,7 +447,8 @@ def test_the_journal_files() -> None:
         "367_backup_points.sql",
         "368_delete_check_refuse_value.sql",
         "369_code_registrations.sql",
-        "370_speaker_mirror_versions_gate.sql",
+        "370_copy_backfill_gate.sql",
+        "371_speaker_mirror_versions_gate.sql",
     ]
 
 
