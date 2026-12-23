@@ -1858,7 +1858,7 @@ _SERVES = ("336_delegation_gate.sql", "347_audience_gate.sql")
         pytest.param(_SERVES, [200, 503, 200], {"bound": ""}, 1, id="n-binds-nothing"),
         pytest.param(_SERVES, [200, 503, 200], {"refused": 200}, 1, id="n-1-serves-bound"),
         pytest.param(_SERVES[:1], [200, 503, 200], {"refused": 200}, 0, id="n-1-reads-none"),
-        pytest.param(("355_consent_audiences.sql",), [200], {}, 0, id="base-has-the-migration"),
+        pytest.param(("356_consent_audiences.sql",), [200], {}, 0, id="base-has-the-migration"),
         pytest.param((), [200], {}, 0, id="base-serves-no-delegation"),
     ],
 )

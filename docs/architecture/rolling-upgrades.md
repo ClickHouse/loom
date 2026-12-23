@@ -15564,8 +15564,8 @@ in ClickHouse as before.
      `tests/unit/test_audit_chain_markers.py` that every receipt delete marks first; the
      mixed-version gate does not check this rule.
 
-680. **A consent binds its delegation tokens to the audiences it names once every process
-     enforces the binding** (`355_consent_audiences.sql`, a new column;
+681. **A consent binds its delegation tokens to the audiences it names once every process
+     enforces the binding** (`356_consent_audiences.sql`, a new column;
      `consent.CONSENT_AUDIENCES_MIGRATION`). N's `delegation.consent_link` takes
      `audiences` (groups of the org, `everyone`, `public`) and signs them into the link,
      and the approval stores them in the `audiences` column the migration adds to
@@ -15578,7 +15578,7 @@ in ClickHouse as before.
      that asks for audiences with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
      `retry_after_s` 30), and a code redemption or a token exchange that would bind a token
      with 503 `temporarily_unavailable` and `Retry-After: 30`, leaving the code unspent,
-     until `machines.fleet_at` says every live process runs migration 355; a link and a
+     until `machines.fleet_at` says every live process runs migration 356; a link and a
      consent that name no audience are served as before. N-1 ignores the exchange's
      `aud_principal` field, which N refuses with `invalid_target` for a consent that names
      no audience. N's reply to a consented bot's own read for a person under that person's
@@ -15787,7 +15787,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build approves with no audience stored; once the base build stops, this build
   serves the link with its audiences and binds the approved consent's token to its one
   audience, and the base build, started again, refuses another audience on that token 403
-  `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 680; skipped where the
+  `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 681; skipped where the
   base build has the column or serves no delegation, and the refusal where it reads no
   audience);
 - a report filed through this build that cites a schema check's result is served by
