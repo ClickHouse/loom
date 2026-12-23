@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import is_count, namespace_is_restricted, redact_args
 from server.observability.events import AgentEvent, get_emitter
@@ -531,7 +532,6 @@ def _add_request_facts(args: dict[str, str], *, org: str, namespace: str, privat
     grant: the MCP listing (`toolset`), the host event of a hook's call and what started
     its recall. The recall's cause can name a file or a command, so a payload-free
     (`private`) row, a restricted namespace's and one under no org or namespace keep none."""
-    from server.core.naming import SENTINEL
     from server.observability import invocation
 
     _add_request_work(args)

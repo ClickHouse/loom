@@ -1955,7 +1955,9 @@ those `errors` under the agent, user and session the call is recorded under; und
 and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent; it binds a `breadth_within` leaf
 to the same three, with `-` for an empty one and, for user and session, without the white space around the label (`-`
 when nothing is left), and such a leaf reads the marked calls recorded under the label it is sent and under the label
-it is bound to.
+it is bound to. A dry run knows no declared conversation. For a call that names no session but whose client declares
+one, send that conversation as `session_id` to get the verdict of the leaves over the event trace; a `breadth_within`
+leaf keyed by session then counts under the conversation, where the call itself counts under `-`.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,

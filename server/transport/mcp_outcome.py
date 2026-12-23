@@ -687,13 +687,14 @@ def _span_identity(
     a code.* / tracker.* op's plane default), as HTTP's span and capture
     consent read them; the input's own fields only when none is given.
     `agent`, `user_id` and `session_id` are the validated input's. A field the
-    input lacks (`knowledge.get`'s has none of the three), and a user the input
-    leaves empty or "-", is the one the call's op ledger row names
+    input lacks (`knowledge.get`'s has none of the three), and a user or a session
+    the input leaves empty or "-", is the one the call's op ledger row names
     (`ledger_identity`): what `arguments` name (a field the op's input does not
     declare only as a string within the row's bound), the connection's agent for
-    a call that names none, and for the bound token
-    (`current_auth()`, one object with `auth` in a call) pinned to a user that
-    user, whatever they name.
+    a call that names none, the conversation the client declared for a call that
+    names no session, and for the bound token (`current_auth()`, one object with
+    `auth` in a call) pinned to a user that user, whatever they name. A session the
+    ledger row does not name either is the MCP connection's id.
     A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
     in transport/http.py — that fallback exists so federated tokens still tag
     traces with the real user; without it every MCP request from a federated-JWT
