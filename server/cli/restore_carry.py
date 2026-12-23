@@ -837,8 +837,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "erasure whose last run overlapped the time the backup may have run, from the "
         "clocks' skew before --point to that after this time, is not carried when the copy "
         "holds a row of its session, which may be a turn written since, nor is another "
-        "erasure that first completed before this time and the skew when the copy holds a "
-        "row of its scope, and a copy that holds a later "
+        "erasure that first completed (a speaker's: was requested) before this time and "
+        "the skew when the copy holds a row of its scope or a step left changes rows no "
+        "census counts, and a copy that holds a later "
         "checkpoint of a carried erasure is refused. A Lite copy of a stopped directory "
         "ends at --point: pass the same time",
     )
@@ -2624,8 +2625,9 @@ def margin() -> timedelta:
 
 def clock_skew() -> timedelta:
     """The most a Loom process's clock may differ from the ClickHouse server's that `--point`
-    and `--backup-end` are read on (`past_time.CLOCK_MARGIN_S`): every bound the apply
-    draws around them allows for it."""
+    and `--backup-end` are read on (`past_time.CLOCK_MARGIN_S`): the bounds the apply draws
+    around them for a time a process stamped allow for it (`_since`, `_trusted_before`,
+    `_after_backup`, `_before_backup_end`, `_before_point`)."""
     from server.core.past_time import CLOCK_MARGIN_S
 
     return timedelta(seconds=CLOCK_MARGIN_S)

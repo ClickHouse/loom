@@ -69793,7 +69793,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "the time the restored backup finished, from the same record (ISO 8601, UTC when no offset); when it gives no exact end, a time no earlier: a session erasure whose last run overlapped the time the backup may have run, from the clocks' skew before --point to that after this time, is not carried when the copy holds a row of its session, which may be a turn written since, nor is another erasure that first completed before this time and the skew when the copy holds a row of its scope, and a copy that holds a later checkpoint of a carried erasure is refused. A Lite copy of a stopped directory ends at --point: pass the same time",
+           "help": "the time the restored backup finished, from the same record (ISO 8601, UTC when no offset); when it gives no exact end, a time no earlier: a session erasure whose last run overlapped the time the backup may have run, from the clocks' skew before --point to that after this time, is not carried when the copy holds a row of its session, which may be a turn written since, nor is another erasure that first completed (a speaker's: was requested) before this time and the skew when the copy holds a row of its scope or a step left changes rows no census counts, and a copy that holds a later checkpoint of a carried erasure is refused. A Lite copy of a stopped directory ends at --point: pass the same time",
            "metavar": null
           },
           {
