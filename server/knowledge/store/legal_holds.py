@@ -25,15 +25,18 @@ from server.knowledge.domain.legal_holds import (
     ONE_HOLD,
     OTHER_HOLDS,
     REPO_ID_SQL,
+    HoldsUnreadable,
     covered_sql,
     held_documents_sql,
     held_params,
+    held_set_in,
     held_targets_sql,
+    hold_from_row,
     originals_sql,
     released_sql,
     source_names_of,
 )
-from server.knowledge.store import mirrors, pg_legal_holds
+from server.knowledge.store import mirrors, pg_documents, pg_legal_holds
 
 TABLE = "loom.legal_holds"
 COLS = (
@@ -138,8 +141,11 @@ async def held_originals(
     """Of `shas`, the originals and extraction artifacts a stored version of a document
     under an active hold of `namespace` names: its head, an older version, the head of
     a deleted document. A mirror reads the holds of its namespace. One keyed read of
-    the holds, and no read of documents, where none is active. Decision statements:
-    the answer decides which originals a purge deletes."""
+    the holds, and no read of documents, where none is active. Under the Postgres
+    authority also those a stored version names at an address the holds cover by the
+    head committed in Postgres there (`_held_by_committed_heads`), read only for the
+    hashes the statement leaves. Decision statements: the answer decides which originals
+    a purge deletes."""
     with sequential_reads(), decision_reads():
         owners = await mirror_owners(org, [namespace], ch=ch)
         if not await active_count(org, owners.get(namespace, namespace), ch=ch):
@@ -148,7 +154,53 @@ async def held_originals(
             originals_sql(held=True, stored=True, among=True),
             params={**held_params(org, [namespace], owners=owners), "shas": sorted(set(shas))},
         )
-    return {str(r["sha"]) for r in rows}
+        kept = {str(r["sha"]) for r in rows}
+        if pg.enabled() and (left := sorted(set(shas) - kept)):
+            kept |= await _held_by_committed_heads(org, namespace, left, ch=ch)
+    return kept
+
+
+async def _held_by_committed_heads(
+    org: str, namespace: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `shas`, those a stored version names at an address the namespace's active holds
+    cover by the source names of the head committed in Postgres there, published or not:
+    ClickHouse may not store that head yet, so its statements do not list the address.
+    One statement over the namespace's stored versions, then one keyed read of those
+    addresses' heads and one of the holds; nothing past the first where no stored version
+    names a hash. HoldsUnreadable on more active holds than this build takes."""
+    named = await addresses_naming(org, namespace, shas, ch=ch)
+    if not named:
+        return set()
+    names = await committed_names_of(org, namespace, list(named))
+    active = await active_rows(org, namespace, ch=ch)
+    if len(active) > MAX_ACTIVE_HOLDS:
+        raise HoldsUnreadable("more active holds than this build takes")
+    held = held_set_in(namespace, (hold_from_row(r) for r in active))
+    return {
+        sha
+        for uri, at in named.items()
+        if held.covers(names.get(uri, frozenset()), uri)
+        for sha in at
+    }
+
+
+async def addresses_naming(
+    org: str, namespace: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """Each address of `namespace` with a stored version, its head or an older one, that
+    names one of `shas` as its original or extraction artifact: address -> those of
+    `shas` its versions name. No LIMIT: a cut list would leave out an address that keeps
+    an original, and the caller binds one slice of hashes."""
+    rows = await _ch(ch).query_all(
+        "SELECT source_uri, groupUniqArray(sha) AS shas FROM ("
+        "SELECT source_uri, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (blob_path IN {shas:Array(String)} OR artifact_sha256 IN {shas:Array(String)})"
+        ") WHERE sha IN {shas:Array(String)} GROUP BY source_uri",
+        params={"org": org, "ns": namespace, "shas": sorted(set(shas))},
+    )
+    return {str(r["source_uri"]): [str(sha) for sha in r["shas"]] for r in rows}
 
 
 async def rows_page(
@@ -312,6 +364,21 @@ async def source_tags_of(
         "uris",
     )
     return _presence(rows)
+
+
+async def committed_names_of(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, frozenset[str]]:
+    """Under the Postgres authority, the source names of the head committed in Postgres
+    at each address of `uris` that has one, published to ClickHouse or not, live or
+    deleted: one keyed read of the heads (`pg_documents.heads`). {} with no read under
+    the ClickHouse authority, or for no address."""
+    if not pg.enabled() or not uris:
+        return {}
+    heads = await pg_documents.heads(
+        org, namespace, list(uris), columns=("source_uri", "version", "tags")
+    )
+    return {uri: source_names_of(head.row.get("tags") or ()) for uri, head in heads.items()}
 
 
 def _combo(held: Sequence[str]) -> frozenset[str]:

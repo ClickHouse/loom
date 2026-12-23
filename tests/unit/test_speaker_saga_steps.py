@@ -13,6 +13,7 @@ that reports 0 while a turn, a decision or a row below a head remains.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -25,7 +26,9 @@ from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census, speaker_items
+from server.knowledge.app import legal_holds
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import BEN, DEMO, NS, SHIP, World
@@ -33,6 +36,8 @@ from tests.unit.speaker_world import BEN, DEMO, NS, SHIP, World
 PLANNING = "zoom://acme/meetings/planning"
 INTERVIEW = "zoom://acme/meetings/interview"
 STANDUP = "zoom://acme/meetings/standup"
+# The hold read by address itself, kept before the world stands it in.
+_HELD_DOCUMENTS = legal_holds.held_documents
 
 
 @pytest.fixture
@@ -344,6 +349,41 @@ async def test_a_held_document_is_listed_and_left_with_a_wait_row(world: World) 
     assert wait["suppression_entry"] == speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
 
 
+def _hold_on_plans(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hold read by address itself beside one active hold, H-7 on the source `plans`:
+    ClickHouse stores no row at any address, and the head committed in Postgres at an
+    address is the head the world loads there."""
+
+    async def held_set(org: str, ns: str) -> HeldSet:
+        return HeldSet({"plans": (7,)}, {})
+
+    async def no_row(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        return {}
+
+    async def committed(org: str, ns: str, uris: Sequence[str]) -> dict[str, frozenset[str]]:
+        return {u: world.live[(ns, u)].source_names for u in uris if (ns, u) in world.live}
+
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", no_row)
+    monkeypatch.setattr(legal_holds.store, "committed_names_of", committed, raising=False)
+
+
+async def test_a_document_held_through_its_committed_head_is_listed_and_left(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add(_planning(source="plans"))
+    _hold_on_plans(world, monkeypatch)
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert world.rewritten == []
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    [wait] = world.waits
+    assert wait["docs"] == {PLANNING: (7,)}
+    assert wait["turns"] == {PLANNING: 1}
+    assert wait["source_names"] == {PLANNING: "plans"}
+
+
 async def test_an_email_match_found_after_the_preview_is_rewritten_and_counted(
     world: World,
 ) -> None:
@@ -502,6 +542,20 @@ async def test_a_hold_placed_since_the_rewrite_wins_over_the_purge(world: World)
     assert [w["docs"] for w in world.waits] == [{PLANNING: (3,)}]
     assert run.counts["documents_rewritten"] == 0
     assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_a_hold_through_the_committed_head_placed_since_the_rewrite_wins_over_the_purge(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add(_planning(source="plans"))
+    run = _run(world, selection=_selected(PLANNING))
+    await speaker_saga.step_rewrite(run)
+    _hold_on_plans(world, monkeypatch)
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 1
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    assert [w["docs"] for w in world.waits] == [{PLANNING: (7,)}]
+    assert run.counts["documents_rewritten"] == 0
 
 
 # ---- verify.residue ----

@@ -15706,6 +15706,28 @@ in ClickHouse as before.
      gate checks N's refusal of both while N-1 serves, N-1's 404, and N's plan and pack
      once N-1 stops.
 
+687. **A legal hold read by address counts the head committed in Postgres**
+     (`legal_holds._presence` and `legal_holds.held_originals` under the Postgres
+     authority; no migration, no stored form, no step name, no wire change): N covers an
+     address by the `source:` tags of the head ClickHouse stores and of the head committed
+     in Postgres there, published or not, so a delete, a move, a retirement and a person's
+     erasure take such a document as held, and a document purge keeps the originals that
+     the versions stored at its address name. A server of N-1 reads the head ClickHouse
+     stores alone. Each step of a person's erasure reads the holds itself and is
+     checkpointed: a document N listed as held has its wait row, which a server of N-1
+     that resumes the erasure skips as any listed document and whose release erases it,
+     and a document a server of N-1 reads as not held is rewritten by that server. Under
+     the Postgres authority, start a person's erasure in a namespace with an active hold
+     on a source once every server runs N. A preview of a release or of a target removal
+     counts such a document under each other hold that keeps it on N, so a confirm
+     computed by one build and sent to the other can answer `preview_stale` with the
+     receiving build's preview: confirm that one. Both builds store rows of one form, so a
+     rollback needs no step of its own. `tests/unit/test_legal_hold_refusals.py`,
+     `tests/unit/test_speaker_saga_steps.py`,
+     `tests/unit/test_purge_keeps_held_originals.py` and
+     `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

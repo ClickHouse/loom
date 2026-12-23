@@ -67,6 +67,13 @@ row per address after a merge, so an older version is not lasting evidence: a ho
 preserves what the address holds when it is placed, and the text of a rewrite made before
 the hold is already gone.
 
+Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
+a retirement, a sync turn's retirements, a person's erasure and its preview) also counts the
+`source:<name>` tags of the head committed in Postgres at the address, published to
+ClickHouse or not, live or deleted (`legal_holds.held_documents`,
+`legal_holds.assert_not_held`): such a read takes a document as held when either head
+carries a held source's tag.
+
 A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
 and a `knowledge.move` whose copy replaces a deleted document at its destination) is
@@ -211,7 +218,14 @@ rolling documents' older versions. Its originals step deletes an original or ext
 artifact of the versions it purged only when no live document, open upload or open job
 needs it and no stored version of a document under an active hold of the namespace names
 it: the head, an older version whose row is stored, or the head of a deleted document
-(`legal_holds.held_originals`). A purge in a mirror reads the holds of the namespace the
+(`legal_holds.held_originals`).
+Under the Postgres authority the step also keeps an original that a stored version names at
+an address whose head committed in Postgres a hold covers, published to ClickHouse or not.
+For the hashes the statement leaves it reads the addresses of the namespace whose stored
+versions name one of them (one statement over the namespace's stored versions), then the
+heads committed in Postgres at those addresses (one keyed read) and the holds (one keyed
+read), and nothing more where the statement leaves no hash.
+A purge in a mirror reads the holds of the namespace the
 mirror belongs to, after its registry row. The read sits next to the delete and is made
 only for the originals nothing else needs: one keyed read of the holds where none is
 active, with no read of documents, and one statement over the namespace's stored versions

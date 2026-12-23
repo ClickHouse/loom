@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import leases
+from server.core import leases, pg
 from server.core.errors import HoldsUnreadableError, LegalHoldError, error_class
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
@@ -28,10 +28,10 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import legal_holds, move, restore, source_claims, writes
-from server.knowledge.domain.legal_holds import unreadable_message
+from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.knowledge.store import documents
+from server.knowledge.store import documents, pg_documents
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
@@ -265,6 +265,98 @@ def test_a_held_tag_of_the_live_row_counts_before_clickhouse_has_it(held: HoldsW
             legal_holds.assert_tags_kept(ORG, NS, {"docs://unpublished": (prior, ["source:b"])})
         )
     assert e.value.extra["held"] == ["docs://unpublished"]
+
+
+# ---- the head committed in Postgres ----
+
+
+def _committed(
+    monkeypatch: pytest.MonkeyPatch,
+    tags: dict[str, list[str]] | None,
+    *,
+    postgres: bool = True,
+) -> list[tuple[str, str, list[str], tuple[str, ...]]]:
+    """Set the storage authority and stand in the keyed read of the heads committed in
+    Postgres: it answers a head with `tags` per address (None: the read fails) and keeps
+    the scope, the addresses and the columns of each call."""
+    asked: list[tuple[str, str, list[str], tuple[str, ...]]] = []
+
+    async def heads(
+        org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...] = ()
+    ) -> dict[str, pg_documents.Head]:
+        asked.append((org, namespace, list(uris), columns))
+        if tags is None:
+            raise ConnectionError("postgres is down")
+        return {
+            u: pg_documents.Head({"source_uri": u, "version": 2, "tags": tags[u]}, True)
+            for u in uris
+            if u in tags
+        }
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_documents, "heads", heads)
+    return asked
+
+
+def test_under_postgres_a_document_is_held_by_the_source_tag_of_its_committed_head(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head ClickHouse stores at `docs://unpublished` is of source `b` and it stores
+    none at `docs://new`; the head committed in Postgres at each carries `source:a`."""
+    held.doc("docs://unpublished", "b")
+    uris = ["docs://unpublished", "docs://new", "docs://free"]
+    asked = _committed(
+        monkeypatch,
+        {
+            "docs://unpublished": ["source:a", "team"],
+            "docs://new": ["source:a"],
+            "docs://free": ["source:b"],
+        },
+    )
+    assert asyncio.run(legal_holds.held_documents(ORG, NS, uris)) == {
+        "docs://unpublished": (7,),
+        "docs://new": (7,),
+    }
+    assert asked == [(ORG, NS, uris, ("source_uri", "version", "tags"))]
+
+
+def test_under_postgres_a_delete_of_such_a_document_is_refused(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _committed(monkeypatch, {"docs://new": ["source:a"]})
+    assert refuse(["docs://new"], admin=True).extra["held"] == ["docs://new"]
+
+
+def test_under_postgres_an_unread_committed_head_reads_as_unreadable(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _committed(monkeypatch, None)
+    with pytest.raises(HoldsUnreadable):
+        asyncio.run(legal_holds.held_documents(ORG, NS, ["docs://free"]))
+    with pytest.raises(HoldsUnreadableError) as e:
+        asyncio.run(legal_holds.assert_not_held(ORG, NS, ["docs://free"], verb="delete"))
+    assert e.value.message == unreadable_message("delete")
+
+
+def test_under_clickhouse_a_hold_read_reads_no_committed_head(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _committed(monkeypatch, None, postgres=False)  # a read would fail the case
+    assert asyncio.run(legal_holds.held_documents(ORG, NS, ["docs://a/1", "docs://free"])) == {
+        "docs://a/1": (7,)
+    }
+    assert asked == []
+
+
+def test_a_hold_that_names_no_source_reads_no_head(
+    world: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.doc("docs://contract.pdf", "a")
+    world.seed(9, ("document", "docs://contract.pdf"))
+    asked = _committed(monkeypatch, None)  # a read would fail the case
+    uris = ["docs://contract.pdf", "docs://free"]
+    assert asyncio.run(legal_holds.held_documents(ORG, NS, uris)) == {"docs://contract.pdf": (9,)}
+    assert asked == [] and "source_tags_of" not in world.statements
 
 
 # ---- the funnel's backstop ----

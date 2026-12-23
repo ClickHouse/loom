@@ -11,7 +11,16 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.store import document_purge
+from server.core import pg
+from server.knowledge.domain.legal_holds import MAX_ACTIVE_HOLDS, HoldsUnreadable
+from server.knowledge.store import (
+    blobs,
+    document_purge,
+    legal_holds,
+    pg_documents,
+    pg_knowledge_mirrors,
+    pg_uploads,
+)
 from tests.unit import clickhouse_local
 
 pytestmark = [
@@ -25,7 +34,7 @@ pytestmark = [
 ORG = "acme"
 MIRROR = "acl-" + "a1" * 12
 # Made-up hashes of originals and artifacts, one letter each.
-U, V, W, X, Y, Y2, Z, M1, M2 = (letter * 64 for letter in "uvwxyqzmn")
+U, V, W, X, Y, Y2, Z, M1, M2, M3 = (letter * 64 for letter in "uvwxyqzmnp")
 _TABLES = (
     "documents",
     "document_parses",
@@ -184,3 +193,159 @@ def test_a_mirror_s_purge_keeps_what_a_source_hold_of_its_namespace_names(ch: _S
     _hold(ch, "active", 1)
     assert _purge_originals(ch, MIRROR, ["drive://n"]) == [M1]
     assert _stored(ch, "document_blobs", MIRROR) == sorted([M1, M2])
+
+
+# ---- under the Postgres authority: the head committed in Postgres ----
+
+_NAMES = ("source_uri", "version", "tags")  # the columns the originals step asks of a head
+
+
+class _Postgres:
+    """The Postgres reads of a purge's step 0 and originals step, stood in: the keyed read
+    of the committed heads answers a head with `tags` per address and keeps each call,
+    no commit is owed, no upload is open, the registry names the mirror's namespace, and
+    the delete of the originals keeps what it is handed and deletes nothing."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tags: dict[str, list[str]]) -> None:
+        self.tags = tags
+        self.down = False  # the read of the committed heads fails
+        self.asked: list[tuple[str, list[str], tuple[str, ...]]] = []
+        self.handed: list[str] = []
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_documents, "heads", self.heads)
+        monkeypatch.setattr(pg_documents, "owed_originals", self.none)
+        monkeypatch.setattr(pg_uploads, "held_among", self.none)
+        monkeypatch.setattr(pg_knowledge_mirrors, "owners_of", self.owners_of)
+        monkeypatch.setattr(blobs, "delete", self.delete)
+
+    async def heads(
+        self, org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...] = ()
+    ) -> dict[str, pg_documents.Head]:
+        self.asked.append((namespace, sorted(uris), columns))
+        if self.down:
+            raise ConnectionError("postgres is down")
+        head = {"version": 3, "revision": 3, "superseded_at": None}
+        return {
+            u: pg_documents.Head({**head, "source_uri": u, "tags": self.tags[u]}, True)
+            for u in uris
+            if u in self.tags
+        }
+
+    async def none(self, *_: Any, **__: Any) -> set[str]:
+        return set()
+
+    async def owners_of(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        return {k: "team" for k in keys if k == (ORG, MIRROR)}
+
+    async def delete(self, org: str, namespace: str, shas: list[str], **_: Any) -> blobs.Deleted:
+        self.handed += shas
+        return blobs.Deleted(len(shas))
+
+    def of_the_originals_step(self) -> list[tuple[str, list[str]]]:
+        """The (namespace, addresses) of each read of the heads' source names."""
+        return [(ns, uris) for ns, uris, columns in self.asked if columns == _NAMES]
+
+
+def _older_version_names(ch: _Seen, namespace: str, uri: str, sha: str) -> None:
+    """`uri` with an older version under no source tag that names `sha`, and a second
+    version that names nothing."""
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, tags, version, revision,"
+            " superseded_at, ingested_at, blob_path, artifact_sha256)"
+            " SETTINGS optimize_on_insert = 0 VALUES"
+            f" ('acme', '{namespace}', '{uri}', ['team'], 1, 1, NULL, '2026-10-01 10:00:00',"
+            f" '{sha}', ''),"
+            f" ('acme', '{namespace}', '{uri}', ['team'], 2, 2, NULL, '2026-12-01 10:00:00',"
+            " '', '')"
+        )
+    )
+
+
+def test_under_postgres_a_purge_keeps_what_a_version_names_at_an_address_held_through_its_committed_head(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ClickHouse stores `docs://f` under no source tag, with an older version that names
+    V; its head committed in Postgres carries `source:plans`, which H-1 holds. V, which
+    the purged version of `docs://a` names too, stays; one keyed read asks the heads of
+    the two addresses whose stored versions name it."""
+    _hold(ch, "active", 1)
+    _older_version_names(ch, "team", "docs://f", V)
+    postgres = _Postgres(monkeypatch, {"docs://f": ["source:plans"]})
+    assert _purge_originals(ch, "team", ["docs://a"]) == sorted([V, X])
+    assert postgres.handed == []
+    assert postgres.of_the_originals_step() == [("team", ["docs://a", "docs://f"])]
+
+
+def test_under_postgres_a_mirror_s_purge_reads_the_committed_heads_of_the_mirror(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the mirror `drive://o` and the purged `drive://p` each store an older version
+    that names M3. The head committed in Postgres at `drive://o` in the mirror carries
+    `source:plans`, which the hold of the mirror's namespace names: M3 stays, and every
+    read of the heads binds the mirror."""
+    _hold(ch, "active", 1)
+    _older_version_names(ch, MIRROR, "drive://o", M3)
+    _older_version_names(ch, MIRROR, "drive://p", M3)
+    postgres = _Postgres(monkeypatch, {"drive://o": ["source:plans"]})
+    assert _purge_originals(ch, MIRROR, ["drive://p"]) == [M3]
+    assert postgres.handed == []
+    assert postgres.of_the_originals_step() == [(MIRROR, ["drive://o", "drive://p"])]
+    assert {ns for ns, _, _ in postgres.asked} == {MIRROR}
+
+
+def test_under_postgres_an_unread_committed_head_stops_the_originals_step(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold(ch, "active", 1)
+    _older_version_names(ch, "team", "docs://f", V)
+    postgres = _Postgres(monkeypatch, {"docs://f": ["source:plans"]})
+
+    async def purge() -> None:
+        plan = await document_purge._plan(ORG, "team", ["docs://a"], {"docs://a": 2}, None, ch)  # type: ignore[arg-type]
+        postgres.down = True
+        await document_purge._delete_originals(ORG, "team", plan.shas, ch)  # type: ignore[arg-type]
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(purge())
+    assert postgres.handed == []
+
+
+def test_under_postgres_more_active_holds_than_a_build_takes_stop_the_originals_step(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold(ch, "active", 1)
+    _older_version_names(ch, "team", "docs://f", V)
+    postgres = _Postgres(monkeypatch, {"docs://f": ["source:plans"]})
+
+    async def too_many(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        return [{}] * (MAX_ACTIVE_HOLDS + 1)
+
+    monkeypatch.setattr(legal_holds, "active_rows", too_many)
+    with pytest.raises(HoldsUnreadable):
+        _purge_originals(ch, "team", ["docs://a"])
+    assert postgres.handed == []
+
+
+def test_under_postgres_a_head_under_a_source_no_hold_names_keeps_nothing(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An original that no version stored at a held address names goes in a held
+    namespace: X stays for the held `docs://b`, V goes."""
+    _hold(ch, "active", 1)
+    _older_version_names(ch, "team", "docs://f", V)
+    postgres = _Postgres(monkeypatch, {"docs://f": ["source:other"]})
+    _purge_originals(ch, "team", ["docs://a"])
+    assert postgres.handed == [V]
+
+
+def test_under_postgres_a_purge_with_no_hash_left_reads_no_committed_head(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """U, the one hash the purged version of `docs://a4` names, is kept by the statement
+    over the held documents ClickHouse lists: the heads are read by step 0 alone."""
+    _hold(ch, "active", 1)
+    postgres = _Postgres(monkeypatch, {})
+    assert _purge_originals(ch, "team", ["docs://a4"]) == [U]
+    assert postgres.handed == []
+    assert len(postgres.asked) == 1 and postgres.of_the_originals_step() == []
