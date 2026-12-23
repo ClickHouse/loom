@@ -726,8 +726,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.chunk_vectors": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
         "loom.vector_centroids": (
-            "the cluster centres a vector read routes a query by, means of one namespace's "
-            "coded copy (`loom.chunk_ivf`): a read takes cluster ids from them and serves none"
+            "the cluster centres a vector read routes a query by, each the mean of a cluster "
+            "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
+            "them and serves none"
         ),
         **dict.fromkeys(
             (

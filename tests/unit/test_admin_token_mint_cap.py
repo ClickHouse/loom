@@ -17,7 +17,6 @@ import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 from server.auth import sharing
 from server.auth.jwt import mint_token
-from server.auth.sharing import is_collection
 from server.core import grant_cache
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED
 from server.identity.app import me_callers, token_grants
@@ -73,7 +72,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         )
 
     async def _tree(org):
-        named = {ns for (o, ns, _s) in grants if o == org and is_collection(ns)}
+        named = {ns for (o, ns, _s) in grants if o == org and sharing.is_collection(ns)}
         return sharing.Tree(parent=dict.fromkeys(named, ""))
 
     monkeypatch.setattr(grant_cache, "_read", _grant_rows)

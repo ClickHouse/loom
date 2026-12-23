@@ -520,8 +520,10 @@ def run_connected[T](
 
 def run_restore_step(step: Callable[[CHClient], Awaitable[int]]) -> int:
     """`step(ch)`, a step of `loom backup restore --apply` into the fresh database its
-    first migrate created, on its own loop and client, disconnected on every path. As for
-    the migration files, no gate runs. A failed connect exits 1 with its reason."""
+    first migrate created, on its own loop and client, disconnected on every path. No gate
+    runs, as for `loom migrate`'s files: the fresh database records no authority yet, so
+    `check_configured` would refuse it under Postgres. A failed connect exits 1 with its
+    reason."""
     from server.core.ch import get_client, set_query_tag
 
     async def _go() -> int:
