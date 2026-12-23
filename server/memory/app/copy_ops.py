@@ -294,7 +294,7 @@ async def copy_one(
     # takes (a deleted value's refusal, an unfinished erasure, the review fence).
     await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
     if other is not None and other.tombstoned_at is None:
-        await labels.supersede([other], trace=origin)
+        await labels.supersede([other], trace=labels.SUPERSEDED_TRACE)
     # The copy is stored without a vector: its stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
     await audit.emit(

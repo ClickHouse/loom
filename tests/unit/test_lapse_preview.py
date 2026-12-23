@@ -72,12 +72,12 @@ async def test_a_target_the_caller_reads_is_listed_with_its_estimate(world: Any)
     summary, _ = world
     summary.entries = [
         Removal("t1", "n", 0, "everyone", est_rows=4),
-        Removal("t1", "n2", 0, "everyone", est_rows=3),
         Removal("t1", "n3", 0, "everyone", est_rows=5),
-        # A cleared entry still lapses, and adds nothing to the estimate.
-        Removal("t1", "n", 1, "everyone", est_rows=9, cleared=True),
+        # `n2` inherits the grant, so its entry lapses newly too; cleared, it adds nothing
+        # to the estimate and leaves the place counted.
+        Removal("t1", "n2", 0, "everyone", est_rows=9, cleared=True),
     ]
-    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t1", 7, True)], False)
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t1", 4, True)], False)
     # The revoke of a parent reaches every collection below it.
     assert summary.named == [{"n", "n2", "n3"}]
 

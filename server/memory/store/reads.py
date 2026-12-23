@@ -1343,7 +1343,7 @@ async def rows_at_keys(
         return []
     sequential = read_your_writes_enabled() and not pg.enabled()
     params: dict[str, Any] = {"org": org, "keys": keys}
-    per_key = len(label.targets or ()) + 1
+    per_key = len(label_scope.names_read(label)) + 1
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,

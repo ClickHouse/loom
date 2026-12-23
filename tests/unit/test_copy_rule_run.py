@@ -455,6 +455,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     state = SimpleNamespace(
         source=_memory("a"),
         head=None,
+        other=None,
         inserts=[],
         audits=[],
         checked=[],
@@ -467,10 +468,14 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         return state.source
 
     async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
-        # The copy's identity under the destination and under its shadow.
-        assert keys == [(ORG, n, "-", "-", "-", "a") for n in (TEAM, shadow_of(TEAM))]
+        # The copy's identity under the name it is stored in, then under the other one.
+        names = (TEAM, shadow_of(TEAM))
+        assert keys == [
+            (ORG, n, "-", "-", "-", "a") for n in (names[::-1] if state.label.entries else names)
+        ]
         assert (named["sequential"], named["include_tombstoned"]) == (True, True)
-        return {} if state.head is None else {keys[0]: state.head}
+        held = zip(keys, (state.head, state.other), strict=True)
+        return {key: row for key, row in held if row is not None}
 
     async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
         assert (org, src.memory_key, target) == (ORG, "a", TEAM)
@@ -612,6 +617,33 @@ async def test_a_copy_over_a_rejected_copy_keeps_its_id_and_one_over_a_tombstone
     # Each lands above the head it was judged against.
     assert first["version"] > first_head.version and second["version"] > second_head.version
     assert (first["status"], second["tombstoned_at"]) == ("proposed", None)
+
+
+async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
+    one: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled copy is stored in the destination's shadow. Fails when the live version
+    of the key under the destination's own name is left served beside it, or is
+    tombstoned with another trace than every other write's supersede."""
+    from server.memory.app import labels
+
+    superseded: list[tuple[list[Any], str]] = []
+
+    async def supersede(rows: list[Any], *, trace: str) -> int:
+        superseded.append((rows, trace))
+        return len(rows)
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(labels, "supersede", supersede)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    one.label = LabelSet(("k#0",), (), "bot", "workload")
+    one.other = _held(status="rejected", content_sha256=H2)
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.status, row["namespace"]) == ("applied", shadow_of(TEAM))
+    assert superseded == [([one.other], labels.SUPERSEDED_TRACE)]
 
 
 async def test_a_locked_head_is_not_replaced(one: Any) -> None:

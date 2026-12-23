@@ -8,6 +8,7 @@ import logging
 import math
 import re
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal, TypedDict
 
@@ -202,11 +203,11 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
         log.warning("exposure-ledger schedule failed (non-fatal): %s", e)
 
 
-# A listing's (total, today) counts, keyed by its read scope, its filters and the namespace
-# version they were read at: a write moves the version, so an entry is never stale and only
-# the bound drops it. The read scope and the filters are one digest in the key, so a key
-# does not follow the filters and arguments a request sent; the org and the namespace
-# stay as text.
+# A listing's (total, today) counts, keyed by its read scope, its label scope, its filters
+# and the namespace version they were read at: a write moves the version and a grant change
+# the label scope, so an entry is never stale and only the bound drops it. The read scope,
+# the label scope and the filters are one digest in the key, so a key does not follow the
+# filters and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
     math.inf, name="memory.list_counts", maxsize=2048
 )
@@ -532,18 +533,23 @@ async def _list_counts(
     namespace_version: str,
     ids: MemoryIdFilter,
 ) -> tuple[int, int]:
-    """The total and today counts, remembered per (scope, namespace version, UTC day). Not
-    remembered under an `instruction_state` filter: a sync changes the ids it matches and
-    leaves the namespace version as it was."""
-    # The two counts under FINAL are remembered per (scope, namespace version, UTC day) — a
-    # changed page recomputes them once, not on every poll that saw a change.
+    """The total and today counts, remembered per (scope, label scope, namespace version,
+    UTC day): two readers of the namespace may hold different labels and removals, and a
+    grant change moves no namespace version. Not remembered under an `instruction_state`
+    filter: a sync changes the ids it matches and leaves the namespace version as it
+    was."""
+    # The two counts under FINAL are remembered per (scope, label scope, namespace version,
+    # UTC day) — a changed page recomputes them once, not on every poll that saw a change.
     from datetime import UTC, datetime
 
     import server.memory.store as memory_repo
 
     _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    # The request's own, which `count_by_namespace` reads again from the request's memo.
+    label = await label_scope.scope(identity.org, [identity.namespace])
     filters = (
         scope,  # a frozen dataclass: its repr is its scope, user and session
+        replace(label, est_hidden={}),  # the rows the counts read; no estimate
         input.agent,
         input.user_id,
         input.session_id,

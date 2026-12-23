@@ -1,8 +1,9 @@
 """The recount of the label removal summary (`server/memory/workers/label_upkeep.py`,
 `server/memory/store/label_removals.py`): each entry due a count is counted over every
-table whose rows carry it and written back whole, cleared only at no row; a failed count
-leaves the target's entries as they were; a cleared entry rows carry again, and one rows
-carry that the summary lacks, are repaired and counted.
+table whose rows carry it, estimated by its head rows, and written back whole, cleared
+only at no row; a failed count, or an unfinished erasure that may reach the target, leaves
+the target's entries as they were; a cleared entry rows carry again, and one rows carry
+that the summary lacks, are repaired and counted.
 
 The summary's `est_rows` and `cleared` decide no read: the predicate applies every lapsed
 entry, cleared or not (tests/unit/test_label_lapse.py)."""
@@ -10,6 +11,7 @@ entry, cleared or not (tests/unit/test_label_lapse.py)."""
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -20,10 +22,13 @@ from server.auth import namespace_labels
 from server.core import grant_cache, label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import SummaryEntry
+from server.core.naming import shadow_of
+from server.erasure.store import steps_pg
 from server.memory.store import label_removals as store
 from server.memory.store import label_sets
 from server.memory.workers import label_upkeep
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.schema_ddl import column_names, engine
 
 ORG = "acme"
@@ -59,16 +64,46 @@ def _entry(**over: Any) -> dict[str, Any]:
     return {**row, **over}
 
 
-def _counts(table: str, n: int) -> Any:
-    """Answer a count of `table` with `n` rows for every entry asked."""
+def _counts(table: str, n: int, *, heads: int | None = None) -> Any:
+    """Answer a count of `table` with `n` rows for every entry asked, `heads` of them
+    head rows (all of them by default)."""
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"entry": e, "n": n} for e in params["entries"]] if table in sql else []
+        if table not in sql:
+            return []
+        held = n if heads is None else heads
+        return [{"entry": e, "heads": held, "carried": n} for e in params["entries"]]
 
     return answer
 
 
-def _world(monkeypatch: pytest.MonkeyPatch, *candidates: dict[str, Any], carried: int = 0) -> _CH:
+@dataclass
+class _Ledger:
+    """The unfinished erasures the ledger answers, and each read of it."""
+
+    unfinished: list[dict[str, Any]] = field(default_factory=list)
+    asked: list[tuple[Any, ...]] = field(default_factory=list)
+
+
+@pytest.fixture(autouse=True)
+def ledger(monkeypatch: pytest.MonkeyPatch) -> _Ledger:
+    """No unfinished erasure, unless a test adds one."""
+    held = _Ledger()
+
+    async def unfinished_reaching(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        held.asked.append((*args, kw))
+        return list(held.unfinished)
+
+    monkeypatch.setattr(label_upkeep.ledger_reads, "unfinished_reaching", unfinished_reaching)
+    return held
+
+
+def _world(
+    monkeypatch: pytest.MonkeyPatch,
+    *candidates: dict[str, Any],
+    carried: int = 0,
+    heads: int | None = None,
+) -> _CH:
     repaired: list[int] = []
     moved: list[tuple[str, str]] = []
 
@@ -82,7 +117,7 @@ def _world(monkeypatch: pytest.MonkeyPatch, *candidates: dict[str, Any], carried
     ch.moved = moved  # type: ignore[attr-defined]
     ch.on("ORDER BY counted_at", list(candidates))
     ch.on("AND namespace IN {names:Array(String)}", list(candidates))
-    ch.on("SELECT entry, count() AS n", _counts("loom.memory FINAL", carried))
+    ch.on("SELECT entry, count() AS n", _counts("loom.memory FINAL", carried, heads=heads))
     ch.install(monkeypatch)
     return ch
 
@@ -96,6 +131,30 @@ async def test_an_entry_rows_carry_is_never_cleared(monkeypatch: pytest.MonkeyPa
         [written] = ch.inserted("label_removals")
         assert (written["est_rows"], written["cleared"]) == (1, 0)
         assert (out["entries"], out["cleared"], out["repaired"]) == (1, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("heads", "carried", "est_rows"),
+    [
+        pytest.param(1, 51, 1, id="a-document-and-its-chunks"),
+        pytest.param(0, 4, 4, id="dependent-rows-alone"),
+    ],
+)
+async def test_an_entry_is_estimated_by_the_head_rows_that_carry_it(
+    monkeypatch: pytest.MonkeyPatch, heads: int, carried: int, est_rows: int
+) -> None:
+    """Fails when a head's dependent rows (its chunks, embeddings, fields) are counted as
+    rows of their own beside it, which a revoke's preview would show as rows it hides; or
+    when an entry only dependent rows carry is cleared or estimated at 0, which reads as
+    not counted yet."""
+    ch = _world(monkeypatch, _entry(est_rows=0), carried=carried, heads=heads)
+    await label_upkeep.recount_pass(ORG)
+    [written] = ch.inserted("label_removals")
+    assert (written["est_rows"], written["cleared"]) == (est_rows, 0)
+    [sql] = [sql for sql, _ in ch.sent if "count() AS n" in sql]
+    for table in store.counted_tables():
+        head = int(table in label_scope.LABELLED_TABLES)
+        assert f"SELECT entry, count() AS n, {head} AS head\nFROM {table}" in sql
 
 
 async def test_an_entry_no_row_carries_is_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,7 +175,7 @@ async def test_a_failed_count_leaves_the_entries(
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if params["t"] == "t1":
             raise TimeoutError("Code: 159. Timeout exceeded")
-        return [{"entry": e, "n": 2} for e in params["entries"]] if "loom.memory " in sql else []
+        return _counts("loom.memory ", 2)(sql, params)
 
     ch._routes[-1].answer = answer
     with caplog.at_level(logging.WARNING):
@@ -214,6 +273,85 @@ async def test_an_org_whose_due_entries_cannot_be_read_leaves_the_others(
     assert "label summary recount of org acme stopped" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value", "left"),
+    [
+        pytest.param("namespace", "t", True, id="the-target"),
+        pytest.param("namespace_list", "not a list", True, id="an-unreadable-list"),
+        pytest.param("namespace", "other", False, id="another-namespace"),
+    ],
+)
+async def test_a_target_an_unfinished_erasure_may_reach_is_left_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, ledger: _Ledger, scope_type: str, scope_value: str, left: bool
+) -> None:
+    """Fails when the recount writes the entries of a target an erasure deletes, read
+    before or during it: the write would bring them back once the erasure ran. The
+    ledger is asked after the count, for the erasures unfinished since the entries were
+    read."""
+    ledger.unfinished.append(
+        {"erasure_id": "e1", "scope_type": scope_type, "scope_value": scope_value}
+    )
+    before = int(time.time())
+    ch = _world(monkeypatch, _entry(), carried=1)
+    out = await label_upkeep.recount_pass(ORG)
+    assert bool(ch.inserted("label_removals")) is not left
+    assert out["erasing"] == int(left)
+    [(org, target, user, since, margin, kw)] = ledger.asked
+    assert (org, target, user, kw) == (ORG, "t", "", {"skip_abandoned": True})
+    assert before <= since <= int(time.time()) and margin > 0
+
+
+def test_a_recount_is_no_write_an_erasure_replay_counts() -> None:
+    """Fails when an erasure replay dates the summary's writes by `counted_at`, which every
+    recount moves: a node holding an erased namespace's entries would then count them as
+    writes after the erasure and refuse to run it again."""
+    assert "loom.label_removals" not in steps_pg._WRITE_TIMES
+
+
+async def test_a_rebuild_counts_every_entry_held_and_adds_every_one_carried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rebuild leaves out an entry the summary holds or one the target's rows
+    carry that it lacks."""
+    ch = _world(monkeypatch, _entry(est_rows=4), carried=2)
+    ch._routes.insert(
+        0,
+        type(ch._routes[0])(
+            "SELECT DISTINCT entry",
+            lambda sql, _: [{"entry": "n#0:everyone"}, {"entry": "m#3:public"}],
+            None,
+        ),
+    )
+    out = await label_upkeep.rebuild_target(ORG, "t")
+    written = {
+        (r["removed_namespace"], r["rule"]): r["est_rows"] for r in ch.inserted("label_removals")
+    }
+    assert written == {("n", "everyone"): 2, ("m", "public"): 2}
+    assert (out["entries"], out["repaired"]) == (2, 1)
+
+
+@pytest.mark.parametrize("bound", ["summary", "rows"])
+async def test_a_rebuild_at_a_read_bound_refuses_with_nothing_written(
+    monkeypatch: pytest.MonkeyPatch, bound: str
+) -> None:
+    """Fails when a rebuild whose read of the summary, or of the entries the rows carry,
+    met its bound recounts the part it read."""
+    ch = _world(monkeypatch, _entry(est_rows=4), carried=2)
+    if bound == "summary":
+        many = [_entry(removed_namespace=f"n{i}") for i in range(namespace_labels.ENTRIES_READ_MAX)]
+        ch._routes.insert(
+            0, type(ch._routes[0])("AND namespace IN {names:Array(String)}", many, None)
+        )
+        refusal: type[Exception] = namespace_labels.LabelStateUnavailable
+    else:
+        many = [{"entry": f"n{i}#0:everyone"} for i in range(store.CARRIED_MAX)]
+        ch._routes.insert(0, type(ch._routes[0])("SELECT DISTINCT entry", many, None))
+        refusal = store.CarriedPastBound
+    with pytest.raises(refusal):
+        await label_upkeep.rebuild_target(ORG, "t")
+    assert ch.inserted("label_removals") == []
+
+
 async def test_the_reads_and_the_write_take_their_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a written entry is not a waited insert, or a count may run unbounded or
     read a replica behind."""
@@ -240,6 +378,40 @@ async def test_a_written_entry_carries_every_column(monkeypatch: pytest.MonkeyPa
     await label_sets.insert_removals(ORG, "t", [(("n", 0, "everyone"), 3)], actor="sa:x")
     [row] = ch.inserted("label_removals")
     assert set(row) == set(store.COLUMNS)
+
+
+_FIELDS = (
+    "INSERT INTO loom.memory_record_fields (org, namespace, schema_name, record_id,"
+    " field_name, field_type, reach_removed) SELECT '{org}', 't', 's', generateUUIDv4(),"
+    " toString(number), 'string', ['{entry}'] FROM numbers({n})"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_count_tells_head_rows_from_dependent_ones_against_the_tables() -> None:
+    """Run against every counted table: a document and three field rows carry one entry,
+    two field rows alone carry another. Fails when the statement does not run, or counts
+    a dependent row as a head row."""
+    tables = store.counted_tables()
+    setup = [
+        "SET enable_quantized_codec = 1",
+        *(ddl(t.removeprefix("loom.")) for t in tables),
+        "INSERT INTO loom.documents (org, namespace, source_uri, reach_removed)"
+        f" VALUES ('{ORG}', 't', 'u1', ['n#0:everyone'])",
+        _FIELDS.format(org=ORG, entry="n#0:everyone", n=3),
+        _FIELDS.format(org=ORG, entry="m#1:public", n=2),
+    ]
+    params = {
+        "org": ORG,
+        "t": "t",
+        "shadow": shadow_of("t"),
+        "entries": ["n#0:everyone", "m#1:public"],
+    }
+    rows = run(setup, store.count_sql(tables), params)
+    assert {r["entry"]: (int(r["heads"]), int(r["carried"])) for r in rows} == {
+        "n#0:everyone": (1, 4),
+        "m#1:public": (0, 2),
+    }
 
 
 @pytest.mark.parametrize("table", sorted(store.counted_tables()))

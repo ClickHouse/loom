@@ -26,7 +26,6 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from server.core import collection_tree, grant_cache, pg, pg_groups
-from server.core.collection_tree import MAX_DEPTH
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.principals import (
@@ -102,7 +101,7 @@ class Tree:
         MAX_DEPTH levels down."""
         out: list[str] = []
         seen, level = {namespace}, [namespace]
-        for _ in range(MAX_DEPTH):
+        for _ in range(collection_tree.MAX_DEPTH):
             level = sorted(c for ns in level for c in self.children.get(ns, ()) if c not in seen)
             if not level:
                 break
@@ -114,7 +113,7 @@ class Tree:
         """`roots` and every collection below one of them, MAX_DEPTH levels down."""
         seen = set(roots)
         level = list(roots)
-        for _ in range(MAX_DEPTH):
+        for _ in range(collection_tree.MAX_DEPTH):
             level = [c for ns in level for c in self.children.get(ns, ()) if c not in seen]
             if not level:
                 break

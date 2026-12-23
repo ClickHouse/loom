@@ -800,10 +800,11 @@ def label_columns(label: LabelSet) -> dict[str, Any]:
 
 
 def _removal_key(entry: str) -> RemovalKey:
-    """`<namespace>#<incarnation>:<rule>` as its parts."""
-    holder, _, rule = entry.rpartition(":")
-    namespace, _, incarnation = holder.rpartition("#")
-    return namespace, int(incarnation), rule
+    """A removal entry the label rules computed, as its parts."""
+    key = label_scope.removal_key(entry)
+    if key is None:
+        raise ValueError(f"not a removal entry: {entry!r}")
+    return key
 
 
 async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:

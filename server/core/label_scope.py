@@ -336,7 +336,7 @@ def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
         n
         for n in wanted
         if any(a in p.everyone_direct for a in collection_tree.lineage(p.parent, n))
-    } - org_readable
+    }
     label = p.default_label.get(target, ())
     reachable = target in public or (
         target in p.working_for and bool(label) and public.issuperset(label)
@@ -347,7 +347,7 @@ def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
         public_reachable=reachable,
         incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in wanted}),
         granted_public=public.intersection(wanted),
-        granted_everyone=frozenset(everyone) | org_readable,
+        granted_everyone=frozenset(everyone | org_readable),
         org_readable=org_readable,
     )
 
@@ -727,12 +727,19 @@ def key_sql(
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         return f"NOT match({col}, {{{prefix}_r:String}})"
-    if _own_actor_column(own_actor, table):
-        shadows = [naming.shadow_of(t) for t in scope.targets]
-    else:
-        shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
-    params[f"{prefix}_n"] = [*scope.targets, *shadows]
+    params[f"{prefix}_n"] = names_read(scope, own_actor=own_actor, table=table)
     return f"{col} IN {{{prefix}_n:Array(String)}}"
+
+
+def names_read(scope: LabelScope, *, own_actor: str = "", table: str = "") -> list[str]:
+    """The names `scope`'s condition reads: its targets and their readable shadows (every
+    shadow, for a write's own-writer clause); none for an org-wide read."""
+    targets = scope.targets or ()
+    if _own_actor_column(own_actor, table):
+        shadows = [naming.shadow_of(t) for t in targets]
+    else:
+        shadows = [shadow for shadow, _ in _readable_shadows(scope, targets)]
+    return [*targets, *shadows]
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*names*/` for the whole
@@ -839,11 +846,7 @@ def pg_key(
     if scope.targets is None:
         args.append(naming.RESERVED_NAME_PATTERN)
         return f"{col} !~ ${len(args)}::text"
-    if _own_actor_column(own_actor, table):
-        shadows = [naming.shadow_of(t) for t in scope.targets]
-    else:
-        shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
-    args.append([*scope.targets, *shadows])
+    args.append(names_read(scope, own_actor=own_actor, table=table))
     return f"{col} = ANY(${len(args)}::text[])"
 
 

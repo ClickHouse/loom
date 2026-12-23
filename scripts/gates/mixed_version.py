@@ -165,6 +165,12 @@ Then it writes from each build and reads from the other, and checks:
   after N set an override of the withhold setting;
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
+- a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or
+  answered as a dry run, and both builds then list the grant active;
+- a bot's row N writes into a place from a collection everyone in the org reads carries
+  a removal of the collection, which each build serves to a reader of the place alone;
+  once N revokes `everyone`, each build withholds the row from that reader within a
+  grant poll and still serves it to a reader of the collection;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -287,6 +293,9 @@ REOPEN_WAIT_S = 60.0
 # `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
 # refresh's own time.
 OVERRIDE_WAIT_S = 15.0
+# How long a grant change may take to bind a build that did not make it: its next poll
+# of the grant watermark, or a grant cache TTL, and a read.
+GRANT_WAIT_S = 60.0
 
 
 _PORTS: list[int] = []
@@ -607,14 +616,15 @@ class StoreRows:
 
 def mint(
     org: str,
-    ns: str,
-    role: str = "admin",
+    ns: str | list[str],
+    role: str | list[str] = "admin",
     subject: str = "sa:mixed-version",
     person: bool = False,
     bot_flags: dict[str, Any] | None = None,
 ) -> str:
-    """A token every build verifies; `person`: a person's, which the admin routes that
-    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token."""
+    """A token every build verifies, on one namespace or a list of them, with one role or
+    a list; `person`: a person's, which the admin routes that make lasting credentials
+    require; `bot_flags`: the flags a bot's row gives its token."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -623,8 +633,8 @@ def mint(
     raw = mint_token(
         subject=subject,
         org=org,
-        namespaces=[ns],
-        roles=[role],
+        namespaces=[ns] if isinstance(ns, str) else ns,
+        roles=[role] if isinstance(role, str) else role,
         ttl_seconds=3600,
         secret=JWT_SECRET,
         is_service_account=not person,
@@ -739,6 +749,7 @@ class Scenario:
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.revoke_dry_run_across()
+        self.removal_lapse_across()
         self.qualification_across()
         self.put_dates_across()
         self.links_by_fact_maintained()
@@ -3101,6 +3112,77 @@ class Scenario:
                     for row in rows
                 ),
                 f"{label} lists the grant active after the dry runs",
+            )
+
+    def removal_lapse_across(self) -> None:
+        """A bot's row N writes into the place `t` from the collection `n`, which everyone
+        in the org reads, carries a removal of `n`. Both builds serve it to a reader of `t`
+        alone; once N revokes `everyone` on `n`, each withholds it from that reader within
+        `GRANT_WAIT_S` and still serves it to a reader of `n`."""
+        tag = uuid.uuid4().hex[:6]
+        n, t, key = f"col-mixed-lapse-{tag}", f"mixed-lapse-{tag}", "lapse_plan"
+        owner_subject = f"gate-owner-{tag}"
+        owner = mint(self.org, "*", role=["admin", "org_admin"], subject=owner_subject)
+        writer = mint(self.org, [t, n], role="writer", subject=f"gate-bot-{tag}")
+        lacking = mint(self.org, t, role="viewer", subject=f"gate-reader-{tag}")
+        holding = mint(self.org, [t, n], role="viewer", subject=owner_subject)
+        at = {"org": self.org, "namespace": t, "agent": "bot"}
+        text = "The lighthouse keeper logs the tide twice a day."
+        everyone = {"org": self.org, "namespace": n, "subject": "everyone"}
+        try:
+            self.call("N", "collection.create", {"org": self.org, "namespace": n}, owner)
+            self.call("N", "grants.create", {**everyone, "role": "viewer"}, owner)
+            source = {**at, "namespace": n, "memory_key": "src", "value": text, "labels": []}
+            self.call("N", "memory.set", source, owner)
+            derived = {**at, "memory_key": key, "value": text, "derived_from": [f"memory:{n}/src"]}
+            self.call("N", "memory.set", derived, writer)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N writes a row from a collection everyone in the org reads")
+            return
+        stored = sql(
+            self.ch_port,
+            "SELECT arrayStringConcat(reach_removed, ',') FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": t, "key": key},
+        )
+        self.check(
+            stored.startswith(f"{n}#") and stored.endswith(":everyone") and "," not in stored,
+            f"N stores the row with a removal of the collection ({stored!r})",
+        )
+
+        def served(label: str, token: str) -> bool | None:
+            """Whether the build lists the row to `token`; None when it does not answer."""
+            try:
+                entries = self.call(label, "memory.list", at, token).get("entries") or []
+            except AssertionError as e:
+                print(f"  {e}")
+                return None
+            return any(entry.get("memory_key") == key for entry in entries)
+
+        for label in self.builds:
+            self.check(
+                served(label, lacking) is True,
+                f"{label} serves the row to a reader of the place alone before the revoke",
+            )
+        try:
+            self.call("N", "grants.revoke", everyone, owner)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N revokes everyone on the collection")
+            return
+        for label in self.builds:
+            deadline = time.monotonic() + GRANT_WAIT_S
+            while (lacked := served(label, lacking)) is not False and time.monotonic() < deadline:
+                time.sleep(1)
+            self.check(
+                lacked is False,
+                f"{label} withholds the row from a reader who cannot read the collection",
+            )
+            self.check(
+                served(label, holding) is True,
+                f"{label} still serves the row to a reader of the collection",
             )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:

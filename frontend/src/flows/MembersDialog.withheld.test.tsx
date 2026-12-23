@@ -94,6 +94,7 @@ describe("MembersDialog and the rows a revoke withholds", () => {
       withheld: [
         { namespace: TEAM, rows: 3, counted: false },
         { namespace: "ops-notes", rows: 0, counted: false },
+        { namespace: "lab-notes", rows: 1, counted: false },
       ],
       withheld_truncated: false,
     });
@@ -101,6 +102,7 @@ describe("MembersDialog and the rows a revoke withholds", () => {
     const message = await removeMessage(`Stop sharing with everyone in ${ORG}`);
     expect(message).toContain("At least 3 rows in Team notes were written from Handbook;");
     expect(message).toContain("Some rows in ops-notes were written from Handbook;");
+    expect(message).toContain("At least 1 row in lab-notes was written from Handbook;");
   });
 
   it("keeps Stop sharing busy while the count runs, and frees it when the confirm is dismissed", async () => {

@@ -8,12 +8,13 @@ the parent it inherited the grant from, hides the row from every reader of `t` w
 read `n` within a grant poll, on every replica, and an id read answers as for a missing
 row, while a reader who holds `n` is still served it; the row stays where it is with its
 removal, and no vector is written again. Narrowing a default label lapses the removals of
-the namespaces it no longer names the same way. A revoke dry run lists `t`, leaves no
-trace of a place its caller does not read and changes nothing. A revision and a copy keep
-the removal, so the change hides them too, and a copy carries the source's default label.
+the namespaces it no longer names the same way, and so does a grant to the public on `t`,
+seeded in the store since no op writes one. A revoke dry run lists `t`, leaves no trace
+of a place its caller does not read and changes nothing. A revision and a copy keep the
+removal, so the change hides them too, and a copy carries the source's default label.
 
-A grant to the public, and so a revoke of one, is written by no op, and nothing here drives
-a failed summary read: the unit tests cover those (`tests/unit/test_label_lapse.py`).
+Nothing here drives a revoke of a grant to the public or a failed summary read: the unit
+tests cover those (`tests/unit/test_label_lapse.py`).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST, on a server that does not require sign-in
 (it labels no write), and under the Postgres authority, whose heads the ClickHouse reads
@@ -23,6 +24,7 @@ of the stored row do not reach.
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -117,13 +119,20 @@ def _vectors(ch_client: Any, org: str, namespace: str) -> int:
     )
 
 
-def _world(base: str, mint: Any, ch_client: Any, *, parent: bool = False) -> World:
+def _world(
+    base: str, mint: Any, ch_client: Any, *, parent: bool = False, collection: bool = False
+) -> World:
     """`n` granted to everyone (through a parent granted to everyone with `parent`), a
-    memory of `n`, and a bot's memory in `t` derived from it."""
+    memory of `n`, and a bot's memory in `t` derived from it; with `collection`, `t` is a
+    collection everyone in the org writes."""
     needs_sign_in(base)
     _skip_under_postgres(base)
     org, tag = unique_org("label-lapse-grant"), uuid.uuid4().hex[:6]
-    n, t, owner_subject = f"col-n-{tag}", f"t-{tag}", f"owner-{tag}"
+    n, t, owner_subject = (
+        f"col-n-{tag}",
+        f"col-t-{tag}" if collection else f"t-{tag}",
+        f"owner-{tag}",
+    )
     owner = mint(org=org, namespaces=["*"], roles=["admin", "org_admin"], subject=owner_subject)
     granted = f"col-p-{tag}" if parent else n
     if parent:
@@ -132,6 +141,9 @@ def _world(base: str, mint: Any, ch_client: Any, *, parent: bool = False) -> Wor
     ok(base, owner, "collection.create", create)
     grant = {"org": org, "namespace": granted, "subject": "everyone", "role": "viewer"}
     ok(base, owner, "grants.create", grant)
+    if collection:
+        ok(base, owner, "collection.create", {"org": org, "namespace": t})
+        ok(base, owner, "grants.create", {**grant, "namespace": t, "role": "writer"})
     acl_change_adopted()
     source = {**_at(org, n), "memory_key": "src", "value": _TEXT, "labels": []}
     ok(base, owner, "memory.set", source)
@@ -153,6 +165,16 @@ def _world(base: str, mint: Any, ch_client: Any, *, parent: bool = False) -> Wor
         holding=mint(org=org, namespaces=[t, n], roles=["viewer"], subject=owner_subject),
         entry=entry,
         memory_id=str(written["memory_id"]),
+    )
+
+
+def _grant_public(ch_client: Any, org: str, namespace: str) -> None:
+    """A live grant to the public on `namespace`, seeded in the store: no op writes one.
+    No watermark moves, so it binds within a grant cache TTL."""
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[org, namespace, "public", "viewer", "seed", time.time_ns()]],
+        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
 
 
@@ -209,42 +231,32 @@ def test_detaching_from_a_parent_granted_to_everyone_hides_the_rows(
     inherited grant lent the removal served to a reader of `t` who cannot read `n`."""
     w = _world(control_plane_url, mint_test_token, ch_client, parent=True)
     assert w.listed(w.lacking)
-    moved = ok(control_plane_url, w.owner, "collection.move", {"org": w.org, "namespace": w.n})
-    assert moved["moved"] is True
-    _hidden_in_place(w, ch_client)
+    _hidden_in_place(w, ch_client, within=lapse("detach", w, ch_client))
 
 
-def test_narrowing_a_default_label_hides_the_rows_written_from_what_it_named(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
-) -> None:
+def _labelled_world(base: str, mint: Any, ch_client: Any) -> World:
     """`t`'s default label names `n`, so a bot's write into `t` from a memory of `n`
-    stores a removal of `n`. Fails when clearing the label leaves the row served to a
-    reader of `t` who cannot read `n`, or hides it from one who can."""
-    needs_sign_in(control_plane_url)
-    _skip_under_postgres(control_plane_url)
+    stores a removal of `n`; `lacking` reads `t` alone and so is refused `t`."""
+    needs_sign_in(base)
+    _skip_under_postgres(base)
     org, tag = unique_org("label-lapse-default"), uuid.uuid4().hex[:6]
     n, t = f"n-{tag}", f"t-{tag}"
-    writer = mint_test_token(org=org, namespaces=[t, n], roles=["writer"], subject=f"bot-{tag}")
-    lacking = mint_test_token(org=org, namespaces=[t], roles=["viewer"], subject=f"r-{tag}")
+    writer = mint(org=org, namespaces=[t, n], roles=["writer"], subject=f"bot-{tag}")
+    lacking = mint(org=org, namespaces=[t], roles=["viewer"], subject=f"r-{tag}")
     _label(ch_client, org, t, [n])
     wait_until(
-        lambda: post(control_plane_url, lacking, "memory.list", _at(org, t)).status_code == 403,
+        lambda: post(base, lacking, "memory.list", _at(org, t)).status_code == 403,
         max_wait=_ADOPTED_S,
         description="the default label adopted",
     )
     source = {**_at(org, n), "memory_key": "src", "value": _TEXT, "labels": []}
-    ok(control_plane_url, writer, "memory.set", source)
+    ok(base, writer, "memory.set", source)
     derived = {**_at(org, t), "memory_key": _KEY, "value": _TEXT}
-    written = ok(
-        control_plane_url,
-        writer,
-        "memory.set",
-        {**derived, "derived_from": [f"memory:{n}/src"]},
-    )
+    written = ok(base, writer, "memory.set", {**derived, "derived_from": [f"memory:{n}/src"]})
     [entry] = _stored(ch_client, org, t)
     assert entry.startswith(f"{n}#") and entry.endswith(":default_label"), entry
-    w = World(
-        base=control_plane_url,
+    return World(
+        base=base,
         org=org,
         tag=tag,
         n=n,
@@ -253,18 +265,70 @@ def test_narrowing_a_default_label_hides_the_rows_written_from_what_it_named(
         owner="",
         writer=writer,
         lacking=lacking,
-        holding=mint_test_token(org=org, namespaces=[t, n], roles=["viewer"], subject=f"h-{tag}"),
+        holding=mint(org=org, namespaces=[t, n], roles=["viewer"], subject=f"h-{tag}"),
         entry=entry,
         memory_id=str(written["memory_id"]),
     )
-    assert w.listed(w.holding)
 
-    _label(ch_client, org, t, [])
+
+def _clear_label(w: World, ch_client: Any) -> None:
+    """Clear `t`'s default label, and wait until `lacking` may read `t`."""
+    _label(ch_client, w.org, w.t, [])
     wait_until(
-        lambda: post(control_plane_url, lacking, "memory.list", _at(org, t)).status_code == 200,
+        lambda: post(w.base, w.lacking, "memory.list", _at(w.org, w.t)).status_code == 200,
         max_wait=_ADOPTED_S,
         description="the cleared label adopted",
     )
+
+
+# The changes an op makes that lapse a removal: a revoke of `everyone` on `n`, a detach of
+# `n` from the parent granted to everyone, a cleared default label on `t`.
+LAPSES = ("revoke", "detach", "narrowed_label")
+
+
+def lapsed_world(change: str, base: str, mint: Any, ch_client: Any) -> World:
+    """The world `change` starts from (`LAPSES`), before the change."""
+    if change == "narrowed_label":
+        return _labelled_world(base, mint, ch_client)
+    return _world(base, mint, ch_client, parent=change == "detach")
+
+
+def lapse(change: str, w: World, ch_client: Any) -> float:
+    """Make `change` (`LAPSES`) in `w`; the seconds it may take to bind every process."""
+    if change == "revoke":
+        _revoke(w)
+        return _POLL_S
+    if change == "detach":
+        moved = ok(w.base, w.owner, "collection.move", {"org": w.org, "namespace": w.n})
+        assert moved["moved"] is True
+        return _POLL_S
+    _clear_label(w, ch_client)
+    return _ADOPTED_S
+
+
+def test_narrowing_a_default_label_hides_the_rows_written_from_what_it_named(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`t`'s default label names `n`, so a bot's write into `t` from a memory of `n`
+    stores a removal of `n`. Fails when clearing the label leaves the row served to a
+    reader of `t` who cannot read `n`, or hides it from one who can."""
+    w = _labelled_world(control_plane_url, mint_test_token, ch_client)
+    assert w.listed(w.holding)
+    _clear_label(w, ch_client)
+    _hidden_in_place(w, ch_client, within=_ADOPTED_S)
+
+
+def test_a_public_grant_on_the_place_hides_the_rows_written_from_a_collection_everyone_reads(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`t` is a collection, and a bot's row there written from `n`, which everyone in the
+    org reads, carries a removal of `n`. Once the public reaches `t`, everyone in the org
+    no longer stands for every reader of `t`, so the removal lapses. Fails when the grant
+    to the public leaves the row served to a reader of `t` who cannot read `n`, or hides
+    it from one who can."""
+    w = _world(control_plane_url, mint_test_token, ch_client, collection=True)
+    assert w.listed(w.lacking) and w.listed(w.holding)
+    _grant_public(ch_client, w.org, w.t)
     _hidden_in_place(w, ch_client, within=_ADOPTED_S)
 
 

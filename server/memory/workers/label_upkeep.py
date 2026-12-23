@@ -14,14 +14,17 @@ entry is counted in `loom.labels.summary_repaired`.
 
 A count that fails or runs past its time leaves the target's entries as they were and
 the pass goes on with the next target, and an org whose due entries cannot be read is
-left for the next pass while the pass goes on with the next org. A pass starts no target
-once too little of its time is left; what is left is due at the next pass. An added
-entry moves the org's removal watermark, so every process reads the summary again.
+left for the next pass while the pass goes on with the next org. A target an erasure
+unfinished since its entries were read may reach is left as it was: the erasure deletes
+its entries, and a write would bring them back. A pass starts no target once too little
+of its time is left; what is left is due at the next pass. An added entry moves the
+org's removal watermark, so every process reads the summary again.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import timedelta
@@ -34,6 +37,8 @@ from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.label_scope import SummaryEntry, removal_key
 from server.core.logging_config import log_value
+from server.erasure.app import ledger_reads
+from server.erasure.domain.scopes import may_cover
 from server.memory.store import label_removals as store
 from server.observability.metrics import record_label_summary_repaired
 from server.workers import pass_context
@@ -92,10 +97,12 @@ async def _pass() -> dict[str, Any]:
 async def recount_pass(org: str) -> Counter[str]:
     """Count and write back the org's entries due a count, target by target: `entries`
     written, `cleared` newly cleared, `repaired` re-opened or added, `stopped` the targets
-    whose count failed (1 when the org's due entries could not be read), `left` 1 when
-    more entries are due than one pass counts."""
+    whose count failed (1 when the org's due entries could not be read), `erasing` the
+    targets an unfinished erasure may reach, `left` 1 when more entries are due than one
+    pass counts."""
     set_query_tag("label_upkeep.recount")
     out: Counter[str] = Counter()
+    began = int(time.time())
     try:
         due = await store.candidates(org)
     except Exception as e:  # noqa: BLE001 — one org's read must not stop the others' counts
@@ -121,7 +128,7 @@ async def recount_pass(org: str) -> Counter[str]:
             held = None
             if any(r.counted_at is None or r.counted_at < day_ago for r in entries):
                 held = await namespace_labels.entries_of(org, [target])
-            out.update(await _recount(org, target, entries, held=held))
+            out.update(await _recount(org, target, entries, held=held, since=began))
         except Exception as e:  # noqa: BLE001 — one target's count must not stop the others'
             out["stopped"] += 1
             log.warning(
@@ -133,13 +140,14 @@ async def recount_pass(org: str) -> Counter[str]:
 
 
 async def rebuild_target(org: str, target: str) -> Counter[str]:
-    """Recount every entry the summary holds for `target` and every one its rows carry,
-    up to the summary read's bound (`namespace_labels.ENTRIES_READ_MAX`), which refuses
-    rather than recount a part. Raises when a read or a count fails, with nothing
-    written."""
+    """Recount every entry the summary holds for `target` and every one its rows carry.
+    A read at its bound, the summary's (`namespace_labels.ENTRIES_READ_MAX`) or the rows'
+    (`label_removals.CARRIED_MAX`), refuses rather than recount a part. Raises when a read
+    or a count fails, with nothing written."""
     set_query_tag("label_upkeep.rebuild")
+    began = int(time.time())
     held = await namespace_labels.entries_of(org, [target])
-    return await _recount(org, target, held, held=held)
+    return await _recount(org, target, held, held=held, since=began)
 
 
 async def _recount(
@@ -148,15 +156,23 @@ async def _recount(
     entries: Sequence[SummaryEntry],
     *,
     held: Sequence[SummaryEntry] | None = None,
+    since: int,
 ) -> Counter[str]:
     """Count `entries` of `target` and, given `held` (every entry the summary holds for
     it), the entries its rows carry that the summary lacks; then write each counted entry
-    back."""
+    back, unless an erasure unfinished at `since` (seconds), when they were read, may
+    reach the target."""
     missing: list[SummaryEntry] = []
     if held is not None:
         known = {e.entry for e in held} | {e.entry for e in entries}
         missing = list(_parsed(target, await store.distinct_carried(org, target) - known))
     counts = await store.count_carriers(org, target, [e.entry for e in [*entries, *missing]])
+    if await _erasing(org, target, since):
+        log.info(
+            "label summary recount of %s skipped: an unfinished erasure may reach it",
+            log_value(target),
+        )
+        return Counter(erasing=1)
     now = naive_utc_now()
     out: Counter[str] = Counter()
     written: list[SummaryEntry] = []
@@ -176,6 +192,16 @@ async def _recount(
         await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
     record_label_summary_repaired(out["repaired"])
     return out
+
+
+async def _erasing(org: str, target: str, since: int) -> bool:
+    """Whether an erasure unfinished at `since` (seconds) may reach `target`'s summary
+    entries: one of its namespace, or of a scope that may name it. A user erasure deletes
+    no entry, and one the recovery worker gave up on runs no step until it is resumed."""
+    rows = await ledger_reads.unfinished_reaching(
+        org, target, "", since, ledger_reads.LEDGER_CLOCK_MARGIN_S, skip_abandoned=True
+    )
+    return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), target) for r in rows)
 
 
 def _parsed(target: str, entries: Iterable[str]) -> Iterable[SummaryEntry]:
