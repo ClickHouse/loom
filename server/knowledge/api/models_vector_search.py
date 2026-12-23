@@ -252,7 +252,7 @@ class OrgBudget(BaseModel):
 
 class VectorSearchStatusOutput(BaseModel):
     # Every vector class, in the order documents, memory, code, conversations, entities,
-    # tracker, other.
+    # tracker, other; the one class the input names in `vector_class`, when it names one.
     classes: list[ClassStatus] = Field(default_factory=list, max_length=7)
     # Whether the caller may change the class defaults: a platform admin.
     can_change_defaults: bool = False

@@ -5331,8 +5331,8 @@ in ClickHouse as before.
      they serve nothing, but each takes a candidate place a default search then drops,
      which costs a spare key or a fallback to the scan, and
      `knowledge.vector_search_status` counts it in the documents scope's `indexed_rows`
-     and not in its `rows`. They stay until their version retires and the build counts them
-     dead, or until the namespace's index is built again once N serves alone:
+     and not in its `rows`. They stay until their version retires and the build counts
+     them dead, or until the namespace's index is built again once N serves alone:
      `loom knowledge vector-search set --namespace <ns> brute_force --apply`, then the
      same with `hnsw`. N parses at `PARSE_VERSION` 3 and its reconcile parses every
      record written at 2 again; a document without spans parses to the same record (its
@@ -10112,19 +10112,19 @@ in ClickHouse as before.
      `108_chunk_vector_state_class.sql`; the live settings `vector_method_default_<class>`):
      N names a vector class (`documents`, `memory`, `code`, `conversations`, `entities`,
      `tracker` or `other`) for every vector column, and reads a method per class and
-     scope ([vector classes](vector-index-methods.md#vector-classes)). The namespace-wide scope of
-     documents and of memory keeps the slot names both builds read (`method`, `build`,
-     ...), and every other class or scope is `<kind>/<class>/<scope>`. N writes no such
-     slot and no method N-1 does not know: every row either build writes is a documents
-     row, which the column's default names, and both insert their rows by named columns.
-     The boot copy into Postgres carries the column. No search reads the class defaults:
-     both builds read a `method` row that says `hnsw` as the index and any other value as
-     brute force, `ivf`, a word neither knows and a row of another class's slot included,
-     so both rank the same rows. N's `knowledge.vector_search_status` answers a block
-     per class (rule 735), which N-1 answers without. N's `knowledge.vector_search_set`
-     compares the class's scan a `brute_force` request stores with the stored value, so
-     over a `method` row a later release wrote (`ivf`, say) it writes the scan where N-1
-     answers no change.
+     scope ([vector classes](vector-index-methods.md#vector-classes)). The
+     namespace-wide scope of documents and of memory keeps the slot names both builds
+     read (`method`, `build`, ...), and every other class or scope is
+     `<kind>/<class>/<scope>`. N writes no such slot and no method N-1 does not know:
+     every row either build writes is a documents row, which the column's default names,
+     and both insert their rows by named columns. The boot copy into Postgres carries
+     the column. No search reads the class defaults: both builds read a `method` row
+     that says `hnsw` as the index and any other value as brute force, `ivf`, a word
+     neither knows and a row of another class's slot included, so both rank the same
+     rows. N's `knowledge.vector_search_status` answers a block per class (rule 735),
+     which N-1 answers without. N's `knowledge.vector_search_set` compares the class's
+     scan a `brute_force` request stores with the stored value, so over a `method` row a
+     later release wrote (`ivf`, say) it writes the scan where N-1 answers no change.
      A later release that writes a slot of another class or scope, or a method other than
      `hnsw` and `brute_force`, waits for `machines.fleet_at(ch, METHOD_SLOTS_MIGRATION)`,
      so it serves only beside builds that read every slot and method as N does. A
@@ -17117,24 +17117,26 @@ in ClickHouse as before.
      reads no method in N's, and N's CLI and dashboard read no class in N-1's (N's CLI
      says the server answers an older release); neither fails. N's set takes
      `vector_class`, `scope` and the methods `exact`, `codes_first` and `ivf`, and
-     stores a `brute_force` request as the class's scan.
-     N-1 ignores the two fields and names them in `ignored_args`, so a set it serves
-     changes the documents method of the whole namespace in place of the scope asked
-     for. N's CLI sends a dry run before every `--apply` and stops, exit 2, when the dry
-     run's `ignored_args` names either field. That narrows the window and does not
-     close it: behind one load balancer the apply can reach N-1 after N answered the
-     dry run, so when the apply's `ignored_args` names either field the CLI says which
-     class's whole namespace the server set instead and exits 1. The dashboard sets
-     the documents class's whole namespace alone, and the SDKs raise their not-applied
-     error (`server/operations/applied_fields.py`). Every applied set waits for
+     stores a `brute_force` request as the class's scan. N-1 ignores the two fields and
+     names them in `ignored_args`, so a set it serves changes the documents method of
+     the whole namespace in place of the scope asked for. N's CLI sends a dry run before
+     every `--apply` and stops, exit 2, when the dry run's `ignored_args` names either
+     field. That narrows the window and does not close it: behind one load balancer the
+     apply can reach N-1 after N answered the dry run, so when the apply's
+     `ignored_args` names either field the CLI says which class's whole namespace the
+     server applied the method to instead and exits 1. The dashboard sets the documents
+     class's whole namespace alone, and the SDKs raise their not-applied error
+     (`server/operations/applied_fields.py`). Every applied set waits for
      `METHOD_SLOTS_MIGRATION` (rule 480), so N writes no slot N-1 cannot read. N-1's
      index builds drop a graph only for a `method` row that says `brute_force`, and N
      stores `exact`, `codes_first` or `default` for a scan or a cleared override: the
      graph of such a namespace is dropped, and its `build` row turned `off`, by N's
-     builds alone, and until then N-1's erasure reads the namespace as one whose drop
-     is still to come. So before a rollback, wait until no such namespace's `build`
-     row reads other than `off`; after one, write `brute_force` over the `method` row
-     of any namespace still listed ([rollback](../operations/upgrades.md#rollback)).
+     builds alone, and until then N-1's erasure reads the namespace as one whose drop is
+     still to come. So before a rollback, wait until no such namespace's `build` row
+     reads other than `off`; after one, write `brute_force` over the `method` row of any
+     namespace still listed ([rollback](../operations/upgrades.md#rollback) gives the
+     statements under either authority). A cleared override then reads as a
+     `brute_force` override until it is cleared again after the roll forward.
      `tests/unit/test_vector_search_option.py` and
      `tests/unit/test_cli_knowledge_vector_search.py` check N's side, and the
      mixed-version gate checks the status and the set across both builds
@@ -17370,9 +17372,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector
-  class; and a `brute_force` set through this build writes the class's scan over the
-  `ivf` row (`vector_methods_across`, rules 480 and 735; the base build's checks skipped
-  where it has no vector search method);
+  class and the documents namespace-wide scope configured `ivf`; and a `brute_force`
+  set through this build writes the class's scan over the `ivf` row
+  (`vector_methods_across`, rules 480 and 735; the base build's checks skipped where it
+  has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves

@@ -12038,8 +12038,8 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     memory budget holds and the setting that holds it among them, tells the namespace's
     own admin the deployment's graph bytes that a build of the release before recorded
     in a row it failed for the index cache, lets a caller below `admin` or a caller of
-    another org set it, or answers another org's namespace of the same name with this
-    one's state."""
+    another org set it, answers another org's namespace of the same name with this
+    one's state, or tells a reader of the namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as index_state
@@ -12114,6 +12114,22 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         below = _post(control_plane_url, reader, change, {**at, **body})
         assert below.status_code == 403, below.text[:300]
         assert below.json()["detail"]["code"] == "AUTH_INSUFFICIENT", below.text[:300]
+
+    # The reader reads two agents' conversations scopes by their labels alone: no agent
+    # id anywhere in the answer, and none in the order of the scopes.
+    agents = [f"bot-{uuid.uuid4().hex[:8]}" for _ in range(2)]
+    for agent in agents:
+        scoped = {"vector_class": "conversations", "scope": f"agent:{agent}", "method": "exact"}
+        written_scope = _post(control_plane_url, owner, change, {**at, **scoped})
+        assert written_scope.status_code == 200, written_scope.text[:300]
+        assert written_scope.json()["changed"] is True, written_scope.text[:300]
+    named = _post(control_plane_url, owner, status, {**at, "vector_class": "conversations"})
+    assert all(agent in named.text for agent in agents), named.text[:300]
+    labelled = _post(control_plane_url, reader, status, at)
+    assert labelled.status_code == 200, labelled.text[:300]
+    assert not any(agent in labelled.text for agent in agents), labelled.text[:300]
+    (talks,) = [c for c in labelled.json()["classes"] if c["vector_class"] == "conversations"]
+    assert [s["scope"] for s in talks["scopes"]] == ["", "agent#1", "agent#2"], talks
 
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["admin"], subject="bob")

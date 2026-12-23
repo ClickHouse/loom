@@ -3200,7 +3200,7 @@ Read a namespace's vector search method of every class and scope.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `classes` | `list[ClassStatus]` | Every vector class, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `classes` | `list[ClassStatus]` | Every vector class, in the order documents, memory, code, conversations, entities, tracker, other; the one class the input names in `vector_class`, when it names one. |
 | `can_change_defaults` | `bool` | Whether the caller may change the class defaults: a platform admin. |
 | `org_budget` | `OrgBudget \| None` | The org's use of the budgets, for a namespace admin; null for a viewer, and when the budget could not be read. |
 

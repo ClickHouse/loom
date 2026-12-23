@@ -108,8 +108,6 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
 _BARE: Final = frozenset({"documents", "memory"})
 # The kinds a class holds one of, with no scope.
 _CLASS_KINDS: Final = frozenset({"table", "copy"})
-# The stored method word of a cleared override.
-_CLEARED: Final = "default"
 # The slot kinds a scope of its own holds rows of.
 _SCOPE_KINDS: Final[tuple[SlotKind, ...]] = ("method", "build")
 STATE_UNREAD: Final = (
@@ -273,7 +271,7 @@ def _resolve(
     raw = values.get((ns, slot("method", cls, scope)), "")
     if scope and not raw:  # a scope with no row of its own takes the namespace-wide row
         raw = values.get((ns, slot("method", cls)), "")
-    if raw == _CLEARED:  # no override, and no namespace-wide fallback
+    if raw == vi.DEFAULT:  # no override, and no namespace-wide fallback
         raw = ""
     stored = raw or class_default(cls)
     method: Method
@@ -431,7 +429,7 @@ async def plan(
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
     )
     stored = values.get((ns, slot("method", cls, scope)), "")
-    value = _CLEARED if clear else method
+    value = vi.DEFAULT if clear else method
     return Switch(
         cls, scope, effective, current, stored, value, _graph_in_place(values, ns, cls, scope)
     )

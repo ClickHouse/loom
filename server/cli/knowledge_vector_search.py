@@ -9,8 +9,8 @@ costs; only `--apply` sends the change, and only when the server took every fiel
 dry run sent: a server that ignores `vector_class` or `scope` would set the documents
 method in place of the scope asked for. Behind one load balancer the apply can still
 reach such a server after another answered the dry run, so an apply whose answer
-ignored either field says what the server set instead and exits 1. With `--json`
-either command prints the op's answer.
+ignored either field says where the server applied the method instead and exits 1.
+With `--json` either command prints the op's answer.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import json
 import sys
 from typing import Any, Final
 
-from server.cli._client import print_notes, refuse_unapplied, unapplied
+from server.cli._client import not_applied_line, print_notes, unapplied
 from server.cli.knowledge_source import _call, _common
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.domain.vector_search_option import duration_text, size
@@ -51,7 +51,7 @@ _OLDER_SERVER: Final = (
 )
 _STOPPED: Final = "The server does not take {keys} yet; nothing was changed."
 # What a server that ignored the apply's class or scope set in its place.
-_SET_ELSEWHERE: Final = "the server set the method of the {cls} class's whole namespace instead"
+_SET_ELSEWHERE: Final = "the server applied the method to the {cls} class's whole namespace instead"
 _HINT: Final = "Pass --apply to set it."
 
 
@@ -335,8 +335,13 @@ def _cmd_set(args: argparse.Namespace) -> int:
         shown = scope_line(scope) if scope else _scope_label(args.vector_class, args.scope)
         _print([*_dry_run_text(args, body, dry), "", f"{verb}: {shown}"])
         print_notes(applied)
+    if not missed:
+        return 0
     cls = "documents" if "vector_class" in missed else args.vector_class
-    return refuse_unapplied(applied, sent, then=_SET_ELSEWHERE.format(cls=cls)) or 0
+    # A script reads standard output alone, and reads it whole before this line.
+    sys.stdout.flush()
+    print(not_applied_line(missed, _SET_ELSEWHERE.format(cls=cls)), file=sys.stderr)
+    return 1
 
 
 def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str, Any]) -> list[str]:

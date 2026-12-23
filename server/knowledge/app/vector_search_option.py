@@ -435,11 +435,16 @@ async def _scope(
         if state.configured == vi.IVF and state.source == "default":
             # A search reads clusters only for a `method` row that names `ivf`, and no
             # build reads the class default: the scope is scanned, and a generation or
-            # build an earlier `ivf` row left is none of its own.
+            # build an earlier `ivf` row left is none of its own. With every index
+            # switched off, no set of `ivf` begins one either.
             fields.update(
                 serving=methods.class_scan(cls),
                 phase="queued",
-                reason=rules.REASON_DEFAULT_NOT_BUILT,
+                reason=(
+                    rules.REASON_DISABLED
+                    if budget.switched_off()
+                    else rules.REASON_DEFAULT_NOT_BUILT
+                ),
             )
         elif vi.IVF in (state.configured, state.serving):
             fields.update(await _clusters(org, namespace, docs))
@@ -543,11 +548,16 @@ async def _class(
 
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
     """The scopes as a viewer reads them (`rules.redact`): the sizes of the documents
-    whole-namespace scope alone, and each agent scope as `agent#<n>`."""
+    whole-namespace scope alone, and each agent scope as `agent#<n>`. The agent scopes
+    fill their places in the list in the order of their labels, so the list orders no
+    agent ids either."""
     key = hmac.new(settings.jwt_secret.encode(), _AGENT_KEY_LABEL, hashlib.sha256).digest()
     labels = rules.agent_labels((s.scope for s in scopes), key=key)
+    by_scope = {s.scope: s for s in scopes}
+    agents = iter(labels)
     out = []
-    for s in scopes:
+    for place in scopes:
+        s = by_scope[next(agents)] if place.scope in labels else place
         whole = cls == "documents" and not s.scope
         kept = rules.redact(s.model_dump(), whole_documents=whole, defaults=_SCOPE_DEFAULTS)
         kept["scope"] = labels.get(s.scope, s.scope)
@@ -661,7 +671,7 @@ async def _dry_run(
     is a graph or clusters costs the class's scan: no build reads the word `default`
     as either yet (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
-    unbuilt = change.value == rules.DEFAULT and method in _INDEXED
+    unbuilt = change.value == vi.DEFAULT and method in _INDEXED
     if unbuilt:
         method = methods.class_scan(cls)
     dims = docs.dims if docs is not None else get_embedder().dim
@@ -735,7 +745,7 @@ def _budget_refusal(
 
 def _applied(requested: str, served: Method) -> list[Applied]:
     """How `brute_force` or `default` was served: the method it resolved to."""
-    if requested in (vi.BRUTE_FORCE, rules.DEFAULT):
+    if requested in (vi.BRUTE_FORCE, vi.DEFAULT):
         return [Applied(field="method", requested=requested, served=served)]
     return []
 
@@ -759,7 +769,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         raise ValidationError(rules.unavailable(cls, method), reason="method_unavailable")
     spec = state_spec(cls)
     change = await methods.plan(
-        org, namespace, cls, scope, method, clear=input.method == rules.DEFAULT, spec=spec
+        org, namespace, cls, scope, method, clear=input.method == vi.DEFAULT, spec=spec
     )
     reads = await _admin_reads(org, namespace, cls)
     # A cleared override is never refused: no build reads the word `default`.

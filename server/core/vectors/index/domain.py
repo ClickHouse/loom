@@ -111,8 +111,13 @@ PURGE_WINDOW_SECONDS: Final = 43_200
 PURGE_DUE_BY: Final = timedelta(hours=22)
 
 BRUTE_FORCE: Final = "brute_force"
+EXACT: Final = "exact"
+CODES_FIRST: Final = "codes_first"
 HNSW: Final = "hnsw"
 IVF: Final = "ivf"
+# The word a `method` row holds for a cleared override: the scope reads its class
+# default (`methods.method_for`).
+DEFAULT: Final = "default"
 
 # What a `build` row says. A `queued` build waits for a free build slot; a `held` one
 # has filled its index and waits for room in the memory budget, then for a slot for its

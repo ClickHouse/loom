@@ -48,9 +48,6 @@ WarningCode = Literal[
     "one_cluster",
     "default_not_built",
 ]
-# The word a set stores for a cleared override; `methods.method_for` reads it as the
-# class default.
-DEFAULT: Final = "default"
 
 # How every sentence names a method: the dashboard's short method labels.
 METHOD_WORDS: Final[Mapping[str, str]] = {
@@ -284,7 +281,7 @@ def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Met
     the class default."""
     if requested == vi.BRUTE_FORCE:
         return scan
-    if requested == DEFAULT:
+    if requested == vi.DEFAULT:
         return default
     return requested
 
@@ -488,9 +485,9 @@ def redact(
 
 
 def agent_labels(scopes: Iterable[str], *, key: bytes) -> dict[str, str]:
-    """`agent#1`, `agent#2`, ... for each `agent:` scope, numbered in the order of a hash
-    of the agent id keyed by `key`: a viewer reads no agent id and no order of them, and
-    each scope keeps a label of its own. `#` is in no scope a set accepts."""
+    """`agent#1`, `agent#2`, ... for each `agent:` scope, numbered and listed in the order
+    of a hash of the agent id keyed by `key`: a viewer reads no agent id and no order of
+    them, and each scope keeps a label of its own. `#` is in no scope a set accepts."""
     agents = sorted(
         {s for s in scopes if s.startswith(_AGENT_PREFIX)},
         key=lambda s: hashlib.blake2b(s.encode(), key=key[:64], digest_size=8).digest(),

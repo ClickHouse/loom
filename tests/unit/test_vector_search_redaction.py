@@ -4,9 +4,10 @@ phase, reason, progress, recall and warnings, the sizes of the documents whole-n
 scope alone, no agent id, and none of the refusals, partitions or the band of the coded
 copy, which name the deployment's state.
 
-A defect these fail on: an agent id read through a scope's name, a field a later change
-adds shown to a viewer before it is named, a size of a private or agent scope read by a
-viewer, and a caller whose admin check could not be verified read as an admin.
+A defect these fail on: an agent id read through a scope's name or the order of the
+scopes, a field a later change adds shown to a viewer before it is named, a size of a
+private or agent scope read by a viewer, and a caller whose admin check could not be
+verified read as an admin.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_search_option as rules
+from server.settings import settings
 from tests.unit.vector_search_world import NS, ORG, World, install
 
 AGENTS = ("agent:bot-alpha", "agent:bot-beta")
@@ -164,14 +166,32 @@ async def test_a_viewers_status_names_no_agent(world: World, admin: bool | None)
     assert "bot-alpha" not in answer.model_dump_json()
     assert "bot-beta" not in answer.model_dump_json()
     memory = next(c for c in answer.classes if c.vector_class == "memory")
-    names = [s.scope for s in memory.scopes]
-    assert names[0] == "" and sorted(names[1:3]) == ["agent#1", "agent#2"]
-    assert names[3:] == ["private", "shared"]
+    assert [s.scope for s in memory.scopes] == ["", "agent#1", "agent#2", "private", "shared"]
     assert all(s.refused == {} and s.rows is None and s.partitions is None for s in memory.scopes)
     assert answer.org_budget is None
     documents = next(c for c in answer.classes if c.vector_class == "documents")
     assert documents.scopes[0].refused == {} and documents.scopes[0].parts is None
     assert [c.vector_class for c in answer.classes] == list(VECTOR_CLASSES)
+
+
+async def test_a_viewer_reads_the_agent_scopes_in_the_order_of_their_labels(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A viewer's list holds `agent#1` before `agent#2` whichever agent each names, so
+    the list's order says nothing of the ids: some key numbers the two ids in their
+    order, some the other way round, and the scopes follow their labels under both."""
+    # One agent's scope holds an override and the other's clears it: they tell the
+    # two apart without their ids.
+    for agent, method in zip(AGENTS, ("exact", "default"), strict=True):
+        world.slots[(NS, methods.slot("method", "conversations", agent))] = method
+    world.admin = False
+    sources = set()
+    for n in range(16):
+        monkeypatch.setattr(settings, "jwt_secret", f"key-{n}")
+        (block,) = (await _status(vector_class="conversations")).classes
+        assert [s.scope for s in block.scopes] == ["", "agent#1", "agent#2"]
+        sources.add(tuple(s.source for s in block.scopes[1:]))
+    assert sources == {("override", "default"), ("default", "override")}
 
 
 async def test_an_admin_reads_the_agent_ids(world: World) -> None:

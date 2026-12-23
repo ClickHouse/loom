@@ -54,6 +54,7 @@ from server.knowledge.app import (
     search,
     vector_copy_backfill,
     vector_index_read,
+    vector_ivf_build,
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
@@ -133,7 +134,7 @@ async def test_hnsw_over_the_hnsw_default_queues_a_build_first(world: World) -> 
     `hnsw` queues a build before it, so no `ready` row an earlier build left is stamped
     beside it."""
     world.indexed(vi.READY)
-    world.row["method"] = rules.DEFAULT
+    world.row["method"] = vi.DEFAULT
     answer = await _set()
     assert world.wrote() == [
         (NS, vi.RESET, ""),
@@ -251,7 +252,7 @@ async def test_default_clears_the_override_and_follows_the_class_default(
     scope reads the class default from then on, a later change of it included."""
     world.indexed(vi.READY)
 
-    answer = await _set(rules.DEFAULT, vector_class="documents")
+    answer = await _set(vi.DEFAULT, vector_class="documents")
 
     # The default is `hnsw`, the method configured: the row alone is written.
     assert world.wrote() == [(NS, vi.METHOD, "default")]
@@ -270,7 +271,7 @@ async def test_default_clears_the_override_and_follows_the_class_default(
 
 async def test_default_over_another_method_queues_the_default(world: World) -> None:
     world.row.update(method="exact", build="", build_detail="{}")
-    await _set(rules.DEFAULT)
+    await _set(vi.DEFAULT)
     assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
     assert world.written[0][4]["method"] == "hnsw"
 
@@ -346,7 +347,7 @@ async def test_an_access_mirror_is_not_eligible(
         (vi.HNSW, vi.READY),
         (vi.HNSW, vi.BUILDING),
         ("codes_first", vi.READY),
-        (rules.DEFAULT, vi.FAILED),
+        (vi.DEFAULT, vi.FAILED),
         ("exact", ""),
     ],
 )
@@ -398,7 +399,7 @@ async def test_clusters_are_set_where_no_graph_is_in_place(
         (vi.HNSW, None, True),
         (vi.HNSW, vi.READY, True),
         (vi.BRUTE_FORCE, vi.READY, True),
-        (rules.DEFAULT, None, True),
+        (vi.DEFAULT, None, True),
         (vi.BRUTE_FORCE, vi.OFF, False),
         (vi.IVF, vi.READY, False),
         (vi.IVF, None, False),
@@ -684,6 +685,27 @@ async def test_an_empty_namespace_lists_no_scope_but_the_class_asked_for(world: 
     assert all(listed[c] == [""] for c in VECTOR_CLASSES if c != "conversations")
 
 
+async def test_a_status_that_names_a_class_reads_no_other_class(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A status that names a class answers that class alone, with its scopes, and skips
+    the read of which classes the namespace holds."""
+    asked: list[str] = []
+
+    async def classes_present(org: str, ns: str, **_: Any) -> frozenset[str]:
+        asked.append(ns)
+        return frozenset({"documents"})
+
+    monkeypatch.setattr(methods, "classes_present", classes_present)
+    answer = await _status(vector_class="memory")
+    assert [(c.vector_class, [s.scope for s in c.scopes]) for c in answer.classes] == [
+        ("memory", [""])
+    ]
+    assert asked == []
+    # Without a class, the status reads it once.
+    assert len((await _status()).classes) == len(VECTOR_CLASSES) and asked == [NS]
+
+
 async def test_a_class_default_change_is_read_at_the_next_status(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -769,7 +791,7 @@ async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
         world.indexed(
             build, phase=vi.PHASE_FILL, checked_recall=0.99, ready_at="2031-03-04 05:06:07.089"
         )
-        world.row.update(method=rules.DEFAULT, build_written_at=datetime(2031, 3, 4, 6, 0, 0))
+        world.row.update(method=vi.DEFAULT, build_written_at=datetime(2031, 3, 4, 6, 0, 0))
         scope = _scope(await _status())
         assert (scope.reason, scope.serving, scope.phase, scope.progress) == (
             rules.REASON_DEFAULT_NOT_BUILT,
@@ -784,7 +806,7 @@ async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
     assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "queued")
 
 
-@pytest.mark.parametrize("method", ["", rules.DEFAULT])
+@pytest.mark.parametrize("method", ["", vi.DEFAULT])
 async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
     world: World, monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
@@ -809,6 +831,15 @@ async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
         "No build begins for a scope that follows the class default, IVF; compressed scan "
         "serves until IVF is set for it."
     )
+    # With every index switched off, a set of `ivf` begins no build either.
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    scope = _scope(await _status())
+    assert (scope.reason, scope.serving, scope.phase) == (
+        rules.REASON_DISABLED,
+        "codes_first",
+        "queued",
+    )
+    assert scope.detail.startswith("Graph and cluster indexes are switched off")
 
 
 def _default_search() -> search.HybridSearchQuery:
@@ -1209,7 +1240,9 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         rules.REASON_FLEET,
         rules.REASON_DISABLED,
         rules.REASON_DEFAULT_NOT_BUILT,
-        *option._IVF_REASONS,
+        vector_ivf_build.ONE_CLUSTER,
+        vi.DELETES_UNAPPLIED,
+        rules.REASON_DELETES_PENDING,
     }
     for reason in reasons:
         assert rules.detail(reason, serving="codes_first", limit="x"), reason

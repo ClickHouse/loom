@@ -141,13 +141,13 @@ Pass --apply to set it.
 ```
 
 With `--apply` the command sends the change only when the dry run's answer names no
-field the server did not take (`--class` or `--scope` on a server a release behind),
-and prints the scope's status line after it. Behind one load balancer the change can
-still reach such a server after another answered the dry run: the command then says
-which class's whole namespace the server set instead and exits 1. The answer of a set carries the status
-after it, `dry_run` and `changed`. Setting the method the namespace holds changes
-nothing, except `hnsw` on a `failed` build, which starts the build again. The call is
-audited.
+field the server did not take (`--class` or `--scope` on a server a release behind), and
+prints the scope's status line after it. Behind one load balancer the change can still
+reach such a server after another answered the dry run: the command then says which
+class's whole namespace the server applied the method to instead and exits 1. The answer
+of a set carries the status after it, `dry_run` and `changed`. Setting the method the
+namespace holds changes nothing, except `hnsw` on a `failed` build, which starts the
+build again. The call is audited.
 
 A set is refused, and writes nothing, with one sentence:
 
@@ -173,8 +173,9 @@ scan, searches stop reading the index within about 30 seconds and the build drop
 index's storage about 90 seconds later; the documents are untouched. A set to `default`
 is read the same way while the documents default is `hnsw` or `ivf`: no graph or
 clusters are built yet for a namespace that follows the class default, and its dry run
-and its status say so (`default_not_built`). A namespace moves from `hnsw` to `ivf` through a scan: `ivf` is
-refused while a graph may be in place, since nothing drops it once the method is `ivf`.
+and its status say so (`default_not_built`). A namespace moves from `hnsw` to `ivf`
+through a scan: `ivf` is refused while a graph may be in place, since nothing drops it
+once the method is `ivf`.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 
@@ -191,19 +192,19 @@ bytes a part holds on disk are not used: a loaded graph is larger, by a factor t
 changes with its size.
 
 A set that queues a graph is refused (422) while the graph would pass the budget, or
-`LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names
-the setting and the graph's own need, and no other namespace. Graphs grow as a namespace does, so the build
-checks again once it has filled the index: past the budget or the share it writes
-`held` and drops nothing. Writes keep copying into the held index, searches scan, and
-each pass checks again, so the build goes on once there is room and a build slot is
-free; while its graphs fit and no slot is free, its row names the bound in flight. An
-index that has been ready keeps its room and keeps serving when its graphs
+`LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names the
+setting and the graph's own need, and no other namespace. Graphs grow as a namespace
+does, so the build checks again once it has filled the index: past the budget or the
+share it writes `held` and drops nothing. Writes keep copying into the held index,
+searches scan, and each pass checks again, so the build goes on once there is room and a
+build slot is free; while its graphs fit and no slot is free, its row names the bound in
+flight. An index that has been ready keeps its room and keeps serving when its graphs
 grow past the budget; `loom.vector_index.budget_used_bytes` then passes
 `loom.vector_index.budget_bytes`, and new builds are held until there is room. Each
 index's pass weighs its builds against the other index's graphs as it read them when it
-began, so the document and memory passes, which run apart, can together pass the
-budget by the graphs one calls ready while the other runs; their next passes hold
-every new build until there is room.
+began, so the document and memory passes, which run apart, can together pass the budget
+by the graphs one calls ready while the other runs; their next passes hold every new
+build until there is room.
 
 At most `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` builds of an index that has never been
 ready run at once, and at most `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` of them

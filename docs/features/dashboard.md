@@ -866,30 +866,30 @@ line that says so when there are none
 org's admin sets them on the **Guardrails** page. A caller the server does not show the
 rules to sees no block.
 
-On a namespace that holds documents, the **Vector search** tab's **Document vector search** block sets
-the [vector search method](document-vector-search.md) of the namespace's documents:
-**Exact scan**, **Compressed scan**, **Graph index (HNSW)** or **Clusters (IVF)**, each
-with one line on what it does. Picking a method sends a dry run and shows what the
-change would cost, one figure a line (the parts, loaded memory and storage, build,
-rebuild and cold-load times, the dead-row rebuild cadence, the org's share of loaded
-memory) and each warning with its setting; **Confirm** applies it and **Cancel** changes
-nothing. Confirm is disabled when the server did not take a field of the call. A
-namespace that follows the class default picks the default's own method like any other:
-no build begins until it is set. A method the server refuses now is disabled, and its
-sentence is under the control. Below it the block says the scope's phase with its
-progress (read again every ten seconds while a method the namespace set is being built
-or its coded copy back-fills) and the server's sentence, and for a ready graph the
-recall checked on the namespace's own chunks and its size on disk and in memory. Under a
-ready graph one line adds the embedding model and its dimensions, when the index was
-built and last verified, its parts and the share of its rows that are dead; under a scope
-read through clusters, one line in the words `loom knowledge vector-search status`
-prints: the serving generation and its clusters or the copy read as one cluster, the
-probes, the codes multiplier, the recall, the fresh tier's rows and whether upkeep is
-due. Then each
-warning of the scope, the coded copy's progress and every class's default, read-only; a
-platform admin is pointed at **Deployment settings**, where the defaults are changed. A
-failed build offers **Retry build**, which sends the dry run again. A viewer sees the
-method and the state; an admin of the namespace changes them.
+On a namespace that holds documents, the **Vector search** tab's
+**Document vector search** block sets the [vector search
+method](document-vector-search.md) of the namespace's documents: **Exact scan**,
+**Compressed scan**, **Graph index (HNSW)** or **Clusters (IVF)**, each with one line on
+what it does. Picking a method sends a dry run and shows what the change would cost, one
+figure a line (the parts, loaded memory and storage, build, rebuild and cold-load times,
+the dead-row rebuild cadence, the org's share of loaded memory) and each warning with
+its setting; **Confirm** applies it and **Cancel** changes nothing. Confirm is disabled
+when the server did not take a field of the call. A namespace that follows the class
+default picks the default's own method like any other: no build begins until it is set.
+A method the server refuses now is disabled, and its sentence is under the control.
+Below it the block says the scope's phase with its progress (read again every ten
+seconds while a method the namespace set is being built or its coded copy back-fills)
+and the server's sentence, and for a ready graph the recall checked on the namespace's
+own chunks and its size on disk and in memory. Under a ready graph one line adds the
+embedding model and its dimensions, when the index was built and last verified, its
+parts and the share of its rows that are dead; under a scope read through clusters, one
+line in the words `loom knowledge vector-search status` prints: the serving generation
+and its clusters or the copy read as one cluster, the probes, the codes multiplier, the
+recall, the fresh tier's rows and whether upkeep is due. Then each warning of the scope,
+the coded copy's progress and every class's default, read-only; a platform admin is
+pointed at **Deployment settings**, where the defaults are changed. A failed build
+offers **Retry build**, which sends the dry run again. A viewer sees the method and the
+state; an admin of the namespace changes them.
 
 For every kind of namespace, the dialog's **SQL read access** line says who reads the
 namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):

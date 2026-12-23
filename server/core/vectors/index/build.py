@@ -125,7 +125,7 @@ _HELD_KEYS = (vi.LIMIT, vi.GRAPH_BYTES, vi.LOADED_BY)
 # them, and one begun from any other value has none to drop.
 _HOLDS_PARTITIONS = (vi.BUILDING, vi.HELD, vi.READY, vi.FAILED)
 # The method row values a graph is dropped for: a scan, and a cleared override.
-_TURNED_OFF: Final = frozenset({vi.BRUTE_FORCE, "exact", "codes_first", "default"})
+_TURNED_OFF: Final = frozenset({vi.BRUTE_FORCE, vi.EXACT, vi.CODES_FIRST, vi.DEFAULT})
 # What a build in progress keeps in the `detail` and a `ready` row does not hold.
 _PROGRESS_KEYS = ("phase", _CURSOR, _INSERTED, _COUNTED, _WALK_FROM)
 # The times of a `build` row's `detail`, each written by ClickHouse from its own clock.

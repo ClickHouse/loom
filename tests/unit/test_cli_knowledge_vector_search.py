@@ -284,8 +284,8 @@ def test_an_apply_a_server_ignored_the_class_of_is_no_success(
     assert [body["dry_run"] for _, body in server] == [True, False]
     printed = capsys.readouterr()
     assert printed.err == (
-        "not applied by this server: vector_class, scope; the server set the method of the "
-        "documents class's whole namespace instead\n"
+        "not applied by this server: vector_class, scope; the server applied the method to "
+        "the documents class's whole namespace instead\n"
     )
     if json_flag:
         assert json.loads(printed.out) == applied
