@@ -638,18 +638,24 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   namespace the caller may not read says nothing of its sources (`not_permitted`); a
   [reach](#reach) that cannot be read answers `unavailable`, whatever its org. A
   `shared` source reads under its own credential, as a `service` leg. A `connected`
-  source reads only for its owner, under the owner's own account, checked again around
-  the call (`connected_accounts.own_subject`). A read other than in the owner's own
-  sign-in session reads `not_permitted`: anyone else's, one with no person, and the
-  owner's through a token with no live session of its own (a minted, service, password
-  sign-in or acting-for token, or an expired one) or after the owner lost standing. Any
-  other credential mode, a kind with no reader, an address its reader does not bind, a
+  source reads only for its owner, under the owner's own account. Before the leg starts,
+  `fresh._refusal` answers `not_permitted` to a read other than in the owner's own
+  sign-in session (`connected_accounts.own_subject`): anyone else's, one with no person,
+  and the owner's through a token with no live session of its own (a minted, service,
+  password sign-in or acting-for token, or an expired one). An owner whose standing the
+  directory, account, SCIM or revocation evidence no longer holds reads `not_permitted`
+  there too. Around the call, `connected_accounts.resolve` and the checkout it hands
+  the reader check the session, the owner's standing and the caller's role again,
+  before and after the upstream call. A refusal there reaches `read_item.read_once` as
+  `credential`, which the fresh read answers `unavailable`: a token that expires, or an
+  owner who loses standing, after `fresh._refusal` passed reads `unavailable`. Any other
+  credential mode, a kind with no reader, an address its reader does not bind, a
   mirrored copy of an earlier source of the same name, and a `shared` source's mirrored
   copy of a kind whose reader reads no access list (every kind but `gdrive`) read
   `no_binding`, the last with no upstream call, since no list read could admit the
-  caller. Past those, a mirrored copy and a
-  `connected` source's copy read as one person, so a read for an audience other than
-  the caller or the person it reads as (`LiveReach.narrowed`) reads `not_permitted`.
+  caller. Past those, a mirrored copy and a `connected` source's copy read as one
+  person, so a read for an audience other than the caller or the person it reads as
+  (`LiveReach.narrowed`) reads `not_permitted`.
 - **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
   and each is judged on the copy as stored (`read_item.excluded`, through
   `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
