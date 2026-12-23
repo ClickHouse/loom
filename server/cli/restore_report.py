@@ -1,9 +1,10 @@
 """The restore report `loom reconcile --report <file>` writes: the points and replay starts
 it ran from, the governance journal's verification, the outbox rows it found the journal
 lacking and whether it appended them, every restrictive record it selected with what became
-of it, every widening change the restored store lacks with the audit event that lists it,
-the windows no record covers, the erasure residue census, the document vector indexes it
-reset, and what the operator does before serving when the recovery target is not met.
+of it, every widening change the restored store lacks with the audit event that lists it or
+as made again by the deployment's configuration, the windows no record covers, the erasure
+residue census, the document vector indexes it reset, and what the operator does before
+serving when the recovery target is not met.
 
 It names ids, kinds, scopes' orgs and namespaces and counts, never a value: a record's
 fields, a scope value or a pattern stay in the journal. The JSON and its text rendering are
@@ -14,7 +15,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -82,8 +83,8 @@ EventStatus = Literal["would write", "written", "already written", "failed"]
 
 class NotReapplied(_Out):
     """A widening change the restored store lacks, one row of its record: the report's line
-    and, but for `filed` and `event`, its audit event's subject. Ids only: the key's columns
-    and the members a set gained, named where the event's readers see them and counted
+    and its audit event's subject (`subject`). Ids only: the key's columns and the members
+    whose change widened a set, named where the event's readers see them and counted
     otherwise; never a value, a label's text or a hash."""
 
     restore_id: str
@@ -108,6 +109,33 @@ class NotReapplied(_Out):
     namespace_missing: str = ""  # the namespace it was filed on, which the restore lacks
     filed: tuple[str, str]  # the (org, namespace) its audit event is filed on
     event: EventStatus
+
+    def subject(self) -> dict[str, Any]:
+        """Its audit event's subject: the row but where the event is filed and what became
+        of it. One filed on its org because the restore lacks its namespace says so and
+        names neither that namespace nor the row's key, which the org's admins may not
+        read."""
+        out = self.model_dump(mode="json", exclude={"filed", "event", "namespace_missing"})
+        out["namespace_missing"] = bool(self.namespace_missing)
+        if self.namespace_missing:
+            out["ids"] = {}
+        return out
+
+
+class ConfigurationHeld(_Out):
+    """A widening change the deployment's configuration made that the restored store lacks,
+    one row of its record: the configuration writes it again at the next start, so it has
+    no audit event and nothing to redo."""
+
+    record_id: str
+    entry: int  # the row's place in its record
+    kind: str
+    committed_at: datetime
+    org: str
+    namespace: str
+    fields: list[str]
+    ids: dict[str, str] = Field(max_length=IDS_KEPT)  # the row's key but its org and namespace
+    generation: str  # the configuration generation that made the change
 
 
 class ScimSummary(_Out):
@@ -164,6 +192,7 @@ class RestoreReport(_Out):
     widening_by_kind: dict[str, int] = {}
     superseded: list[str] = []  # widening record ids a later restriction overrides
     reversals: list[tuple[str, str]] = []  # (widening record id, the restrictive one it reverses)
+    configuration: list[ConfigurationHeld] = []  # re-applied from configuration, no event
     scim: list[ScimSummary] = []
     uncovered: list[Uncovered] = []
     census: list[CensusOut] = []
@@ -197,13 +226,13 @@ def render_text(report: RestoreReport) -> str:
     lines.append(f"governance journal: {journal.kind or 'none'}")
     if journal.coverage_start:
         lines.append(f"  coverage start: {journal.coverage_start}")
+    at = journal.last_record_committed_at
     if journal.last_record_seq:
-        at = journal.last_record_committed_at
         lines.append(
             f"  last record: seq {journal.last_record_seq}"
             + (f", committed {at.isoformat()}" if at else "")
         )
-    if at := journal.last_record_committed_at:
+    if at:
         lines.append(
             f"  changes committed after {at.isoformat()} are not in the journal: if the "
             "journal store was unreachable before the failure, re-issue them from the checklist"
@@ -243,11 +272,18 @@ def render_text(report: RestoreReport) -> str:
 
 
 def _widening_lines(report: RestoreReport) -> list[str]:
-    """The widening changes the restore did not re-apply: their counts by kind, then each
-    with the address of its audit event."""
+    """The widening changes the configuration makes again, then those the restore did not
+    re-apply: their counts by kind, then each with the address of its audit event."""
+    lines = [
+        f"  {c.kind} {c.record_id}#{c.entry} on {c.org or '-'}/{c.namespace or '-'} "
+        f"({_ids(c.ids)}): re-applied from configuration at generation {c.generation}"
+        for c in report.configuration
+    ]
+    if lines:
+        lines.insert(0, "widening changes the configuration makes again:")
     if not report.widening:
-        return []
-    lines = ["widening changes not re-applied:"]
+        return lines
+    lines.append("widening changes not re-applied:")
     lines += [f"  {kind}: {n}" for kind, n in sorted(report.widening_by_kind.items())]
     for w in report.widening:
         org, namespace = w.filed

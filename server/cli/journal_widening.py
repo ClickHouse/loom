@@ -20,13 +20,17 @@ made in.
 
 A change's event is filed on its namespace, its org (`-` namespace) or the deployment (`-`,
 `-`), as its record was, so `audit.list` shows it to whoever may read that scope (`filing`).
-One filed on a namespace the restore lacks is filed on the deployment, naming its org, since
-the org's admins may not read that namespace; the report lists it for the operator. Its
-request id is the restore's id (`restore_id`) and the row's place, so a second run of the
-same restore finds the events the first wrote and writes none again. The subject names ids
-only (`ids`): the row's key but the scope the event is filed on, the record and its change,
-and the members a set gained where every reader of the event's scope sees them (`_NAMED`);
-any other set's members are counted, never shown.
+One filed on a namespace the restore lacks is filed on its org, saying so and naming neither
+that namespace nor the row, since the org's admins may not read them; the report names both
+for the operator. Its request id is the restore's id (`restore_id`) and the row's place, so
+a second run of the same restore finds the events the first wrote and writes none again.
+The subject names ids only (`ids`): the row's key but the scope the event is filed on, the
+record and its change, and the members whose change widened a set where every reader of the
+event's scope sees them (`_NAMED`); any other set's members are counted, never shown.
+
+A change the deployment's configuration made (its record carries the configuration
+generation, `governance_journal.configuration`) gets no event: the configuration writes it
+again at the next start, and the report lists it as re-applied from configuration.
 
 It also names the windows in which a change may be in no record: a governed field that
 joined the journal after its table group's replay start (`coverage`).
@@ -52,7 +56,13 @@ from server.cli.journal_replay import (
     replay_start,
     restored_until,
 )
-from server.cli.restore_report import IDS_KEPT, NotReapplied, ScimSummary, Uncovered
+from server.cli.restore_report import (
+    IDS_KEPT,
+    ConfigurationHeld,
+    NotReapplied,
+    ScimSummary,
+    Uncovered,
+)
 from server.core import governance_journal_store as journal_store
 from server.core import governance_replay
 from server.core.backup_groups import group_of
@@ -200,15 +210,16 @@ def held(
 def filing(record: Opened, restored: set[tuple[str, str]]) -> tuple[str, str, str]:
     """The (org, namespace) a record's event is filed on, and the namespace it was filed on
     when the restore lacks it ('' otherwise). An event is filed where its record was, but
-    one of a namespace the restore lacks on the deployment, naming its org: that
-    namespace's readers went with it, and the org's admins may not read it."""
+    one of a namespace the restore lacks on its org: that namespace's readers went with
+    it. Its subject names neither the namespace nor the row (`NotReapplied.subject`), which
+    the org's admins may not read."""
     filed_on = record.doc.get("filed_on")
     if filed_on == "deployment":
         return "-", "-", ""
     if filed_on == "org" or not record.namespace:
         return record.org or "-", "-", ""
     if (record.org, record.namespace) not in restored:
-        return "-", "-", record.namespace
+        return record.org, "-", record.namespace
     return record.org, record.namespace, ""
 
 
@@ -223,8 +234,8 @@ def _shown(members: Sequence[str]) -> str:
 
 def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[str, str]:
     """The ids an event filed on `filed` (org, namespace) names: the row's key but the org
-    and namespace it is filed on, and the members each set gained, counted unless `_NAMED`
-    lists the set."""
+    and namespace it is filed on, and the members whose change widened each set
+    (`widened`), counted unless `_NAMED` lists the set."""
     org, namespace = filed
     key = entry.get("key")
     out = {
@@ -236,7 +247,7 @@ def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[st
         rule = GOVERNED_FIELDS.get((table, name))
         if rule is None or rule.kind != "set_diff" or not isinstance(fragment, Mapping):
             continue
-        side = widened(rule)
+        side = widened(rule, fragment)
         if listed := [str(m) for m in fragment.get(side) or ()]:
             out[name] = _shown(listed) if (table, name) in _NAMED else f"{len(listed)} {side}"
     return dict(islice(out.items(), IDS_KEPT))
@@ -276,9 +287,9 @@ def _row_edits(edits: _Edits, table: str, entry: Mapping[str, Any]) -> list[_Edi
     return edits.get((table, governance_replay.key_of(table, key)), []) if key else []
 
 
-def _trusted_until(at: datetime, row_edits: Iterable[_Edit], restored: datetime) -> datetime:
+def _trusted_until(at: datetime, row_edits: Iterable[_Edit], until: datetime) -> datetime:
     """The time a restored row must be drawn before for its version alone to say it holds a
-    widening change committed at `at`: its group's point plus the margin (`restored`), or
+    widening change committed at `at`: its group's point plus the margin (`until`), or
     the commit time of the row's first restrictive record whose replay may version the row
     after `at`, when earlier. A reconcile of the same restore may have written such a
     version: the replay versions a row at its record's commit time, rounded up to the
@@ -289,8 +300,8 @@ def _trusted_until(at: datetime, row_edits: Iterable[_Edit], restored: datetime)
         # The latest version the replay may write for this record, past the ones before it.
         replayed = max(replayed, e.at[0]) + _VERSION_STEP
         if replayed > at:
-            return min(restored, e.at[0])
-    return restored
+            return min(until, e.at[0])
+    return until
 
 
 def _related(
@@ -343,8 +354,9 @@ async def report_widening(
     run: JournalRun, restored: str, heads: Heads | None, *, apply: bool, ch: Any
 ) -> int:
     """Each widening change from the governance replay start the restored store lacks, in
-    the report and, with `apply`, as its audit event: how many failed. `heads` (`read_heads`)
-    is None when their read failed or never ran, which fails a run with a change to list."""
+    the report and, with `apply`, as its audit event, but one the deployment's configuration
+    made, which it makes again (`_configured`): how many failed. `heads` (`read_heads`) is
+    None when their read failed or never ran, which fails a run with a change to list."""
     records = [
         r
         for r in sorted(run.widening, key=lambda r: (r.committed_at, r.seq))
@@ -358,6 +370,7 @@ async def report_widening(
         try:
             until = restored_until(run.points, "governance")
             lacking = _lacking(records, heads, _edits(run.records), restored=restored, until=until)
+            lacking = _configured(run, lacking)
             if not lacking:
                 return 0
             restore = restore_id(run.report.restored, run.points)
@@ -400,6 +413,41 @@ def _lacking(
                 rows.append(_Lost(place, entry, row_edits))
         if rows:
             out.append((record, rows))
+    return out
+
+
+def configured(record: Opened) -> str:
+    """The configuration generation a change the deployment's configuration made carries
+    (`governance_journal.configuration`), '' for any other change."""
+    return str(record.doc.get("config_generation") or "")
+
+
+def _configured(run: JournalRun, lacking: _Lacking) -> _Lacking:
+    """`lacking` but the changes the deployment's configuration made: the configuration
+    writes each again at its next start, so the report lists it as re-applied from
+    configuration, with no event and nothing to redo."""
+    out: _Lacking = []
+    for record, rows in lacking:
+        if not (generation := configured(record)):
+            out.append((record, rows))
+            continue
+        table = f"loom.{record.kind}"
+        for row in rows:
+            run.report.configuration.append(
+                ConfigurationHeld(
+                    record_id=record.record_id,
+                    entry=row.place,
+                    kind=record.kind,
+                    committed_at=record.committed_at,
+                    org=record.org,
+                    namespace=record.namespace,
+                    fields=sorted(row.entry.get("fields") or ()),
+                    ids=ids(table, row.entry, (record.org, record.namespace)),
+                    generation=generation,
+                )
+            )
+            where = f"{record.kind} {record.record_id}#{row.place}"
+            print(f"  {where}: re-applied from configuration at generation {generation}")
     return out
 
 
@@ -492,7 +540,7 @@ async def _write(out: NotReapplied, request_id: str, *, ch: Any) -> bool:
             org=org,
             namespace=namespace,
             actor=REPLAY_ACTOR,
-            subject=out.model_dump(mode="json", exclude={"filed", "event"}),
+            subject=out.subject(),
             request_id=request_id,
             ch=ch,
         )

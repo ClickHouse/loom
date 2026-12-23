@@ -1756,17 +1756,22 @@ def rows_by_key(
 # -- holding a widening change -------------------------------------------------------------
 
 
-def widened(rule: FieldRule) -> Literal["added", "removed"]:
-    """The side of a set difference whose members widen."""
-    return "removed" if rule.added_restricts else "added"
+def widened(rule: FieldRule, fragment: Mapping[str, Any]) -> Literal["added", "removed"]:
+    """The side of a set difference's widening fragment whose members widen: the removed
+    ones where an added member restricts, and those its emptying took out of a set an empty
+    one bounds nothing of (`empty_widest`)."""
+    if rule.added_restricts or (rule.empty_widest and "added" not in fragment):
+        return "removed"
+    return "added"
 
 
 def holds(table: str, entry: Mapping[str, Any], row: Mapping[str, Any] | None) -> bool:
     """Whether `row`, the stored row of a widening record's entry (`{key, fields}`, each
     field's fragment as `classify` wrote it), holds every field of the change: the row
     there or gone as its row field says, a set difference's widening members in or out of
-    the set, and any other field at its committed value (by its digest when the record
-    holds it by that). A field the inventory does not name is not held."""
+    the set (an emptied set empty), and any other field at its committed value (by its
+    digest when the record holds it by that). A field the inventory does not name is not
+    held."""
     fields: Mapping[str, Any] = entry.get("fields") or {}
     rules = dict(_rules(table, row if row is not None else entry.get("key") or {}))
     for name, fragment in fields.items():
@@ -1790,10 +1795,12 @@ def _holds_field(
     else:
         value = _read(rule, name, row)
     if rule.kind == "set_diff":
-        side = widened(rule)
-        named = set(fragment.get(side) or ())
-        held = members(rule, value)
-        return named <= held if side == "added" else not named & held
+        side = widened(rule, fragment)
+        named, held = set(fragment.get(side) or ()), members(rule, value)
+        if side == "added":
+            return named <= held
+        # An emptied set bounds nothing: any member left bounds again.
+        return not held if rule.empty_widest else not named & held
     if rule.kind == "presence":
         return (value not in (None, "", 0)) == bool(fragment.get("set"))
     if rule.kind in ("flag_on_restrictive", "flag_off_restrictive"):

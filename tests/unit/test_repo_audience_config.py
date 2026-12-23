@@ -90,6 +90,7 @@ class _World:
             {
                 "table": table,
                 "request_id": request_id_var.get(),
+                "configuration": governance_journal._configured.get(),
                 "widening": bool(added),
                 "to": list(row["audience_grants"]),
             }
@@ -182,6 +183,9 @@ def test_two_replicas_at_once_write_audit_and_journal_the_change_once(
     # the journal's change id is the configuration change's, the same on any retry
     change = record["subject"]["change"]
     assert world.journal[0]["request_id"] == f"code_repo_audience:acme:app:{change}"
+    # journalled under the configuration and its generation, which a restore reports as
+    # made again by the configuration
+    assert world.journal[0]["configuration"] == ("config:code_repos", "2")
     assert ac._done and world.outcomes.count("applied") == 1
 
 

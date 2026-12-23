@@ -61,6 +61,9 @@ GRANTS = "loom.namespace_grants"
 GRANT_KEY = {"org": "acme", "namespace": "team", "subject": "public"}
 SA = "loom.service_accounts"
 SA_KEY = {"org": "acme", "name": "ci-bot"}
+CONSENTS = "loom.delegation_consents"
+CONSENT_KEY = {"org": "acme", "bot_id": "triage", "person_id": "ada", "consent_id": "c-1"}
+AUDIENCE = "loom.code_repo_audience"
 GROUPS = "loom.principal_groups"
 OVERRIDES = "loom.runtime_overrides"
 TYPES = {
@@ -120,6 +123,8 @@ def _records(
                 "effect": c.effect,
                 "filed_on": c.filed_on,
                 "change_id": change_id,
+                "actor": c.actor,
+                "config_generation": c.config_generation,
             }
         )
     return rows
@@ -314,6 +319,39 @@ def test_a_set_holds_the_members_a_change_let_in() -> None:
     entry = {"org": "acme", "namespace": "team", "entry_id": "sx_1", "state": "active"}
     assert holds("loom.speaker_suppressions", let_back, {**entry, "added_sha256": ["d2"]})
     assert not holds("loom.speaker_suppressions", let_back, {**entry, "added_sha256": ["d1"]})
+
+
+def test_an_emptied_set_an_empty_one_bounds_nothing_of_is_held_only_while_empty() -> None:
+    """A consent with no audiences binds its tokens to none: taking its last one out widens,
+    and any audience left in the stored set bounds the tokens again."""
+    emptied = {"key": CONSENT_KEY, "fields": {"audiences": {"removed": ["a"]}}}
+    assert not holds(CONSENTS, emptied, {**CONSENT_KEY, "audiences": ["a"]})
+    assert not holds(CONSENTS, emptied, {**CONSENT_KEY, "audiences": ["b"]})
+    assert holds(CONSENTS, emptied, {**CONSENT_KEY, "audiences": []})
+    # Between two sets that bound, an added audience widens, as in any set.
+    added = {"key": CONSENT_KEY, "fields": {"audiences": {"added": ["b"]}}}
+    assert holds(CONSENTS, added, {**CONSENT_KEY, "audiences": ["a", "b"]})
+    assert not holds(CONSENTS, added, {**CONSENT_KEY, "audiences": ["a"]})
+
+
+@pytest.mark.parametrize(("restored", "listed"), [(["aud-a"], True), ([], False)])
+def test_a_consent_whose_last_audience_was_taken_out_is_listed_while_one_is_restored(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, restored: list[str], listed: bool
+) -> None:
+    """After the backup a consent's last audience was taken out. A restored consent still
+    bound to it lacks the change, whose event counts the audience and names none; one
+    restored with none holds it."""
+    old = {**CONSENT_KEY, "kind": "person", "ns_roles": [("team", "viewer")], "revoked": False}
+    old["audiences"] = ["aud-a"]
+    rows = _records(CONSENTS, old, {**old, "audiences": []}, T0 + timedelta(minutes=1))
+    head = {**old, "audiences": restored, "version": _ns(T0 - timedelta(hours=1))}
+    store = _Store(monkeypatch, (CONSENTS, head))
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 0
+    counted = {"bot_id": "triage", "person_id": "ada", "consent_id": "c-1"}
+    counted["audiences"] = "1 removed"
+    assert [e["subject"]["ids"] for e in store.events] == ([counted] if listed else [])
+    assert "aud-a" not in json.dumps([e["subject"] for e in store.events])
 
 
 def test_a_change_in_a_store_not_restored_is_held_and_one_unread_is_not(
@@ -682,8 +720,9 @@ def test_each_event_is_filed_where_its_change_was(
 ) -> None:
     """A namespace's change on the namespace, an org's on the org (a sign-in link among
     them, keyed by its account's namespace as its own `auth.sso_linked` row names it), the
-    deployment's on neither. A change of a namespace the restore lacks is filed on the
-    deployment, naming its org, since the org's admins may not read that namespace."""
+    deployment's on neither. A change of a namespace the restore lacks is filed on its org,
+    and its event names neither that namespace nor the row, which the org's admins may not
+    read; the report names both."""
     at = T0 + timedelta(minutes=1)
     gone = {**GRANT_KEY, "namespace": "gone"}
     link = {"email": "eve@example.com", "org": "acme", "namespace": "vault", "linked": False}
@@ -705,7 +744,7 @@ def test_each_event_is_filed_where_its_change_was(
     filed = [(e["subject"]["kind"], e["org"], e["namespace"]) for e in store.events]
     assert filed == [
         ("namespace_grants", "acme", "team"),
-        ("namespace_grants", "-", "-"),
+        ("namespace_grants", "acme", "-"),
         ("org_admins", "acme", "-"),
         ("revoked_tokens", "-", "-"),
         ("sso_links", "acme", "-"),
@@ -713,11 +752,22 @@ def test_each_event_is_filed_where_its_change_was(
     assert [w.namespace_missing for w in run.report.widening] == ["", "gone", "", "", ""]
     assert [w.ids for w in run.report.widening] == [
         {"subject": "public"},
-        {"org": "acme", "namespace": "gone", "subject": "public"},
+        {"namespace": "gone", "subject": "public"},
         {"subject": "eve"},
         {"jti": "t-1"},
         {"email": "eve@example.com", "namespace": "vault"},
     ]
+    missing = store.events[1]["subject"]
+    assert (missing["namespace_missing"], missing["ids"]) == (True, {})
+    assert "gone" not in json.dumps(missing)
+    assert [e["subject"]["namespace_missing"] for e in store.events] == [
+        False,
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert "namespace gone not restored" in restore_report.render_text(run.report)
 
 
 def test_the_widening_part_of_a_mixed_change_names_what_it_let_in(
@@ -870,6 +920,67 @@ def test_each_kind_of_lost_change_is_counted_and_filed_where_its_change_was(
     assert raised.ids == {"kind": "tenant.quota", "key": '["acme", "documents"]'}
     [group] = [w for w in run.report.widening if w.kind == "delegation_consents"]
     assert (group.label, group.self_service) == (REDO[GROUP_CONSENT].label, False)
+
+
+def _audience(namespace: str, grants: list[str], *, source: str, generation: int) -> dict[str, Any]:
+    """A repository's audience row as `code_repo_audience.new_row` writes it."""
+    return {
+        "org": "acme",
+        "namespace": namespace,
+        "audience_grants": grants,
+        "source": source,
+        "config_generation": generation,
+        "config_digest": f"digest-{generation}" if source == "config" else "",
+        "version": _ns(T0 - timedelta(days=1)),
+    }
+
+
+def test_a_governed_write_inside_the_configuration_scope_carries_its_generation() -> None:
+    row = _audience("app", ["public"], source="config", generation=3)
+    with governance_journal.configuration("config:code_repos", 3):
+        _, [inside] = governance_journal._changes(AUDIENCE, [(None, row)], actor="", default=UNREAD)
+    _, [outside] = governance_journal._changes(
+        AUDIENCE, [(None, row)], actor="ada@example.com", default=UNREAD
+    )
+    assert (inside.actor, inside.config_generation) == ("config:code_repos", "3")
+    assert (outside.actor, outside.config_generation) == ("ada@example.com", "")
+    assert governance_journal._row(inside, 0)["config_generation"] == "3"
+
+
+def test_a_change_the_configuration_made_is_reported_as_made_again_with_no_event(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the backup an operator entry's audience grants gained `public` at configuration
+    generation 3, and a maintainer opened another repository to a group. The restored rows
+    hold neither. The configuration writes its change again at the next start, so the
+    report lists it as re-applied from configuration and no event is written; the
+    maintainer's change gets its event."""
+    at = T0 + timedelta(minutes=1)
+    app = _audience("app", ["group:eng"], source="config", generation=2)
+    web = _audience("web", [], source="op", generation=0)
+    with governance_journal.configuration("config:code_repos", 3):
+        configured = _records(
+            AUDIENCE, app, {**app, "audience_grants": ["group:eng", "public"]}, at
+        )
+    opened = _records(AUDIENCE, web, {**web, "audience_grants": ["group:ops"]}, at)
+    store = _Store(monkeypatch, (AUDIENCE, app), (AUDIENCE, web))
+    store.namespaces |= {("acme", "app"), ("acme", "web")}
+    run = _run(_journal(ring, [*configured, *opened]))
+    assert _reconciled(run) == 0
+    [held] = run.report.configuration
+    assert (held.record_id, held.kind, held.org, held.namespace, held.generation) == (
+        configured[0]["record_id"],
+        "code_repo_audience",
+        "acme",
+        "app",
+        "3",
+    )
+    assert (held.fields, held.ids) == (["audience_grants"], {"audience_grants": "1 added"})
+    assert [(e["org"], e["namespace"]) for e in store.events] == [("acme", "web")]
+    assert [w.record_id for w in run.report.widening] == [opened[0]["record_id"]]
+    text = restore_report.render_text(run.report)
+    assert "widening changes the configuration makes again:" in text
+    assert "re-applied from configuration at generation 3" in text
 
 
 def test_a_widening_before_the_governance_replay_start_is_in_the_backup(

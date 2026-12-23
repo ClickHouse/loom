@@ -2,13 +2,14 @@
 in this process under the ClickHouse authority on orgs of the test's own.
 
 A widening change the restored tables lack gets one `governance.restore_not_reapplied` audit
-event, read back from `loom.audit_log`: filed on its namespace, on its org, or on the
-deployment, which also takes a change of a namespace the restore lacks (naming its org),
-with ids in its subject and no value, and written once however often the same restore is
-reconciled. The decision is taken from the
-restored table, never from the outbox: a drained outbox row whose grant the table lacks gets
-its event, and a grant the table holds gets none. A document move writes no widening record,
-so it gets no event. A backup from before the journal's coverage start names its window.
+event, read back from `loom.audit_log`: filed on its namespace, on its org, which also takes
+a change of a namespace the restore lacks (naming neither that namespace nor the row), or on
+the deployment, with ids in its subject and no value, and written once however often the
+same restore is reconciled. The decision is taken from the restored table, never from the
+outbox: a drained outbox row whose grant the table lacks gets its event, and a grant the
+table holds gets none. A document move writes no widening record, so it gets no event. A
+change the deployment's configuration made is reported as re-applied from configuration,
+with no event. A backup from before the journal's coverage start names its window.
 
 The journal is a bucket store whose objects are held in memory (`tests/fixtures/governance`),
 signed and sealed as on a bucket. The outbox rows a case drains are its own org's: the
@@ -188,8 +189,8 @@ async def test_each_lost_widening_change_has_one_event_filed_where_its_change_wa
 ) -> None:
     """After the backup a `public` grant on the namespace, a grant on a namespace the
     restore lacks, an org admin and a lifted token revocation were made, and the restored
-    tables hold none of them. Each gets its event: on the namespace, on the deployment
-    naming the missing namespace and its org, on the org and on the deployment. A second
+    tables hold none of them. Each gets its event: on the namespace, on the org naming
+    neither the missing namespace nor the row, on the org and on the deployment. A second
     run of the same restore writes none again."""
     org = unique_org("widen-filing")
     _register(ch_client, org, NAMESPACE)
@@ -222,18 +223,18 @@ async def test_each_lost_widening_change_has_one_event_filed_where_its_change_wa
     filed = [(w.kind, *w.filed, w.namespace_missing, w.event) for w in run.report.widening]
     assert filed == [
         ("namespace_grants", org, NAMESPACE, "", "written"),
-        ("namespace_grants", "-", "-", "gone", "written"),
+        ("namespace_grants", org, "-", "gone", "written"),
         ("org_admins", org, "-", "", "written"),
         ("revoked_tokens", "-", "-", "", "written"),
     ]
     events = _events(ch_client, run, org, "-")
     by_kind = {e["subject"]["kind"]: e for e in events}
-    assert len([e for e in events if e["org"] == org]) == 2
+    assert len([e for e in events if e["org"] == org]) == 3
     assert (by_kind["revoked_tokens"]["org"], by_kind["revoked_tokens"]["namespace"]) == ("-", "-")
-    # Its org is named in the subject: the deployment's events are every org's.
-    [missing] = [e for e in events if e["subject"]["ids"].get("org") == org]
-    assert (missing["org"], missing["namespace"]) == ("-", "-")
-    assert missing["subject"]["namespace_missing"] == "gone"
+    # The org's admins read it, and may not read the namespace or what it holds.
+    [missing] = [e for e in events if e["subject"]["namespace_missing"]]
+    assert (missing["org"], missing["namespace"]) == (org, "-")
+    assert missing["subject"]["ids"] == {} and "gone" not in json.dumps(missing["subject"])
     for event in events:
         assert set(event["subject"]) == SUBJECT_KEYS, event["subject"]
         assert event["actor"] == "loom-reconcile"
@@ -309,6 +310,35 @@ async def test_a_document_move_gets_no_event(
     await run.replay("clickhouse", apply=True, ch=ch)
     assert [r.kind for r in run.report.restrictive] == ["knowledge.move.source"] * 30
     assert run.widening == [] and run.report.widening == []
+    assert _events(ch_client, run, org) == []
+
+
+async def test_a_change_the_configuration_made_is_reported_as_made_again_with_no_event(
+    clickhouse_only: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the backup an operator entry opened its repository to `public` at configuration
+    generation 3, journalled under the configuration as the step that applies the entries
+    writes it, and the restored table lacks it. The configuration writes it again at the
+    next start: the report lists it as re-applied from configuration at that generation,
+    and no event is written."""
+    from server.code.app.index import audience_config
+    from server.code.store.index import code_repo_audience
+
+    org = unique_org("widen-config")
+    row = code_repo_audience.new_row(
+        org, NAMESPACE, ["public"], source="config", generation=3, digest="digest-3"
+    )
+    with governance_journal.configuration(audience_config.ACTOR, 3):
+        changes = _changes(code_repo_audience.TABLE, [(None, row)])
+    run = await _reconciled(await _journal(_outbox_rows(changes, CHANGED), monkeypatch), ch)
+    [held] = run.report.configuration
+    assert (held.org, held.namespace, held.kind, held.generation) == (
+        org,
+        NAMESPACE,
+        "code_repo_audience",
+        "3",
+    )
+    assert run.report.widening == []
     assert _events(ch_client, run, org) == []
 
 

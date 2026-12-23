@@ -203,6 +203,18 @@ describe("Audit rows", () => {
       expect(summarize("governance.restore_not_reapplied", { ...event, checked: true })).not.toContain("not checked");
     });
 
+    it("says a change's namespace was not restored, naming no ids", () => {
+      const missing = { ...event, ids: {}, namespace_missing: true };
+      expect(summarize("governance.restore_not_reapplied", missing)).toBe(
+        "Not re-applied after a restore: access granted. " +
+          "Redo: a namespace admin grants it again from the namespace's members (grants.create). " +
+          "its namespace was not restored",
+      );
+      expect(summarize("governance.restore_not_reapplied", { ...event, namespace_missing: false })).not.toContain(
+        "not restored",
+      );
+    });
+
     it("prints a self-service change's redo as its plain Redo text", () => {
       const consent = {
         ...event,

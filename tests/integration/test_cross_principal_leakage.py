@@ -19603,7 +19603,7 @@ def test_a_restores_widening_events_read_only_where_their_changes_were_filed(
             filed=filed[where],
             event="would write",
         )
-        return row.model_dump(mode="json", exclude={"filed", "event"})
+        return row.subject()
 
     async def file_events() -> None:
         for where, (org_, namespace) in filed.items():
@@ -19707,7 +19707,7 @@ def test_a_viewer_reads_a_hold_narrowings_restore_event_without_its_targets(
         part="whole",
         filed=(org, ns),
         event="would write",
-    ).model_dump(mode="json", exclude={"filed", "event"})
+    ).subject()
 
     async def file_event() -> None:
         await audit.emit_strict(
@@ -19789,7 +19789,7 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
             part="whole",
             filed=(org, "-"),
             event="would write",
-        ).model_dump(mode="json", exclude={"filed", "event"})
+        ).subject()
 
     async def file_events() -> None:
         for kind in entries:

@@ -112,7 +112,9 @@ of ids, usually under 1 KB. A deployment that serves ten removals a second adds 
 million rows, a few hundred MB before compression, a day.
 
 `record_id`, `kind`, `effect` (`restrictive` for a removal), `filed_on` (`namespace`,
-`org` or `deployment`), `change_id` (the request id), `actor` and the identity columns
+`org` or `deployment`), `change_id` (the request id), `actor`, `config_generation` (the
+configuration generation a change the deployment's configuration made applied, inside
+`governance_journal.configuration`; empty for any other change) and the identity columns
 `agent`, `user_id` and `session_id` sit beside `body`.
 
 ## Quorum writes
@@ -701,8 +703,11 @@ the change. Any other row is decided by its values, so a second run of the same 
 every change the first did, and as superseded a change the first found held in a row that
 a later restriction's replay then wrote. The event names a set's members only where every
 reader of its scope sees them, and counts any other set's, a namespace among them. The event
-of a change of a namespace the restore lacks is filed on the deployment, naming its org,
-since the org's admins may not read that namespace. An applied run also writes its
+of a change of a namespace the restore lacks is filed on its org and says so, naming neither
+that namespace nor the row, since the org's admins may not read them. A change the
+deployment's configuration made (its record carries `config_generation`) gets no event: the
+configuration writes it again at the next start, and the report lists it as re-applied from
+configuration. An applied run also writes its
 outcome as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse`
 or `last_restore:postgres`), which the reported readiness check `restore_recovery_target`
 and the `loom doctor` line `last_restore` read

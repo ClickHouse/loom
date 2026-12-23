@@ -1668,10 +1668,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   a deployment's event (a revocation lifted, a rate limit, budget or setting raised), as
   for every event filed on the deployment: the report of each run of the restore lists it
   for the operator who ran it. A change filed on a namespace the restore lacks is filed on
-  the deployment instead, naming its org, and names the namespace in `namespace_missing`:
-  that namespace's readers went with it, and the org's admins may not read it. A sign-in
-  link's event is filed on its org and names its account's namespace, as the link's own
-  `auth.sso_linked` event does.
+  its org instead, with `namespace_missing` true and no key in `ids`: that namespace's
+  readers went with it, and the org's admins may not read the namespace or what it holds.
+  The report names the namespace and the key for the operator. A sign-in link's event is
+  filed on its org and names its account's namespace, as the link's own `auth.sso_linked`
+  event does.
 - Its subject names ids: the row's key without the org and namespace it is filed on, the
   record and its change, and the set members the change added or removed to widen access,
   never a value. Members are named only where every reader of the org sees them: a
@@ -1689,6 +1690,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   listed. A change that releases an earlier restriction of the same row and field names it
   in `reverses`. A change a later restriction of the same row and field overrides names it
   in `superseded_by`, and the report marks it `do not redo`.
+- A change the deployment's configuration made, such as a repository's audience grants an
+  operator entry sets, is journalled with the configuration generation that made it. It
+  gets no event: the configuration writes it again at the next start, while
+  `LOOM_CONFIG_GENERATION` is above the generation of the restored row, and the report lists
+  it under `configuration` as re-applied from configuration, with that generation.
 - Directory group members added and directory users added or reactivated are counted per
   org in the report's `scim`: a full re-provisioning from the identity provider makes them
   again.

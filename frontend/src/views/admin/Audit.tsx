@@ -332,6 +332,8 @@ function restoreNotReapplied(subject: Record<string, unknown>, s: (k: string) =>
     subject["checked"] === false ? "not checked: confirm before redoing" : "",
     s("superseded_by") ? "superseded by a later restriction; do not redo" : "",
     s("reverses") ? `reverses ${s("reverses")}` : "",
+    // Filed on the org: the namespace it was made in was not restored, and is not named.
+    subject["namespace_missing"] === true ? "its namespace was not restored" : "",
   ].filter(Boolean);
   const named = ids ? ` (${ids})` : "";
   return `Not re-applied after a restore: ${s("label")}${named}. ${redo}${notes.length ? `. ${notes.join("; ")}` : ""}`;

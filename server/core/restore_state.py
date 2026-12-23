@@ -13,11 +13,12 @@ report gives, which name stores and times, never a record's values.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Final
 
 from server.core import backup_points, deployment_config, readiness
 from server.core.ch import get_client
+from server.core.datetimes import as_aware_utc
 
 ROW: Final = "last_restore"
 STORES: Final = ("clickhouse", "postgres")
@@ -61,8 +62,7 @@ def missed_at(row: Mapping[str, Any] | None) -> datetime | None:
     `record` did not write raises, which the readiness check and the doctor line report."""
     if not row or row.get("recovery_target_met", True):
         return None
-    at = datetime.fromisoformat(str(row.get("at")))
-    return at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
+    return as_aware_utc(datetime.fromisoformat(str(row.get("at"))))
 
 
 def missed(rows: Mapping[str, Mapping[str, Any] | None]) -> dict[str, datetime]:
