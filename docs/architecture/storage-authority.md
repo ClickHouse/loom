@@ -959,7 +959,11 @@ sequenceDiagram
      writers are ordered by the namespace's generation row, which a write takes only at
      the generation its commit judged (below). A delete of `memory.apply` is a
      `memory.delete` held to the version the call resolved: the recheck is its whole
-     check, so it takes no key lock and owes no `memory.delete_version` check;
+     check, so it takes no key lock and owes no `memory.delete_version` check. A
+     `memory.delete_version` with `withdraw_version` commits its tombstone and its check
+     job under the same recheck, takes its user's refusal lock shared, as a write does,
+     and inserts no refusal row; the job's payload holds the choice
+     ([lifecycle](memory-architecture.md#lifecycle));
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's review rule
      read before the transaction, which refuses new shared content from a writer who is
