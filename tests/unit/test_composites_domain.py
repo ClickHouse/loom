@@ -88,6 +88,51 @@ def test_a_search_part_reads_one_namespace() -> None:
     got = _refused(raw)
     assert (got["reason"], got["field"]) == ("invalid_part", "request.namespace_scope")
     _part(raw, "blockers")["request"]["namespace_scope"] = "this"
+    _part(raw, "blockers")["request"]["namespaces"] = ["eng", "ops", "hr"]
+    got = _refused(raw)
+    assert (got["reason"], got["part"], got["field"]) == (
+        "invalid_part",
+        "blockers",
+        "request.namespaces",
+    )
+    # One other namespace is still one: the part reads it, and the list shows it.
+    del _part(raw, "blockers")["request"]["namespaces"]
+    _part(raw, "blockers")["request"]["namespace"] = "ops"
+    decl = dom.parse(raw, max_parts=16)
+    assert dom.part_namespace("search", decl.parts[0].request, "eng") == "ops"
+
+
+@pytest.mark.parametrize(
+    ("part_id", "path"),
+    [
+        ("blockers", "namespace"),
+        ("blockers", "namespace_scope"),
+        ("blockers", "namespaces"),
+        ("branches", "namespace"),
+    ],
+)
+def test_a_binding_never_picks_the_namespace_a_part_reads(part_id: str, path: str) -> None:
+    raw = composite_decl()
+    _part(raw, part_id)["bindings"] = [{"path": path, "param": "topic"}]
+    got = _refused(raw)
+    assert (got["reason"], got["part"], got["field"]) == (
+        "invalid_part",
+        part_id,
+        "bindings.0.path",
+    )
+
+
+@pytest.mark.parametrize("path", ["estimate_only", "format", "reduce.rows", "id"])
+def test_a_live_part_binds_only_its_call_fields(path: str) -> None:
+    raw = composite_decl(live=True)
+    _part(raw, "status")["bindings"] = [{"path": path, "param": "topic"}]
+    got = _refused(raw)
+    assert (got["reason"], got["part"], got["field"]) == (
+        "invalid_part",
+        "status",
+        "bindings.0.path",
+    )
+    _part(raw, "status")["bindings"] = [{"path": "params.topic", "param": "topic"}]
     dom.parse(raw, max_parts=16)
 
 

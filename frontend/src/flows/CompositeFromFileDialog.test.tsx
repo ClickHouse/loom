@@ -57,6 +57,23 @@ describe("CompositeFromFileDialog", () => {
     expect(within(dialog).getByRole("button", { name: "Check" })).toBeDisabled();
   });
 
+  // Fails when the same file chosen again, as after an edit that fixes a listed problem,
+  // is not read again: an input that keeps its value sends no change.
+  it("reads a file chosen again", async () => {
+    const picked = new File([JSON.stringify({ ...DECLARATION, namespace: "ops" })], "blocker_fixes.json", {
+      type: "application/json",
+    });
+    const read = vi.spyOn(picked, "text");
+    const user = userEvent.setup();
+    render(<CompositeFromFileDialog id={ID} onClose={() => {}} onSaved={onSaved} />);
+    const dialog = await screen.findByRole("dialog", { name: "Add a composite read from a file" });
+    const input = within(dialog).getByLabelText("Choose a file");
+    await user.upload(input, picked);
+    expect(await within(dialog).findByRole("list", { name: "Problems" })).toBeInTheDocument();
+    await user.upload(input, picked);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  });
+
   // Fails when Check stores, or does not list each part's validation and the digest.
   it("checks with a dry run and lists each part", async () => {
     set.mockResolvedValueOnce(answer({ state: null, stored: false }));

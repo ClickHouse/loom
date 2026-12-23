@@ -2440,7 +2440,7 @@ module ClickHouse
         end
 
         # `knowledge.composite.list` (viewer, read-only, experimental).
-        # List the namespace's approved composite reads with their parameters and parts; a
+        # List the namespace's approved composite reads with their parameters and parts.
         # Required: org, namespace.
         def composite_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.composite.list", body, fields, request_options)

@@ -35,19 +35,24 @@ type Read =
  * The Catalogue tab's Composite reads: each approved composite read with its parameters,
  * parts and call, and, to a namespace admin, each pending version with its parts' requests
  * and what it changes from the serving one, to approve or discard. A namespace admin adds
- * one from a file and removes one, which withdraws its card. It reads when the tab shows it
- * and after each change, which also calls `onChanged` so the tab reads the catalogue again.
- * A server that does not serve the list hides the section, as does a reader's empty list.
+ * one from a file and removes one, which withdraws its card. It reads when the tab shows it,
+ * on each of the tab's reads (`refresh`), after a save, and after an approval or a removal,
+ * which call `onChanged` so the tab reads the catalogue and this list again. A server that
+ * does not serve the list hides the section, as does a reader's empty list.
  */
 export function CatalogueComposites({
   org,
   namespace,
   admin,
+  refresh,
   onChanged,
 }: {
   org: string;
   namespace: string;
   admin: boolean;
+  /** The tab's read count: Refresh and `onChanged` bump it, and the list is read again. */
+  refresh: number;
+  /** An approval or a removal changed the catalogue's cards. */
   onChanged: () => void;
 }) {
   const id = { org, namespace };
@@ -66,13 +71,9 @@ export function CatalogueComposites({
         if (live()) setRead(isOpAbsent(e) ? { kind: "absent" } : { kind: "error", error: e });
       }
     },
-    [org, namespace, admin, nonce],
+    [org, namespace, admin, refresh, nonce],
   );
   const again = () => setNonce((n) => n + 1);
-  const changed = () => {
-    again();
-    onChanged();
-  };
 
   const remove = async (entry: CompositeEntry, serving: boolean) => {
     const discard = entry.state === "pending";
@@ -91,7 +92,7 @@ export function CatalogueComposites({
     setSaved("");
     try {
       await removeComposite(id, entry.name, discard ? entry.digest : undefined);
-      changed();
+      onChanged();
     } catch (e) {
       setError(errorLine(e));
     }
@@ -204,7 +205,7 @@ export function CatalogueComposites({
             onClose={() => setApproving(null)}
             onApproved={() => {
               setApproving(null);
-              changed();
+              onChanged();
             }}
           />
         </Suspense>

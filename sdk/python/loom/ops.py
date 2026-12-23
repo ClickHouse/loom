@@ -22323,7 +22323,7 @@ class KnowledgeCompositeApproveOutput(TypedDict, total=False):
 
 
 class KnowledgeCompositeListInput(TypedDict, total=False):
-    "List the namespace's approved composite reads with their parameters and parts; a"
+    "List the namespace's approved composite reads with their parameters and parts."
 
     org: Required[str]
     namespace: Required[str]
@@ -22332,7 +22332,7 @@ class KnowledgeCompositeListInput(TypedDict, total=False):
 
 
 class KnowledgeCompositeListBody(TypedDict, total=False):
-    "List the namespace's approved composite reads with their parameters and parts; a"
+    "List the namespace's approved composite reads with their parameters and parts."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

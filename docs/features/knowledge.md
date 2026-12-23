@@ -2741,13 +2741,14 @@ operation's own input and checks:
 
 | Part kind | Runs                                                                                                                                             |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `search`  | `search.query` over the composite's namespace alone, whatever the op's default scope                                                             |
+| `search`  | `search.query` over one namespace, its request's `namespace`, else the composite's, whatever the op's default scope                              |
 | `fetch`   | `knowledge.get` in its request's `namespace`, else the composite's                                                                               |
 | `query`   | `knowledge.query`, as `fetch` picks its namespace                                                                                                |
 | `live`    | one named operation of `live.query`: its request holds `op` (`<namespace>/<live source>/<operation>`) and only `params`, `fields` and `max_rows` |
 
 A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
 `session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms` and `reply_chars`. A
+`search` part sets no `namespaces` and no `namespace_scope` other than `this`, and a
 `live` part never names another composite read.
 
 A binding fills one field of a part's request when the composite runs. `path` is the
@@ -2756,8 +2757,11 @@ field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
 binding takes `param`, a declared parameter (`string`, `integer`, `number`, `boolean` or
 `strings`, each with an optional `default`), or `part`, an earlier part, with `select`:
 `addresses` of a `search` or `fetch` part's items, or `column:<name>` of a `query` or
-`live` part's rows. A binding reads only an earlier part, so the parts run in waves: the
-ones bound to no part first, then each part once every part it reads answered.
+`live` part's rows. A binding never fills `namespace`, `namespace_scope` or `namespaces`,
+so the person who approves sees the namespace each part reads, nor a `live` part's field
+other than `params`, `fields` and `max_rows`. A binding reads only an earlier part, so the
+parts run in waves: the ones bound to no part first, then each part once every part it
+reads answered.
 
 `knowledge.composite.set` checks each part's request, its bindings filled with
 placeholders, against the input of the op it runs. With `dry_run` it answers each part's
@@ -2807,9 +2811,11 @@ it is approved itself.
 `knowledge.composite.remove` with a pending version's `digest` discards that version and
 leaves the serving one; without `digest` it retires the name, its pending version and its
 card. `knowledge.composite.list` answers the approved versions with their parameters,
-parts and the call that runs them; a namespace admin's `include_pending` adds the pending
-versions, with each part's request and bindings and the lint findings. Another caller's
-`include_pending` is answered the approved versions alone, and `applied` names the field.
+parts and the call that runs them, and each description as the card serves it. A
+namespace admin's answer also holds each part's request and bindings, the description as
+written with its lint findings and when each version was set, and `include_pending` adds
+the pending versions. Another caller's `include_pending` is answered the approved versions
+alone, and `applied` names the field.
 
 Each approved composite read is a catalogue card of type `composite`, at
 `catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call

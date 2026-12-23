@@ -187,8 +187,10 @@ class CompositeApproveOutput(BaseModel):
 
 
 class CompositeListInput(ClosedModel):
-    """List the namespace's approved composite reads with their parameters and parts; a
-    namespace admin may ask for pending ones, with each part's request and bindings."""
+    """List the namespace's approved composite reads with their parameters and parts.
+
+    A namespace admin's answer also carries each part's request and bindings, the lint and
+    `set_at`, and `include_pending` adds the pending versions."""
 
     org: str
     namespace: str
@@ -227,6 +229,8 @@ class CompositeEntry(BaseModel):
     name: str
     digest: str
     state: CompositeState
+    # As written, to a namespace admin; to another reader as the card serves it, empty
+    # while the card lint refuses it.
     description: str
     params: list[ParamView]
     parts: list[PartDetail | PartSummary]

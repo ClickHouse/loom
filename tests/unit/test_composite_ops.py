@@ -155,7 +155,6 @@ async def test_a_dry_run_answers_each_parts_errors_and_stores_nothing(world: _Wo
         ("lines", "knowledge.get", True),
     ]
     assert [e.loc for e in out.parts[0].errors] == ["request.top_k"]
-    assert "1000" not in out.parts[0].errors[0].msg or "less than" in out.parts[0].errors[0].msg
     assert out.waves == [["blockers", "branches"], ["fixes"], ["lines"]]
     assert world.written == [] and world.reads == 0
 
@@ -170,6 +169,18 @@ async def test_a_dry_run_answers_each_parts_errors_and_stores_nothing(world: _Wo
         "composite_invalid_part", part="blockers", field="request.top_k"
     )
     assert world.written == []
+
+
+async def test_a_parts_errors_never_carry_the_value_sent(world: _World) -> None:
+    """An error names where and why, never what the request held: a declaration's
+    values may be meant for its admins alone."""
+    raw = composite_decl()
+    raw["parts"][0]["request"]["match"] = "zq-sent-value"
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    [error] = out.parts[0].errors
+    assert error.loc == "request.match"
+    assert error.model_dump().keys() == {"loc", "msg"}
+    assert "zq-sent-value" not in error.msg
 
 
 async def test_a_set_writes_one_pending_row_under_the_namespaces_identity(world: _World) -> None:
@@ -463,6 +474,22 @@ async def test_a_viewer_lists_approved_versions_without_their_requests(
     ]
     dumped = out.model_dump_json()
     assert "fixed_by" not in dumped and '"request"' not in dumped
+
+
+async def test_a_viewer_is_listed_the_description_as_the_card_serves_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A phrase the lint refuses, added after approval, withholds the description from a
+    viewer's list as from the card; an admin still reads it, with the finding."""
+    await _two_versions(world)
+    monkeypatch.setattr(settings, "catalog_lint_agent_phrases", "blocker issues")
+    monkeypatch.setattr(source_controls, "is_admin", AsyncMock(return_value=False))
+    [shown] = (await h.handle_list(CompositeListInput(org=ORG, namespace=NS))).composites
+    assert shown.description == ""
+    monkeypatch.setattr(source_controls, "is_admin", AsyncMock(return_value=True))
+    [held] = (await h.handle_list(CompositeListInput(org=ORG, namespace=NS))).composites
+    assert held.description == composite_decl()["description"]
+    assert held.lint is not None and "refuse" in {f.action for f in held.lint}
 
 
 async def test_an_admin_lists_pending_versions_with_each_parts_request(

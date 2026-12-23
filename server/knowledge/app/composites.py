@@ -10,7 +10,6 @@ replica runs `COMPOSITES_MIGRATION`, so no row exists while an earlier build ser
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
@@ -20,7 +19,6 @@ from urllib.parse import urlsplit
 import pydantic
 
 from server.auth import authz, machines
-from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import ch, leases
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
@@ -54,7 +52,6 @@ from server.knowledge.app.catalog import IndexLine
 from server.knowledge.domain import catalog_card, mark_notes
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
-from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -226,8 +223,7 @@ async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
             field=field,
             parts=[c.model_dump() for c in bad],
         )
-    if not await machines.fleet_at(ch.get_client(), COMPOSITES_MIGRATION):
-        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+    await machines.require_fleet(ch.get_client(), COMPOSITES_MIGRATION)
     async with _name_lease(input.org, input.namespace, decl.name):
         held = await store.rows(input.org, input.namespace, decl.name)
         same = next((r for r in held if r.digest == digest), None)
@@ -321,6 +317,9 @@ async def handle_remove(input: CompositeRemoveInput) -> CompositeRemoveOutput:
 
 
 def _entry(row: store.CompositeRow, decl: dom.Declaration, *, admin: bool) -> CompositeEntry:
+    """The row as `admin`, a namespace admin, or another reader is shown it: an admin
+    gets the description as written, with its lint, and each part's request; another
+    reader the description as the card serves it, and each part's id and kind."""
     parts: list[PartDetail | PartSummary] = []
     for p in decl.parts:
         if not admin:
@@ -353,7 +352,7 @@ def _entry(row: store.CompositeRow, decl: dom.Declaration, *, admin: bool) -> Co
         name=row.name,
         digest=row.digest,
         state=row.state,
-        description=row.description,
+        description=row.description if admin else _served_description(row.description) or "",
         params=[
             ParamView(
                 name=p.name,
@@ -420,14 +419,6 @@ def remove_audit_subject(i: CompositeRemoveInput, o: CompositeRemoveOutput) -> d
 # ---- the catalogue cards ----------------------------------------------------------------
 
 
-async def _readable(org: str, namespaces: Collection[str]) -> set[str]:
-    """Those of `namespaces` the request's principal reads; an unverifiable grant is
-    none."""
-    names = sorted(namespaces)
-    reach = await asyncio.gather(*(authz.row_reach(org, ns, Role.VIEWER) for ns in names))
-    return {ns for ns, ok in zip(names, reach, strict=True) if ok is True}
-
-
 def _card(row: store.CompositeRow, decl: dom.Declaration) -> CatalogCard:
     return CatalogCard(
         type=CARD_TYPE,
@@ -489,7 +480,11 @@ class CompositeCards:
         found = await _approved(org, namespaces, names)
         if not found:
             return []
-        readable = await _readable(org, {row.namespace for row, _ in found})
+        readable = set(
+            await authz.readable_among(
+                org, {row.namespace for row, _ in found}, unverified="composite_reach_unverified"
+            )
+        )
         return [_card(row, decl) for row, decl in found if row.namespace in readable]
 
     async def index_lines(self, org: str, namespace: str) -> list[IndexLine]:

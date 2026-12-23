@@ -220,7 +220,7 @@ Approve a pending composite read by its digest: it serves to every reader of the
 
 ## `knowledge.composite.list`
 
-List the namespace's approved composite reads with their parameters and parts; a namespace admin may ask for pending ones, with each part's request and bindings.
+List the namespace's approved composite reads with their parameters and parts.
 
 `POST /v1/knowledge.composite.list` · MCP `loom_knowledge_composite_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

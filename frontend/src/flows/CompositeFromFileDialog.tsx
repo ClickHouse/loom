@@ -100,7 +100,11 @@ export function CompositeFromFileDialog({
             className="sr-only"
             aria-label="Choose a file"
             tabIndex={-1}
-            onChange={(e) => void take(e.target.files?.[0])}
+            onChange={(e) => {
+              void take(e.target.files?.[0]);
+              // Emptied, so the same file chosen again after an edit is read again.
+              e.target.value = "";
+            }}
           />
           {fileName && <span className="font-mono text-xs">{fileName}</span>}
         </div>

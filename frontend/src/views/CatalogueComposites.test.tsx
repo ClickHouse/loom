@@ -73,13 +73,13 @@ const sent = (path: string) =>
     });
 
 const onChanged = vi.fn();
-const show = (admin: boolean) =>
-  render(
-    <main>
-      <CatalogueComposites org="acme" namespace="eng" admin={admin} onChanged={onChanged} />
-      <ConfirmViewport />
-    </main>,
-  );
+const section = (admin: boolean, refresh: number) => (
+  <main>
+    <CatalogueComposites org="acme" namespace="eng" admin={admin} refresh={refresh} onChanged={onChanged} />
+    <ConfirmViewport />
+  </main>
+);
+const show = (admin: boolean) => render(section(admin, 0));
 
 beforeEach(() => vi.stubGlobal("fetch", fetchMock));
 
@@ -136,6 +136,18 @@ describe("the Composite reads section", () => {
     listed = list([]);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("knowledge.composite.set", {}, WAIT)).toBeInTheDocument();
+  });
+
+  // Fails when the tab's Refresh leaves a version set elsewhere since the list was read
+  // off the section.
+  it("reads again on each of the tab's reads", async () => {
+    listed = list([APPROVED]);
+    const { rerender } = show(false);
+    await screen.findByRole("region", { name: /^blocker_fixes, Approved/ }, WAIT);
+    listed = list([APPROVED, { ...APPROVED, name: "open_risks" }]);
+    rerender(section(false, 1));
+    expect(await screen.findByRole("region", { name: /^open_risks, Approved/ }, WAIT)).toBeInTheDocument();
+    expect(sent("/v1/knowledge.composite.list")).toHaveLength(2);
   });
 
   // Fails when a server without the op shows an error in place of no section.

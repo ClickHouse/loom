@@ -1,17 +1,22 @@
 """Composite reads on the test's own ClickHouse, through the real HTTP router in this
 process on a server that requires a token: a namespace admin's dry run writes nothing and
-a set stores one pending version, which a person approves, and which the namespace's
-readers then list and `knowledge.get` reads as a catalogue card, until a removal retires
-it; an agent's approve is refused; and the admin of another namespace reads each op on a
-declared name as on a name nobody declared, leaving the rows as they were."""
+a set stores one pending version, audited by name and digest, which a person approves, and
+which the namespace's readers then list and `knowledge.get` reads as a catalogue card,
+until a removal retires it; an approved one's index line is a catalogue hit of a search
+for its name; an agent's approve is refused, and an approve over MCP is refused with where
+a person approves; and the admin of another namespace reads each op on a declared name as
+on a name nobody declared, leaving the rows as they were."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
 from tests.fixtures.composite_decl import composite_decl
+from tests.integration._catalog import mcp_request
 from tests.integration._catalog import served as served  # the fixture
+from tests.integration._eventually import eventually
 from tests.integration._live_targets import post, token
 from tests.integration._resources import unique_org
 
@@ -39,6 +44,21 @@ async def _rows(org: str, ns: str) -> list[tuple[str, str, int]]:
     with own_write_reads():
         rows = await composites.rows(org, ns, "blocker_fixes")
     return sorted((r.digest, r.state, r.version) for r in rows)
+
+
+async def _audited(
+    served: Any, bearer: str, org: str, ns: str, op: str, **match: Any
+) -> dict[str, Any] | None:
+    """The subject of the namespace's audit row of `op` that holds `match`, once it lands."""
+
+    async def found() -> dict[str, Any] | None:
+        body = {"org": org, "namespace": ns, "event_type": op, "limit": 100}
+        r = await post(served, bearer, "audit.list", body)
+        assert r.status_code == 200, r.text[:300]
+        subjects = [json.loads(row["subject"]) for row in r.json()["rows"]]
+        return next((s for s in subjects if match.items() <= s.items()), None)
+
+    return await eventually(found, description=f"an audit row of {op} with {match}")
 
 
 async def _declared(served: Any, mint: Any, label: str) -> tuple[str, str, str, str]:
@@ -72,6 +92,15 @@ async def test_a_declared_composite_is_approved_by_a_person_and_served_as_a_card
     stored = await post(served, admin, "knowledge.composite.set", _declaration(org, ns))
     assert stored.status_code == 200, stored.text[:500]
     assert (stored.json()["digest"], stored.json()["state"]) == (digest, "pending")
+    # The audit row names the version, never its description or a part's request.
+    audited = await _audited(served, admin, org, ns, "knowledge.composite.set", dry_run=False)
+    assert audited == {
+        "name": "blocker_fixes",
+        "digest": digest,
+        "state": "pending",
+        "dry_run": False,
+        "parts": 4,
+    }
     # A viewer lists nothing pending: the pending versions are a namespace admin's.
     listed = await post(served, viewer, "knowledge.composite.list", {"org": org, "namespace": ns})
     assert listed.status_code == 200 and listed.json()["composites"] == [], listed.text[:300]
@@ -167,3 +196,59 @@ async def test_knowledge_composite_remove_out_of_reach_answers_as_missing(
         served, token(mint_test_token, org, ns_b, "admin"), "knowledge.composite.remove", body
     )
     assert [state for _, state, _ in await _rows(org, ns_a)] == ["pending"]
+
+
+async def test_an_approved_composite_is_a_catalogue_hit_for_its_name(
+    served: Any, mint_test_token: Any
+) -> None:
+    """The index line of an approved composite read is a `search.query` catalogue hit for
+    its name, whose `next` reads its card."""
+    from server.knowledge.app import catalog_section
+
+    org, ns, _, digest = await _declared(served, mint_test_token, "comp-search")
+    approve = {"org": org, "namespace": ns, "name": "blocker_fixes", "digest": digest}
+    approved = await post(
+        served, _person(mint_test_token, org, ns), "knowledge.composite.approve", approve
+    )
+    assert approved.status_code == 200, approved.text[:500]
+    # The approval's own refresh may hold the index lease: this one waits for it.
+    assert await catalog_section.refresh_index(
+        org, ns, wait_s=float(catalog_section.INDEX_LEASE_TTL_S)
+    )
+
+    viewer = token(mint_test_token, org, ns, "viewer")
+    body = {"org": org, "namespace": ns, "query": "blocker_fixes", "sections": ["catalog"]}
+    r = await post(served, viewer, "search.query", body)
+    assert r.status_code == 200, r.text[:500]
+    [hit] = [h for h in r.json()["catalog"]["results"] if h["type"] == "composite"]
+    assert (hit["name"], hit["namespace"]) == ("blocker_fixes", ns)
+    assert hit["next"]["op"] == "knowledge.get"
+    assert hit["next"]["arguments"]["source_uri"] == f"catalog://{ns}/composite/blocker_fixes"
+
+
+async def test_on_mcp_an_approval_is_refused_and_says_where_a_person_approves(
+    served: Any, mint_test_token: Any
+) -> None:
+    """A person's `loom_op` call of `knowledge.composite.approve` is refused as an op kept
+    off MCP, naming the Catalogue tab and the CLI, and the version stays pending."""
+    from server.transport.mcp_op import PERSON_DECISION, hidden_refusal
+
+    org, ns, _, digest = await _declared(served, mint_test_token, "comp-mcp")
+    op = "knowledge.composite.approve"
+    call = {
+        "name": "loom_op",
+        "arguments": {
+            "op": op,
+            "arguments": {"org": org, "namespace": ns, "name": "blocker_fixes", "digest": digest},
+        },
+    }
+    r = await mcp_request(served, _person(mint_test_token, org, ns), "tools/call", call, "")
+    result = r.json()["result"]
+    assert result["isError"] is True, str(result)[:500]
+    refused = result["structuredContent"]
+    expected = hidden_refusal(op, None)
+    assert expected is not None and refused["code"] == "OP_NOT_ON_MCP", refused
+    assert refused["instead"] == expected["instead"], refused
+    assert refused["instead"].startswith(f"{PERSON_DECISION}: "), refused
+    assert "Catalogue" in refused["instead"] and "loom call" in refused["instead"], refused
+    assert [state for _, state, _ in await _rows(org, ns)] == ["pending"]
