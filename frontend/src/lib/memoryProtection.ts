@@ -1,5 +1,5 @@
 /** A namespace's Protected memories rule (`memory_protection`): the words its control says,
- *  and the save that turns it on, sent again until every server runs the release. */
+ *  and the save that turns it on, which waits until every server runs the release. */
 import {
   getNamespace,
   registerNamespace,
@@ -94,8 +94,8 @@ export async function createNamespace(id: Place, fields: NamespaceRegisterFields
 }
 
 /** Saves the rule of the namespace whose settings are `row`: true once it is stored, false
- *  for a turn-on that waits for every server to run the release and is sent again until then.
- *  Throws the server's refusal. */
+ *  for a turn-on that waits and is sent again once every server runs the release. Throws the
+ *  server's refusal. */
 export async function saveProtection(id: Place, row: NamespaceInfo, value: MemoryProtection): Promise<boolean> {
   const waited = await stopTurningOn(id);
   // Nothing to turn off when no try of the wait can have stored the rule: a register would
@@ -150,10 +150,14 @@ async function stopTurningOn(id: Place): Promise<boolean | undefined> {
   return held.done;
 }
 
-// A try that no server refused, usual while servers restart: a lost connection, a timeout, or
-// a server, or a store behind it, that did not answer. The next try settles it.
+// A try that no server refused, usual while servers restart: a lost connection, a timeout, an
+// answer that cannot be read, or a server, or a store behind it, that did not answer. The
+// next try settles it.
 function unanswered(e: unknown): boolean {
-  if (e instanceof ApiError) return [502, 503, 504].includes(e.status) && e.detail.category !== "configuration";
+  if (e instanceof ApiError)
+    return (
+      e.code === "ANSWER_UNREADABLE" || ([502, 503, 504].includes(e.status) && e.detail.category !== "configuration")
+    );
   return writeWarning(e) !== "";
 }
 
@@ -168,6 +172,8 @@ async function turnOn(id: Place, stop: AbortSignal): Promise<boolean> {
       // Read again: the register sends the owner and the tags back, which can have changed.
       const row = await getNamespace(id, { signal: AbortSignal.any([stop, AbortSignal.timeout(RETRY_MS)]) });
       if (!row) throw new Error("This namespace no longer exists.");
+      // An older server, which leaves the field out, would also reset settings it does not know.
+      if (!row.memory_protection_ready) continue;
       sent = true;
       stored = await ruleStored(setMemoryProtection(id, row, "people"));
     } catch (e) {
@@ -179,7 +185,8 @@ async function turnOn(id: Place, stop: AbortSignal): Promise<boolean> {
     setTurnOn(id);
     const ended = watching.get(placeKey(id));
     if (failed === null) ruleChanged(id, "people");
-    else if (!ended) toastError(`${LABEL} is off in ${id.namespace}`, failed);
+    // Not that it is off: a try whose answer was lost can have stored the rule.
+    else if (!ended) toastError(`Turning on ${LABEL} in ${id.namespace} failed`, failed);
     ended?.(failed === null ? null : refusalLine(failed));
   }
   return stored || lost;

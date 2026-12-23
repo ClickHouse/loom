@@ -305,6 +305,9 @@ export interface NamespaceInfo {
    *  set, else the stored word (`people`), which can be one a newer server stored. A server
    *  that does not serve the rule sends no field. */
   memory_protection?: string | null;
+  /** Whether every server keeps the rule, which a turn-on waits for. Absent from a server a
+   *  release behind. */
+  memory_protection_ready?: boolean;
   /** How many memories `memory_protection` covers; null when they were not counted. */
   protected_counts?: ProtectedCounts | null;
   daily_cost_cap_usd?: number;
@@ -605,9 +608,10 @@ export async function reregisterNamespace(
 }
 
 /** Set the namespace's protection rule and nothing else: the server keeps each setting a call
- *  leaves out, so one sent again minutes later undoes no other change. `row`, the namespace as
- *  just read, gives the owner, which every call names, and the tags, which a server a release
- *  behind clears when a call omits them. */
+ *  leaves out. One a release behind ignores the rule and, with ClickHouse as the memory
+ *  authority, resets each setting it does not know, so a call nobody is watching first reads
+ *  `memory_protection_ready`. `row`, the namespace as just read, gives the owner, which every
+ *  call names, and the tags, which a server a release behind clears when a call omits them. */
 export async function setMemoryProtection(
   id: Pick<Identity, "org" | "namespace">,
   row: Pick<NamespaceInfo, "owner_email" | "tags">,

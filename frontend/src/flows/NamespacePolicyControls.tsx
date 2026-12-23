@@ -30,8 +30,8 @@ import { fieldServed } from "./namespaceSettings/tabs";
 /** The review rules `namespace.register` takes. */
 export type ReviewPolicy = NonNullable<NamespaceRegisterFields["review_policy"]>;
 
-/** Reads the namespace again after a save and shows it. A read that fails shows the row the
- *  dialog had, with `stored`, the fields the server is known to have stored. */
+/** Shows `stored`, the fields a save is known to have stored, on the row the dialog has, then
+ *  reads the namespace again and shows that. A read that fails leaves the first. */
 export type RereadOr = (stored: Partial<NamespaceInfo>) => Promise<void>;
 
 interface Props {

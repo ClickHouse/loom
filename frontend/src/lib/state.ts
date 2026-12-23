@@ -601,7 +601,7 @@ export interface SpeakerErasureStart {
   reportId: string;
 }
 
-/** A turn-on of a namespace's Protected memories, sent again until every server runs the
+/** A turn-on of a namespace's Protected memories that waits until every server runs the
  *  release (`lib/memoryProtection.ts`). */
 export interface ProtectionTurnOn {
   /** Ends the wait for the next try. */

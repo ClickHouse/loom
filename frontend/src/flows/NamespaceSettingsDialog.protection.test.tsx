@@ -1,6 +1,6 @@
 /** Protected memories in the settings dialog: what a pick of People only says before it is
- *  saved, the turn-on that is sent again until every server runs the release, and who cannot
- *  change the rule. */
+ *  saved, the turn-on that waits until every server runs the release, and who cannot change
+ *  the rule. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
@@ -91,6 +91,7 @@ async function open(rule = "off", whoami = PERSON, role = grant.role) {
     created_at: "",
     updated_at: "",
     memory_protection: rule,
+    memory_protection_ready: true,
   };
   useStore.setState({ whoami, myNamespaces: [{ ...grant, role }] });
   render(dialog());
@@ -225,6 +226,39 @@ describe("Protected memories", () => {
     expect(sent()).toHaveLength(3);
   });
 
+  it.each<[string, boolean | undefined]>([
+    ["a server says that not every one is ready", false],
+    ["an older server answers the read", undefined],
+  ])("sends nothing while %s", async (_, ready) => {
+    answers = [ROLLING_OUT];
+    await open();
+    await turnOn();
+    stored.memory_protection_ready = ready;
+    await pass(60_000);
+    expect(sent()).toHaveLength(1);
+    expect(rule()).toHaveTextContent("Turning on");
+    stored.memory_protection_ready = true;
+    await pass(30_000);
+    expect(sent()).toHaveLength(2);
+    expect(rule()).toHaveTextContent("People only");
+  });
+
+  it("a stored turn-on shows before the namespace is read again", async () => {
+    answers = [
+      ROLLING_OUT,
+      async () => {
+        hangs = true;
+        return STORED;
+      },
+    ];
+    await open();
+    await turnOn();
+    await pass(30_000);
+    expect(sent()).toHaveLength(2);
+    expect(fetchMock.mock.lastCall?.[0]).toBe("/v1/namespace.get");
+    expect(rule()).toHaveTextContent("People only");
+  });
+
   it("closing the dialog keeps the retry", async () => {
     answers = [ROLLING_OUT, ROLLING_OUT];
     await open();
@@ -257,12 +291,13 @@ describe("Protected memories", () => {
     await turnOn();
     cleanup();
     await pass(30_000);
-    expect(toastError).toHaveBeenCalledWith("Protected memories is off in team", expect.any(Error));
+    expect(toastError).toHaveBeenCalledWith("Turning on Protected memories in team failed", expect.any(Error));
   });
 
   it.each<[string, Answer | (() => Promise<Answer>)]>([
     ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch"))],
     ["a proxy's 502", [502, "<html>Bad Gateway</html>"]],
+    ["an ok answer that cannot be read", [200, undefined]],
     ["a store that did not answer", [503, { detail: { code: "BACKEND_UNAVAILABLE", retryable: false } }]],
   ])("the wait goes on after %s", async (_, lost) => {
     answers = [ROLLING_OUT, lost];

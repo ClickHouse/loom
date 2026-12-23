@@ -263,9 +263,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     return next;
   };
   const rereadOr: RereadOr = async (stored) => {
-    await reread().catch(() => {
-      if (ns && keyRef.current === key) setLoaded({ key, info: { ...ns, ...stored } });
-    });
+    setLoaded((held) => (held?.info && held.key === key ? { key, info: { ...held.info, ...stored } } : held));
+    await reread().catch(() => undefined);
   };
 
   // A setting row's save holds the lock every save here holds: namespace.register sends
