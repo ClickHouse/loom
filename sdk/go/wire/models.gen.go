@@ -13412,26 +13412,27 @@ type KnowledgeSourceCheckInput struct {
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput struct {
-	IgnoredArgs  *[]string                    `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string           `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                        `json:"mirrored,omitempty"`
-	Degraded     *[]string                    `json:"degraded,omitempty"`
-	Audience     Optional[string]             `json:"audience,omitempty"`
-	Name         string                       `json:"name"`
-	Reachable    *bool                        `json:"reachable,omitempty"`
-	Documents    *int64                       `json:"documents,omitempty"`
-	More         *bool                        `json:"more,omitempty"`
-	Sample       *[]string                    `json:"sample,omitempty"`
-	Checked      *int64                       `json:"checked,omitempty"`
-	Sampled      *bool                        `json:"sampled,omitempty"`
-	Summary      *string                      `json:"summary,omitempty"`
-	CheckedAt    *string                      `json:"checked_at,omitempty"`
-	Channels     *[]KnowledgeSourceChannel    `json:"channels,omitempty"`
-	Participants *string                      `json:"participants,omitempty"`
-	MissingScope *string                      `json:"missing_scope,omitempty"`
-	Users        Optional[int64]              `json:"users,omitempty"`
-	Repositories *[]KnowledgeSourceRepository `json:"repositories,omitempty"`
-	Checks       *[]KnowledgeSourceCheck      `json:"checks,omitempty"`
+	IgnoredArgs   *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                          `json:"mirrored,omitempty"`
+	Degraded      *[]string                      `json:"degraded,omitempty"`
+	Audience      Optional[string]               `json:"audience,omitempty"`
+	Name          string                         `json:"name"`
+	Reachable     *bool                          `json:"reachable,omitempty"`
+	Documents     *int64                         `json:"documents,omitempty"`
+	More          *bool                          `json:"more,omitempty"`
+	Sample        *[]string                      `json:"sample,omitempty"`
+	Checked       *int64                         `json:"checked,omitempty"`
+	Sampled       *bool                          `json:"sampled,omitempty"`
+	Summary       *string                        `json:"summary,omitempty"`
+	CheckedAt     *string                        `json:"checked_at,omitempty"`
+	Channels      *[]KnowledgeSourceChannel      `json:"channels,omitempty"`
+	Participants  *string                        `json:"participants,omitempty"`
+	MissingScope  *string                        `json:"missing_scope,omitempty"`
+	MissingScopes *[]KnowledgeSourceMissingScope `json:"missing_scopes,omitempty"`
+	Users         Optional[int64]                `json:"users,omitempty"`
+	Repositories  *[]KnowledgeSourceRepository   `json:"repositories,omitempty"`
+	Checks        *[]KnowledgeSourceCheck        `json:"checks,omitempty"`
 }
 
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
@@ -13550,6 +13551,7 @@ type KnowledgeSourceEntry struct {
 	ExcludeAuthors          Optional[[]string]                   `json:"exclude_authors,omitempty"`
 	Participants            *string                              `json:"participants,omitempty"`
 	MissingScope            *string                              `json:"missing_scope,omitempty"`
+	MissingScopes           *[]KnowledgeSourceMissingScope       `json:"missing_scopes,omitempty"`
 	RuleCounts              *map[string]int64                    `json:"rule_counts,omitempty"`
 	ExcludedItems           *map[string]int64                    `json:"excluded_items,omitempty"`
 	Rules                   Optional[[]RuleOut]                  `json:"rules,omitempty"`
@@ -13755,6 +13757,7 @@ type KnowledgeSourceInspectOutput struct {
 	ExcludeAuthors          Optional[[]string]                   `json:"exclude_authors,omitempty"`
 	Participants            *string                              `json:"participants,omitempty"`
 	MissingScope            *string                              `json:"missing_scope,omitempty"`
+	MissingScopes           *[]KnowledgeSourceMissingScope       `json:"missing_scopes,omitempty"`
 	TimePrecisionCounts     *map[string]int64                    `json:"time_precision_counts,omitempty"`
 	RuleCounts              *map[string]int64                    `json:"rule_counts,omitempty"`
 	ExcludedItems           *map[string]int64                    `json:"excluded_items,omitempty"`
@@ -13866,6 +13869,12 @@ type KnowledgeSourceLiveOutput struct {
 	Document    Optional[KnowledgeSourceLiveDocument] `json:"document,omitempty"`
 }
 
+// KnowledgeSourceMissingScope is a model used by Loom operations.
+type KnowledgeSourceMissingScope struct {
+	Feature string `json:"feature"`
+	Scope   string `json:"scope"`
+}
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput struct {
 	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
@@ -13901,17 +13910,18 @@ type KnowledgeSourcePrivateAccess struct {
 
 // KnowledgeSourceProbe is a model used by Loom operations.
 type KnowledgeSourceProbe struct {
-	Documents    *int64                       `json:"documents,omitempty"`
-	More         *bool                        `json:"more,omitempty"`
-	Sample       *[]string                    `json:"sample,omitempty"`
-	Checked      *int64                       `json:"checked,omitempty"`
-	Sampled      *bool                        `json:"sampled,omitempty"`
-	Channels     *[]KnowledgeSourceChannel    `json:"channels,omitempty"`
-	Participants *string                      `json:"participants,omitempty"`
-	MissingScope *string                      `json:"missing_scope,omitempty"`
-	Users        Optional[int64]              `json:"users,omitempty"`
-	Repositories *[]KnowledgeSourceRepository `json:"repositories,omitempty"`
-	Checks       *[]KnowledgeSourceCheck      `json:"checks,omitempty"`
+	Documents     *int64                         `json:"documents,omitempty"`
+	More          *bool                          `json:"more,omitempty"`
+	Sample        *[]string                      `json:"sample,omitempty"`
+	Checked       *int64                         `json:"checked,omitempty"`
+	Sampled       *bool                          `json:"sampled,omitempty"`
+	Channels      *[]KnowledgeSourceChannel      `json:"channels,omitempty"`
+	Participants  *string                        `json:"participants,omitempty"`
+	MissingScope  *string                        `json:"missing_scope,omitempty"`
+	MissingScopes *[]KnowledgeSourceMissingScope `json:"missing_scopes,omitempty"`
+	Users         Optional[int64]                `json:"users,omitempty"`
+	Repositories  *[]KnowledgeSourceRepository   `json:"repositories,omitempty"`
+	Checks        *[]KnowledgeSourceCheck        `json:"checks,omitempty"`
 }
 
 // KnowledgeSourcePropose is a model used by Loom operations.
@@ -14160,6 +14170,10 @@ type KnowledgeSourceSync struct {
 	WindowAdvancedAt              Optional[string]                    `json:"window_advanced_at,omitempty"`
 	PageTokenExpired              Optional[int64]                     `json:"page_token_expired,omitempty"`
 	UsersNotFound                 Optional[int64]                     `json:"users_not_found,omitempty"`
+	SummariesWritten              Optional[int64]                     `json:"summaries_written,omitempty"`
+	SummaryGone                   Optional[int64]                     `json:"summary_gone,omitempty"`
+	SummaryWithheld               Optional[int64]                     `json:"summary_withheld,omitempty"`
+	NoTranscript                  Optional[int64]                     `json:"no_transcript,omitempty"`
 	Revocation                    Optional[KnowledgeSourceRevocation] `json:"revocation,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`

@@ -3152,6 +3152,9 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
 
+// KnowledgeSourceMissingScope is a model used by Loom operations.
+type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
 

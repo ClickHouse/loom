@@ -13007,6 +13007,8 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
@@ -13030,6 +13032,13 @@ export interface KnowledgeSourceChannel {
   documents?: number | null;
   listing_state?: string;
   acl_state?: string;
+}
+
+export interface KnowledgeSourceMissingScope {
+  /** What the source cannot do without the scope: read meeting transcripts made without a cloud recording, or read the meeting store's summaries. */
+  feature: "meeting_transcripts" | "summaries";
+  /** The first scope of the feature the credential lacks. */
+  scope: string;
 }
 
 export interface KnowledgeSourceRepository {
@@ -13117,6 +13126,8 @@ export interface KnowledgeSourceCheckOutput {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
@@ -13399,6 +13410,14 @@ export interface KnowledgeSourceSync {
   page_token_expired?: number | null;
   /** Recording source read by scope: users the store answered not found for since the current full listing began; not asked again until the next one, and their copie */
   users_not_found?: number | null;
+  /** Recording source: meeting summaries the last sync pass wrote. Null for every other source. */
+  summaries_written?: number | null;
+  /** Recording source: meetings the last sync pass found no summary of at the store; a stored summary stays. Null for every other source. */
+  summary_gone?: number | null;
+  /** Recording source: meeting summaries the last sync pass did not copy because the meeting names a person on the namespace's attribution opt-out list. Null for eve */
+  summary_withheld?: number | null;
+  /** Recording source: meetings the last sync pass found no transcript of, still waiting for one or given up. Null for every other source. */
+  no_transcript?: number | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
@@ -13898,6 +13917,8 @@ export interface KnowledgeSourceInspectOutput {
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's tra */
   time_precision_counts?: Record<string, number>;
   /** Active exclusion rules by kind; served to every reader. */
@@ -14026,6 +14047,8 @@ export interface KnowledgeSourceEntry {
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** Active exclusion rules by kind; served to every reader. */
   rule_counts?: Record<string, number>;
   /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
@@ -14633,7 +14656,7 @@ export interface KnowledgeSourceUpdateInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
   include?: string[] | null;
-  /** Recording only: the whole config, replacing the stored one and checked as on add; default unchanged. */
+  /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transc */
   config?: Record<string, unknown> | null;
   /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
   mine_decisions?: boolean | null;

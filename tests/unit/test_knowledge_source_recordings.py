@@ -89,6 +89,10 @@ class _Stores:
         self.participants: dict[str, list[dict[str, Any]]] = {}
         self.participants_status: dict[str, int] = {}
         self.participants_answer: dict[str, httpx.Response | Exception] = {}
+        # The meeting transcript and summary answers of an instance, by uuid; 404 for one
+        # not named.
+        self.meeting_transcripts: dict[str, dict[str, Any]] = {}
+        self.summaries: dict[str, dict[str, Any]] = {}
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -129,6 +133,13 @@ class _Stores:
             if (status := self.meeting_status.get(meeting, 200)) != 200:
                 return httpx.Response(status)
             return httpx.Response(200, json={"meetings": self.instances})
+        if path.startswith("meetings/") and path.endswith(("/transcript", "/meeting_summary")):
+            uuid = unquote(unquote(request.url.raw_path.decode().split("/")[3]))
+            held = self.meeting_transcripts if path.endswith("/transcript") else self.summaries
+            found_answer = held.get(uuid)
+            if found_answer is None:
+                return httpx.Response(404, json={"code": 3322})
+            return httpx.Response(200, json=found_answer)
         if path.startswith("meetings/") and path.endswith("/recordings"):
             uuid = unquote(unquote(request.url.raw_path.decode().split("/")[3]))
             if (status := self.recording_status.get(uuid, 200)) != 200:
@@ -1514,3 +1525,171 @@ def test_a_check_slice_asks_once_per_transcript_and_downloads_nothing(
     assert not any(r.url.host == "files.zoom.us" for r in stores.requests)
     assert recorded == [["https://api.zoom.us/v2/meetings/rec2/recordings"]]
     assert (state.state, state.checked, state.missing_at_store, tally.missing) == ("done", 3, 1, 1)
+
+
+# meeting transcripts made without a cloud recording
+
+MEETING_TRANSCRIPT_SCOPE = "cloud_recording:read:meeting_transcript:admin"
+TRANSCRIPT_URI = "https://api.zoom.us/v2/meetings/rec1/recordings"
+
+
+def _meeting_transcripts(stores: _Stores, **config: Any) -> KnowledgeSource:
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {MEETING_TRANSCRIPT_SCOPE}"
+    src = _source("zoom", [MEETING], ZOOM_KEY)
+    src.config.update(config)
+    return src
+
+
+def _ready(created: str) -> dict[str, Any]:
+    return {
+        "can_download": True,
+        "download_url": "https://files.zoom.us/rec/download/mt-rec1",
+        "transcript_created_time": created,
+        "meeting_topic": "Index review",
+    }
+
+
+def _asked_transcript(stores: _Stores) -> list[str]:
+    return [r.url.path for r in stores.requests if r.url.path.endswith("/transcript")]
+
+
+def test_an_instance_with_no_cloud_transcript_is_read_from_its_meeting_transcript(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_meeting_transcripts(stores)]
+    started = _ago(5)
+    created = (datetime.fromisoformat(started) + timedelta(minutes=70)).isoformat()
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.meeting_transcripts = {"rec1": _ready(created)}
+    asyncio.run(source_sync.run_sync())
+    ((inp, _),) = world.upserts
+    assert inp.source_uri == TRANSCRIPT_URI
+    assert inp.content == transcript_markdown(parse_vtt(VTT))
+    assert inp.metadata["source_revision"] == f"{started}#meeting"
+    assert inp.source_modified_at == source_fields.stored_date(created)
+    assert inp.title == f"Index review · {started[:10]} {started[11:16]} UTC"
+    assert _downloads_of(stores) == ["/rec/download/mt-rec1"]
+    # An incremental turn reads the stored meeting transcript as unchanged.
+    stores.requests.clear()
+    world.upserts.clear()
+    asyncio.run(source_sync.run_sync())
+    assert world.upserts == [] and _asked_transcript(stores) == []
+    assert _downloads_of(stores) == []
+    # A cloud transcript listed later replaces it at the same address.
+    stores.recordings = {"rec1": _zoom_recording()}
+    asyncio.run(source_sync.run_sync(full=True))
+    assert [i.source_uri for i, _ in world.upserts] == [TRANSCRIPT_URI]
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == started
+
+
+def _downloads_of(stores: _Stores) -> list[str]:
+    return [r.url.path for r in stores.requests if r.url.host == "files.zoom.us"]
+
+
+@pytest.mark.parametrize(
+    ("hours", "answer", "given_up"),
+    [
+        (47, {"can_download": False}, False),
+        (49, {"can_download": False}, True),
+        (3, {"can_download": False, "download_restriction_reason": "NO_TRANSCRIPT_DATA"}, True),
+        (3, {"can_download": False, "download_restriction_reason": "UNSUPPORTED"}, True),
+        (3, {"can_download": False, "download_restriction_reason": "DELETED_OR_TRASHED"}, True),
+    ],
+)
+def test_a_meeting_transcript_not_ready_waits_until_the_meeting_settles(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    hours: float,
+    answer: dict[str, Any],
+    given_up: bool,
+) -> None:
+    """Not ready waits until SETTLE_S after the meeting's start, read from the start and
+    never from the `#meeting` revision; a store saying none will come, or that it was
+    deleted, gives up at once."""
+    world.sources = [_meeting_transcripts(stores)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(hours)}]
+    stores.meeting_transcripts = {"rec1": answer}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert world.docs == {}
+    assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    assert detail["no_transcript"] == 1
+    assert ("rec1" in detail["file_waits"]) is given_up
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(_asked_transcript(stores)) == (0 if given_up else 1)
+
+
+def test_a_source_of_cloud_transcripts_never_asks_for_a_meeting_transcript(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_meeting_transcripts(stores, transcripts="cloud")]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(4))}
+    asyncio.run(source_sync.run_sync())
+    asyncio.run(source_sync.run_sync(full=True))
+    assert world.docs == {} and _asked_transcript(stores) == []
+    assert _detail(world, "calls")["unconverted_reasons"] == {"no_transcript": 1}
+
+
+def test_a_token_without_the_meeting_transcript_scope_asks_for_none(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(4))}
+    asyncio.run(source_sync.run_sync())
+    assert world.docs == {} and _asked_transcript(stores) == []
+    assert _detail(world, "calls")["missing_scopes"] == [
+        {"feature": "meeting_transcripts", "scope": MEETING_TRANSCRIPT_SCOPE}
+    ]
+
+
+def test_the_probe_names_each_scope_an_option_lacks(stores: _Stores) -> None:
+    config = {"provider": "zoom", "ids": [MEETING]}
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    assert found.missing_scopes == [
+        {"feature": "meeting_transcripts", "scope": MEETING_TRANSCRIPT_SCOPE}
+    ]
+    # The participant scope stays in `missing_scope`.
+    assert (found.participants, found.missing_scope) == (
+        "unavailable",
+        recording.PARTICIPANTS_SCOPE_NAMED,
+    )
+    cloud = config | {"transcripts": "cloud"}
+    assert (
+        asyncio.run(source_probes.probe("recording", cloud, ZOOM_KEY, items=[])).missing_scopes
+        == []
+    )
+    summaries = cloud | {"summaries": True}
+    found = asyncio.run(source_probes.probe("recording", summaries, ZOOM_KEY, items=[]))
+    assert found.missing_scopes == [{"feature": "summaries", "scope": "meeting:read:summary:admin"}]
+    # A token lacking only the participant scope names no option.
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {MEETING_TRANSCRIPT_SCOPE}"
+    found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    assert found.missing_scopes == [] and found.missing_scope
+
+
+def test_a_meeting_transcript_answer_is_read_as_its_state(stores: _Stores) -> None:
+    stores.meeting_transcripts = {
+        "ready": _ready("2026-11-03T15:10:00Z"),
+        "wait": {"can_download": False, "download_restriction_reason": "PROCESSING"},
+        "trash": {"can_download": False, "download_restriction_reason": "DELETED_OR_TRASHED"},
+    }
+    ready = asyncio.run(recording.meeting_transcript("tok", "ready"))
+    assert ready == recording.Ready(
+        "https://files.zoom.us/rec/download/mt-rec1",
+        datetime(2026, 11, 3, 15, 10, tzinfo=UTC),
+        "Index review",
+    )
+    assert "Index review" not in repr(ready)
+    assert asyncio.run(recording.meeting_transcript("tok", "wait")) == recording.NotReady()
+    assert asyncio.run(recording.meeting_transcript("tok", "trash")) == recording.Gone()
+    assert asyncio.run(recording.meeting_transcript("tok", "none")) == recording.NoData("not_found")
+    assert asyncio.run(recording.summary("tok", "none")) is None
+    stores.summaries = {"blank": {"summary_content": "  "}}
+    assert asyncio.run(recording.summary("tok", "blank")) is None

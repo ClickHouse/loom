@@ -970,6 +970,22 @@ _SOURCE_PARTICIPANTS = (
     "first sync pass."
 )
 _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lacks; '' otherwise."
+_MISSING_SCOPES = (
+    "Recording source: each option it was given that its credential cannot serve, with the "
+    "scope it lacks; [] otherwise. The participant scope stays in missing_scope."
+)
+
+
+class KnowledgeSourceMissingScope(BaseModel):
+    """A recording source's option its credential cannot serve, and the scope it lacks."""
+
+    feature: Literal["meeting_transcripts", "summaries"] = Field(
+        description="What the source cannot do without the scope: read meeting transcripts "
+        "made without a cloud recording, or read the meeting store's summaries."
+    )
+    scope: str = Field(description="The first scope of the feature the credential lacks.")
+
+
 _CARD_WRITTEN = (
     "The source's card as stored after the call, with this call's lint advice; null when "
     "the call set no card field. A call that sets the card answers the items, `include`, "
@@ -1213,6 +1229,9 @@ class KnowledgeSourceProbe(BaseModel):
     # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
     # the two).
     missing_scope: str = ""
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
@@ -1721,6 +1740,27 @@ class KnowledgeSourceSync(BaseModel):
         description="Recording source read by scope: users the store answered not found for "
         "since the current full listing began; not asked again until the next one, and "
         "their copies stay. Null for every other source.",
+    )
+    summaries_written: int | None = Field(
+        default=None,
+        description="Recording source: meeting summaries the last sync pass wrote. Null for "
+        "every other source.",
+    )
+    summary_gone: int | None = Field(
+        default=None,
+        description="Recording source: meetings the last sync pass found no summary of at the "
+        "store; a stored summary stays. Null for every other source.",
+    )
+    summary_withheld: int | None = Field(
+        default=None,
+        description="Recording source: meeting summaries the last sync pass did not copy "
+        "because the meeting names a person on the namespace's attribution opt-out list. "
+        "Null for every other source.",
+    )
+    no_transcript: int | None = Field(
+        default=None,
+        description="Recording source: meetings the last sync pass found no transcript of, "
+        "still waiting for one or given up. Null for every other source.",
     )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,
@@ -2528,6 +2568,9 @@ class KnowledgeSourceEntry(BaseModel):
     exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     rule_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Active exclusion rules by kind; served to every reader.",
@@ -2801,7 +2844,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "meeting ids] (ids scope), users: [1-500 store user ids or emails] (users scope), "
         "exclude_users: [up to 500] (users scope), backfill_days: 1-3650 (users scope, "
         "default 30), participants_notified: true once the notice in detail.notice was given "
-        "to the people whose meetings it reads (never stored)}; every recording option goes "
+        "to the people whose meetings it reads (never stored), transcripts: all|cloud (default "
+        "all: a meeting with no cloud transcript is read from its meeting transcript), "
+        "summaries: true to copy the store's summary of each meeting as a machine-authored "
+        "document derived from its transcript (default false)}; every recording option goes "
         "in config, none in kind_options.",
     )
     include: list[str] | None = Field(
@@ -3083,7 +3129,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     config: dict[str, Any] | None = Field(
         default=None,
         description="Recording only: the whole config, replacing the stored one and checked "
-        "as on add; default unchanged.",
+        "as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, "
+        "transcripts, summaries); default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,
@@ -3746,6 +3793,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     time_precision_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Meeting and chat documents of the source by the time precision of their "
@@ -3867,6 +3917,9 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
     # the two).
     missing_scope: str = ""
+    missing_scopes: list[KnowledgeSourceMissingScope] = Field(
+        default_factory=list, description=_MISSING_SCOPES
+    )
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None

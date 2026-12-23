@@ -18581,6 +18581,30 @@ in ClickHouse as before.
      `tests/unit/test_live_leg_identity.py`,
      `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
      check N's side.
+782. **A recording source's meeting transcripts and summaries**
+     (`397_recording_content_gate.sql`, no statement). N's recording config takes
+     `transcripts` (`all` | `cloud`, default `all`) and `summaries` (default false). N
+     writes a config that sends either with a value other than its default on
+     `knowledge.source.add` and `knowledge.source.update` only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then): N-1 refuses such a config as
+     an unknown key. The defaults apply to every recording source N syncs, `ids` included,
+     so while both builds serve:
+     - N writes a meeting transcript of an instance with no cloud transcript at the
+       instance's address, with revision `<start>#meeting`. N-1, which lists the
+       revision `<start>`, reads the copy as changed, finds no cloud transcript and waits
+       or gives up as it did; it retires nothing, so the copy N wrote stays.
+     - Summaries exist only after a gated `summaries: true`, so no N-1 process is live
+       when the first one is written, and none mines one.
+     - The participant read and the title rule are the same on both builds.
+
+     Rolled back to N-1 with summaries stored, the summaries stay as derived documents of
+     the source, which N-1's extraction leg mines as any copy; turn `summaries` off
+     before rolling back to avoid that. N-1 refuses to sync a source whose stored config
+     sends either option, as a config it does not read.
+     `tests/unit/test_knowledge_source_kind_options.py`,
+     `tests/unit/test_recording_scope.py` and `tests/unit/test_recording_summaries.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

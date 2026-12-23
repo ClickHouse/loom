@@ -146,7 +146,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, overload
 from uuid import UUID
 
 from server.auth import machines
@@ -173,6 +173,7 @@ from server.core.pg_lease import PublicationPending
 from server.core.secrets_at_rest import SealingUnavailable
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.identity.app import namespace_classification
+from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
     catalog_leg,
@@ -307,6 +308,9 @@ _BUDGET_FRACTION = 0.75  # not a setting: the shape every cursor-resumed worker 
 _MIRROR_SHARE = 1 / 3  # not a setting: the design's split of a pass
 # How a file whose write a required regression suite holds is counted.
 CHECKS_HELD_REASON = "write_refused:CHECKS_REQUIRED"
+# The `ingested_format`s the extraction leg never mines: a meeting's summary is the store's
+# machine-written account of a transcript that is mined itself.
+UNMINED_FORMATS = frozenset({"meeting_summary"})
 # The sync-state keys of a waiting sync request (`source_ops._asked`): a mirrored source's
 # namespace row keeps them and its turn reads them beside the mirror's own state, and the
 # complete turn that served the request clears them.
@@ -3773,6 +3777,9 @@ async def write_document(
     item_meta: ItemMeta | None = None,
     kind_tags: Sequence[str] = (),
     suppressor: suppression.Suppressor | None = None,
+    derived_from: list[DerivedFromIn] | None = None,
+    source_class: Literal["imported", "derived"] = "imported",
+    author_kind: str = "",
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
     `mimeType`, and what the upstream says of it: `createdTime`, `author` and `item_type`,
@@ -3780,9 +3787,12 @@ async def write_document(
     `uri` in the source's home (`domain.home`) with `knowledge.upsert`, as the sync worker:
     tagged `source-kind:design_doc`, `source:<name>`, in a mirror `source-id:<id>`, its
     kind's own tags (`kind_tags`), and the managed tags of its card and facets
-    (`card_tags.stamp`: a served source's `repo:<id>` among them), class `imported`, with
-    the source's kind and name, the item's id and revision and the conversion in its
-    metadata, and the permission list its turn read (`unread` outside a mirror). The item's
+    (`card_tags.stamp`: a served source's `repo:<id>` among them), class `source_class`
+    (`imported`; `derived` for text built from another copy, which `derived_from` names
+    with its revision), its text's author kind `author_kind` ('' for an item that states
+    none: a chat's or meeting's turns state theirs), with the source's kind and name, the
+    item's id and revision and the conversion in its metadata, and the permission list its
+    turn read (`unread` outside a mirror). The item's
     link at the store (`webViewLink`) and its change time (`modifiedTime`) are the
     document's source link and source date when a write would store them (`source_fields`);
     an item whose link or revision is not one is written without. False, writing nothing,
@@ -3893,7 +3903,8 @@ async def write_document(
         original_bytes_b64=base64.b64encode(original).decode() if original else None,
         original_filename=str(f.get("name") or "") if original else "",
         blob_content_type=str(f.get("mimeType") or "") if original else "",
-        source_class="imported",
+        source_class=source_class,
+        derived_from=derived_from,
     )
     # A refusal of the source's secret policy (SecretRefusedError, a ValidationError) is
     # counted by the turn's screen and given up on its revision by the caller, as any
@@ -3913,7 +3924,7 @@ async def write_document(
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
             screen_policy=screening.turn_policy(),
-            author_kind="",  # an item states no kind; a chat's or meeting's turns state theirs
+            author_kind=author_kind,
             # A stored vector is a copy derived earlier: a rolling source embeds again.
             reuse_vectors=window is None,
         )
@@ -4552,7 +4563,8 @@ def _unmined(
 ) -> list[dict[str, str]]:
     """The documents whose stored revision is not the one last mined, and that are `ripe`
     when it is given: one whose last try ran out of read time first, so it gets the most
-    of the next pass, then oldest first."""
+    of the next pass, then oldest first. A copy of a format in UNMINED_FORMATS is never
+    mined."""
     mined, waits = _mined_of(detail), _extract_waits(detail)
 
     def order(d: dict[str, str]) -> tuple[bool, str, str]:
@@ -4563,7 +4575,9 @@ def _unmined(
     todo = [
         d
         for d in docs
-        if mined.get(d["source_uri"]) != _mined_revision(d) and (ripe is None or ripe(d))
+        if mined.get(d["source_uri"]) != _mined_revision(d)
+        and d.get("ingested_format") not in UNMINED_FORMATS
+        and (ripe is None or ripe(d))
     ]
     return sorted(todo, key=order)
 
@@ -5038,6 +5052,7 @@ __all__ = [
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
     "STAMP_SKEW_S",
+    "UNMINED_FORMATS",
     "WORKER",
     "NoPromptTurn",
     "Pass",

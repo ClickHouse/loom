@@ -848,3 +848,49 @@ def test_the_probe_names_an_unknown_user_by_their_index_as_sent_and_skips_exclud
 
 def _scope_of(**config: Any) -> recording_scope.RecordingScope:
     return recording_scope.parse(_scoped(**config).config)[0]
+
+
+def test_a_meeting_stopped_and_started_found_by_user_is_one_document_naming_its_files(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """Both transcript files of an instance a user's listing names are read into one
+    document, the second file's turn placed in its own file."""
+    from server.knowledge.app import discussion_hits
+    from server.knowledge.domain.discussion import CitedSpan
+
+    world.sources = [_scoped()]
+    meeting = store.meeting("m-1", "2026-11-03T14:00:00Z")
+    first = meeting["recording_files"][0]
+    second = {**first, "id": "t-m-1-b", "download_url": "https://files.zoom.us/rec/download/m-1b"}
+    second["recording_start"] = "2026-11-03T14:20:00Z"
+    meeting["recording_files"].append(second)
+    meeting["start_time"] = _days_ago(3)
+    store.add_meeting(ORDER[0], meeting)
+    store.texts = {
+        "m-1": "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAda North: We keep the hash join.\n",
+        "m-1b": "WEBVTT\n\n00:00:05.000 --> 00:00:08.000\nGrace West: Back after the stop.\n",
+    }
+    asyncio.run(source_sync.run_sync())
+    uri = "https://api.zoom.us/v2/meetings/m-1/recordings"
+    doc, tm = world.docs[uri], world.turn_maps[uri]
+    assert doc["content"].index("We keep the hash join.") < doc["content"].index("Back after")
+    assert tm.recording_files == 2
+    assert [(t.recording_file, t.offset_start_ms) for t in tm.turns] == [(1, 1000), (2, 5000)]
+    span = CitedSpan(
+        namespace=NS,
+        source_uri=uri,
+        revision=1,
+        doc_start=doc["content"].index("Grace West"),
+        doc_end=len(doc["content"]),
+        narrow=None,
+        base=0,
+        limit=None,
+        kind="meeting",
+        title="",
+        source_link=None,
+        item_time=None,
+        link_source=None,
+    )
+    hit = discussion_hits.hit_discussion(tm, span, all_turns=False, link_on=True)
+    assert hit.offset_text == "0:05 into recording 2 of 2"

@@ -17,6 +17,11 @@ changed. A full sync request is served by the first full walk that begins after 
 turn that finishes it starts the next walk from the newest window, so requests made
 closer together than a walk lasts never keep it from its oldest windows.
 
+With `summaries` on, each user's window also lists the user's meeting summaries
+(`recording.user_summaries`): a summary of a listed meeting is read when its revision is
+not the stored summary's, and one of a meeting the recordings listing does not name lists
+that meeting as an instance with no cloud transcript, read from its meeting transcript.
+
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
 saved at most every CHECKPOINT_EVERY_S and at each window boundary, and the turn's end
@@ -36,7 +41,7 @@ import bisect
 import functools
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from itertools import batched
@@ -47,9 +52,11 @@ from server.core.ch import query_tag
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import sync_health
+from server.knowledge.app.recording_summaries import summary_address, summary_revision
 from server.knowledge.app.source_sync_recording import (
     ZoomDiscussionSource,
     fetch_and_write,
+    follow_summary,
     listing_item,
     listing_meta,
 )
@@ -111,6 +118,7 @@ class _Walk:
         token: str,
     ) -> None:
         self.src, self.result, self.now, self.token = src, result, now, token
+        self.summaries = rs.summaries
         cursor = recording_scope.decoded(detail.get("window_cursor"))
         # A full sync request no walk has taken: an incremental listing gives way to a walk
         # that serves it, and a running walk hands over to one when it ends.
@@ -249,7 +257,8 @@ class _Walk:
 def _older(wait: object, oldest: date) -> bool:
     """Whether a file wait's revision, a meeting's start, falls before the listing's oldest
     day: no listing names that meeting again."""
-    at = parse_time(str(wait[0])) if isinstance(wait, list) and wait else None
+    # A meeting transcript's revision is the start with a suffix.
+    at = parse_time(str(wait[0]).partition("#")[0]) if isinstance(wait, list) and wait else None
     return at is not None and at.date() < oldest
 
 
@@ -287,7 +296,7 @@ async def _turn(
         users = walk.order[bisect.bisect_right(walk.keys, walk.cursor.user_key) :]
         for batch in batched(users, size):
             listed = await _list(src, walk, run, batch, w)
-            if not walk.full and (uris := [f["uri"] for _, fs in listed for f in fs]):
+            if not walk.full and (uris := _addresses(listed)):
                 stored = await sync.stored_copies_with_room(src, result, listed=uris)
             for key, entries in listed:
                 if not await _write(src, walk, run, source, entries, stored):
@@ -302,6 +311,18 @@ async def _turn(
         await walk.checkpoint()
         saved = _monotonic()
     walk.walked()
+
+
+def _addresses(listed: Sequence[_Listed]) -> list[str]:
+    """The addresses whose stored copies an incremental listing reads: each listed
+    meeting's, and its summary's when the listing names one."""
+    uris: list[str] = []
+    for _, entries in listed:
+        for f in entries:
+            uris.append(f["uri"])
+            if "summary_revision" in f and (summary := summary_address(f["uri"])):
+                uris.append(summary)
+    return uris
 
 
 async def _list(
@@ -338,7 +359,8 @@ async def _write(
             continue  # listed under another user too
         walk.seen.add(f["id"])
         result.documents_seen += 1
-        result.newest = max(result.newest, sync.capped(f["modifiedTime"], walk.now))
+        # The start, which a meeting transcript's revision carries with a suffix.
+        result.newest = max(result.newest, sync.capped(f["start"], walk.now))
         meta = listing_meta(f)
         prior = stored.get(f["id"])
         write = functools.partial(
@@ -351,6 +373,7 @@ async def _write(
             del source.listed[f["id"]]
         if not handled:
             return False
+        await follow_summary(src, source, f, meta, stored, result)
     return True
 
 
@@ -363,7 +386,12 @@ async def _listed(
     if key in walk.gone:
         return []  # the store did not know the user earlier in this full listing
     try:
-        listing = await _walk_window(user, walk.windows[w], result, walk.token)
+        listing = await _walk_window(recording.user_recordings, user, walk.windows[w], walk)
+        summaries = (
+            await _walk_window(recording.user_summaries, user, walk.windows[w], walk)
+            if walk.summaries
+            else None
+        )
     except recording.RateLimited:
         scope = upstream_draw.current()
         until = sync_health.paused_text(scope.paused_until if scope is not None else None)
@@ -384,7 +412,7 @@ async def _listed(
     except recording.VendorError as e:
         result.fail("failed", sync.client_error(e))
         return None
-    if listing.cut:
+    if listing.cut or (summaries is not None and summaries.cut):
         result.mark(sync.TurnMark.INCOMPLETE_RESULT)
     entries = []
     for entry in listing.meetings:
@@ -392,6 +420,8 @@ async def _listed(
             result.unconverted_for("no_address")
         else:
             entries.append(f)
+    if summaries is not None:
+        entries += _with_summaries(entries, summaries.summaries, key)
     log.debug(
         "recording discovery %s: window %d user %s listed %d meetings",
         src.source_id,
@@ -402,25 +432,47 @@ async def _listed(
     return entries
 
 
-async def _walk_window(
-    user: str, window: tuple[date, date], result: sync.TurnResult, token: str
-) -> recording.Listing:
-    """One user's window, its chain walked again from its first page up to PAGE_RESTARTS
-    times when the store refuses a page token; PageTokenExpired past that."""
+async def _walk_window[L](
+    read: Callable[..., Awaitable[L]], user: str, window: tuple[date, date], walk: _Walk
+) -> L:
+    """One user's listing of a window by `read` (their recordings or meeting summaries),
+    its chain walked again from its first page up to PAGE_RESTARTS times when the store
+    refuses a page token; PageTokenExpired past that."""
     listing = functools.partial(
-        recording.user_recordings,
-        token,
-        user,
-        start=window[0],
-        end=window[1],
-        max_pages=MAX_WINDOW_PAGES,
+        read, walk.token, user, start=window[0], end=window[1], max_pages=MAX_WINDOW_PAGES
     )
     for _ in range(PAGE_RESTARTS):
         try:
             return await listing()
         except recording.PageTokenExpired:
-            result.kind_state["page_token_expired"] += 1
+            walk.result.kind_state["page_token_expired"] += 1
     return await listing()  # one more refusal ends the turn
+
+
+def _with_summaries(
+    entries: list[dict[str, Any]], summaries: Sequence[recording.ListedSummary], key: str
+) -> list[dict[str, Any]]:
+    """Mark each listed meeting whose summary a summaries listing names with the summary's
+    revision (`summary_revision`, '' when the store gave no change time), and answer the
+    meetings it names that the recordings listing does not, as entries with no cloud
+    transcript file."""
+    listed = {f["id"]: f for f in entries}
+    added: list[dict[str, Any]] = []
+    for summary in summaries:
+        f = listed.get(summary.meeting_uuid)
+        if f is None:
+            f = listing_item(
+                summary.meeting_uuid,
+                summary.meeting_id,
+                summary.start,
+                described={"topic": summary.topic, "share_url": "", "recording_files": []},
+                host_key=key,
+            )
+            listed[f["id"]] = f
+            added.append(f)
+        at = summary.modified_at
+        f["summary_revision"] = summary_revision(at) if at is not None else ""
+    return added
 
 
 def listing_entry(entry: dict[str, Any], *, user_key: str) -> dict[str, Any] | None:

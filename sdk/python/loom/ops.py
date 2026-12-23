@@ -27531,6 +27531,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
@@ -27556,6 +27557,13 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     documents: NotRequired[Optional[int]]
     listing_state: NotRequired[str]
     acl_state: NotRequired[str]
+
+
+class KnowledgeSourceMissingScope(TypedDict, total=False):
+    "A recording source's option its credential cannot serve, and the scope it lacks."
+
+    feature: Required[Literal["meeting_transcripts", "summaries"]]
+    scope: Required[str]
 
 
 class KnowledgeSourceRepository(TypedDict, total=False):
@@ -27630,6 +27638,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
@@ -27891,6 +27900,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     time_precision_counts: NotRequired[dict[str, int]]
     rule_counts: NotRequired[dict[str, int]]
     excluded_items: NotRequired[dict[str, int]]
@@ -27951,6 +27961,10 @@ class KnowledgeSourceSync(TypedDict, total=False):
     window_advanced_at: NotRequired[Optional[str]]
     page_token_expired: NotRequired[Optional[int]]
     users_not_found: NotRequired[Optional[int]]
+    summaries_written: NotRequired[Optional[int]]
+    summary_gone: NotRequired[Optional[int]]
+    summary_withheld: NotRequired[Optional[int]]
+    no_transcript: NotRequired[Optional[int]]
     revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -28414,6 +28428,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
     rule_counts: NotRequired[dict[str, int]]
     excluded_items: NotRequired[dict[str, int]]
     rules: NotRequired[Optional[list["RuleOut"]]]

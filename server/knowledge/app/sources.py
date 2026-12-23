@@ -115,6 +115,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceKindOptions,
     KnowledgeSourceListInput,
     KnowledgeSourceListOutput,
+    KnowledgeSourceMissingScope,
     KnowledgeSourceParsedLink,
     KnowledgeSourceParseLinksInput,
     KnowledgeSourceParseLinksOutput,
@@ -667,6 +668,9 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         ],
         participants=found.participants,
         missing_scope=found.missing_scope,
+        missing_scopes=[
+            KnowledgeSourceMissingScope.model_validate(m) for m in found.missing_scopes
+        ],
         users=found.users,
         repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
         checks=[
@@ -1067,14 +1071,21 @@ async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
 
 
 def _participants(detail: dict[str, Any]) -> dict[str, Any]:
-    """`participants` and `missing_scope` as the source's last sync pass found its
-    credential, from its sync-state `detail`; none before the first."""
+    """`participants`, `missing_scope` and `missing_scopes` as the source's last sync pass
+    found its credential, from its sync-state `detail`; none before the first. A stored
+    `missing_scopes` entry this build does not read is left out."""
     found = detail.get("participants")
     if not isinstance(found, dict) or found.get("state") not in ("available", "unavailable"):
         return {}
+    stored = detail.get("missing_scopes")
     return {
         "participants": str(found["state"]),
         "missing_scope": str(found.get("missing_scope") or ""),
+        "missing_scopes": [
+            KnowledgeSourceMissingScope(feature=m["feature"], scope=str(m.get("scope") or ""))
+            for m in (stored if isinstance(stored, list) else ())
+            if isinstance(m, dict) and m.get("feature") in ("meeting_transcripts", "summaries")
+        ],
     }
 
 
@@ -3336,6 +3347,7 @@ async def _check_by_mode(
         channels=answer.channels,
         participants=answer.participants,
         missing_scope=answer.missing_scope,
+        missing_scopes=answer.missing_scopes,
         users=answer.users,
         repositories=answer.repositories,
         checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
