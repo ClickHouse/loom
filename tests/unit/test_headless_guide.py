@@ -16,7 +16,12 @@ from typing import Any
 import pytest
 
 from server.code.api.models_grep import CodeGrepOutput, RelatedGrepEvidence
-from server.code.api.models_symbol import CodeCallersOutput
+from server.code.api.models_symbol import (
+    CodeCallersOutput,
+    CodeCandidateGroupWire,
+    CodeCandidateSitesWire,
+    CodeCandidateSiteWire,
+)
 from server.core.paths import REPO_ROOT
 from server.memory.api.models_context import ContextPackOutput
 from server.memory.api.models_for_file import MemoryForFileOutput
@@ -117,9 +122,21 @@ def _grep(**found: Any) -> dict[str, Any]:
     return _sent("code.grep", CodeGrepOutput(**{"matches": [], "chunks_matched": 0, **found}))
 
 
+def _no_caller(*sites: CodeCandidateSiteWire) -> dict[str, Any]:
+    """The answer for a function no recorded call binds to, with `sites` that may call it."""
+    group = CodeCandidateGroupWire(kind="file", key="b.py", n=1, confidence=0.5, sites=list(sites))
+    n = len(sites)
+    may = CodeCandidateSitesWire(total=n, returned=n, groups=[group] if sites else [])
+    out = CodeCallersOutput(edges=[], seed_symbols=["a::retry"], candidate_sites=may)
+    return _sent("code.callers", out)
+
+
 _ABSTAINS = {"results": [], "abstain": True}
 _HIT = {"source_uri": "docs/retries.md"}
 _LINE = {"path": "a.py", "line": 3, "text": "retry()"}
+_MAY_CALL = CodeCandidateSiteWire(
+    path="b.py", line=3, reason="unresolved_name", confidence=0.5, disposition="unresolved"
+)
 
 
 @needs_jq
@@ -137,6 +154,15 @@ _LINE = {"path": "a.py", "line": 3, "text": "retry()"}
             False,
             id="an abstaining pack with a profile",
         ),
+        pytest.param(
+            _pack(abstain=True, mentor="a hint", memories="- weak"),
+            True,
+            id="an abstaining pack with a usage hint",
+        ),
+        pytest.param(_pack(namespace_health="a warning"), True, id="a pack of advice alone"),
+        pytest.param(
+            _pack(mentor="a hint", memories="- a rule"), False, id="a pack with a usage hint"
+        ),
         pytest.param(_pack(memories="- a rule"), False, id="a pack"),
         pytest.param(_for_file(), True, id="a file no memory names"),
         pytest.param(_for_file("docs/retries.md"), False, id="a file a document names"),
@@ -148,11 +174,8 @@ _LINE = {"path": "a.py", "line": 3, "text": "retry()"}
             False,
             id="a grep with a related line",
         ),
-        pytest.param(
-            _sent("code.callers", CodeCallersOutput(edges=[], seed_symbols=["a::retry"])),
-            True,
-            id="a function with no recorded caller",
-        ),
+        pytest.param(_no_caller(), True, id="a function with no recorded caller"),
+        pytest.param(_no_caller(_MAY_CALL), False, id="a function with a possible caller"),
         pytest.param({"results": []}, True, id="a document search of nothing"),
         pytest.param(
             {"results": [_HIT], "live": {"results": []}},

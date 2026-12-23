@@ -445,12 +445,13 @@ jq -rs '
   def answer: .content | if type=="array" then map(.text? // "") | join("") else . end
     | (fromjson? | objects) // {};
   def searched: any(has("results", "rows", "matches", "edges", "definitions"); .);
-  def items: .["results", "rows", "op_results", "matches", "edges", "definitions",
-    "candidates", "files", "presence"][]?;
+  def items: (.["results", "rows", "op_results", "matches", "edges", "definitions",
+    "candidates", "files", "presence"], .candidate_sites.groups?)[]?;
+  def sections: [.rendered // "" | scan("<([a-z_]+)>\n")[]] - ["mentor", "namespace_health"];
   def nothing:
-    if .abstain==true
-    then [.rendered // "" | scan("<([a-z_]+)>\n")[]] - ["memories", "decisions"] == []
+    if .abstain==true then sections - ["memories", "decisions"] == []
     elif .total==0 or .section_count==0 then (.rendered // "")==""
+    elif .rendered // "" | test("<(mentor|namespace_health)>\n") then sections == []
     else [., .[] | objects | select(searched)]
       | length > 0 and all(.abstain==true or [items]==[]) end;
   [.[] | select(.type=="assistant") | .message.content[]?
@@ -468,9 +469,11 @@ done
 ```
 
 A run with no call warns too. An answer found nothing when it abstains or holds no item; a
-`loom_search` found nothing when that is true of every section. The `abstain` of a
-`context.pack` covers only its memories and decisions, so a pack that also holds the
-profile, pinned rows or a procedure found something. The plugin's tools are named
+`loom_search` found nothing when that is true of every section. A call site that may call
+the function (`candidate_sites`) is an item. The `abstain` of a `context.pack` covers only
+its memories and decisions, so a pack that also holds the profile, pinned rows or a
+procedure found something. Its `mentor` and `namespace_health` sections are the server's
+advice on using Loom and never count as found. The plugin's tools are named
 `mcp__plugin_clickhouse-loom_loom__<tool>`, so change the prefix for a run that loads the
 plugin.
 
