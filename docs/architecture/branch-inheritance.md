@@ -189,10 +189,10 @@ its trunk's readers.
   (`widening.decision_hash`). The confirm sends it back, as 64 lowercase hex characters.
   The server computes it again under the two account claims and writes only when it
   matches, else it answers 409 `PRECONDITION_FAILED` with reason `preview_changed`. A
-  branch its rows hold restricted where the snapshot held it standard is answered its
-  preview there, and nothing is written. A trunk or branch with more than 10,000 live
-  grants is refused (`preview_too_large`), since the preview could not count them in one
-  request.
+  call that sends no `preview_sha256` for a branch its rows hold restricted is answered
+  the preview there, also where the snapshot held the branch standard, and nothing is
+  written. A trunk or branch with more than 10,000 live grants is refused
+  (`preview_too_large`), since the preview could not count them in one request.
 
 Each write goes through the governance journal, as the refresher's do: turning it off is a
 restrictive record written before the change, and turning it on is a widening record
@@ -390,8 +390,8 @@ finds those branches narrower than the trunk and leaves them, and its answer has
 `left_unchanged`. A widening sent again finds the trunk as the refused call left it and
 writes the same access to the trunk and to each branch that takes its readers by then,
 which its audit row names; the branches the refused call had not reached are in
-`left_unchanged`. The request ledger (`loom.agent_events`) holds a row for the refused
-call, with its error class and no branch's name. Each write is recorded in the
+`left_unchanged`. The refused call's row in the request ledger (`loom.agent_events`)
+holds its error class. Each write is recorded in the
 [governance journal](governance-journal.md) where a journal store is configured: a
 restrictive change before it lands, a widening one after.
 

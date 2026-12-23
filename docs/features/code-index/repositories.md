@@ -1290,8 +1290,8 @@ counting the others in `hidden_branches`. A refused call writes no audit row, so
 wrote before it was refused is in no audit row as its own. The branches a narrowing
 change wrote stay narrowed and, when the call is sent again, are named in
 `left_unchanged`. The trunk and the branches a widening change wrote keep the access
-written, and the call sent again names those branches in `applied_to`. The request ledger
-holds a row for the refused call, and the
+written, and the call sent again names those branches in `applied_to`. The refused
+call's row in the request ledger holds its error class, and the
 [governance journal](../../architecture/governance-journal.md), where a journal store is
 configured, records each write.
 
