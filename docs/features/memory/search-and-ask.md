@@ -207,7 +207,7 @@ says what taking a namespace up is).
   `this`. The taken-up hits are answered whether or not the home search abstains.
 - **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
   once, for three rows, by the dense leg with the request's query vector and filters. A
-  `context.pack` reads five more of each, as it drops some of them.
+  `context.pack` reads ten more of each, as it drops some of them.
   The reinforcement boost (`reinforcement_weight`) and the recency re-rank
   (`recency_pool_weight`) do not apply to its rows: a namespace's rows are ranked by
   similarity alone. No model is called and the query is not embedded again.
@@ -417,7 +417,8 @@ Of these surfaces, all but `loom_search` also leave out two kinds of memory, in 
 
 - one nobody decided (`stage=undecided`, see
   [stage and speaker](extraction.md#stage-and-speaker)), until a person decides it, as a
-  pin does;
+  pin does; a pack also leaves out the copy `memory.promote` made of one, while the memory
+  holds the copied text;
 - one tagged only with repositories the request does not name: a memory with no `repo:`
   tag, or with one of the request's, is served. `context.pack` and `memory.stack` take
   the request's repositories from `X-Loom-Repo-Ids`, which lists every repository the

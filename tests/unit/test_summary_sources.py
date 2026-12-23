@@ -119,6 +119,35 @@ async def test_a_pack_is_served_no_digest_of_a_memory_it_leaves_out(
     assert await current_summary_sources(None, [row], **where) == [row]
 
 
+async def test_a_pack_reads_past_the_digests_it_leaves_out(sources: Any) -> None:
+    """Fails when the digests a pack leaves out fill the shortlist, so that it is served none
+    though one it would serve ranks right below them. A search reads the shorter list."""
+    source = sources["source"]
+    idea = _row(value="an idea", memory_key="idea").model_copy(
+        update={"tags": ["decision:proposed"]}
+    )
+    sources["idea"] = idea
+    ideas = [digest(idea, session_id=f"s{i}", distance=0.1 + i / 1000) for i in range(20)]
+    sources.update(
+        {d["session_id"]: idea.model_copy(update={"session_id": d["session_id"]}) for d in ideas}
+    )
+    rows = [*ideas, digest(source, distance=0.5)]
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows[: params["lim"]]
+
+    async def keys(rule: PackRule | None) -> list[str]:
+        where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": source.user_id}
+        found = await fetch_session_summaries(
+            Shortlist(), **where, query_vec=[0.1], embedding_model="m", rule=rule
+        )
+        return [hit.content_excerpt for hit in found]
+
+    assert await keys(PackRule(ServeLine())) == ["current fact"]
+    assert await keys(None) == ["an idea"] * 5
+
+
 async def test_a_missing_source_and_a_forged_sentence_do_not_hide_a_valid_neighbour(
     sources: Any,
 ) -> None:

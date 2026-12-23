@@ -548,15 +548,19 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
 async def test_a_procedure_left_out_gives_its_place_to_the_next(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the best-matched procedure of a pack or the stack leaves its place empty
-    because nobody decided it. procedure.match itself still answers it."""
+    """Fails when the best-matched procedures of a pack or the stack leave their place empty
+    because nobody decided them or they are kept for another session. procedure.match itself
+    still answers them."""
     from types import SimpleNamespace
 
     from server.memory.api.models_procedure import ProcedureMatchInput
     from server.memory.app.procedure import handle_procedure_match
 
+    ideas = [f"idea_{i}" for i in range(serve_line.UNSETTLED_SLACK)]
+    others = [f"other_{i}" for i in range(serve_line.OUT_OF_LINE_SLACK)]
     rows = {
-        "idea": _procedure_row("idea", "-", ["procedure", "decision:proposed"]),
+        **{k: _procedure_row(k, "-", ["procedure", "decision:proposed"]) for k in ideas},
+        **{k: _procedure_row(k, "s-other", ["procedure", "scope:session"]) for k in others},
         "decided": _procedure_row("decided", "-", ["procedure"]),
         "next": _procedure_row("next", "-", ["procedure"]),
     }
@@ -572,7 +576,7 @@ async def test_a_procedure_left_out_gives_its_place_to_the_next(
     monkeypatch.setattr(memory_repo, "get_many_by_keys", by_keys)
     request = ProcedureMatchInput(org="o", namespace="ns", situation="release", top_k=1)
     matched = await handle_procedure_match(request)
-    assert [m.memory_key for m in matched.matches] == ["idea"]
+    assert [m.memory_key for m in matched.matches] == ["idea_0"]
     request._serve_line = LINE
     matched = await handle_procedure_match(request)
     assert [m.memory_key for m in matched.matches] == ["decided"]

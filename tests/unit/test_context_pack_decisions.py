@@ -285,34 +285,6 @@ def test_a_decision_whose_reasoning_is_its_outcome_gives_no_because(
     assert f"→ decided: {ban}" in dec and "because" not in dec
 
 
-@pytest.mark.parametrize("others", [0, 1])
-def test_a_decision_its_record_calls_proposed_is_left_out(
-    monkeypatch: pytest.MonkeyPatch, others: int
-) -> None:
-    """A hit that carries no stage takes its record's. What the section lists beside its
-    lines stays in step with them, and with no line left there is no section."""
-    _dead_other_sections(monkeypatch)
-    hits = [_DECISION, NS(**{**vars(_DECISION), "memory_key": "d2"})][: 1 + others]
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub(hits))
-
-    async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
-        record = {"scenario": "pick a store", "outcome": "Postgres"}
-        return {"d1": {**record, "stage": "proposed"}, "d2": {**record, "stage": "decided"}}
-
-    monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
-    out = asyncio.run(
-        handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="store"))
-    )
-    assert "undecided" not in out.rendered
-    if not others:
-        assert "decisions" not in out.sections
-        return
-    line = "- [ns/d2 by=unknown] pick a store → decided: Postgres"
-    assert out.sections["decisions"] == line
-    assert out.section_meta["decisions"]["citations"] == ["decision:ns/d2"]
-    assert out._served_rows == [("ns", "d2")]
-
-
 def test_a_line_whose_code_changed_says_so_with_the_commit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

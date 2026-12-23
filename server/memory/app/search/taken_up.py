@@ -47,6 +47,7 @@ from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.serve_line import (
+    OUT_OF_LINE_SLACK,
     UNSETTLED_SLACK,
     current_serve_line,
     mark_hits,
@@ -202,7 +203,7 @@ def launch(
     # judge, and no reinforcement or recency weight: the rows are ranked by that cosine,
     # so the leg is one statement. The request's query vector and filters, and counters
     # of its own. A pack asks for a few more rows, as `_answered` drops some of them.
-    slack = UNSETTLED_SLACK if ctx.input._serve_line is not None else 0
+    slack = UNSETTLED_SLACK + OUT_OF_LINE_SLACK if ctx.input._serve_line is not None else 0
     nested = replace(
         ctx,
         input=ctx.input.model_copy(

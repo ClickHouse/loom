@@ -38,7 +38,7 @@ from server.observability.metrics import record_memory_drop
 # do not leave it short: the undecided ones, and at session start the refuted and set-aside
 # ones.
 UNSETTLED_SLACK = 5  # not a setting: a few more rows scored by the same search
-# And for the home hits off the request's line (`pack_hits` drops both).
+# And for the ones off the request's line. A read that drops both after its cut asks for both.
 OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
 
 

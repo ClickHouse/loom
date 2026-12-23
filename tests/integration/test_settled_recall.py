@@ -194,6 +194,26 @@ async def test_an_idea_takes_no_decided_memory_with_it(space: _Space) -> None:
     assert same in await space.packed(query=same)
 
 
+async def test_a_promoted_idea_is_no_decision(
+    space: _Space, me: dict[str, str], mint_test_token: Any
+) -> None:
+    """Fails when promoting a proposal, whose copy holds no tags, brings it into a pack as a
+    decision. A pin decides it."""
+    idea = "Back up the ledger to cold storage"
+    for i, step in enumerate(STEPS):  # a copy is found by its key's words when these are rare
+        await space.save(f"step_{i}", step)
+    row = {"memory_type": "decision"}
+    await space.save("invoice_backup_target", idea, "decision:proposed", **row)
+    admin = mint_test_token(org=me["org"], namespaces=["*"], roles=["admin"])
+    promoted = {"memory_key": "invoice_backup_target", "target_key": "invoice_backup_plan"}
+    await space.call("memory.promote", promoted, Authorization=f"Bearer {admin}")
+
+    question = {"query": "invoice backup plan", "top_k": 20}
+    assert idea not in await space.packed(**question)
+    await space.save("invoice_backup_target", idea, "decision:proposed", op="memory.pin", **row)
+    assert idea in await space.packed(**question)
+
+
 @pytest.mark.parametrize("tag", ["decision:proposed", ELSEWHERE])
 async def test_a_pack_states_no_current_value_from_a_memory_it_leaves_out(
     space: _Space, tag: str

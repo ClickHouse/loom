@@ -33,7 +33,7 @@ from server.memory.api.models_procedure import (
     _ProcedureSummary,
 )
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.serve_line import UNSETTLED_SLACK
+from server.memory.app.serve_line import OUT_OF_LINE_SLACK, UNSETTLED_SLACK
 from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import fact_scope
 from server.memory.domain.pack_rule import PackRule, rule_of
@@ -261,7 +261,7 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
 
     if input.page:
         return await _procedures_page(input)
-    want = input.top_k + (UNSETTLED_SLACK if rule_of(input) else 0)
+    want = input.top_k + (UNSETTLED_SLACK + OUT_OF_LINE_SLACK if rule_of(input) else 0)
     search_out = await _search.handle_memory_search(_procedure_search(input, per_key_fetch(want)))
     hits = one_per_key(search_out.results, input.namespace, want)
     goal_sims: dict[tuple[str, str], float] = {}

@@ -132,7 +132,7 @@ from server.memory.domain.evidence_pack import (
     cut_to_fit,
     pack_evidence,
 )
-from server.memory.domain.fact_scope import DROP_STAGE, ServeLine
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
@@ -1536,10 +1536,6 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
     return {"code_places": places} if places else {}
 
 
-# A decision record's stage as the memory stage of its row.
-_RECORD_STAGES = {"proposed": "undecided", "decided": "decided"}
-
-
 async def _pack_decisions_from_hits(
     st: _PackState, decision_hits: list[Any], actors: _KeyWriters, search: MemorySearchOutput
 ) -> None:
@@ -1547,8 +1543,7 @@ async def _pack_decisions_from_hits(
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
     sees which plane each line came from. An undecided hit was left out before
-    (`serve_line.pack_hits`), and one that carries no stage (a shared copy) leaves here
-    when its record is a proposal. The section opens with the label legend, and its meta
+    (`serve_line.pack_hits`). The section opens with the label legend, and its meta
     carries the `search`'s verdict, as the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
@@ -1562,7 +1557,6 @@ async def _pack_decisions_from_hits(
     lines: list[str] = []
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
-    printed: list[tuple[Any, TrustFields | None]] = []  # each line's hit and its trust
     for h, t in zip(decision_hits, trusts, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
@@ -1575,12 +1569,7 @@ async def _pack_decisions_from_hits(
             matches = served_content_sha256(statement) == digest if digest else statement == excerpt
             if ns != input.namespace or not matches:
                 rec = {}
-        # The hit's stage is read from its tags; a hit with none takes its record's.
-        record_stage = _RECORD_STAGES.get(str(rec.get("stage") or ""), "")
-        stage = str(getattr(h, "stage", "") or "") or record_stage
-        if stage == "undecided":
-            continue
-        printed.append((h, t))
+        stage = str(getattr(h, "stage", "") or "")
         event = getattr(h, "event", None)
         label = served_label.line_label(
             stage,
@@ -1617,12 +1606,9 @@ async def _pack_decisions_from_hits(
         checks = check_lines(t.check_flags) if t is not None else []
         lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
-    hits = [h for h, _ in printed]
-    if left_out := len(decision_hits) - len(hits):
-        metrics.record_memory_drop(stage=DROP_STAGE, reason="context_pack", n=left_out)
     # Every decision line names its writer (`by=`), so the said part says whose that is.
     opening = [
-        code_change.compared(_code_state_and_commit(h)[0] for h in hits),
+        code_change.compared(_code_state_and_commit(h)[0] for h in decision_hits),
         served_label.legend(labels, writer_shown=True),
     ]
     lines[:0] = [sentence for sentence in opening if sentence]
@@ -1633,12 +1619,12 @@ async def _pack_decisions_from_hits(
         # An abstaining search's rows are no answer: the verdict below marks them so, and
         # a client drops them (the prompt-recall hook does), so none counts as served. The
         # text still prints them, so each has its receipt.
-        rows=None if search.abstain else [hit_row(h, input.namespace) for h in hits],
-        receipts=[hit_item(h, input.namespace) for h in hits],
-        guidance=[getattr(h, "use_guidance", None) for h in hits],
-        kinds=[getattr(h, "kind_state", None) for h in hits],
-        source_count=len(hits),
-        copied=any(map(_copied, hits)),
+        rows=None if search.abstain else [hit_row(h, input.namespace) for h in decision_hits],
+        receipts=[hit_item(h, input.namespace) for h in decision_hits],
+        guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
+        kinds=[getattr(h, "kind_state", None) for h in decision_hits],
+        source_count=len(decision_hits),
+        copied=any(map(_copied, decision_hits)),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
             "abstain": search.abstain,
@@ -1646,7 +1632,7 @@ async def _pack_decisions_from_hits(
             "retrieval_risk": search.retrieval_risk,
         },
     )
-    for entry, (_, t) in zip(st.item_guidance.get("decisions") or [], printed, strict=False):
+    for entry, t in zip(st.item_guidance.get("decisions") or [], trusts, strict=False):
         if entry is not None:
             apply_trust(entry, t)
 

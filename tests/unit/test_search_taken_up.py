@@ -16,6 +16,7 @@ import pytest
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import date_window, taken_up
+from server.memory.app.serve_line import OUT_OF_LINE_SLACK, UNSETTLED_SLACK
 from server.memory.domain import fact_scope
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
@@ -1532,6 +1533,21 @@ async def test_a_taken_up_memory_a_pack_does_not_serve_gives_its_place(
     keys = ("out_1", "out_2", "out_3", "b", "c", "d", "e")
     assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]
     assert counted == [{"stage": "fact_scope", "reason": "context_pack", "n": 3}]
+
+
+async def test_a_pack_reads_past_the_taken_up_hits_of_both_kinds_it_drops(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rows a pack reads of a taken-up namespace make room for its undecided
+    ones alone: with as many kept for another session nearest too, none is left to print."""
+    near = [(f"out_{i}", 0.95 - i / 100) for i in range(UNSETTLED_SLACK + OUT_OF_LINE_SLACK)]
+    world.namespace("t1", *near, ("b", 0.8), ("c", 0.7), ("d", 0.6), ("e", 0.55))
+    for i, (key, _) in enumerate(near):
+        tag = "scope:session" if i % 2 else "decision:proposed"
+        world.heads[_id("t1", key)]["tags"] = [tag]
+    section = (await _taken_up_pack(world, monkeypatch, "task")).sections["taken_up_memories"]
+    keys = [*(key for key, _ in near), "b", "c", "d", "e"]
+    assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]
 
 
 async def test_a_home_hit_a_pack_leaves_out_hides_no_taken_up_copy(

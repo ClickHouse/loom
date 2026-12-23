@@ -30,6 +30,9 @@ _SUMMARY_EXCERPT_CHARS = 1200  # not a setting: wire bound on a hit's excerpt
 # Extra candidates leave room for source-state exclusions and duplicate sessions.
 # Deduplication in Python keeps LIMIT BY out of the codes-first vector shortlist.
 _SESSION_SUMMARY_OVERFETCH = 4
+# A pack leaves out a digest for any one memory it would not serve, so its shortlist is this
+# many times as long; the sources of the further digests are read only when it is left short.
+_PACK_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one pack's digests
 
 
 def dedup_summary_rows(rows: list[dict[str, Any]], *, n: int) -> list[dict[str, Any]]:
@@ -125,7 +128,8 @@ async def fetch_session_summaries(
     where_sql = " AND ".join(where)
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
-    lim = int(n) * _SESSION_SUMMARY_OVERFETCH
+    batch = int(n) * _SESSION_SUMMARY_OVERFETCH
+    lim = batch if rule is None else batch * _PACK_SUMMARY_BATCHES
     params["lim"] = lim
     codes = vector_search_settings(
         limit=lim, table="loom.session_summaries", column="summary_embedding"
@@ -157,13 +161,19 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
-        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace, rule=rule)
+        served: list[dict[str, Any]] = []
+        for start in range(0, len(rows), batch):
+            served += await current_summary_sources(
+                ch, rows[start : start + batch], org=org, namespace=namespace, rule=rule
+            )
+            if len({r["session_id"] for r in served}) >= n:
+                break
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
         degradations.partial("memory.search", "session_summary_leg_dropped", e)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)
         return []
     # A stored vector does not establish that the digest passes the sensitivity check.
-    rows = without_high(rows, lambda r: str(r.get("summary_text") or ""))
+    rows = without_high(served, lambda r: str(r.get("summary_text") or ""))
     rows = dedup_summary_rows(rows, n=int(n))
     out: list[SearchHit] = []
     for r in rows:

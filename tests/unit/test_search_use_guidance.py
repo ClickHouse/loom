@@ -689,6 +689,46 @@ async def test_a_passage_of_a_long_memory_takes_the_stage_of_its_row(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "stage"),
+    [
+        ({"tags": ["decision:proposed"]}, "undecided"),
+        ({"tags": ["decision:proposed"], "pinned": 1}, "decided"),
+        ({"tags": ["decision:proposed"], "content_sha256": "b" * 64}, "decided"),
+        (None, "decided"),
+    ],
+    ids=["proposed", "pinned", "rewritten-since", "gone"],
+)
+async def test_a_promoted_copy_takes_the_stage_of_its_source_for_a_pack_alone(
+    monkeypatch: pytest.MonkeyPatch, source: dict[str, Any] | None, stage: str
+) -> None:
+    """Fails when a pack is served the promoted copy of a decision nobody made, or loses one
+    whose source a person pinned or that the copy no longer repeats."""
+    asked: list[list[tuple[str, ...]]] = []
+
+    async def shared_heads(org: str, keys: Any) -> dict[Any, Any]:
+        head = {"version": 42, "content_sha256": "a" * 64, "promoted_from": ["/".join(_KEY)]}
+        return dict.fromkeys(keys, head)
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        asked.append(keys)
+        row = {"memory_type": "decision", "verified_by": "", "pinned": 0}
+        return {} if source is None else {_KEY: _head(**{**row, **source})}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    pack = _INPUT.model_copy()
+    pack._serve_line = ServeLine()
+    for request, served in ((_INPUT, "decided"), (pack, stage)):
+        hit = _hit()
+        hit.memory_type = "decision"
+        hit._row_identity, hit._row_tags = ("_shared", "-", "-"), ()
+        await guidance.attach_search_guidance(request, [hit])
+        assert hit.stage == served
+    assert [keys for keys in asked if keys] == [[_KEY]]  # a search reads no source
+
+
+@pytest.mark.asyncio
 async def test_stage_from_row_tags_without_head(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
         raise TimeoutError  # the head read timed out

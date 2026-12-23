@@ -39,12 +39,13 @@ from server.memory.app.use_guidance import guidance_source_states, procedure_sta
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store.reads import guidance_heads
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import IdentityKey, identity_key
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
 
@@ -219,6 +220,26 @@ def _shared_evidence(
     return denied, evidence
 
 
+async def _undecided_copies(heads: dict[int, dict[str, Any]], timeout_s: float) -> set[int]:
+    """The hits, of the shared copies whose `loom.shared` rows are `heads`, promoted from a
+    memory that is undecided and still holds the copied text. `loom.shared` holds no tags,
+    so a copy by itself never reads undecided."""
+    sources = {
+        i: identity_key(source)
+        for i, head in heads.items()
+        if (entries := head["promoted_from"]) and (source := parse_promotion_source(entries[0]))
+    }
+    read = guidance_heads(list(set(sources.values())))
+    rows = await _read_heads(read, timeout_s=timeout_s, parked=False) or {}
+    return {
+        i
+        for i, key in sources.items()
+        if (row := rows.get(key))
+        and memory_stage.row_stage(row) == "undecided"
+        and hash_text(row["content_sha256"]) == heads[i]["content_sha256"]
+    }
+
+
 async def _evidence_states(
     query: Coroutine[Any, Any, list[str]],
     evidence: dict[int, dict[str, Any]],
@@ -378,6 +399,10 @@ async def attach_search_guidance(
     authorized = evidence.keys()
     if snapshot_only:
         return [hit for i, hit in enumerate(hits) if i not in denied]
+    undecided_copies: set[int] = set()
+    if input._serve_line is not None and shared:  # a pack's search, which drops them
+        copies = {i: shared[shared_keys[i]] for i in shared_evidence}
+        undecided_copies = await _undecided_copies(copies, timeout_s)
     usable = {
         i: row
         for i, row in evidence.items()
@@ -428,6 +453,8 @@ async def attach_search_guidance(
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             # The stage is the row's, whatever passage of it the hit shows.
             attach_stage(hit, evidence.get(i, row))
+            if i in undecided_copies:
+                hit.stage = "undecided"
             hit.event = event_flags.get(i)
             hit.use_guidance = guidance_for_row(
                 row,
