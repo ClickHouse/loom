@@ -1542,7 +1542,11 @@ delete and `loom.memory` after a later write of the key holds of the deleted val
 keeping the delete's tombstone in the copy's history below that head as above, and
 keeps that later head and its chunks (a `memory.delete_version` removed no write after its
 check, which is put back above its tombstone: under a head between the two, the bound is
-that head's version), retires with a `memory.delete_version` it carries over a head older
+that head's version, and the kept tombstone goes at the highest free version below the head
+above the one it checked, its trace naming its own; when none is free, the line says the
+tombstone is not kept, an export of the copy does not carry the delete, and the apply
+exits 3: keep the record for another restore of that backup), retires with a
+`memory.delete_version` it carries over a head older
 than the version it checked, and with a `memory.delete`, whose head may be of a type that
 writes no chunks, the key's `memory.set` chunks no live head of the copy writes, created
 by the delete's time, which a backup that copied `loom.memory` before the removed value

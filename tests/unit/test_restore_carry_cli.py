@@ -713,11 +713,16 @@ class _Copy:
             expire_reason: str,
             trace: str,
             **_: Any,
-        ) -> None:
+        ) -> bool:
             if "keep_history_tombstone" in self.fail:
                 raise RuntimeError(f"keep_history_tombstone refused: {SECRET}")
+            if not _.get("apply", True):
+                return "unkept" not in self.fail
+            if "unkept" in self.fail:
+                return False
             self.tombstones.append((key, memory_id, version, memory_type, trace))
             self.swept.append(expire_reason)
+            return True
 
         async def keep_history_redaction(
             key: Any, memory_id: str, version: int, *, trace: str, **_: Any
@@ -1052,6 +1057,41 @@ def test_a_delete_under_a_later_head_retires_below_its_tombstone_and_the_head(
     head = SimpleNamespace(tombstoned_at=None, version=copied)
     held = restore_carry._bound(SimpleNamespace(newest={}, deleted={}), entry, head)
     assert held is not None and (held.version, held.checked) == (bound, True)
+
+
+def test_a_carry_under_a_later_head_keeps_its_tombstone_below_it_or_says_it_cannot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A memory.delete_version of v10 tombstoned at v20, in a copy whose head is v15, a
+    write it never removed: its tombstone is kept below the head, above v10, with the
+    trace that names v20 and v10, so an export of the copy carries it to another restore.
+    When no version there is free, the apply retires the rows all the same, says the
+    tombstone is not kept, and exits 3, in the dry run too."""
+    from server.memory.app import handlers
+
+    async def retire(*args: Any, **kwargs: Any) -> int:
+        return 1
+
+    key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
+    ch = _copy(RecordingCH().on("AS lowest FROM loom.memory_embeddings", [key | {"lowest": 3}]))
+    copy = _Copy(monkeypatch, ch)
+    copy.heads = {"k1": _head(15)}
+    monkeypatch.setattr(handlers, "retire_headless", retire)
+    path = _record(tmp_path, _delete(AFTER, "k1", version=20) | {"checked": 10})
+    for unkept in (False, True):
+        if unkept:
+            copy.fail.add("unkept")
+        for apply in (False, True):
+            copy.tombstones.clear()
+            assert _run(path, apply=apply, ch=copy.ch) == (3 if unkept else 0)
+            out, err = capsys.readouterr()
+            assert restore_carry._REMOVED_ROWS in out
+            assert (restore_carry._UNKEPT in out) is unkept
+            assert ("deletes are carried without their tombstone" in err) is unkept
+            kept = apply and not unkept
+            assert [(v, trace.rpartition("@")[2]) for *_, v, _, trace in copy.tombstones] == (
+                [(20, "20:10/0/semantic:20:" + str(int(AFTER.timestamp())))] if kept else []
+            )
 
 
 def test_a_kept_head_whose_redaction_holds_nothing_beside_it_keeps_no_record() -> None:
@@ -4393,8 +4433,41 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
                     ch=ch,
                 )
         # Under a live head at 9, the delete of 9 keeps nothing.
-        await redaction.keep_history_tombstone(
+        assert not await redaction.keep_history_tombstone(
             key, _N, 9, memory_type="semantic", expire_reason="", at=at, trace="t", below=9, ch=ch
+        )
+        # A memory.delete_version of 20 that checked 10, under a head at 15 written after
+        # the version it checked: its tombstone goes below the head, above 10, its trace
+        # naming 20. A dry run reads that a version is free and writes nothing, and with
+        # none free between the removed version and the head none is written.
+        checked = restore_carry_trace(
+            "2026-03-02T00:00:00+00:00", 20, 10, 0, {"semantic": Removed(20, at)}
+        )
+        for apply in (False, True):
+            assert await redaction.keep_history_tombstone(
+                key,
+                _N,
+                20,
+                memory_type="semantic",
+                expire_reason="",
+                at=at,
+                trace=checked,
+                below=15,
+                removed=10,
+                apply=apply,
+                ch=ch,
+            )
+        assert not await redaction.keep_history_tombstone(
+            key,
+            _N,
+            20,
+            memory_type="semantic",
+            expire_reason="",
+            at=at,
+            trace=checked.replace("@20:10/", "@20:5/"),
+            below=7,
+            removed=5,
+            ch=ch,
         )
         for _ in range(2):
             for mid, version in ((_N, 7), ("00000000-0000-0000-0000-00000000000f", 8)):
@@ -4416,6 +4489,7 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
         (_N, 6, "2026-02-01 00:00:00"),
         (_N, 7, "2026-02-01 00:00:00"),
         ("00000000-0000-0000-0000-00000000000f", 8, "2026-03-01 00:00:00"),
+        (_N, 14, "2026-02-01 00:00:00"),
     ]
 
 

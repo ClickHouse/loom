@@ -114,7 +114,8 @@ they copy from the head are re-emitted empty when the head's are cleared.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import itertools
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -565,8 +566,10 @@ async def keep_history_tombstone(
     at: datetime,
     trace: str,
     below: int | None = None,
+    removed: int | None = None,
+    apply: bool = True,
     ch: _CHClient | None = None,
-) -> None:
+) -> bool:
     """Write a tombstone of `key` with `trace`, and a sweep's marker as `expire_reason`
     for a sweep's, of `memory_id` at `at` (naive UTC), into loom.memory_versions alone,
     holding no value, unless it holds the tombstone an apply of any record wrote for the
@@ -577,33 +580,54 @@ async def keep_history_tombstone(
     (`restore_carry._DELETES`), whose trace names its version. It is written at `version`,
     or the one above when the history holds a row there, the store's tombstone that names
     no removal, which it would replace; with a live head of the key, the write after the
-    delete, only below it (`below`), else not at all. A head in loom.memory would serve
-    nothing either, and its key's next write lands above it."""
+    delete, only below it (`below`), and else at the highest version below it free above
+    `removed`, the newest version the delete removed, whose trace names its own: a
+    memory.delete_version's head can lie between the version it checked and its
+    tombstone. A head in loom.memory would serve nothing either, and its key's next write
+    lands above it. Returns whether the history holds it, or with `apply` false would:
+    False when no such version is free, and nothing is written."""
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
     history = await _kept_key_history(ch, params)
     named = trace.rpartition("@")[2]
     if any(str(t).rpartition("@")[2] == named for t in history["traces"]):
-        return
+        return True
     taken = {int(v) for v in history["versions"]}
-    for v in (version, version + 1):
-        if below is not None and v >= below:
-            return
-        if v not in taken:
-            row = _kept_row(
-                params | {"v": v},
-                at,
-                history["first"],
-                memory_type=memory_type,
-                value="",
-                status="tombstoned",
-                tombstoned_at=at,
-                expire_reason=expire_reason,
-                source_trace=trace,
+    if (v := _free_version(version, taken, below=below, removed=removed)) is None:
+        if below is None:
+            raise RuntimeError(
+                "the copy's history holds rows of the key at the delete's version and above"
             )
-            await ch.insert("loom.memory_versions", [row])
-            return
-    raise RuntimeError("the copy's history holds rows of the key at the delete's version and above")
+        return False
+    if apply:
+        row = _kept_row(
+            params | {"v": v},
+            at,
+            history["first"],
+            memory_type=memory_type,
+            value="",
+            status="tombstoned",
+            tombstoned_at=at,
+            expire_reason=expire_reason,
+            source_trace=trace,
+        )
+        await ch.insert("loom.memory_versions", [row])
+    return True
+
+
+def _free_version(
+    version: int, taken: set[int], *, below: int | None, removed: int | None
+) -> int | None:
+    """The version `keep_history_tombstone` writes at: `version` or the one above, below
+    `below`, else the highest below `below` above `removed`, the first `taken` holds no
+    row at; None for none."""
+    tried: Iterable[int] = (version, version + 1)
+    if below is not None and removed is not None:
+        tried = itertools.chain(tried, range(below - 1, removed, -1))
+    for v in tried:
+        if (below is None or v < below) and (removed is None or v > removed) and v not in taken:
+            return v
+    return None
 
 
 async def keep_history_redaction(

@@ -75,6 +75,11 @@ _ROW_ONLY = "only its history row: the copy does not hold the version, nor any t
 _DERIVED_ROWS = "only the rows derived from the key: the copy does not hold it"
 _DELETED_ROWS = "only the rows derived from the key: the copy holds it deleted"
 _REMOVED_ROWS = "only the rows derived from the value it removed: the copy holds a later one"
+_UNKEPT = (
+    "its tombstone is not kept: the copy's history holds a row at every version below its "
+    "head above the one the delete removed, so an export of the copy does not carry it; "
+    "keep this record for another restore of the backup"
+)
 _SUMMARY_ROWS = (
     "only the search rows of the summaries built from the key: the copy holds them deleted"
 )
@@ -2364,6 +2369,13 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "line says",
             file=sys.stderr,
         )
+    if run.unkept:
+        print(
+            f"loom restore-carry: {len(run.unkept)} deletes are carried without their "
+            "tombstone in the copy's history, which an export of the copy then lacks: keep "
+            "this record for another restore of the backup",
+            file=sys.stderr,
+        )
     if sessions_left:
         print(
             "loom restore-carry: the record may lack session erasures since the point, and "
@@ -2371,7 +2383,7 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "`erasure.request` for each scope erased since then that no line names",
             file=sys.stderr,
         )
-    return UNCARRIED_EXIT if uncarried or sessions_left or run.deletes_left else 0
+    return UNCARRIED_EXIT if uncarried or sessions_left or run.deletes_left or run.unkept else 0
 
 
 # Entries a step reads the copy for at once.
@@ -2746,6 +2758,9 @@ class _Apply:
     # line names in place of the key, the record's own.
     deletes_left: set[tuple[str, ...]] = field(default_factory=set)
     lines: dict[tuple[Any, ...], int] = field(default_factory=dict)
+    # The keys whose delete this run carried under a later head without keeping its
+    # tombstone, which an export of the copy then lacks (`_later_head`).
+    unkept: set[tuple[str, ...]] = field(default_factory=set)
 
 
 async def _status(carry: Awaitable[str]) -> str:
@@ -3355,7 +3370,7 @@ async def _headless(
     return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
 
 
-async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = None) -> None:
+async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = None) -> bool:
     """The tombstone of the record's newest delete of a key whose deleted value the copy
     holds no live row of, with a sweep's marker for a sweep's, written into its history
     alone before the rows derived from that value are retired, with the trace the apply's
@@ -3363,14 +3378,16 @@ async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = No
     the delete, with its bound, from it, so a restore of the same backup again and an
     apply of that record retire those rows again. The copy may hold no row of the key, its
     tombstone, which no call in its audit log may prove, or a later head, which the
-    tombstone stays `below` (`keep_history_tombstone`). A run again after a failed retire
-    finds the rows and the tombstone, which it leaves. The tombstone holds no value."""
+    tombstone stays `below`, above the newest version the delete removed
+    (`keep_history_tombstone`). A run again after a failed retire finds the rows and the
+    tombstone, which it leaves. The tombstone holds no value. Returns whether the copy
+    holds it, or in the dry run would: no version below the head may be free."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
     memory_id, memory_type, swept = run.newest_rows[key]
-    await memory_repo.keep_history_tombstone(
+    return await memory_repo.keep_history_tombstone(
         key,
         memory_id,
         run.newest[key][0],
@@ -3379,6 +3396,8 @@ async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = No
         at=run.deleted[key][0],
         trace=_trace(run, e, 0),
         below=below,
+        removed=_removed(_as_entry(run.newest[key])),
+        apply=run.apply,
         ch=run.ch,
     )
 
@@ -3463,8 +3482,8 @@ async def _later_head(
     if e.get("unproven"):
         return await _unproven_rows(run, e, derived, summarized, left=later, head=head)
     async with _removing(run, e, "memory.delete"):
-        if run.apply:  # below the later head
-            await _keep_delete(run, e, below=int(head.version))
+        # Below the later head; the dry run reads whether a version is free there.
+        kept = await _keep_delete(run, e, below=int(head.version))
         found = await handlers.retire_headless(
             identity_key(e),
             derived.types,
@@ -3478,7 +3497,10 @@ async def _later_head(
         )
     if not found:
         return later
-    return f"{ISSUED if run.apply else WOULD}, {_REMOVED_ROWS}"
+    if kept:
+        return f"{ISSUED if run.apply else WOULD}, {_REMOVED_ROWS}"
+    run.unkept.add(identity_key(e))
+    return f"{ISSUED if run.apply else WOULD}, {_REMOVED_ROWS}; {_UNKEPT}"
 
 
 async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -> str:
