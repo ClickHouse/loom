@@ -1192,9 +1192,9 @@ def test_a_pending_proposal_changed_since_the_export_is_told_to_wait_for_its_rev
 ) -> None:
     """Fails when the line of a row no import wrote that is a pending proposal newer than
     its file (rejected and reopened since the export, not yet accepted) tells its reader
-    to export again, which writes no file of a pending proposal and so ends no failing
-    run; or when what the line gives instead stops holding: once a review accepted the
-    row and an export rewrote its file, the edit applied again is written."""
+    only to export again, which writes no file of a pending proposal and so ends no
+    failing run; or when what the line gives instead stops holding: once a review accepted
+    the row and an export rewrote its file, the edit applied again is written."""
     for key in ("a", "b"):  # rows written in this Loom, not by an import
         loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
         loom.rows[("claude", "-", key)].update(
