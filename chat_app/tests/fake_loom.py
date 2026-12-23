@@ -5,7 +5,8 @@ A turn key whose answer completed is answered 409 `completed`, one an open strea
 is held while the contract's `ok` stream replays. The stream waits after its text until
 the key's gate or the global gate opens. A disconnect, or a stream that stops before its
 end, releases the key, and the stream's end marks it completed. A bot signs in at the
-fake's token endpoint, which issues a token to any client assertion and records it.
+fake's token endpoint, which issues a token to any client assertion and records it. A code
+redemption there gets a person's token with a refresh grant, or `redeem_error`.
 
 `/v1/whoami` answers as Loom does for a trusted caller: a viewer bot on the home
 namespace whose token ends in 30 days, acting strictly for the person the request names,
@@ -78,6 +79,7 @@ class FakeLoom:
         self.requests: list[str] = []  # the turn key of each request, in order
         self.bearers: list[str] = []  # the Authorization header of each request, in order
         self.token_forms: list[dict[str, str]] = []  # each token request's form
+        self.redeem_error: tuple[int, dict[str, Any]] | None = None  # status, body
         self.questions: list[str] = []
         # The request id, the person acted for and the unmapped person of each request.
         self.headers: list[dict[str, str]] = []
@@ -261,8 +263,17 @@ class FakeLoom:
         form = dict(urllib.parse.parse_qsl((await request.body()).decode()))
         with self._lock:
             self.token_forms.append(form)
-            issued = f"bot-token-{len(self.token_forms)}"
-        return JSONResponse({"access_token": issued, "token_type": "Bearer", "expires_in": 3600})
+            n = len(self.token_forms)
+        if form.get("grant_type") != "authorization_code":
+            issued = f"bot-token-{n}"
+            return JSONResponse(
+                {"access_token": issued, "token_type": "Bearer", "expires_in": 3600}
+            )
+        if self.redeem_error is not None:
+            status, body = self.redeem_error
+            return JSONResponse(body, status)
+        person = {"access_token": f"person-token-{n}", "token_type": "Bearer", "expires_in": 300}
+        return JSONResponse({**person, "refresh_token": f"grant-{n}"})
 
     def start(self) -> FakeLoom:
         app = Starlette(

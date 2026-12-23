@@ -146,6 +146,20 @@ async def group(org: str, group_id: str) -> dict[str, Any] | None:
     return found[0] if found else None
 
 
+async def display_names(org: str, group_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """The id and display name of each live group of `group_ids` in `org`, one statement
+    that reads no member."""
+    ids = [g for g in group_ids if not pg.unstorable(g)]
+    if not ids or pg.unstorable(org):
+        return []
+    return await pg.fetch_rows(
+        "SELECT group_id, display_name FROM loom.principal_groups"
+        " WHERE org = $1 AND group_id = ANY($2::text[]) AND NOT deleted",
+        org,
+        ids,
+    )
+
+
 async def group_page(
     org: str, filtered: tuple[str, str] | None, limit: int, offset: int
 ) -> tuple[int, list[dict[str, Any]]]:

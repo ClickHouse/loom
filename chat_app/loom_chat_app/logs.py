@@ -22,6 +22,8 @@ FIELDS = frozenset(
         "error",
         "turns",
         "feedback",
+        "prompts",
+        "verifiers",
         "latency_ms",
         # Readiness: whether the replica answers, and the names of its failing checks
         # and warnings; a day count.

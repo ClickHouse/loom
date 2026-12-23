@@ -24,6 +24,8 @@ secrets:
   # The platform's credentials: each credential the adapter needs, by the Secret key
   # that holds it. Required.
   platform: { name: "", keys: { bot_token: bot-token, app_token: app-token } }
+  # delegation.enabled: the key that signs a consent link's state, 32 bytes or more.
+  stateKey: { name: "", key: state-key }
 network:
   # The Pod's literal resolver addresses (IPv4); DNS goes only to them, and to
   # resolver Pods `pods` selects by namespace and nonempty matchLabels.
@@ -48,6 +50,19 @@ alerts:
     labels: {}
     # The page each rule's runbook_url links into, at the alert's own section.
     runbookUrl: https://loom.clickhouse.com/docs/operations/alerts
+# Consented delegation (config.delegation): the app serves its consent callback on
+# config.delegation.callback.port (8080 by default), its one inbound port. Needs
+# secrets.loomKey and secrets.stateKey; the chart sets config.delegation.enabled and
+# config.delegation.state_key_file.
+delegation:
+  enabled: false
+  # The NetworkPolicy peers that may reach the callback port, such as the ingress
+  # controller's Pods: required when enabled.
+  ingressFrom: []
+  # The Service in front of the callback port.
+  service: { type: ClusterIP, port: 80 }
+  # An Ingress that routes config.delegation.callback.path alone to the Service.
+  ingress: { enabled: false, className: "", host: "", tls: [] }
 resources:
   requests: { cpu: 100m, memory: 256Mi }
   limits: { cpu: "1", memory: 512Mi }

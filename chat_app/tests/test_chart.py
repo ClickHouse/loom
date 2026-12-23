@@ -44,12 +44,21 @@ def test_the_chart_renders_the_config_the_app_loads(tmp_path: Path) -> None:
         for name in ("loom-key.pem", "loom-token", "store-dsn", "platform-bot_token"):
             (tmp_path / name).write_text("x")
         (tmp_path / "platform-app_token").write_text("x")
+        (tmp_path / "delegation-state-key").write_text("x")
         cfg = ChatAppConfig.model_validate(yaml.safe_load(text))
         assert str(cfg.readiness.status_file) == "/run/chat-app/ready.json"
         assert cfg.telemetry.service_name == "loom-chat-app"
         # The rest of the telemetry section is the values' own.
-        given = yaml.safe_load(values.read_text())["config"].get("telemetry", {})
-        assert cfg.telemetry.export_interval_s == given.get("export_interval_s", 60)
+        given = yaml.safe_load(values.read_text())
+        telemetry = given["config"].get("telemetry", {})
+        assert cfg.telemetry.export_interval_s == telemetry.get("export_interval_s", 60)
+        # The delegation switch and its key file are the chart's. Off, the section is the
+        # values' own, so a build without delegation loads the config too.
+        enabled = given.get("delegation", {}).get("enabled", False)
+        assert cfg.delegation.enabled == enabled
+        assert (cfg.delegation.state_key_file is not None) == enabled
+        if not enabled:
+            assert rendered.get("delegation") == given["config"].get("delegation")
 
 
 def test_the_smoke_config_loads_with_its_secret_files(tmp_path: Path) -> None:
