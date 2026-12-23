@@ -1,834 +1,1330 @@
 [
   {
+    "class": "assertion",
     "command": "pytest -q tests/test_cart.py",
     "output": "F\n=== FAILURES ===\nE       assert 12 == 13\nE        +  where 12 = total([4, 8])\nFAILED tests/test_cart.py::test_total - assert 12 == 13\n1 failed, 8 passed in 0.41s",
     "note": "Cart totals round half up; test_total checks 13.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "npm test",
     "output": "FAIL src/api.test.ts\n  x returns error 404 for an unknown id (6 ms)\n    expect(received).toBe(expected)\n    Expected: 404\n    Received: 200",
     "note": "npm test runs Jest in band on CI.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "go test ./...",
     "output": "--- FAIL: TestParse (0.00s)\n    parse_test.go:42: got 3 fields, want 4\nFAIL\tacme.dev/app/parse\t0.012s\nFAIL",
     "note": "go test ./... needs CGO_ENABLED=1 for the race detector.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "cargo test",
     "output": "thread 'tests::adds' panicked at src/lib.rs:18:9:\nassertion `left == right` failed\n  left: 3\n right: 4\ntest result: FAILED. 11 passed; 1 failed",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "disk",
     "command": "make test",
     "output": "....\nmake: *** [test] Error 137",
     "note": "make test needs the database from make db-up.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "mypy server",
     "output": "server/app.py:1204: error: Incompatible return value type (got \"int\", expected \"str\")  [return-value]\nFound 1 error in 1 file (checked 212 source files)",
     "note": "mypy server is pinned in requirements-dev.txt.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "make typecheck",
     "output": "web/cart.py:88: error: Argument 1 to \"total\" has incompatible type \"list[str]\"; expected \"list[int]\"  [arg-type]\nmake: *** [typecheck] Error 1",
     "note": "make typecheck runs mypy --strict on the SDK only.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "npx eslint src",
     "output": "/home/dev/app/src/cart.ts\n  14:7  error  'total' is assigned a value but never used  no-unused-vars\n\n1 problem (1 error, 0 warnings)",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "ruff check .",
     "output": "server/cart.py:3:8: F401 [*] `os` imported but unused\nFound 1 error.",
     "note": "ruff check . --fix is allowed on generated code.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "pytest tests/test_dates.py",
     "output": "    raise ValueError(f\"bad day: {text}\")\nE   ValueError: bad day: 31-02-2025\nFAILED tests/test_dates.py::test_bad_day - ValueError: bad day: 31-02-2025",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "git push origin feature/cart",
     "output": "To github.com:acme/app.git\n ! [rejected]        feature/cart -> feature/cart (non-fast-forward)\nerror: failed to push some refs to 'github.com:acme/app.git'",
     "note": "git push runs the pre-push hook, which takes about two minutes.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "lockfile",
     "command": "git merge main",
     "output": "Auto-merging web/cart.ts\nCONFLICT (content): Merge conflict in web/cart.ts\nAutomatic merge failed; fix conflicts and then commit the result.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "bundle exec rspec spec/cart_spec.rb",
     "output": "  1) Cart adds an item\n     Failure/Error: expect(cart.total).to eq 13\n\n       expected: 13\n            got: 12\n\n9 examples, 1 failure",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "npx vitest run src/cart.test.ts",
     "output": " FAIL  src/cart.test.ts > adds an item\nAssertionError: expected 12 to be 13 // Object.is equality\n Tests  1 failed | 7 passed (8)",
     "note": "Run `vitest` with --pool=forks, the threads pool leaks timers.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "dotnet test",
     "output": "  Failed AddsItem [12 ms]\n  Error Message:\n   Assert.Equal() Failure: Values differ\nExpected: 13\nActual:   12\nFailed!  - Failed: 1, Passed: 31",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
     "command": "./scripts/smoke.sh",
     "output": "",
     "note": "scripts/smoke.sh needs a running server.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "terraform plan",
     "output": "Error: Invalid value for variable\n\n  on variables.tf line 4:\n   4: variable \"size\" {\n\nThe size must be small or large.",
     "note": "terraform plan takes -var-file=dev.tfvars here.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "docker compose up -d",
     "output": "Error response from daemon: driver failed programming external connectivity on endpoint app-db-1: Bind for 0.0.0.0:5432 failed: port is already allocated",
     "note": "The cache container maps 6379: stop the system redis before docker compose up.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "npm run dev",
     "output": "> app@1.4.0 dev\n> vite\n\nerror when starting dev server:\nError: Port 5173 is already in use",
     "note": "The API listens on 8080; npm run dev proxies /api to it.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "npm start",
     "output": "Error: listen EADDRINUSE: address already in use :::3000\n    at Server.setupListenHandle [as _listen2] (node:net:1908:16)",
     "note": "The search box waits 3000 ms before it asks the API.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "python manage.py runserver",
     "output": "Error: That port is already in use.",
     "note": "manage.py runserver needs DJANGO_SETTINGS_MODULE=app.settings.dev.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "make serve",
     "output": "uvicorn server.main:app --port 7777\nERROR:    [Errno 98] error while attempting to bind on address ('127.0.0.1', 7777): address already in use\nmake: *** [Makefile:31: serve] Error 1",
     "note": "make serve reads its settings from .env.local, never from .env.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "make test-integration",
     "output": "E   clickhouse_connect.driver.exceptions.OperationalError: Error [Errno 111] Connection refused executing HTTP request attempt 1 (http://localhost:8123)\nmake: *** [Makefile:44: test-integration] Error 1",
     "note": "Postgres for the integration tests listens on 5433, not on 5432.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "psql -h localhost -p 5432 -U app app",
     "output": "psql: error: connection to server at \"localhost\" (127.0.0.1), port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?",
     "note": "The staging database is reached through the bastion on 6432.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "redis-cli -p 6379 ping",
     "output": "Could not connect to Redis at 127.0.0.1:6379: Connection refused",
     "note": "Redis keys expire after 86400 seconds.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "curl -fsS http://localhost:9200/_cluster/health",
     "output": "curl: (7) Failed to connect to localhost port 9200 after 0 ms: Couldn't connect to server",
     "note": "Kibana is on 5601 and needs the xpack user.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "go run ./cmd/api",
     "output": "2025/11/02 10:12:44 listen tcp :8080: bind: address already in use\nexit status 1",
     "note": "go run ./cmd/api reads config.yaml from the working directory.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "bundle exec rails server",
     "output": "Address already in use - bind(2) for \"127.0.0.1\" port 3000 (Errno::EADDRINUSE)",
     "note": "bundle exec rails needs Ruby 3.3.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "kubectl -n dev get pods",
     "output": "The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?\nE1102 10:11:02 connect: connection refused",
     "note": "kubectl get pods is slow on the dev cluster: use -l app=api.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "cargo run",
     "output": "Error: Os { code: 98, kind: AddrInUse, message: \"Address already in use\" }",
     "note": "cargo run needs protoc on the PATH.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "ssh -p 22 build",
     "output": "ssh: connect to host build port 22: Connection refused",
     "note": "The nightly job runs 22 tests against staging.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "node server.js",
     "output": "Error: connect ECONNREFUSED 127.0.0.1:2024\n    at TCPConnectWrap.afterConnect [as oncomplete]",
     "note": "The price table was last reviewed in 2024.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "python scripts/report.py",
     "output": "Traceback (most recent call last):\n  File \"/home/dev/app/scripts/report.py\", line 2, in <module>\n    import yaml\nModuleNotFoundError: No module named 'yaml'",
     "note": "To change a limit edit values.yaml and roll the chart out.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "python -m app.cli",
     "output": "ModuleNotFoundError: No module named 'click'",
     "note": "Click on Save twice: the first press only validates.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "pytest tests/api",
     "output": "ImportError while importing test module '/home/dev/app/tests/api/test_app.py'.\nE   ModuleNotFoundError: No module named 'requests'",
     "note": "The API answers at most 40 requests a second per key.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "npm run build",
     "output": "> app@1.4.0 build\n> vite build\n\nsh: 1: vite: not found",
     "note": "`vite.config.ts` sets the base path to /app/.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "npm run lint",
     "output": "> app@1.4.0 lint\n> eslint .\n\nsh: 1: eslint: not found",
     "note": "eslint warnings fail CI, so fix them before the push.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "node dist/index.js",
     "output": "Error: Cannot find module 'express'\nRequire stack:\n- /home/dev/app/dist/index.js",
     "note": "Send express parcels with the second carrier.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "node build.mjs",
     "output": "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'esbuild' imported from /home/dev/app/build.mjs",
     "note": "The esbuild target is es2022.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "go build ./...",
     "output": "main.go:9:2: no required module provides package github.com/stretchr/testify/assert; to add it:\n\tgo get github.com/stretchr/testify/assert",
     "note": "go build ./... needs CGO_ENABLED=0 for the Alpine image.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "cargo build",
     "output": "error[E0432]: unresolved import `serde_json`\n --> src/lib.rs:1:5",
     "note": "cargo build --release takes nine minutes on a laptop.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "terraform init",
     "output": "bash: terraform: command not found",
     "note": "terraform init needs -backend-config=dev.hcl.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "make proto",
     "output": "protoc --go_out=. api.proto\nmake: protoc: No such file or directory\nmake: *** [Makefile:12: proto] Error 127",
     "note": "make proto writes into gen/, which is committed.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "jq .version package.json",
     "output": "zsh: command not found: jq",
     "note": "The release job reads the version with node, not from a tag.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "just deploy",
     "output": "error: Justfile does not contain recipe `deploy`.\nbash: line 1: flyctl: command not found",
     "note": "just deploy asks for a change ticket first.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "poetry install",
     "output": "ModuleNotFoundError: No module named 'poetry'",
     "note": "poetry install --no-root is what CI runs.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "ts-node src/seed.ts",
     "output": "Error: Cannot find module './db'\nRequire stack:\n- /home/dev/app/src/seed.ts",
     "note": "The seed writes 200 rows.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "docker run --rm acme-tools report",
     "output": "docker: Error response from daemon: failed to create task: exec: \"report\": executable file not found in $PATH: unknown.",
     "note": "The weekly report goes out on Monday.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "mvn -q package",
     "output": "Error: JAVA_HOME is not set and could not be found.\nmvn: command not found",
     "note": "mvn package skips the integration tests.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "pip install -r requirements.txt",
     "output": "ERROR: Could not find a version that satisfies the requirement acme-core==9.1 (from versions: 8.0, 8.1)\nERROR: No matching distribution found for acme-core==9.1",
     "note": "pip install -r requirements.txt must use the internal index.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "Get-Widget -All",
     "output": "The term 'Get-Widget' is not recognized as the name of a cmdlet, function, script file, or operable program.",
     "note": "The widget page caches for an hour.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "cargo nextest run",
     "output": "error: no such command: `nextest`\n\n\tView all installed commands with `cargo --list`",
     "note": "cargo test needs --test-threads=1 for the database tests.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "npm ci",
     "output": "npm warn EBADENGINE Unsupported engine {\nnpm warn EBADENGINE   package: 'app@1.4.0',\nnpm warn EBADENGINE   required: { node: '>=22' },\nnpm error code EBADENGINE",
     "note": "npm ci in web/ fails without an .npmrc token.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "pip install .",
     "output": "ERROR: Package 'acme-app' requires a different Python: 3.9.7 not in '>=3.12'",
     "note": "pip install . builds the wheel with hatchling.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "yarn install",
     "output": "error acme-ui@4.0.0: The engine \"node\" is incompatible with this module. Expected version \">=22\". Got \"18.19.0\"",
     "note": "yarn install --immutable is what CI runs.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "terraform apply",
     "output": "Error: Unsupported Terraform Core version\n\nThis configuration does not support Terraform version 1.5.7. The version constraint requires version >= 1.9.",
     "note": "terraform apply needs an approval in the change channel.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "uv sync",
     "output": "error: The Python request from `.python-version` resolved to Python 3.11.9, which is incompatible with the project's Python requirement: `>=3.12`",
     "note": "uv sync --locked is what CI runs.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "./deploy.sh staging",
     "output": "./deploy.sh: line 14: DEPLOY_ENV: unbound variable",
     "note": "deploy.sh must run from the repository root.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "python -m app.worker",
     "output": "KeyError: 'QUEUE_URL'",
     "note": "The queue keeps a job for four days.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "npm run migrate",
     "output": "Error: DATABASE_URL is not set\n    at migrate.ts:8",
     "note": "npm run migrate locks the table, so run it at night.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "make release",
     "output": "RELEASE_TOKEN is required\nmake: *** [Makefile:52: release] Error 1",
     "note": "make release tags the commit of main, never of a branch.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "node scripts/sync.mjs",
     "output": "Error: missing environment variable SYNC_API_KEY",
     "note": "scripts/sync.mjs copies the price list every night: do not run it by hand.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "docker compose config",
     "output": "error while interpolating services.api.environment: required variable API_HOST is missing a value: set it in .env",
     "note": "docker compose config prints the merged file.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "alembic upgrade head",
     "output": "KeyError: 'DB_HOST'",
     "note": "alembic upgrade head must run before the workers start.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "git push",
     "output": "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
     "note": "git push runs the pre-push hook, which takes about two minutes.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "./scripts/build.sh",
     "output": "bash: ./scripts/build.sh: Permission denied",
     "note": "scripts/build.sh writes to dist/ and empties it first.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "docker ps",
     "output": "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
     "note": "docker ps shows the old names until the stack is recreated.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "npm install -g acme-cli",
     "output": "npm error code EACCES\nnpm error syscall mkdir\nnpm error path /usr/local/lib/node_modules/acme-cli",
     "note": "npm install rewrites the lockfile: use npm ci.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "mkdir -p /var/lib/app && cp seed.db /var/lib/app/",
     "output": "mkdir: cannot create directory '/var/lib/app': Permission denied",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "systemctl restart app",
     "output": "Failed to restart app.service: Operation not permitted",
     "note": "systemctl restart app drops the open sessions.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "aws s3 sync dist s3://acme-site",
     "output": "fatal error: An error occurred (AccessDenied) when calling the PutObject operation: Access Denied",
     "note": "aws s3 sync needs --delete to drop old files.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "npx tsc --noEmit",
     "output": "src/cart.ts(12,5): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.",
     "note": "TS2307 for a .css import means that the types file is missing.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "npm run typecheck",
     "output": "src/api.ts(1204,5): error TS2322: Type 'string' is not assignable to type 'number'.",
     "note": "npm run typecheck also checks the tests.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "cargo check",
     "output": "error[E0382]: borrow of moved value: `cart`\n  --> src/main.rs:21:20",
     "note": "E0277 on Send means that a guard is held across an await.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "make",
     "output": "ld: cannot find -lssl: No such file or directory\nmake: *** [Makefile:9: app] Error 1",
     "note": "make builds the debug target by default.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "lockfile",
     "command": "npm ci",
     "output": "npm error code EUSAGE\nnpm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.",
     "note": "npm ci takes three minutes on a cold cache.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "lockfile",
     "command": "python manage.py migrate",
     "output": "django.db.utils.ProgrammingError: relation \"cart_item\" already exists",
     "note": "manage.py migrate runs in the release job, not at start.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "lockfile",
     "command": "psql -f schema.sql",
     "output": "psql:schema.sql:14: ERROR:  42P07: relation \"cart\" already exists",
     "note": "SQLSTATE 40001 is retried three times.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "clickhouse-client -q 'SELECT 1'",
     "output": "Code: 210. DB::NetException: Connection refused (localhost:9000)",
     "note": "Code: 60 after an upgrade means that the migration did not run.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "npx prisma migrate deploy",
     "output": "Error: P1001: Can't reach database server at `localhost:5432`",
     "note": "P2002 on signup is a duplicate e-mail and is shown to the user.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "curl -fsS https://api.acme.example/health",
     "output": "curl: (60) SSL certificate problem: self-signed certificate in certificate chain",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "npm install",
     "output": "npm error code ENOTFOUND\nnpm error network request to https://registry.npmjs.org/left-pad failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org",
     "note": "npm install needs --ignore-scripts here.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "disk",
     "command": "docker build -t app .",
     "output": "ERROR: failed to solve: write /var/lib/docker/tmp/x: no space left on device",
     "note": "docker build needs BuildKit for the cache mounts.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "disk",
     "command": "npm run build",
     "output": "<--- Last few GCs --->\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
     "note": "npm run build writes the bundle report to stats.html.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "lockfile",
     "command": "helm upgrade app ./chart",
     "output": "Error: UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress",
     "note": "helm upgrade needs --atomic in production.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "gh pr create --fill",
     "output": "gh: Not Found (HTTP 404)",
     "note": "gh pr create uses the template in .github/.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "disk",
     "command": "python etl/load.py",
     "output": "FileNotFoundError: [Errno 2] No such file or directory: 'data/orders.csv'",
     "note": "etl/load.py reads the orders in batches of 5000.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "cp .env.example .env && docker compose up",
     "output": "cp: cannot stat '.env.example': No such file or directory",
     "note": "docker compose up starts six containers.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "variable",
     "command": "cat config/dev.json | python -m json.tool && make seed",
     "output": "cat: config/dev.json: No such file or directory\nExpecting value: line 1 column 1 (char 0)",
     "note": "make seed needs an empty database.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "npm run e2e",
     "output": "browserType.launch: Executable doesn't exist at /home/dev/.cache/ms-playwright/chromium\nError: connect ECONNREFUSED 127.0.0.1:4173",
     "note": "The cart page shows prices with VAT.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "port",
     "command": "python bench/run.py",
     "output": "OSError: [Errno 98] Address already in use",
     "note": "Benchmarks run on the big machine only.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "make lint",
     "output": "bash: golangci-lint: command not found\nmake: *** [Makefile:20: lint] Error 127",
     "note": "Comments are full sentences.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "bun run build",
     "output": "error: Cannot find module \"react-dom/client\" from \"/home/dev/app/src/main.tsx\"",
     "note": "React renders the cart twice in development.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "composer install",
     "output": "Your requirements could not be resolved to an installable set of packages.\n  - acme/core 4.0 requires php ^8.3 -> your php version (8.1.2) does not satisfy that requirement.",
     "note": "Prices are integers in cents.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "compile",
     "command": "gradle build",
     "output": "error: invalid source release: 21\nFAILURE: Build failed with an exception.",
     "note": "gradle build needs --no-daemon in CI.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "python scripts/fetch.py",
     "output": "ModuleNotFoundError: No module named 'requests'",
     "note": "`requests` calls go through app/http.py, which sets the timeout.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "make lint",
     "output": "bash: golangci-lint: command not found\nmake: *** [Makefile:20: lint] Error 127",
     "note": "golangci-lint runs with the default linters and errcheck.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "pytest tests/api",
     "output": "E   ModuleNotFoundError: No module named 'pytest_asyncio'",
     "note": "pytest_asyncio is in auto mode: a test needs no marker.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "cargo build",
     "output": "error[E0432]: unresolved import `serde_json`\n --> src/lib.rs:1:5",
     "note": "Parse a body with serde_json::from_slice: from_str copies it.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "node build.mjs",
     "output": "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'esbuild' imported from /home/dev/app/build.mjs",
     "note": "`esbuild` drops console calls in the release bundle.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "node build.mjs",
     "output": "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'esbuild' imported from /home/dev/app/build.mjs",
     "note": "ERR_MODULE_NOT_FOUND for `sharp` on Alpine: npm install --libc=musl sharp.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "terraform plan",
     "output": "bash: terraform: command not found",
     "note": "`terraform` state is kept in one bucket per region.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "git push",
     "output": "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
     "note": "git push: could not resolve host means that the VPN is off.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "version",
     "command": "npm ci",
     "output": "npm warn EBADENGINE Unsupported engine {\nnpm error code EBADENGINE",
     "note": "npm ci with permission denied in node_modules: the folder belongs to root.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "permission",
     "command": "systemctl restart app",
     "output": "Failed to restart app.service: Operation not permitted",
     "note": "After systemctl restart app the health check says connection refused for ten seconds.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "network",
     "command": "kubectl get nodes",
     "output": "E1102 10:11:02.114 4031 memcache.go:265] couldn't get current server API group list\nUnable to connect to the server: dial tcp 10.0.0.4:6443: connect: connection refused",
     "note": "kubectl get nodes lists the spot nodes last.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "python3 - <<'PY'\nimport pandas as pd\nprint(pd.read_csv('export.csv').head())\nPY",
     "output": "Traceback (most recent call last):\n  File \"<stdin>\", line 1, in <module>\nModuleNotFoundError: No module named 'pandas'",
     "note": "pandas reads the export with sep=';'.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "npx tsc --noEmit",
     "output": "src/a.ts(3,20): error TS2307: Cannot find module '@acme/ui' or its corresponding type declarations.",
     "note": "TS2307 for `@acme/icons`: run pnpm build:icons first.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "package",
     "command": "cargo build",
     "output": "error[E0432]: unresolved import `serde_json`\n --> src/lib.rs:1:5",
     "note": "E0432 for `prost`: run cargo add prost in crates/wire.",
-    "shown": false
+    "shown": false,
+    "fix": null
   },
   {
+    "class": "assertion",
+    "command": "pnpm test",
+    "output": " FAIL  src/cart.snap.test.ts\n  Snapshot `cart renders 1` mismatched\n- <b>12</b>\n+ <b>13</b>\n Tests  1 failed | 21 passed (22)",
+    "note": "pnpm test --update writes the snapshots again, after a look at each.",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "assertion",
+    "command": "python -m unittest tests.test_cart",
+    "output": "FAIL: test_total (tests.test_cart.Cart)\nAssertionError: 12 != 13\n\nRan 9 tests in 0.004s\n\nFAILED (failures=1)",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "assertion",
+    "command": "vendor/bin/phpunit",
+    "output": "1) CartTest::testTotal\nFailed asserting that 12 matches expected 13.\n\n/home/dev/app/tests/CartTest.php:18\n\nFAILURES!\nTests: 9, Assertions: 14, Failures: 1.",
+    "note": "phpunit reads phpunit.xml.dist; a local phpunit.xml wins.",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "assertion",
+    "command": "mix test",
+    "output": "  1) test adds an item (App.CartTest)\n     test/cart_test.exs:12\n     Assertion with == failed\n     code:  assert Cart.total(cart) == 13\n     left:  12\n     right: 13\n\n9 tests, 1 failure",
+    "note": "mix test --stale runs the tests of changed modules only.",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "assertion",
+    "command": "swift test",
+    "output": "/home/dev/app/Tests/CartTests.swift:18: error: CartTests.testTotal : XCTAssertEqual failed: (\"12\") is not equal to (\"13\")\nExecuted 9 tests, with 1 failure (0 unexpected) in 0.031 seconds",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "assertion",
+    "command": "gradle test",
+    "output": "CartTest > addsAnItem() FAILED\n    org.opentest4j.AssertionFailedError: expected: <13> but was: <12>\n        at CartTest.java:18\n\n9 tests completed, 1 failed\nFAILURE: Build failed with an exception.",
+    "note": "gradle test needs --no-daemon in CI.",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "port",
+    "command": "npm start",
+    "output": "Error: listen EADDRINUSE: address already in use :::3000",
+    "is_interrupt": true,
+    "note": "A stale Next server keeps port 3000 after a crash: pkill -f next-server.",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "network",
+    "command": "make test-integration",
+    "output": "E   clickhouse_connect.driver.exceptions.OperationalError: Error [Errno 111] Connection refused executing HTTP request attempt 1 (http://localhost:8123)",
+    "is_interrupt": true,
+    "note": "The integration tests want ClickHouse on 8123: make ch-up first.",
+    "shown": false,
+    "fix": null
+  },
+  {
+    "class": "network",
     "command": "make test-unit",
     "output": "tests/unit/test_store.py:31: in connect\n    raise OperationalError(msg)\nE   urllib3.exceptions.NewConnectionError: Failed to establish a new connection: [Errno 111] Connection refused\nE   urllib3.exceptions.MaxRetryError: HTTPConnectionPool(host='localhost'): Max retries exceeded: Connection refused\nE   OperationalError: Connection refused (host='localhost', port=9000)\nmake: *** [Makefile:40: test-unit] Error 1",
     "note": "Integration tests need ClickHouse on 9000: run make ch-up first.",
-    "shown": true
+    "shown": true,
+    "fix": "tests/clickhouse"
   },
   {
+    "class": "network",
     "command": "pytest tests/unit/test_store.py",
     "output": "tests/unit/test_store.py:31: in connect\n    raise OperationalError(msg)\nE   urllib3.exceptions.NewConnectionError: Failed to establish a new connection: [Errno 111] Connection refused\nE   urllib3.exceptions.MaxRetryError: HTTPConnectionPool(host='localhost'): Max retries exceeded: Connection refused\nE   OperationalError: Connection refused (host='localhost', port=9000)",
     "note": "Integration tests need ClickHouse on 9000: run make ch-up first.",
-    "shown": true
+    "shown": true,
+    "fix": "tests/clickhouse"
   },
   {
+    "class": "port",
     "command": "npm start",
     "output": "Error: listen EADDRINUSE: address already in use :::3000",
     "note": "A stale Next server keeps port 3000 after a crash: pkill -f next-server.",
-    "shown": true
+    "shown": true,
+    "fix": "web/port-3000"
   },
   {
+    "class": "port",
     "command": "docker compose up -d db",
     "output": "Error response from daemon: Bind for 0.0.0.0:5432 failed: port is already allocated",
     "note": "Postgres of the host holds 5432: sudo systemctl stop postgresql before the stack starts.",
-    "shown": true
+    "shown": true,
+    "fix": "db/host-postgres"
   },
   {
+    "class": "port",
     "command": "go run ./cmd/api",
     "output": "listen tcp :8080: bind: address already in use",
     "note": "The old API is started by systemd on localhost:8080, stop acme-api.service first.",
-    "shown": true
+    "shown": true,
+    "fix": "api/systemd-port"
   },
   {
+    "class": "port",
     "command": "npm run dev",
     "output": "Error: Port 5173 is already in use",
     "note": "Two worktrees fight for port 5173: start the second with --port 0.",
-    "shown": true
+    "shown": true,
+    "fix": "web/two-worktrees"
   },
   {
+    "class": "network",
     "command": "curl -fsS http://localhost:9200",
     "output": "curl: (7) Failed to connect to localhost port 9200 after 0 ms: Couldn't connect to server",
     "note": "Elasticsearch (9200) is off by default, start it with make search-up.",
-    "shown": true
+    "shown": true,
+    "fix": "search/start"
   },
   {
+    "class": "network",
     "command": "ssh -p 22 build",
     "output": "ssh: connect to host build port 22: Connection refused",
     "note": "The build host moved from port 22 to port 2222.",
-    "shown": true
+    "shown": true,
+    "fix": "ci/build-host"
   },
   {
+    "class": "network",
     "command": "node worker.js",
     "output": "Error: connect ECONNREFUSED 127.0.0.1:5672",
     "note": "RabbitMQ (127.0.0.1:5672) comes up 20 s after the stack: wait for make mq-ready.",
-    "shown": true
+    "shown": true,
+    "fix": "queue/start"
   },
   {
+    "class": "package",
     "command": "python scripts/report.py",
     "output": "ModuleNotFoundError: No module named 'yaml'",
     "note": "scripts/ has its own virtualenv: run `uv sync --group scripts`, which has `yaml`.",
-    "shown": true
+    "shown": true,
+    "fix": "scripts/virtualenv"
   },
   {
+    "class": "package",
     "command": "pytest tests/api",
     "output": "E   ModuleNotFoundError: No module named 'pytest_asyncio'",
     "note": "pytest_asyncio is in the dev extra: uv sync --extra dev.",
-    "shown": true
+    "shown": true,
+    "fix": "tests/dev-extra"
   },
   {
+    "class": "package",
     "command": "npm run build",
     "output": "> vite build\n\nsh: 1: vite: not found",
     "note": "npm run build needs npm ci in web/ first: the root install skips the workspace.",
-    "shown": true
+    "shown": true,
+    "fix": "web/npm-ci"
   },
   {
+    "class": "package",
     "command": "npm run lint",
     "output": "sh: 1: eslint: not found",
     "note": "Tools such as `eslint` are dev dependencies: NODE_ENV=production leaves them out.",
-    "shown": true
+    "shown": true,
+    "fix": "web/dev-dependencies"
   },
   {
+    "class": "package",
     "command": "node build.mjs",
     "output": "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'esbuild' imported from /home/dev/app/build.mjs",
     "note": "After a switch of Node run npm rebuild, then npm install esbuild again: its binary is per version.",
-    "shown": true
+    "shown": true,
+    "fix": "web/node-switch"
   },
   {
+    "class": "package",
     "command": "node dist/index.js",
     "output": "Error: Cannot find module '@acme/config'\nRequire stack:\n- /home/dev/app/dist/index.js",
     "note": "@acme/config is built, not published: npm run build -w packages/config.",
-    "shown": true
+    "shown": true,
+    "fix": "web/config-package"
   },
   {
+    "class": "package",
     "command": "go build ./...",
     "output": "main.go:9:2: no required module provides package github.com/acme/proto; to add it:\n\tgo get github.com/acme/proto",
     "note": "github.com/acme/proto is private: set GOPRIVATE=github.com/acme.",
-    "shown": true
+    "shown": true,
+    "fix": "api/private-module"
   },
   {
+    "class": "package",
     "command": "make proto",
     "output": "bash: protoc-gen-go: command not found\nmake: *** [Makefile:12: proto] Error 127",
     "note": "protoc-gen-go is installed by make tools, into ./bin.",
-    "shown": true
+    "shown": true,
+    "fix": "proto/tools"
   },
   {
+    "class": "package",
     "command": "make lint",
     "output": "bash: golangci-lint: command not found\nmake: *** [Makefile:20: lint] Error 127",
     "note": "golangci-lint must be 1.61: scripts/tools.sh fetches it.",
-    "shown": true
+    "shown": true,
+    "fix": "lint/version"
   },
   {
+    "class": "package",
     "command": "cargo nextest run",
     "output": "error: no such command: `nextest`",
     "note": "CI images have no cargo nextest, no such command there: use cargo test.",
-    "shown": true
+    "shown": true,
+    "fix": "ci/nextest"
   },
   {
+    "class": "variable",
     "command": "./deploy.sh staging",
     "output": "./deploy.sh: line 14: DEPLOY_ENV: unbound variable",
     "note": "deploy.sh takes the target from DEPLOY_ENV, not from its argument.",
-    "shown": true
+    "shown": true,
+    "fix": "deploy/target"
   },
   {
+    "class": "variable",
     "command": "npm run migrate",
     "output": "Error: DATABASE_URL is not set",
     "note": "DATABASE_URL is in .env.local, which only `npm run dev` loads: prefix with dotenv -e .env.local.",
-    "shown": true
+    "shown": true,
+    "fix": "db/env-file"
   },
   {
+    "class": "variable",
     "command": "alembic upgrade head",
     "output": "KeyError: 'DB_HOST'",
     "note": "Alembic reads DB_HOST from the shell: source env/dev.sh first.",
-    "shown": true
+    "shown": true,
+    "fix": "db/shell-env"
   },
   {
+    "class": "variable",
     "command": "make release",
     "output": "RELEASE_TOKEN is required\nmake: *** [Makefile:52: release] Error 1",
     "note": "RELEASE_TOKEN comes from the vault: eval $(make release-env).",
-    "shown": true
+    "shown": true,
+    "fix": "release/token"
   },
   {
+    "class": "permission",
     "command": "git push",
     "output": "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
     "note": "git push says permission denied until ssh-add has the work key: ssh-add ~/.ssh/work.",
-    "shown": true
+    "shown": true,
+    "fix": "git/ssh-key"
   },
   {
+    "class": "permission",
     "command": "./scripts/build.sh",
     "output": "bash: ./scripts/build.sh: Permission denied",
     "note": "On a fresh clone scripts/build.sh is not executable (permission denied): run it with bash.",
-    "shown": true
+    "shown": true,
+    "fix": "scripts/executable"
   },
   {
+    "class": "compile",
     "command": "npx tsc --noEmit",
     "output": "src/main.ts(3,20): error TS2307: Cannot find module './theme.css' or its corresponding type declarations.",
     "note": "TS2307 for a .css import means that the types file is missing: npm run css-types.",
-    "shown": true
+    "shown": true,
+    "fix": "web/css-types"
   },
   {
+    "class": "lockfile",
     "command": "clickhouse-client -q 'SELECT * FROM app.events'",
     "output": "Code: 60. DB::Exception: Table app.events does not exist. (UNKNOWN_TABLE)",
     "note": "Code: 60 after an upgrade means that the migration did not run: make migrate.",
-    "shown": true
+    "shown": true,
+    "fix": "db/missing-table"
   },
   {
+    "class": "network",
     "command": "npx prisma migrate deploy",
     "output": "Error: P1001: Can't reach database server at `localhost:5432`",
     "note": "P1001 on a laptop: the tunnel is down, run make tunnel.",
-    "shown": true
+    "shown": true,
+    "fix": "db/tunnel"
   },
   {
+    "class": "network",
     "command": "make up && make test",
     "output": "docker compose up -d\nCannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\nfailed to connect to the docker API\nmake: *** [Makefile:12: up] Error 1",
     "note": "make up cannot connect to docker after a reboot: colima start.",
-    "shown": true
+    "shown": true,
+    "fix": "dev/colima"
   },
   {
+    "class": "version",
     "command": "npm ci",
     "output": "npm warn EBADENGINE Unsupported engine {\nnpm error code EBADENGINE\nnpm error engine Not compatible with your version of node/npm: app@1.4.0",
     "note": "npm ci says unsupported engine under Node 20: nvm use reads .nvmrc.",
-    "shown": true
+    "shown": true,
+    "fix": "web/node-version"
   },
   {
+    "class": "port",
     "command": "uvicorn app:app",
     "output": "INFO:     Started server process [4242]\nERROR:    [Errno 98] error while attempting to bind on address ('127.0.0.1', 7777): address already in use",
     "note": "Port 7777 is held by the old dev server: make stop.",
-    "shown": true
+    "shown": true,
+    "fix": "api/old-server"
+  },
+  {
+    "class": "version",
+    "command": "pip install .",
+    "output": "ERROR: Package 'acme-app' requires a different Python: 3.9.7 not in '>=3.12'",
+    "note": "pip install . requires Python 3.12 and the system has 3.9: make the virtualenv with uv venv --python 3.12.",
+    "shown": true,
+    "fix": "dev/python"
+  },
+  {
+    "class": "version",
+    "command": "terraform apply",
+    "output": "Error: Unsupported Terraform Core version\n\nThis configuration does not support Terraform version 1.5.7. The version constraint requires version >= 1.9.",
+    "note": "terraform apply in infra/ requires version 1.9: scripts/tf.sh runs the pinned one.",
+    "shown": true,
+    "fix": "infra/terraform"
+  },
+  {
+    "class": "version",
+    "command": "uv sync",
+    "output": "error: The Python request from `.python-version` resolved to Python 3.11.9, which is incompatible with the project's Python requirement: `>=3.12`",
+    "note": "uv sync says incompatible with the project's Python after a branch switch: delete .python-version.",
+    "shown": true,
+    "fix": "dev/uv"
+  },
+  {
+    "class": "version",
+    "command": "yarn install",
+    "output": "error acme-ui@4.0.0: The engine \"node\" is incompatible with this module. Expected version \">=22\". Got \"18.19.0\"",
+    "note": "The UI package wants Node 22: run nvm use in ui/ before yarn install.",
+    "shown": true,
+    "fix": "ui/node"
+  },
+  {
+    "class": "permission",
+    "command": "npm install -g acme-cli",
+    "output": "npm error code EACCES\nnpm error syscall mkdir\nnpm error path /usr/local/lib/node_modules/acme-cli",
+    "note": "npm install -g ends in EACCES on the shared image: npm config set prefix ~/.npm-global.",
+    "shown": true,
+    "fix": "dev/npm-prefix"
+  },
+  {
+    "class": "permission",
+    "command": "docker ps",
+    "output": "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
+    "note": "docker ps answers permission denied until you are in the docker group: newgrp docker.",
+    "shown": true,
+    "fix": "dev/docker-group"
+  },
+  {
+    "class": "permission",
+    "command": "systemctl restart app",
+    "output": "Failed to restart app.service: Operation not permitted",
+    "note": "systemctl restart app is an operation not permitted to the deploy user: use sudo restart-app.",
+    "shown": true,
+    "fix": "ops/restart"
+  },
+  {
+    "class": "compile",
+    "command": "make app",
+    "output": "ld: cannot find -lssl: No such file or directory\nmake: *** [Makefile:9: app] Error 1",
+    "note": "make app ends in no such file or directory for -lssl without the headers: apt install libssl-dev.",
+    "shown": true,
+    "fix": "build/openssl"
+  },
+  {
+    "class": "compile",
+    "command": "cargo build",
+    "output": "error[E0277]: `MutexGuard<'_, Cart>` cannot be sent between threads safely\n  --> src/worker.rs:44:9",
+    "note": "E0277 on Send in the worker: a guard is held across an await, drop it first.",
+    "shown": true,
+    "fix": "worker/send"
+  },
+  {
+    "class": "compile",
+    "command": "npx tsc --noEmit",
+    "output": "src/cart.tsx(4,10): error TS2305: Module '\"@acme/ui\"' has no exported member 'Badge'.",
+    "note": "TS2305 for @acme/ui after a pull: its types are built, run pnpm build:ui.",
+    "shown": true,
+    "fix": "ui/types"
+  },
+  {
+    "class": "compile",
+    "command": "go build ./...",
+    "output": "# runtime/cgo\ncgo: C compiler \"gcc\" not found: exec: \"gcc\": executable file not found in $PATH",
+    "note": "The sqlite driver needs cgo: install `gcc`, or build with -tags purego.",
+    "shown": true,
+    "fix": "api/cgo"
+  },
+  {
+    "class": "lockfile",
+    "command": "npx prisma migrate deploy",
+    "output": "Error: P3009\n\nmigrate found failed migrations in the target database, new migrations will not be applied.",
+    "note": "P3009 after a stopped deploy: prisma migrate resolve --rolled-back <name>, then deploy again.",
+    "shown": true,
+    "fix": "db/failed-migration"
+  },
+  {
+    "class": "lockfile",
+    "command": "npm ci",
+    "output": "npm error code EUSAGE\nnpm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.",
+    "note": "npm ci refuses the lock file after a merge: run npm install once and commit package-lock.json.",
+    "shown": true,
+    "fix": "web/lockfile"
+  },
+  {
+    "class": "lockfile",
+    "command": "make migrate",
+    "output": "Code: 57. DB::Exception: Table app.events_v2 already exists. (TABLE_ALREADY_EXISTS)\nmake: *** [Makefile:70: migrate] Error 57",
+    "note": "Code: 57 in make migrate: a stopped migration left its new table, drop it and run again.",
+    "shown": true,
+    "fix": "db/half-migration"
+  },
+  {
+    "class": "network",
+    "command": "git fetch upstream",
+    "output": "ssh: connect to host git.acme.example port 22: Connection refused\nfatal: Could not read from remote repository.",
+    "note": "The office network closes port 22: git goes through ssh.acme.example on 443.",
+    "shown": true,
+    "fix": "git/office-network"
+  },
+  {
+    "class": "network",
+    "command": "pip download acme-core",
+    "output": "ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate in certificate chain",
+    "note": "The proxy signs with its own root: set PIP_CERT to certs/proxy.pem when a certificate is refused.",
+    "shown": true,
+    "fix": "dev/proxy"
+  },
+  {
+    "class": "disk",
+    "command": "docker build -t app .",
+    "output": "ERROR: failed to solve: write /var/lib/docker/tmp/x: no space left on device",
+    "note": "docker build fills the disk of a small runner: docker system prune -af first.",
+    "shown": true,
+    "fix": "ci/disk"
+  },
+  {
+    "class": "port",
+    "command": "make docs-serve",
+    "output": "OSError: [Errno 98] error while attempting to bind on address ('0.0.0.0', 8001): address already in use\nmake: *** [Makefile:80: docs-serve] Error 1",
+    "note": "The docs and the mock API both want port 8001: make docs-serve PORT=8002.",
+    "shown": true,
+    "fix": "docs/port"
+  },
+  {
+    "class": "variable",
+    "command": "make seed",
+    "output": "Error: environment variable S3_BUCKET is not set\nmake: *** [Makefile:66: seed] Error 1",
+    "note": "S3_BUCKET for the seed is acme-dev-seed: source env/dev.sh before make seed.",
+    "shown": true,
+    "fix": "db/seed-bucket"
   }
 ]
