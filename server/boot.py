@@ -2026,6 +2026,16 @@ def register_readiness_checks(ch: Any) -> None:
     # replica at once, and an LB with no ready backend would cut off the
     # /v1/admin/models routes that finish it (the middleware keeps them open).
     readiness.register("model_work_gate", model_work_gate.readiness_check, required=False)
+    # Reported, not required: through a journal store outage every change is still served
+    # and waits in the outbox, so no replica leaves rotation for it.
+    from server.workers import governance_journal_health
+
+    readiness.register(
+        "governance_journal",
+        governance_journal_health.readiness_check,
+        required=False,
+        ttl_s=15.0,
+    )
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)

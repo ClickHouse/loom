@@ -2659,6 +2659,15 @@ windows.
   drop, so a boot that stopped between the two runs the drop again, on a partition that is
   already gone.
 
+- **The governance journal drainer** drops a day of `loom.governance_outbox` with
+  `ALTER TABLE loom.governance_outbox DROP PARTITION ID` (the id is the day, `YYYYMMDD`)
+  once the day ended 8 days ago, lies behind the drain's watermark, and the journal holds
+  each of its rows (`server/core/store/governance_outbox.py`,
+  [governance journal](governance-journal.md#the-drainer)). The table is
+  `PARTITION BY toDate(committed_at)`, so the drop rewrites no part and is done when the
+  statement returns; it carries `max_partition_size_to_drop = 0`. No row of the outbox
+  leaves any other way.
+
 - **`skill.delete`** removes the text an administrator asked to remove with one
   `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows
   below the `delete` row it wrote first (`server/identity/store/skills.py`). The statement

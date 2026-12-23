@@ -327,6 +327,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.demonstrate": {"page": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind answers no `embedding_models`, which a miss, an unchanged
+    # poll and a chunk key leave out too: `ignored_args` alone tells.
+    "memory.get": {"include_embedding_models": ""},
     # A server a release behind writes each entry with no end, so reads keep serving it,
     # and answers no `valid_to_written`.
     "memory.import": {"entries[].valid_to": "valid_to_written"},

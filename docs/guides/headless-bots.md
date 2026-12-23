@@ -516,10 +516,11 @@ person and no `audience` asked, it exchanges a person assertion signed by the bo
 and keeps no grant. The same `DelegationRequired` comes back for anyone the group consent
 does not cover, a member who opted out included, and for a person whose own consent binds
 audiences; their approval then gives a consent of their own, which `token_for` uses first
-from then on. A group consent binds no audience, so `token_for(person, audience=...)`
-never exchanges a person assertion: with no grant it raises `DelegationRequired` with a
-link that asks for that audience. A login handle that is no address is never exchanged
-this way.
+from then on. Once they revoke a consent bound to audiences, the group path still raises
+`DelegationRequired` for them until about 21 minutes after its approval. A group consent
+binds no audience, so `token_for(person, audience=...)` never exchanges a person
+assertion: with no grant it raises `DelegationRequired` with a link that asks for that
+audience. A login handle that is no address is never exchanged this way.
 
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
 process's memory, and the SDK logs a warning: a restart, or another replica, asks every

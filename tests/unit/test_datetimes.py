@@ -8,9 +8,9 @@ depend on it. Pure function — no env / CH / API key needed.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
-from server.core.datetimes import parse_iso_aware, parse_iso_dt
+from server.core.datetimes import as_aware_utc, parse_iso_aware, parse_iso_dt
 
 
 def test_date_only_becomes_midnight() -> None:
@@ -84,3 +84,13 @@ def test_an_aware_parse_converts_the_offset_and_refuses_a_naive_time() -> None:
     )
     assert parse_iso_aware("2024-03-01T12:30:45") is None
     assert parse_iso_aware(None) is None and parse_iso_aware("soon") is None
+
+
+def test_as_aware_utc_takes_a_naive_time_as_utc_and_converts_an_aware_one() -> None:
+    naive = datetime(2024, 3, 1, 12, 30)
+    assert as_aware_utc(naive) == naive.replace(tzinfo=UTC)
+    offset = datetime(2024, 3, 1, 17, 30, tzinfo=timezone(timedelta(hours=5)))
+    converted = as_aware_utc(offset)
+    assert converted == offset and converted.tzinfo is UTC
+    assert converted.hour == 12
+    assert as_aware_utc("2024-03-01") is None

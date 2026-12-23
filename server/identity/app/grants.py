@@ -1,4 +1,4 @@
-"""grants.{create,list,revoke,approve} handlers."""
+"""grants.{create,list,resolve,revoke,approve} handlers."""
 
 from __future__ import annotations
 
@@ -9,12 +9,17 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.auth import bot_flags
+from server.auth import aliases, bot_flags
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
-from server.core.errors import GrantBusyError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    GrantBusyError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.principals import PUBLIC, is_public
 from server.identity.api.models_grants import (
@@ -26,13 +31,16 @@ from server.identity.api.models_grants import (
     GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
+    GrantsResolveInput,
+    GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
     _GrantEntry,
     _PendingForMeEntry,
+    _ResolvedGrant,
 )
 from server.identity.app.namespace_autoregister import refuse_new_name
-from server.identity.domain.grants import GrantState, PendingGrant
+from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
@@ -368,7 +376,12 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     scope = ("grants.list", input.org, input.namespace)
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
     people = await grants_repo.people_page(
-        input.org, input.namespace, after=after, limit=input.limit + 1
+        input.org,
+        input.namespace,
+        after=after,
+        limit=input.limit + 1,
+        # A listing waits for no other replica's write: it decides no grant.
+        held=await aliases.alias_holders(input.org, (), granted_on=[input.namespace], fresh=False),
     )
     page, truncated = people[: input.limit], len(people) > input.limit
     entries = [
@@ -389,6 +402,48 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     if truncated:
         next_cursor = encode_bound_cursor(scope, page[-1].granted_at, page[-1].subject)
     return GrantsListOutput(rows=entries, next_cursor=next_cursor, truncated=truncated)
+
+
+async def handle_grants_resolve(input: GrantsResolveInput) -> GrantsResolveOutput:
+    """Each spelling sent, in order, with the person's live grant on the namespace, as
+    grants.list lists the person, or none. A spelling folds as grants.list folds a stored
+    subject, by the one map every grant fold reads (`aliases.alias_holders`): onto the
+    person whose login handle, verified email or verified alias it is, the person
+    grants.create writes a grant to it for, else onto itself. Only the rows the gate reads
+    answer for the person: a row stored under an address only a verified alias ties admits
+    nobody, so it covers no one. The answer names no spelling but those sent and the stored
+    subjects grants.list names, and none for a person with no such row there. Every read
+    sees a grant or an alias another replica just wrote, as the caller's next grant write
+    follows the answer. A read that fails refuses the call (503), never answering a
+    spelling as ungranted."""
+    spellings = list(dict.fromkeys(input.subjects))
+    try:
+        held = await aliases.alias_holders(input.org, spellings, granted_on=[input.namespace])
+        covers = await grants_repo.covering(input.org, input.namespace, spellings, held=held)
+    except LoomServerError:
+        raise
+    except Exception as e:  # an unread directory is never answered as no grant
+        log.warning("grants.resolve: the grants or the directory were not read", exc_info=True)
+        raise BackendUnavailableError(
+            "The namespace's grants or the account directory could not be read, so nothing "
+            "was answered; resend the call.",
+            reason="grant_directory_unread",
+            retryable=True,
+        ) from e
+    return GrantsResolveOutput(rows=[_resolved(s, covers.get(s)) for s in input.subjects])
+
+
+def _resolved(asked: str, cover: GrantCover | None) -> _ResolvedGrant:
+    if cover is None:
+        return _ResolvedGrant(asked=asked)
+    return _ResolvedGrant(
+        asked=asked,
+        subject=cover.subject,
+        role=cover.role,
+        status=cover.status,
+        granted_at=cover.granted_at,
+        granted_by=cover.granted_by,
+    )
 
 
 # At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a

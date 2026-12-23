@@ -15910,7 +15910,18 @@ in ClickHouse as before.
      `tests/unit/test_erasure_suppressions.py` check N's side; the mixed-version gate
      does not check this rule.
 
-696. **A branch is registered from its entry as the entry reads under its account
+696. **`memory.get` names the embedding models holding a vector of the row**
+     (`include_embedding_models` in, `embedding_models` out; no migration, no stored
+     form): N answers `embedding_models` on a read that sends `include_embedding_models`,
+     from one keyed read of the row's `loom.memory_embeddings` rows under either
+     authority. N-1 ignores the field, as rule 12 says, names it in `ignored_args` and
+     answers without `embedding_models`; `APPLIED_FIELDS` names the field, so the SDKs
+     raise their not-applied error. Nothing is stored, so a rollback leaves nothing
+     behind. `tests/unit/test_memory_get_if_version.py` and
+     `tests/unit/test_live_vectors.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+697. **A branch is registered from its entry as the entry reads under its account
      claim** (no migration, no stored form, no wire field): N's `code.repo.add_branch`
      reads what the branch takes from its entry (classification, join rule, token, git
      proxy identity and indexing rules) once the remote has answered, under the entry's

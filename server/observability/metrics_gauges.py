@@ -2007,9 +2007,88 @@ def register_state_gauges(
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
         _register_security_canary_gauges(meter)
+        _register_governance_journal_gauges(meter)
         log.info("loom state gauges registered")
     except Exception as e:  # noqa: BLE001 — gauge wiring must not stop startup
         log.warning("state gauge registration failed: %s", e)
+
+
+def _register_governance_journal_gauges(meter: Any) -> None:
+    """The governance outbox's drain, as this process's drainer passes last left it: a
+    process that holds no journal lease, waits for the genesis, has no journal store or
+    may no longer run passes reports no reading, so `LoomGovernanceJournalFailing` has no
+    series without a store. The straggler and refused-write counts are this process's own
+    since it started."""
+    from opentelemetry.metrics import Observation
+
+    def _drained(name: str) -> Callable[[Any], Any]:
+        def cb(_options: Any) -> Any:
+            from server.workers import governance_journal_drainer as drainer
+            from server.workers import leader
+
+            # A process whose workers lease went stale runs no more passes: the holder's
+            # reading counts, until the supervisor's stop drops this one's. `fresh`, not
+            # `held`: a workers child, where the drainer runs by default, never holds it.
+            lease = leader.current()
+            if lease is not None and not lease.fresh():
+                return []
+            state = drainer.state()
+            return [Observation(int(getattr(state, name)))] if state.measured else []
+
+        return cb
+
+    def _stragglers_cb(_options: Any) -> Any:
+        from server.workers import governance_journal_drainer as drainer
+
+        state = drainer.state()
+        return [Observation(state.stragglers_total)] if state.configured else []
+
+    def _failed_cb(_options: Any) -> Any:
+        from server.core import governance_journal
+
+        if governance_journal.store() is None:
+            return []
+        return [
+            Observation(governance_journal.FAILED[effect], attributes={"effect": effect})
+            for effect in ("restrictive", "widening")
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.governance.outbox_undrained",
+        callbacks=[_drained("undrained")],
+        description="Governance outbox rows committed after the journal's watermark, as "
+        "the drainer's last pass counted them",
+        unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.governance.outbox_oldest_undrained_seconds",
+        callbacks=[_drained("oldest_undrained_seconds")],
+        description="Seconds the oldest governance outbox row has waited for the journal, "
+        "a straggler appended late included; above 60 the store is down or the drainer "
+        "does not run",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.governance.journal_lag_seconds",
+        callbacks=[_drained("lag_seconds")],
+        description="The longest a record of the drainer's last pass with appends waited "
+        "between its commit and its append",
+        unit="s",
+    )
+    meter.create_observable_counter(
+        name="loom.governance.outbox_stragglers",
+        callbacks=[_stragglers_cb],
+        description="Outbox rows this process's drainer found behind its hold-back and "
+        "appended late, since it started: a replica lagged past its measured delay",
+        unit="{row}",
+    )
+    meter.create_observable_counter(
+        name="loom.governance.outbox_failed",
+        callbacks=[_failed_cb],
+        description="Governance outbox writes this process saw refused since it started, by "
+        "effect; each refusal refused its change",
+        unit="{write}",
+    )
 
 
 def process_fd_reading() -> tuple[int, int]:

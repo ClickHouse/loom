@@ -46,10 +46,10 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter`, `sources` and `access` always render; `postgres` and `delivery`
-  render with `postgres.host`, under the Postgres memory authority. The thresholds are
-  starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
-  in `values.yaml`.
+  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always
+  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
+  authority. The thresholds are starting values: the ones the chart takes from
+  `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
   ([billing](billing.md#what-can-be-lost)).
@@ -811,13 +811,19 @@ First step: the outcome that rose.
   `delegation_inactive` while the setting is off, for a disabled bot until the revocation
   list holds its cutoff, and for a person whose account is not active. At the token
   endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
-  bot or person, an inactive account or an unprovisioned person. A disabled bot's
-  redemption and exchange answer `invalid_client` at its key proof, and with the setting
-  off the token endpoint answers `unauthorized_client` before any key is proved: neither
-  is counted. Once the revocation list holds a disabled bot or a SCIM deactivation, the
-  request answers `revoked` instead (or `invalid` where SCIM refuses first), which this
-  metric does not count. Turn the setting back on if that was not meant, or tell the
-  bot's owner which people left.
+  bot or person, an inactive account or an unprovisioned person, and a person-assertion
+  exchange for a member whose group-consent tokens are revoked while no live consent of
+  their own binds them: within about 21 minutes of approving a consent bound to audiences
+  that has since been revoked or approved again without them, or whose approval failed
+  after the revocation, or before an opt-out's row lands. Each such refusal stops within
+  those 21 minutes, or once the opt-out row lands, when it counts as `opted_out`; a bot
+  that needs the person sooner shows them a consent link (the refusal's `consent_link`, or
+  `delegation.consent_link`). A disabled bot's redemption and exchange answer
+  `invalid_client` at its key proof, and with the setting off the token endpoint answers
+  `unauthorized_client` before any key is proved: neither is counted. Once the revocation
+  list holds a disabled bot or a SCIM deactivation, the request answers `revoked` instead
+  (or `invalid` where SCIM refuses first), which this metric does not count. Turn the
+  setting back on if that was not meant, or tell the bot's owner which people left.
 - `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
   that do not hold. The people need to approve the bot again through a new consent link.
 - `opted_out`: a bot under an org admin's group consent keeps asking for members who
@@ -1613,6 +1619,108 @@ not be read: check that the source's credential may read the items' sharing, and
 source's group reads ([`LoomAccessListStale`](#loomaccessliststale)). `cut_off` rows
 point at an upstream slower than the search's deadline. Setting
 `knowledge_search_recheck_max_items` to 0 turns rechecks off while the source is fixed.
+
+## LoomGovernanceJournalFailing
+
+A governance outbox row has waited more than 60 seconds for the governance journal
+([governance journal](../architecture/governance-journal.md)). Every change is still served:
+its row waits in the outbox, and the `governance_journal_drainer` worker appends it once the
+store takes it, exactly once. Until then a restore to a point after the change would not
+replay it. The drainer reports `loom.governance.outbox_oldest_undrained_seconds` from the
+process that holds the journal lease: the age of the oldest row past the journal's
+watermark, or, while that process has not read the watermark yet, of the oldest row
+committed since it took the lease. With no journal store, while the genesis waits for every
+replica to run the outbox migration, from every process that does not hold the lease or
+whose workers stopped, and after a pass whose read of the outbox failed, it reports nothing
+and the rule stays quiet.
+
+First step: read the reason `/v1/health/ready` lists for the not-required check
+`governance_journal`, or run `loom doctor`, whose `governance_journal` line names the
+store, the failure and its repair:
+
+- `governance_journal_unavailable: bucket unreachable (…)` or `postgres unreachable (…)`:
+  check the store's credentials and network from a workers pod, and for a bucket that
+  object lock is on with no default retention
+  ([store setup](backup-and-recovery.md#governance-journal-store));
+- `no drainer pass in the last 60 s`: check that a workers process runs
+  (`LOOM_BACKGROUND_WORKERS`) and holds the workers lease, under which it runs the drainer,
+  that the drainer's pass takes the `governance_journal_drain` lease, and the
+  `governance_journal_drainer` row on Health → Workers;
+- `the drainer's last pass could not append to the journal store`: the store answers the
+  check's reads and failed the drainer's append, or the audit key does not open on the
+  workers process. The drainer's last error is on its row in `/v1/admin/workers.status`.
+  On a bucket, the `loom doctor` line `object lock is not enabled on the bucket` means the
+  store refuses every locked write: give the document bucket object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket)); the check
+  fails, and the alert fires once a row has waited 60 seconds, until it has;
+- `an outbox row has waited <n> s`: the drainer's passes fail before they append that
+  row, or fall behind; its last error is on its row in `/v1/admin/workers.status`;
+- `the drainer's last pass could not read the outbox`: the pass's read of the outbox
+  failed, whether the pass did or not. Check ClickHouse, or Postgres under the Postgres
+  memory authority, from a workers pod; the drainer's last error is on its row in
+  `/v1/admin/workers.status`;
+- `the audit key the journal signs under has no private part`: the key was blanked after
+  its retirement before the journal appended the record of its rotation, which that key
+  co-signs. Restore the key's private part from a backup of `loom.audit_keys` taken before
+  it was blanked; the next pass appends the rotation. The hourly upkeep keeps that key's
+  private part, so this follows only a key blanked by hand, or by a server of the previous
+  release during a rolling upgrade.
+
+A store that answers can show its chain written over, removed or out of order. The drainer
+then appends nothing until the store is repaired, and the outbox keeps each row. The check
+names the fault when its own read shows it. Otherwise it reads
+`the journal store shows a record written over, removed or out of its chain`, and the
+drainer's last error, on its row in `/v1/admin/workers.status`, names the fault.
+`loom governance-journal export --out DIR` exits 4 and names the first record that does
+not verify. The faults:
+
+- `loom.governance_journal_head does not name the journal's last record (<n>)`, in
+  Postgres: the head row, which the server's role may update, names a record other than
+  the journal's last row, record `<n>`, or is gone. An append would chain from the head
+  row, so none runs. The export names `record <m> (loom.governance_journal_head)` with
+  `gap`. As the server's role, which owns the head table, write the head row again from the
+  last row, then find out what moved it:
+
+  ```sql
+  INSERT INTO loom.governance_journal_head (id, seq, record_hash)
+  VALUES (
+      1,
+      coalesce((SELECT max(seq) FROM loom.governance_journal), 0),
+      coalesce(
+          (SELECT record_hash FROM loom.governance_journal ORDER BY seq DESC LIMIT 1),
+          decode(repeat('00', 32), 'hex')
+      )
+  )
+  ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, record_hash = excluded.record_hash;
+  ```
+
+  With an empty journal, it writes `seq` 0 and 32 zero bytes, as the migration does.
+
+- `journal object <n> does not follow the one before (…)` or
+  `journal object <n> names no first record`, on a bucket: object `<n>`, written after the
+  chain, has a header that claims records another object holds or names no first seq. A
+  header is only its writer's word, so the drainer chains after no such object. When the
+  export names no earlier object as `overwritten`, object `<n>` came from a writer the
+  bucket policy should have refused. Delete each version of
+  `<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/seq/<n>` (`<n>` as 20 digits) and of every
+  object after it, by version id (`aws s3api list-object-versions`, then
+  `aws s3api delete-object --version-id`), and narrow the policy
+  ([store setup](backup-and-recovery.md#governance-journal-store)). A version under its
+  compliance retention cannot be deleted before the retention ends, and the journal stays
+  stopped until then.
+
+- `the journal holds its genesis, and no record of it reads`, on a bucket: a delete marker
+  over the first object hides every record, while the genesis marker shows the journal
+  holds one, so the drainer appends no second genesis. The export names `record 1` with
+  `overwritten`. Delete the delete marker by its version id
+  (`aws s3api list-object-versions --prefix <LOOM_DOCUMENT_S3_PREFIX>-governance-journal/seq/`,
+  then `aws s3api delete-object --version-id`), which makes the locked object current
+  again. Run the export again: it names a delete marker over a later object the same way.
+
+The alert clears once the backlog drains; `loom.governance.outbox_undrained` falls to 0
+and `loom.governance.journal_lag_seconds` shows how long the last records waited. No
+outbox day is dropped before the journal holds each of its rows, however long the
+outage.
 
 ## LoomUpstreamThrottled
 

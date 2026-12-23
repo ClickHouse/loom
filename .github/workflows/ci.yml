@@ -1865,6 +1865,7 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_grant_cache_spellings.py
+          tests/integration/test_grants_resolve.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1952,6 +1953,8 @@ jobs:
           tests/integration/test_memory_delete_list.py
           tests/integration/test_governance_outbox.py
           tests/integration/test_governance_outbox_pg.py
+          tests/integration/test_governance_journal_pg.py
+          tests/integration/test_governance_journal_outage.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
