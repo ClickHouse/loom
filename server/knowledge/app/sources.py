@@ -2648,7 +2648,15 @@ async def sources_leases(
             queue = sources_queue.queued(org, namespace, max(0.0, end - time.monotonic()))
             if not await held.enter_async_context(queue):
                 raise _busy(namespace)
-            await held.enter_async_context(_held_sources_lease(org, namespace, end, ch))
+            lease = leases.holding(
+                _sources_lease_name(org, namespace),
+                ttl_s=SOURCES_LEASE_TTL_S,
+                wait_s=max(0.0, end - time.monotonic()),
+                ch=ch,
+                settle_writes=True,
+            )
+            if not await held.enter_async_context(lease):
+                raise _busy(namespace)
         if not pg.enabled():
             yield
             return
@@ -2667,20 +2675,6 @@ async def sources_leases(
 # The sources lease's TTL: it outlives the few reads and inserts of one write with room to
 # spare (a holder that dies is taken over after it).
 SOURCES_LEASE_TTL_S = 60.0  # not a setting: a bound on one write, not a knob
-
-
-@contextlib.asynccontextmanager
-async def _held_sources_lease(org: str, namespace: str, end: float, ch: Any) -> AsyncIterator[None]:
-    async with leases.holding(
-        _sources_lease_name(org, namespace),
-        ttl_s=SOURCES_LEASE_TTL_S,
-        wait_s=max(0.0, end - time.monotonic()),
-        ch=ch,
-        settle_writes=True,
-    ) as held:
-        if not held:
-            raise _busy(namespace)
-        yield
 
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:
