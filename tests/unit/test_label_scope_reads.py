@@ -241,6 +241,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.source_access:count_named",
             "server.knowledge.store.source_access:metadata",
             "server.knowledge.store.source_documents:chunk_candidates",
             "server.knowledge.store.source_documents:contents",
@@ -711,6 +712,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.record_query:active_record_tally",
             "server.memory.store.record_query:record_field_states",
             "server.memory.store.record_query:record_heads",
+            "server.memory.store.record_query:shared_record_count",
             "server.memory.store.record_rewrites:delete_below",
             "server.memory.store.record_rewrites:restamp",
             "server.memory.store.record_rewrites:stored",

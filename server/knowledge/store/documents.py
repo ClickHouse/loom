@@ -294,11 +294,13 @@ async def shared_document_count(org: str, namespace: str, *, ch: _CHClient | Non
     """How many current documents the namespace holds written for no one user (`user_id`
     is '-')."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"WHERE org = {{org:String}} AND {names} "
         "AND superseded_at IS NULL AND user_id = '-'",
-        params={"org": org, "ns": namespace},
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 
