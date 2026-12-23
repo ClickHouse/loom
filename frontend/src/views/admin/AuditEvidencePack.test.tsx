@@ -177,6 +177,14 @@ describe("Evidence pack: Check", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
   });
 
+  it("reports a lost connection during Check as a failed read", async () => {
+    vi.mocked(compliancePlan).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Lost connection to Loom\.$/);
+    expect(compliancePack).not.toHaveBeenCalled();
+  });
+
   it("shows another refusal with its request id", async () => {
     vi.mocked(compliancePlan).mockRejectedValueOnce(
       new ApiError({
@@ -189,7 +197,9 @@ describe("Evidence pack: Check", () => {
     );
     render(<AuditEvidencePack org="acme" />);
     await check();
-    expect(await screen.findByRole("alert")).toHaveTextContent("req-9");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Loom didn't answer: The audit section could not be read");
+    expect(alert).toHaveTextContent("Request id req-9.");
   });
 
   it("shows each file's size for a pack too large", async () => {
