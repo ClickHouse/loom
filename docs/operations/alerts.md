@@ -46,9 +46,9 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always
-  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
-  authority. The thresholds are starting values: the ones the chart takes from
+  `vector-index`, `search`, `auth`, `retention`, `meter`, `sources`, `access` and `governance`
+  always render; `postgres` and `delivery` render with `postgres.host`, under the Postgres
+  memory authority. The thresholds are starting values: the ones the chart takes from
   `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
@@ -856,6 +856,51 @@ the workers-lease holder.
 First step: the cache size and the graphs' bytes on that replica. The other replicas'
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
+
+## LoomSearchLegCpuHigh
+
+For 15 minutes, one search leg's searches of the last 10 minutes spent more ClickHouse CPU
+per search at the 95th percentile than the leg's target, with at least 20 searches: a
+document leg (`knowledge_vector`, `knowledge_lexical`, `knowledge_literal`) above
+`searchLegCpuDocumentsSeconds` (1.0), a memory leg (`memory_vector`, `memory_lexical`)
+above `searchLegCpuScopedSeconds` (0.5). Each statement of a leg ends its `log_comment`
+with `leg:<leg>:<search>`, and the census probe sums one search's statements of the leg
+from every replica's `system.query_log` through `clusterAllReplicas` over
+`LOOM_CH_CLUSTER`, once a minute on the workers-lease holder
+(`loom.search.leg_cpu_seconds`, `loom.search.leg_searches`). Searches stay correct and
+take longer, and other reads wait behind them for ClickHouse's cores.
+
+First step: the leg's most expensive statements, with the database's own figures:
+
+```sql
+SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
+       splitByChar(' ', log_comment)[1] AS op,
+       round(quantileExact(0.95)(ProfileEvents['UserTimeMicroseconds']
+           + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 3) AS cpu_s_p95,
+       formatReadableSize(avg(read_bytes)) AS read_avg,
+       count() AS statements
+FROM clusterAllReplicas('<cluster>', system.query_log)
+WHERE event_time > now() - INTERVAL 1 HOUR AND type = 'QueryFinish'
+  AND position(log_comment, 'leg:') > 0
+GROUP BY leg, op ORDER BY cpu_s_p95 DESC
+```
+
+Then the settings that bound each leg:
+
+- `knowledge_vector`: a namespace that scans `loom.chunks` or its coded copy reads every
+  vector it holds. Past `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunks the `hnsw` or `ivf`
+  method reads a graph or the nearest clusters instead
+  ([document vector search method](../features/document-vector-search.md)); the codes-first
+  shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` times the page.
+- `knowledge_lexical`: a namespace of at least `LOOM_KNOWLEDGE_BM25_PRUNE_MIN_CHUNKS` live
+  chunks prunes its postings, and `LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` caps the blocks of
+  one word it reads.
+- `knowledge_literal`: a `contains` or every-word filter, or the literal leg, reads the
+  chunks that hold the literal; a literal that most chunks hold reads most of them.
+- `memory_vector`: the fact leg scans a scope's vectors, codes first with a shortlist of
+  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` times the page, and
+  `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
+- `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 
 ## LoomAgentTrustSurging
 

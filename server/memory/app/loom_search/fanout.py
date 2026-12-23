@@ -28,7 +28,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from server.auth import reach
-from server.core import cut_deadline, request_tail, request_work, scan_slots
+from server.core import cut_deadline, request_tail, request_work, scan_slots, search_legs
 from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
@@ -346,10 +346,11 @@ BELOW_FLOOR_DROPPED = "below_floor_dropped"
 
 class _Knowledge(NamedTuple):
     """The knowledge section as served, how the keyword ranking of the searches it was
-    built from scored (`lexical_leg.first_path`) and what their literal passes did,
-    which its coverage leg names (`knowledge_leg`), and the coverage notes, the options
-    served otherwise than sent and the archived hits left out of the search whose hits
-    it serves, with those that held no creation date under `date: "created"`, why the
+    built from scored (`lexical_leg.first_path`), what their literal passes did and
+    whether their vector reads were warm or cold (`search_legs.colder`), which its
+    coverage leg names (`knowledge_leg`), and the coverage notes, the options served
+    otherwise than sent and the archived hits left out of the search whose hits it
+    serves, with those that held no creation date under `date: "created"`, why the
     reranker did not run and the passages `collapse_documents` folded into each of its
     hits, by ref; the section carries none of them."""
 
@@ -362,6 +363,7 @@ class _Knowledge(NamedTuple):
     no_created_at: int = 0
     rerank: RerankLeg | None = None
     documents_folded: Mapping[str, int] = MappingProxyType({})
+    tier: str | None = None
 
 
 async def _filtered_knowledge(
@@ -372,7 +374,7 @@ async def _filtered_knowledge(
 ) -> _Knowledge:
     know = first.model_dump()
     know.pop("applied", None)
-    lexical = first._lexical
+    lexical, tier = first._lexical, first._tier
     # A dump drops the coverage notes, so they are taken from the search whose hits are
     # served: the widened one once its hits answer; its applied options, archived trims
     # and literal passes too.
@@ -381,17 +383,19 @@ async def _filtered_knowledge(
     served = first
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        nonlocal lexical, notes, applied, archived, literal, uncreated, rerank, served
+        nonlocal lexical, tier, notes, applied, archived, literal, uncreated, rerank, served
         found = await widen(k)
         notes, applied, archived = found._coverage_notes, found.applied, found._archived_trimmed
         literal, uncreated, rerank = found._literal, found._no_created_at, found._rerank
         served = found
         wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
-        # leaves the answer incomplete; other metadata belongs to the first pass, and the
-        # copies' count is the served hits' (`_note_folds_of_served`).
+        # leaves the answer incomplete, as a cold wider read makes it cold; other metadata
+        # belongs to the first pass, and the copies' count is the served hits'
+        # (`_note_folds_of_served`).
         know["reranked_by"] = wider["reranked_by"]
         lexical = first_path([lexical, found._lexical])
+        tier = search_legs.colder([tier, found._tier])
         return list(wider["results"])
 
     agent = request_rule_agent(plan.agent)
@@ -411,7 +415,7 @@ async def _filtered_knowledge(
         section[BELOW_FLOOR_DROPPED] = below
     documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
     return _Knowledge(
-        section, lexical, notes, tuple(applied), archived, literal, uncreated, rerank, documents
+        section, lexical, notes, tuple(applied), archived, literal, uncreated, rerank, documents, tier
     )
 
 
@@ -828,11 +832,12 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    section, lexical, notes, applied, archived, literal, uncreated, rerank, documents = knowledge
+    section, lexical, notes, applied, archived, literal, uncreated, rerank, documents, tier = knowledge
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
+        tier=tier,
     )
     leg.rerank = rerank
     result = SectionResult(
@@ -873,7 +878,7 @@ async def _knowledge_at(plan: SearchPlan, asked: KnowledgeSearchInput) -> Sectio
     knowledge = await _filtered_knowledge(first, search, plan, asked.top_k)
     section = knowledge.section
     section.pop("coverage", None)  # the answer's coverage merges it
-    leg = knowledge_leg(knowledge.lexical, [], sources_unread=False)
+    leg = knowledge_leg(knowledge.lexical, [], sources_unread=False, tier=knowledge.tier)
     past = blocks[-1]
     if past is not None:
         # It answers for documents; the kinds the search leaves out are the memory

@@ -1333,6 +1333,14 @@ class ClickHouseSettings(BaseModel):
     # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
     # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
     vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
+    # Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked
+    # read; 0 sends nothing, so the engine's default (163,840) applies.
+    vector_scan_concurrent_read_min_rows: Annotated[int, LIVE] = Field(
+        default=1024, ge=0, le=10_000_000
+    )
+    # Milliseconds of server time at which one statement of a document search's vector leg
+    # names the leg's read cold (`tier: cold` in coverage).
+    vector_cold_read_ms: Annotated[int, LIVE] = Field(default=150, ge=1, le=60_000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own
     # when the reading is older than a few seconds (codes_state.FRESH_READING_S).

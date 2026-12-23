@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, search_legs
 from server.core.ch import set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -360,7 +360,8 @@ async def hybrid_search(
     clustered or copy read that fails or cannot fill its page is answered by the scan
     of its namespaces, and so is a namespace whose coded copy the clustered read found
     emptied. What ranked the leg is recorded for the request
-    (`vector_index_read.record`), unless `record` is False.
+    (`vector_index_read.record`), and what its statements read (`record_leg`), which
+    names the leg's tier, unless `record` is False.
 
     The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside,
     in a read of their own that serves none of their rows (`_cut_nearest`), and those
@@ -372,7 +373,26 @@ async def hybrid_search(
     page served, is noted `knowledge: audience_uncounted` and marks the tally
     (`coverage_tally.count_beside`).
     """
-    ch = ch or _default_client()
+    # Imported here: the index read's module reads this one's query, hit and filters.
+    from server.knowledge.app import vector_index_read
+
+    with search_legs.search_leg(_leg(q, "knowledge_vector")) as work:
+        hits = await _ranked_by_vector(q, ch or _default_client(), record)
+    search_legs.record_rescore_bytes(work)
+    if record:
+        vector_index_read.record_leg(work)
+    return hits
+
+
+def _leg(q: HybridSearchQuery, plain: search_legs.SearchLeg) -> search_legs.SearchLeg:
+    """The leg the statements of `q` serve: `knowledge_literal` under a literal predicate
+    (`contains`, every word), which decides what they read, else `plain`."""
+    literal = bool(q.every_token) or q.docset.contains is not None
+    return "knowledge_literal" if literal else plain
+
+
+async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -> list[ChunkHit]:
+    """`hybrid_search`'s reads: its page, and the audience cut's count beside it."""
     if not q.audience_withheld:
         return await _vector_page(q, ch, record)
     page, cut = await coverage_tally.count_beside(
@@ -568,7 +588,8 @@ async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
         return []
     set_query_tag("knowledge.search.literal")
     try:
-        return await _scan(dataclasses.replace(q, literal_leg=True), ch or _default_client())
+        with search_legs.search_leg("knowledge_literal"):
+            return await _scan(dataclasses.replace(q, literal_leg=True), ch or _default_client())
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the search
         literal_dropped(e)
         return []
@@ -947,7 +968,8 @@ async def lexical_search(
     # Imported here: the leg's module reads this one's query, hit and filters.
     from server.knowledge.app import lexical_leg
 
-    return (await lexical_leg.rank(q, ch=ch)).hits
+    with search_legs.search_leg(_leg(q, "knowledge_lexical")):
+        return (await lexical_leg.rank(q, ch=ch)).hits
 
 
 @dataclass(frozen=True)

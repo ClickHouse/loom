@@ -203,7 +203,7 @@ def request_sql(request_id: str) -> str:
                substring(replaceRegexpAll(query, '\\\\s+', ' '), 1, 160) AS query
         FROM system.query_log
         WHERE type = 'QueryFinish' AND is_initial_query
-          AND endsWith(log_comment, {rid:String})
+          AND splitByChar(' ', log_comment)[2] = {rid:String}
           AND event_time > now() - INTERVAL 7 DAY
         ORDER BY at
     """

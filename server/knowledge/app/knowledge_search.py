@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.auth import fanout, reach, sharing
 from server.auth.context import current_auth
 from server.auth.fanout import AudienceCut, Split
-from server.core import cut_deadline, ifc, request_work, scan_slots
+from server.core import cut_deadline, ifc, request_work, scan_slots, search_legs
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
@@ -324,6 +324,7 @@ class _SearchRenderer:
             dedupe_collapsed=hit_copies.folds(top),
         )
         output._lexical = self.lexical.lexical_path()
+        output._tier = self.vector.tier()
         output._literal = self._literal_outcome()
         output._archived_trimmed = archived
         output._no_created_at = no_created_at
@@ -585,6 +586,7 @@ def knowledge_leg(
     *,
     sources_unread: bool,
     hits: int | None = None,
+    tier: str | None = None,
 ) -> LegCoverage:
     """The documents leg of an answer, once its every read ended: partly searched when
     the namespace limit left the readable `unread` names out (`fanout_limit`, which
@@ -592,14 +594,16 @@ def knowledge_leg(
     `lexical_capped`) or when its source states could not be read (`sources_unread`),
     the first that holds; else searched. It names how the keyword ranking scored
     (`lexical`, of the searches merged into the answer the one that read least:
-    `lexical_leg.first_path`); its caller names what the literal passes did once the
-    answer is final (`literal_coverage`)."""
+    `lexical_leg.first_path`) and whether its vector reads were warm or cold (`tier`,
+    `search_legs.colder` of those searches); its caller names what the literal passes
+    did once the answer is final (`literal_coverage`)."""
     leg = fanout_leg("knowledge", unread, hits=hits)
     if leg.state == "searched" and lexical == "capped":
         leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", hits=hits)
     elif leg.state == "searched" and sources_unread:
         leg = LegCoverage(leg="knowledge", state="partial", reason="sources_unread", hits=hits)
     leg.lexical = lexical
+    leg.tier = tier
     return leg
 
 
@@ -670,6 +674,7 @@ def _covered(
         output.namespaces_skipped,
         sources_unread=output._sources_unread,
         hits=len(output.results),
+        tier=output._tier,
     )
     leg.literal = literal_coverage(
         output._literal, output.results[0].matched_by if output.results else ()
@@ -1437,7 +1442,7 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
     if lexical.lexical_path() == "capped":
         # Once a request: its passes record their pages in one report, and the other
         # searches of its answer (a repository's, a wider one) count nothing more.
-        lexical_leg.count_lexical_capped()
+        search_legs.count_lexical_capped()
     if checked is not None and recent:
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3

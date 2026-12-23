@@ -1088,6 +1088,19 @@ the publication of an embedding rebuild the table is truncated and its index is 
 for the active model's width
 ([provider reconfiguration](provider-reconfiguration.md#publication-primitives)).
 
+**A scan reads on several threads.** Where no index is read, a vector-ranked statement
+scans the rows of its namespace or scope. ClickHouse gives each reading thread at least
+`merge_tree_min_rows_for_concurrent_read` rows, 163,840 by default, so a scan of fewer
+rows reads on one thread however many cores the server has. On 100,000 vectors of 3,072
+dimensions (`BFloat16` under the `rabitq` codec, 256 rows a granule, read with `FINAL`, as
+`loom.memory_embeddings` keeps them) with `max_threads = 8`, the exact scan took 0.19 s
+on one thread and 0.045 s with the setting at 1,024, and the codes-first read 0.08 s and
+0.035 s, returning the same rows. Every vector-ranked statement therefore sends that
+setting from `vector_scan_concurrent_read_min_rows` (1,024; `0` sends none,
+`server/core/vectors/search_settings.py`). It changes how the rows are split between
+threads, never which rows return, so a server of the previous release, which sends none,
+returns the same rows more slowly during a rolling upgrade.
+
 ### The index row is written first
 
 An index is only as good as its completeness: a live chunk with no row in

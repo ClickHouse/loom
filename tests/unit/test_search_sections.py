@@ -963,6 +963,23 @@ async def test_a_page_in_date_order_leaves_out_a_rule_without_a_wider_read() -> 
     assert section["next_cursor"] == "after-b"
 
 
+@pytest.mark.parametrize("widened", [True, False])
+async def test_the_knowledge_section_names_a_cold_read_of_either_search(widened: bool) -> None:
+    """Fails when the section drops the cold vector read of the wider search whose hits
+    it serves, or the first search's tier when nothing widened."""
+    rule = _hit("rule", "source-kind:assistant_turn", "agent:another-bot")
+    first = _noted_output([rule, _hit("a")] if widened else [_hit("a")], "first")
+    first._tier = "warm"
+    wider = _noted_output([rule, _hit("a"), _hit("b")], "wider")
+    wider._tier = "cold"
+
+    async def widen(k: int) -> Any:
+        return wider
+
+    knowledge = await fanout._filtered_knowledge(first, widen, knowledge_plan("support-bot"), 2)
+    assert knowledge.tier == ("cold" if widened else "warm")
+
+
 @pytest.mark.parametrize(
     ("option", "applied", "archived"),
     [

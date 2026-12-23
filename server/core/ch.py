@@ -30,7 +30,7 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work, scan_slots, write_deadline
+from server.core import diagnostics, request_work, scan_slots, search_legs, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -1062,7 +1062,8 @@ def statement_settings(
     (`server.core.scan_slots`) runs at most on the slot's `max_threads`, ends
     inside the slot's hold, is sent read-only, as in `stops_when_cut()`, and
     ends its `log_comment` with `scan_slots.MARK`, the whole comment under
-    private work."""
+    private work. A statement of a search leg (`search_legs.search_leg`) names the leg
+    before that mark, outside private work and the analyst's statements."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -1097,6 +1098,10 @@ def statement_settings(
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
+    leg = search_legs.comment_word()
+    if leg and not diagnostics.codes_only():
+        # After the op and the request id, which readers split off by position.
+        out["log_comment"] = f"{out.get('log_comment') or ''} {leg}".strip()
     counted = scan_slots.running()
     if counted is not None:
         # The slot's pin and its hold bound every statement it counts, whatever the

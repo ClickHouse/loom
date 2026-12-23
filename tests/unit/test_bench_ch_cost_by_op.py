@@ -33,7 +33,9 @@ def test_by_op_sql_derives_op_and_request_the_same_way() -> None:
 
 def test_request_sql_lists_one_request_in_order() -> None:
     sql = request_sql("abc")
-    assert "endsWith(log_comment, {rid:String})" in sql and "ORDER BY at" in sql
+    # The request id is the tag's second word: a digest, a search leg or a scan slot's mark
+    # may follow it.
+    assert "splitByChar(' ', log_comment)[2] = {rid:String}" in sql and "ORDER BY at" in sql
 
 
 def _row(op: str, queries: int, requests: int, total_ms: float, **kw: float) -> dict[str, object]:

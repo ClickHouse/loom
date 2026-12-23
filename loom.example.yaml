@@ -323,6 +323,14 @@ settings:
   # [live]
   # vector_search_quantized_min_shortlist: 90
 
+  # Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked
+  # read; 0 sends nothing, so the engine's default (163,840) applies. [live]
+  # vector_scan_concurrent_read_min_rows: 1024
+
+  # Milliseconds of server time at which one statement of a document search's vector leg
+  # names the leg's read cold (`tier: cold` in coverage). [live]
+  # vector_cold_read_ms: 150
+
   # Seconds between re-reads of which vector columns are coded and which coded tables
   # carry patch parts. A write that embeds reads again on its own when the reading is
   # older than a few seconds (codes_state.FRESH_READING_S). [restart]

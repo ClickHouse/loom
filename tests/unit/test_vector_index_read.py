@@ -31,6 +31,7 @@ import numpy as np
 import pytest
 
 from server.auth import machines
+from server.core import search_legs
 from server.core.ch import class_timeout_s, sequential_reads_var
 from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
@@ -334,6 +335,39 @@ async def test_no_method_row_takes_the_scan_and_says_brute_force() -> None:
 
     assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://a"]
     assert report.vector_methods() == ["brute_force"] and report.vector_index_skipped() == []
+
+
+class _Timed(_CH):
+    """Answers as `_CH` does, each statement noting a response summary of `ms` server
+    time into the leg it runs in."""
+
+    def __init__(self, ms: float, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.ms = ms
+        self.comments: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        self.comments.append(search_legs.comment_word())
+        search_legs.note({"read_bytes": 4096, "elapsed_ns": int(self.ms * 1e6)})
+        return await super().query_all(sql, params, **kw)
+
+
+@pytest.mark.parametrize(("ms", "tier"), [(149.0, "warm"), (150.0, "cold")])
+async def test_the_report_names_the_vector_reads_tier(
+    settings_override, ms: float, tier: str
+) -> None:
+    """Fails when a vector leg run is not kept in the report, when its statements do not
+    name the leg, or when a statement at the threshold is not cold."""
+    settings_override(vector_cold_read_ms=150)
+    ch = _Timed(ms, scan=[_scanned("doc://a", 0.4)])
+
+    _, report = await _search(_q(), ch)
+
+    [work] = report.legs
+    assert (work.leg, work.statements, work.read_bytes) == ("knowledge_vector", 1, 4096)
+    assert ch.comments == [f"leg:knowledge_vector:{work.search}"]
+    assert report.tier() == tier
+    assert vector_index_read.Report().tier() is None
 
 
 async def test_a_leg_outside_a_report_records_nothing_and_notes_nothing(clock: ManualClock) -> None:
@@ -1487,7 +1521,11 @@ async def test_a_namespace_served_exact_reads_its_copy_at_full_precision(
 
     assert [h.source_uri for h in hits] == ["doc://k"]
     sql, _params, _ = ch.of("clustered")
-    assert "SETTINGS" not in sql
+    # no codes flag; the scan's thread split alone
+    assert sql.endswith(
+        "SETTINGS merge_tree_min_rows_for_concurrent_read = "
+        f"{settings.vector_scan_concurrent_read_min_rows}"
+    )
 
 
 async def test_a_shared_only_request_reads_the_copy_with_its_one_term(

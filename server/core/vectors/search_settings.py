@@ -1,27 +1,19 @@
-"""The `SETTINGS` fragment a vector-ranked read carries when the codes-first
-read applies, for every plane (memory, code, knowledge, tracker)."""
+"""The `SETTINGS` fragment every vector-ranked read carries, for every plane (memory,
+code, knowledge, tracker): the concurrent-read threshold, and the codes-first read where it
+applies."""
 
 from __future__ import annotations
 
 import struct
 
 
-def vector_search_settings(
+def codes_first_applies(
     *,
-    limit: int,
-    fetch_multiplier: float | None = None,
     quantized: bool | None = None,
     table: str | None = None,
     column: str = "embedding",
-) -> str:
-    """The `SETTINGS ...` fragment for a vector-ranked read, or "" when the read
-    is a plain exact scan.
-
-    A scan reads no vector-similarity index, so the only setting it needs is the
-    codes-first read: `vector_search_use_quantized_codes = 1` with
-    its shortlist size, `vector_search_index_fetch_multiplier`. Callers append
-    this to a query that already ends in `ORDER BY <bare cosineDistance(col,
-    ref)> ASC LIMIT n` — see the note below on why that shape is not negotiable.
+) -> bool:
+    """Whether a vector-ranked read of `table`.`column` reads codes first.
 
     `quantized`: None = the deployment default (`vector_search_quantized_codes`);
     False keeps the codes flag out of this statement whatever the deployment says
@@ -33,7 +25,42 @@ def vector_search_settings(
     `Quantized(...)` codec and the table to be free of patch parts
     (`vector_codes_state.codes_apply`) — the two conditions under which the
     flag reads less, not the same or more. Every call site names them; the
-    bare form is the deployment-wide answer.
+    bare form is the deployment-wide answer."""
+    from server.settings import settings
+
+    deployment = bool(settings.vector_search_quantized_codes)
+    if quantized is None:
+        if deployment and table is not None:
+            from server.core.vectors.codes_state import codes_apply
+
+            return codes_apply(table, column)
+        return deployment
+    return quantized and deployment
+
+
+def vector_search_settings(
+    *,
+    limit: int,
+    fetch_multiplier: float | None = None,
+    quantized: bool | None = None,
+    table: str | None = None,
+    column: str = "embedding",
+) -> str:
+    """The `SETTINGS ...` fragment for a vector-ranked read, or "" when it sends none.
+
+    A scan reads no vector-similarity index. It sends two settings:
+    - `merge_tree_min_rows_for_concurrent_read`, from
+      `vector_scan_concurrent_read_min_rows` while that is above 0: below the
+      engine's default of 163,840 rows ClickHouse reads a range on one thread, so a
+      scope's whole scan of fewer rows ran on one core. It changes how the rows are
+      split between threads, never which rows return.
+    - The codes-first read where it applies (`codes_first_applies`, which takes
+      `quantized`, `table` and `column`): `vector_search_use_quantized_codes = 1`
+      with its shortlist size, `vector_search_index_fetch_multiplier`.
+    Callers append this to a query that already ends in `ORDER BY <bare
+    cosineDistance(col, ref)> ASC LIMIT n` — see the note below on why that shape is
+    not negotiable. A caller that branches on the codes-first read asks
+    `codes_first_applies`, never whether this fragment is empty.
 
     `limit`: the statement's LIMIT. `fetch_multiplier`: the shortlist is LIMIT x this, and
     at least `vector_search_quantized_min_shortlist` rows (`shortlist_multiplier`); None
@@ -41,30 +68,23 @@ def vector_search_settings(
     """
     from server.settings import settings
 
-    deployment = bool(settings.vector_search_quantized_codes)
-    if quantized is None:
-        quantized = deployment
-        if quantized and table is not None:
-            from server.core.vectors.codes_state import codes_apply
-
-            quantized = codes_apply(table, column)
-    elif quantized:
-        quantized = deployment
-    if not quantized:
-        return ""
-    if fetch_multiplier is None:
-        # Measured on synthetic 1536-dim vectors (bench/vector_index_vs_exact.py):
-        # x3 at LIMIT 10 kept 0.73-0.88 of the exact top 10 on 1M- and 500k-row
-        # reads. A leg whose top hits need more passes its own multiplier.
-        fetch_multiplier = settings.vector_search_quantized_fetch_multiplier
-    # With a `Quantized(...)` codec on the column this turns the scan into codes-first +
-    # full-precision rescore of LIMIT x multiplier candidates; without a codec it is a no-op
-    # (measured 95 vs 96 ms, identical rows).
-    multiplier = shortlist_multiplier(limit, fetch_multiplier)
-    return (
-        f"SETTINGS vector_search_index_fetch_multiplier = {multiplier}, "
-        "vector_search_use_quantized_codes = 1"
-    )
+    parts = []
+    rows = int(settings.vector_scan_concurrent_read_min_rows)
+    if rows > 0:
+        parts.append(f"merge_tree_min_rows_for_concurrent_read = {rows}")
+    if codes_first_applies(quantized=quantized, table=table, column=column):
+        if fetch_multiplier is None:
+            # Measured on synthetic 1536-dim vectors (bench/vector_index_vs_exact.py):
+            # x3 at LIMIT 10 kept 0.73-0.88 of the exact top 10 on 1M- and 500k-row
+            # reads. A leg whose top hits need more passes its own multiplier.
+            fetch_multiplier = settings.vector_search_quantized_fetch_multiplier
+        # With a `Quantized(...)` codec on the column this turns the scan into codes-first +
+        # full-precision rescore of LIMIT x multiplier candidates; without a codec it is a
+        # no-op (measured 95 vs 96 ms, identical rows).
+        multiplier = shortlist_multiplier(limit, fetch_multiplier)
+        parts.append(f"vector_search_index_fetch_multiplier = {multiplier}")
+        parts.append("vector_search_use_quantized_codes = 1")
+    return f"SETTINGS {', '.join(parts)}" if parts else ""
 
 
 def shortlist_multiplier(limit: int, fetch_multiplier: float) -> float:

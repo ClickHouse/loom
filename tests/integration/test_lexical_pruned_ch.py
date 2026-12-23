@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.core import search_legs
 from server.core.ch import CHClient, set_query_tag
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -325,7 +326,7 @@ async def test_a_word_past_the_cap_ranks_a_sample_that_coverage_names(
     set_query_tag("test.lexical_pruned.capped")
     await _served_corpus(ch, org)
     counted: list[int] = []
-    monkeypatch.setattr(lexical_leg, "count_lexical_capped", lambda: counted.append(1))
+    monkeypatch.setattr(search_legs, "count_lexical_capped", lambda: counted.append(1))
     monkeypatch.setattr(settings, "knowledge_bm25_prune_min_chunks", 1)
     monkeypatch.setattr(settings, "knowledge_bm25_capped_blocks_max", 1)
     degradations.begin()
