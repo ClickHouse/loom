@@ -61,7 +61,7 @@ def test_every_refusal_starts_and_ends_as_ruled(why: str) -> None:
 
 
 @pytest.mark.parametrize("op", ["memory.set", "memory.pin"])
-@pytest.mark.parametrize("namespace", [None, "", "-", 7, "@me"])
+@pytest.mark.parametrize("namespace", [None, "", "-", "*", 7, "@me"])
 def test_a_save_that_names_no_team_is_not_addressed(
     monkeypatch: pytest.MonkeyPatch, namespace: Any, op: str
 ) -> None:

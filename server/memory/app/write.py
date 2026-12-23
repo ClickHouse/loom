@@ -160,6 +160,18 @@ async def _key_holder(
     return holders.get((key, scope_id))
 
 
+async def _over_note(
+    input: MemorySetInput, note: MemoryRow, holder: PinnedHolder | None, ch: Any
+) -> tuple[MemorySetInput, PinnedHolder | None]:
+    """A write over the private note `note` with the tags its version stores, and the pinned
+    row that holds the key in their scope, which the note's team is part of: `holder` was
+    read for the tags the write names."""
+    tags = carry_state(input.tags, note.tags)
+    if tags == input.tags:
+        return input, holder
+    return input.model_copy(update={"tags": tags}), await _key_holder(input, tags, ch)
+
+
 async def _guard_existing_row(
     existing: Any, input: MemorySetInput, retyped_from: str, holder: PinnedHolder | None = None
 ) -> tuple[bool, MemorySetOutput | None]:
@@ -816,7 +828,8 @@ async def _handle_memory_set(
     unseen: under Postgres, one on another replica sends the write back at its commit."""
     if input.private:
         note, addressed = await private_notes.as_note(input)
-        with state_writer((PRIVATE_TO,)):
+        # About the person's own namespace it is a plain save: a note under its key stays one.
+        with state_writer((PRIVATE_TO,) if addressed.home != addressed.team else ()):
             out = await _handle_memory_set(note, op=op, retry_what=retry_what)
         return await private_notes.told(out, addressed)
     input = input.model_copy(update={"tags": said_tags(input, input.session_id)})
@@ -938,8 +951,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     _cfg_task, head, holder = await _set_fetch_existing(input, ch)
     existing = head if head is not None and head.tombstoned_at is None else None
     if existing is not None and private_notes.private_to(existing):
-        # Judged with the tags the version stores: a note's team is part of its scope.
-        input = input.model_copy(update={"tags": carry_state(input.tags, existing.tags)})
+        input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
         # A new live head: refused at the org's limit before anything is embedded.
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)

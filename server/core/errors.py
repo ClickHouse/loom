@@ -326,21 +326,21 @@ class ScopeUnknownError(ValidationError):
 
 
 class PrivateUnavailableError(LoomServerError):
-    """403 — a `memory.set` with `private: true` was not saved, in the person's own namespace
-    or anywhere else. `why` says what is missing: `no_person` (the token is not a person's),
-    `no_reach` (the person's own namespace is outside the token's reach, or they have none),
-    `no_sign_in` (a server without sign-in keeps nothing private) or `not_addressed` (the
-    call names no team namespace). The message names the step. Do not save the note to the
-    team instead: tell the user."""
+    """403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the
+    person's own namespace or anywhere else. `why` says what is missing: `no_person` (the
+    token is not a person's), `no_reach` (the person's own namespace is outside the token's
+    reach, or they have none), `no_sign_in` (a server without sign-in keeps nothing private)
+    or `not_addressed` (the call names no team namespace). The message names the step. Do
+    not save the note to the team instead: tell the user."""
 
     code = "PRIVATE_UNAVAILABLE"
     status_code = 403
 
 
 class KeyInUseError(LoomServerError):
-    """409 — a `memory.set` with `private: true` names a key that the person's own namespace
-    already holds for something else: a memory of their own, or a private note about another
-    team. Nothing was saved: choose another key."""
+    """409 — a `memory.set` or `memory.pin` with `private: true` names a key that the person's
+    own namespace already holds for something else: a memory of their own, or a private note
+    about another team. Nothing was saved: choose another key."""
 
     code = "KEY_IN_USE"
     status_code = 409
@@ -348,10 +348,11 @@ class KeyInUseError(LoomServerError):
 
 class KeyTakenError(LoomServerError):
     """409 — `memory.move_to_team` moved nothing: the team holds another text under the key,
-    or the same text for another repository or in a row no read serves (a proposal, a
-    redirect). `private` and `team` hold both, each with its `key` and `value`, and `team` its
-    `memory_id`; the team's `value` is null for a high-sensitivity memory. Move the note under
-    another key with `new_key`, or change the team's memory."""
+    or the same text for another repository, session, branch or person, or in a row no read
+    serves. Such a row is a proposal, a redirect or an ended memory. `private` and `team` hold
+    both, each with its `key` and `value`, and `team` its `memory_id`; the team's `value` is
+    null for a high-sensitivity memory. Move the note under another key with `new_key`, or
+    change the team's memory."""
 
     code = "KEY_TAKEN"
     status_code = 409

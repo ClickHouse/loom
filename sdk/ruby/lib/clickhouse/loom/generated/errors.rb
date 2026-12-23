@@ -670,12 +670,12 @@ module ClickHouse
       CODE = "KEY_HOLDS_FACT"
     end
 
-    # `KEY_IN_USE`: HTTP 409. 409 — a `memory.set` with `private: true` names a key that the person's own namespace already holds for something else: a memory of their own, or a private note about another team.
+    # `KEY_IN_USE`: HTTP 409. 409 — a `memory.set` or `memory.pin` with `private: true` names a key that the person's own namespace already holds for something else: a memory of their own, or a private note about another team.
     class KeyInUse < Error
       CODE = "KEY_IN_USE"
     end
 
-    # `KEY_TAKEN`: HTTP 409. 409 — `memory.move_to_team` moved nothing: the team holds another text under the key, or the same text for another repository or in a row no read serves (a proposal, a redirect).
+    # `KEY_TAKEN`: HTTP 409. 409 — `memory.move_to_team` moved nothing: the team holds another text under the key, or the same text for another repository, session, branch or person, or in a row no read serves.
     class KeyTaken < Error
       CODE = "KEY_TAKEN"
     end
@@ -1035,7 +1035,7 @@ module ClickHouse
       CODE = "PRECONDITION_FAILED"
     end
 
-    # `PRIVATE_UNAVAILABLE`: HTTP 403. 403 — a `memory.set` with `private: true` was not saved, in the person's own namespace or anywhere else.
+    # `PRIVATE_UNAVAILABLE`: HTTP 403. 403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the person's own namespace or anywhere else.
     class PrivateUnavailable < Error
       CODE = "PRIVATE_UNAVAILABLE"
     end

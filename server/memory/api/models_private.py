@@ -15,9 +15,10 @@ class MemoryMoveToTeamInput(BaseModel):
     stay private. The caller needs WRITER there and in their own namespace. A note that does
     not exist and a token whose private notes are not read answer alike (404
     RESOURCE_NOT_FOUND). When the team already holds the key with another text, or with the
-    same text for another repository, nothing moves and the 409 KEY_TAKEN shows both; a
-    pinned memory that contradicts the note refuses the move too (409 PINNED_CONFLICT).
-    Sending the same move again answers `already_there`."""
+    same text where the note would not be served (another repository, one session or
+    branch), nothing moves and the 409 KEY_TAKEN shows both; a pinned memory that
+    contradicts the note refuses the move too (409 PINNED_CONFLICT). Sending the same move
+    again answers `already_there`."""
 
     org: str
     # The team's namespace, which the note was saved about.

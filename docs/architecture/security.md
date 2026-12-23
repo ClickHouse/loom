@@ -1913,15 +1913,18 @@ and the organisation's admins. The team's namespace never holds it
   memory. A conversation the team's namespace records still holds what the person typed,
   which the answer says (`recorded_conversation_note`).
 - **The move.** `memory.move_to_team` needs the writer role in both namespaces. The team's
-  row, with the note's author and dates, and the note's tombstone go in one insert over the
-  rows they were built from, so a failure leaves both namespaces as they were. The team's
-  blacklist, review rule, pins and conflict check judge the text as they judge a
-  `memory.set`. A key the team holds with another text, with the same text for
-  [another repository](memory-architecture.md#scoped-memories), or in a row no read serves (a
-  proposal, a redirect) answers 409 `KEY_TAKEN` with both texts, the team's withheld when it
-  is of high sensitivity. A superseded or rejected row holds no key. The key a note had
-  before a rename, a missing note and a caller whose private notes are not read (a service
-  account, a read narrowed to an audience) answer the same 404.
+  row, with the note's author, dates and expiry, and the note's tombstone go in one insert
+  over the rows they were built from, so a failure leaves both namespaces as they were. A
+  memory of the team's that already holds the text stands for the note, which is then
+  retired alone, in an insert that checks that memory too. The team's blacklist, review
+  rule, pins and conflict check judge the text as they judge a `memory.set`. A key the team
+  holds with another text, with the same text for another repository or in
+  [another scope](memory-architecture.md#scoped-memories) (a session, a branch, a person),
+  or in a row no read serves (a proposal, a redirect, an ended memory) answers 409
+  `KEY_TAKEN` with both texts, the team's withheld when it is of high sensitivity. A
+  superseded or rejected row holds no key. The key a note had before a rename, a missing or
+  ended note and a caller whose private notes are not read (a service account, a read
+  narrowed to an audience) answer the same 404.
 
 ### Who decides a proposal
 

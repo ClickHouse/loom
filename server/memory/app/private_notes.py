@@ -226,7 +226,7 @@ async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None
     org = _acting_org(arguments, auth)
     named_team = arguments.get("namespace")
     team = present(named_team) if isinstance(named_team, str) else None
-    if org == SENTINEL or team is None or team == PERSONAL_ALIAS:
+    if org == SENTINEL or team is None or team in ("*", PERSONAL_ALIAS):
         return
     if not await ready():
         raise OverloadedError(refusal("rollout"), retry_after_s=30, reason="rollout_incomplete")

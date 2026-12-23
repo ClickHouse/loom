@@ -35,17 +35,18 @@ from server.memory.app.private_notes import MOVE_TO_TEAM as OP
 from server.memory.app.private_notes import PrivateReach
 from server.memory.app.update import land_verdict, refuse_blacklisted, row_verdict, status_columns
 from server.memory.domain import fact_scope, lock, memory_stage
-from server.memory.domain.temporal_sql import SERVED_STATUSES, VALUE_STATUSES
+from server.memory.domain.conflicts import ConflictResult, canonical
+from server.memory.domain.temporal_sql import VALUE_STATUSES
 from server.memory.domain.webhook_events import EventType, memory_change
 from server.memory.store.conflict_candidates import pinned_key_holders
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import (
     ATTESTATION_RESETS,
     Identity,
     MemoryRow,
     identity_key,
     next_version,
+    served_now,
     version_over,
     written_now,
 )
@@ -55,7 +56,7 @@ log = logging.getLogger(__name__)
 
 # The `expire_reason` of a note retired behind the team's memory, its `duplicate_of`.
 MOVED: Final = "moved_to_team"
-# The note's author and dates, which a copy into another namespace does not carry.
+# The note's author, dates and expiry, which a copy into another namespace does not carry.
 _KEPT: Final = (
     "actor",
     "source_class",
@@ -63,6 +64,8 @@ _KEPT: Final = (
     "updated_at",
     "last_reinforced_at",
     "expires_at",
+    "on_expire",
+    "expire_reason",
     "valid_to",
 )
 
@@ -93,7 +96,7 @@ def _missing(memory_key: str) -> NotFoundError:
 
 
 async def _note(to: PrivateReach, memory_key: str) -> MemoryRow | None:
-    """The newest note served under the key. One rejected, superseded or waiting for a
+    """The newest note served under the key. One rejected, superseded, ended or waiting for a
     review is no text to give the team, nor is the redirect a rename leaves, which holds the
     text the note had then."""
     found = await private_notes.heads(to.org, to.home, [memory_key], team=to.team)
@@ -102,7 +105,7 @@ async def _note(to: PrivateReach, memory_key: str) -> MemoryRow | None:
 
 async def _first_served(org: str, namespace: str, ids: list[str]) -> MemoryRow | None:
     rows = await memory_repo.heads_by_ids_for_write(org, namespace, ids, strong=True)
-    return next((rows[i] for i in ids if i in rows and rows[i].status in SERVED_STATUSES), None)
+    return next((rows[i] for i in ids if i in rows and served_now(rows[i])), None)
 
 
 async def _moved_before(to: PrivateReach, memory_key: str) -> MemoryMoveToTeamOutput:
@@ -123,7 +126,7 @@ def _already_there(held: MemoryRow) -> MemoryMoveToTeamOutput:
 
 
 def _team_row(note: MemoryRow, to: PrivateReach, memory_key: str) -> dict[str, Any]:
-    """The team's memory: a copy with the note's author and dates, without its pin and
+    """The team's memory: a copy with the note's author, dates and expiry, without its pin and
     attestation, which were given in private. Its id follows from the note's and the key, so
     a move sent twice writes one memory, and a note moved again under another key is another."""
     copy = copied_memory_row(
@@ -139,12 +142,16 @@ def _team_row(note: MemoryRow, to: PrivateReach, memory_key: str) -> dict[str, A
         from_namespace="",
         actor=note.actor,
     )
-    return copy | {c: getattr(note, c) for c in _KEPT} | ATTESTATION_RESETS
+    kept = {c: getattr(note, c) for c in _KEPT}
+    if note.expire_reason == MOVED:  # what an earlier move left on a note restored since
+        kept["expire_reason"] = ""
+    return copy | kept | ATTESTATION_RESETS
 
 
 async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
     """The team's memory that holds the note's text under the key of `row`, or a pinned one
-    of any session that holds the key, and is served in every repository the note is for
+    of any session that holds the key, and is served now wherever the note would be: in its
+    scope (`fact_scope.scope_key`) and in every repository it is for
     (`fact_scope.covers_repositories`). Any other memory there refuses the move with both; one
     superseded or rejected holds the key no more."""
     org, team, key = row["org"], row["namespace"], row["memory_key"]
@@ -164,16 +171,18 @@ async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
     rows = [shown[i] for i in ids if i in shown]
     for held in rows:
         if (
-            held.status in SERVED_STATUSES
+            served_now(held)
             and held.content_sha256 == note.content_sha256
+            and fact_scope.scope_id(held.tags, held.session_id) == scope_id
             and fact_scope.covers_repositories(held.tags, row["tags"])
         ):
             return held
     taken = rows[0] if rows else None
     raise KeyTakenError(
-        f"{team} already holds {key!r} with another text, for another repository or in a row "
-        "no read serves (a proposal, a redirect), so nothing moved. Send `new_key` to move the "
-        "note under another key, or change the team's memory.",
+        f"{team} already holds {key!r} with another text, for another repository, in another "
+        "scope (a session, a branch, a person) or in a row no read serves (a proposal, a "
+        "redirect, an ended memory), so nothing moved. Send `new_key` to move the note under "
+        "another key, or change the team's memory.",
         private={"key": note.memory_key, "value": note.value},
         team={
             "key": key,
@@ -184,9 +193,15 @@ async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
 
 
 async def _retire(note: MemoryRow, held: MemoryRow) -> MemoryMoveToTeamOutput:
-    """The note retired behind `held`, the team's memory that says the same."""
+    """The note retired behind `held`, the team's memory that says the same, and only while
+    that memory is as it was read."""
     tombstone = _tombstone(note, str(held.memory_id))
-    await _write([tombstone], [note], lambda: _clear_note(note, tombstone))
+    await _write(
+        [tombstone],
+        [note],
+        lambda: _clear_note(note, tombstone),
+        guard_heads={identity_key(held): held},
+    )
     return _already_there(held)
 
 
@@ -245,13 +260,9 @@ async def _move(
     if head is not None:
         row["version"] = version_over(head, row["version"])
     policy = await refuse_blacklisted(org, team, row["value"])
-    verdict, document = await _judged(row, note)
-    if verdict is not None and verdict.verdict == "merge":
-        peer = str(verdict.existing_memory_id)
-        rows = await memory_repo.heads_by_ids_for_write(org, team, [peer], strong=True)
-        if peer not in rows:
-            raise AdmissionContendedError("the team's memory of this text just changed")
-        return await _retire(note, rows[peer])
+    verdict, document, held = await _judged(row, note)
+    if held is not None:
+        return await _retire(note, held)
     documents = [document] if document else []
     tombstone = _tombstone(note, row["memory_id"])
 
@@ -297,13 +308,16 @@ async def _publish_row(row: dict[str, Any], verdict: Any, documents: list[dict[s
     )
 
 
-async def _judged(row: dict[str, Any], note: MemoryRow) -> tuple[Any, dict[str, Any] | None]:
-    """The conflict check's verdict on `row`, whose status columns it sets, and the row's
-    search document with what the check leaves to the conflict resolver. None and None for a
-    row no search serves, which no check judges."""
+async def _judged(
+    row: dict[str, Any], note: MemoryRow
+) -> tuple[Any, dict[str, Any] | None, MemoryRow | None]:
+    """The conflict check's verdict on `row`, whose status columns it sets, the row's search
+    document with what the check leaves to the conflict resolver, and the team's memory that
+    already says the same under another key. None for each of a row no search serves, which
+    no check judges."""
     document = await search_document(row, note.value)
     if document is None:
-        return None, None
+        return None, None, None
     org, team, memory_type = row["org"], row["namespace"], row["memory_type"]
     config = start_write_config(org, team, memory_type, row["memory_key"])
     verdict = await row_verdict(
@@ -315,6 +329,13 @@ async def _judged(row: dict[str, Any], note: MemoryRow) -> tuple[Any, dict[str, 
         op=OP,
         undecided=memory_stage.row_stage(row) == "undecided",
     )
+    if verdict.verdict == "merge":
+        held = await _first_served(org, team, [str(verdict.existing_memory_id)])
+        if held is not None and canonical(json.dumps(held.value)) == canonical(row["value"]):
+            return verdict, None, held
+        # The check judges ended memories too, and this one may have changed since: the team
+        # is not served the text, so the note's becomes its memory.
+        verdict = ConflictResult(verdict="clear", peers=[])
     verdict = memory_stage.undisputed(
         verdict, memory_type, row["tags"], source_trace=row["source_trace"]
     )
@@ -322,7 +343,7 @@ async def _judged(row: dict[str, Any], note: MemoryRow) -> tuple[Any, dict[str, 
         verdict, org=org, namespace=team, memory_row=row, policy=(await config).policy
     )
     row |= status_columns(verdict)[1]
-    return verdict, document | {"status": row["status"], "conflict_checked_at": mark}
+    return verdict, document | {"status": row["status"], "conflict_checked_at": mark}, None
 
 
 async def _announce(note: MemoryRow, tombstone: dict[str, Any], *written: dict[str, Any]) -> None:
