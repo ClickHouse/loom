@@ -4,9 +4,11 @@ every reader reads, and refuse a session or branch the call does not name."""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Collection
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core.errors import ScopeUnknownError, ValidationError
 from server.core.hashing import sha256_value
@@ -26,6 +28,8 @@ from server.memory.domain.request_repo import (
     set_request_lineage,
     set_request_repo,
 )
+from server.memory.store import conflict_candidates
+from server.memory.store.conflict_candidates import PinnedHolder
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
@@ -217,6 +221,41 @@ async def test_a_restatement_narrows_and_never_widens(store: MemoryStore) -> Non
     assert _tags(store) == [] and out.advisories == []
 
 
+@pytest.fixture
+def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Another agent's pinned memory holds `KEY` with another text in one scope."""
+
+    def hold(scope_id: str) -> None:
+        pin = PinnedHolder(scope_id, "pin-1", "u", "-", sha256_value("Run it once."), own=False)
+
+        async def holders(
+            _ch: Any, _writer: Any, keys: Collection[str], scope_ids: Collection[str]
+        ) -> dict[tuple[str, str], PinnedHolder]:
+            return {(KEY, scope_id): pin} if KEY in keys and scope_id in scope_ids else {}
+
+        monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+
+    return hold
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.usefixtures("on_branch")
+async def test_a_repeat_meets_the_pin_of_the_scope_it_keeps(
+    store: MemoryStore, pin_elsewhere: Callable[[str], None]
+) -> None:
+    pin_elsewhere("everywhere")
+    await _set(only_for="branch")
+    out = await _set(tags=["ci"])
+    assert _tags(store) == [*BRANCH, "ci"]
+    assert [a.split(":")[0] for a in out.advisories] == ["scope_kept"]
+    # No read serves the memory: its text again would stand beside the pin of its branch.
+    store.versions[-1]["status"] = "superseded"
+    pin_elsewhere(fact_scope.scope_id(BRANCH, "-"))
+    with pytest.raises(HTTPException) as refused:
+        await _set()
+    assert refused.value.detail["pinned_blocker_id"] == "pin-1"
+
+
 async def test_a_restatement_decides_and_reopens(store: MemoryStore) -> None:
     for stage, tags in (
         ("undecided", [PROPOSED_TAG]),
@@ -329,6 +368,29 @@ async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
     written = [r["tags"] for r in bulk_ch.rows_for("loom.memory")]
     assert written == ([] if revised is None else [revised])
     assert (out.written[0].version == 0) == (revised is None)
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize(
+    ("status", "scope_id", "written"),
+    [
+        ("active", "everywhere", [[*BRANCH, "sensitivity:medium"]]),
+        # No read serves the memory: its text again would stand beside the pin.
+        ("superseded", fact_scope.scope_id(BRANCH, "s"), []),
+    ],
+)
+async def test_a_bulk_repeat_meets_the_pin_of_the_scope_it_keeps(
+    bulk_ch: StubCH,
+    pin_elsewhere: Callable[[str], None],
+    status: str,
+    scope_id: str,
+    written: list[list[str]],
+) -> None:
+    pin_elsewhere(scope_id)
+    _store_row(bulk_ch, BRANCH, status=status)
+    out = await handle_memory_bulk_set(_bulk(_entry(sensitivity="medium")))
+    assert [r["tags"] for r in bulk_ch.rows_for("loom.memory")] == written
+    assert out.skipped_pinned == ([] if written else [KEY])
 
 
 @pytest.mark.usefixtures("on_branch")

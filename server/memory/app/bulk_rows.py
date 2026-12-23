@@ -596,6 +596,24 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
     return rescoped or restaged
 
 
+def _scoped_tags(state: _BulkWriteState, tags: list[str], entry_sha: str, held: _Held) -> list[str]:
+    """`tags` of an entry with the scope its row takes: one that repeats the held bytes and
+    names no scope keeps theirs (`fact_scope.restated_tags`), but in a batch whose tags say
+    it in full (`states_scope`)."""
+    if held.sha != entry_sha or state.states_scope:
+        return tags
+    return fact_scope.restated_tags(tags, held.tags)
+
+
+def _pinned_holder(
+    state: _BulkWriteState, entry: Any, entry_sha: str, session: str
+) -> PinnedHolder | None:
+    """The pinned row that holds an entry's key in the scope it takes over the stored row."""
+    stored = _stored_held(state, entry.memory_key)
+    tags = _scoped_tags(state, entry.tags or [], entry_sha, stored)
+    return state.pinned_holders.get((entry.memory_key, fact_scope.scope_id(tags, session)))
+
+
 def _row_tags(
     state: _BulkWriteState,
     entry: Any,
@@ -604,16 +622,16 @@ def _row_tags(
     level: str,
     held: _Held,
 ) -> list[str]:
-    """The tags of an entry's row over what its key holds: `base_tags` and its level's. An
-    entry repeating the held bytes keeps their scope when it names none
-    (`fact_scope.restated_tags`), and leaves an idea undecided when it neither names a
-    `stage` nor pins it. A batch whose tags say it all (`states_scope`) keeps neither."""
+    """The tags of an entry's row over what its key holds: `base_tags` in the scope it takes
+    (`_scoped_tags`), and its level's. An entry repeating the held bytes leaves an idea
+    undecided when it neither names a `stage` nor pins it, but in a batch whose tags say it
+    all (`states_scope`)."""
+    tags = _scoped_tags(state, base_tags, entry_sha, held)
     if held.sha == entry_sha and not state.states_scope:
-        base_tags = fact_scope.restated_tags(base_tags, held.tags)
         undecided = held.undecided and not (entry.stage or entry.pinned)
-        if undecided and PROPOSED_TAG not in base_tags:
-            base_tags = [*base_tags, PROPOSED_TAG]
-    return _with_sensitivity_tag(base_tags, level)
+        if undecided and PROPOSED_TAG not in tags:
+            tags = [*tags, PROPOSED_TAG]
+    return _with_sensitivity_tag(tags, level)
 
 
 def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
@@ -1003,7 +1021,7 @@ async def _bulk_build_rows(
             entry_sha,
             state,
             identity_dupes.get((entry_sha, scope)),
-            state.pinned_holders.get((entry.memory_key, "|".join(scope))),
+            _pinned_holder(state, entry, entry_sha, input.session_id),
         ):
             continue
         version = next_version()

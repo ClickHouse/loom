@@ -9,7 +9,7 @@ import functools
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
@@ -113,6 +113,7 @@ from server.memory.store import (
     review_gate,
 )
 from server.memory.store import conflicts as conflicts_store
+from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     Admission,
@@ -122,6 +123,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
+from server.memory.store.rows import Identity, MemoryRow
 from server.memory.store.sql import with_label
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -154,6 +156,25 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
     return bool(_s.memory_extract_value_updates)
 
 
+async def _kept_scope_holders(
+    ch: Any, writer: Identity, input: MemoryBulkSetInput, held: Iterable[MemoryRow]
+) -> dict[tuple[str, str], PinnedHolder]:
+    """The pinned rows that hold the batch's keys in the scopes its repeats keep: an entry
+    that names no scope and repeats the text of a scoped row (one of `held`) lands in that
+    row's (`bulk_rows._scoped_tags`), which no entry's tags name."""
+    if input._states_scope:
+        return {}
+    keys = {
+        e.memory_key for e in input.entries if not e.pinned and not fact_scope.is_scoped(e.tags)
+    }
+    kept = {
+        r.memory_key: fact_scope.scope_id(r.tags, r.session_id)
+        for r in held
+        if r.memory_key in keys and fact_scope.is_scoped(r.tags)
+    }
+    return await conflict_candidates.pinned_key_holders(ch, writer, kept.keys(), kept.values())
+
+
 async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 1: one batched read of the live rows under this session's keys —
     id, content hash, pin, creation time and the carried columns per key — and one of the
@@ -166,6 +187,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     is a 503 `BACKEND_UNAVAILABLE`."""
     import server.memory.store as memory_repo
 
+    writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
     try:
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
@@ -182,17 +204,13 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             ),
             conflict_candidates.pinned_key_holders(
                 ch,
-                memory_repo.Identity(
-                    org=input.org,
-                    namespace=input.namespace,
-                    agent=input.agent,
-                    user_id=input.user_id,
-                    session_id=input.session_id,
-                ),
+                writer,
                 {entry.memory_key for entry in input.entries if not entry.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
             ),
         )
+        held, state.pinned_holders = reads
+        state.pinned_holders |= await _kept_scope_holders(ch, writer, input, held.values())
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
     except Exception as e:  # refused as BACKEND_UNAVAILABLE, nothing written
@@ -201,7 +219,6 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         raise BackendUnavailableError(
             f"{op} could not read its keys' live rows; nothing was written"
         ) from e
-    held, state.pinned_holders = reads
     rows = {key[5]: r for key, r in held.items() if r.tombstoned_at is None}
     state.existing_rows = rows
     # Every key with no live head is a new one: the batch is refused whole at the org's

@@ -76,6 +76,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
    row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
+   A restatement that keeps its row's scope reads the pinned row of that scope instead.
    A revision, a copy and a restore ask the same before they write
    (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
    between the read and the insert is missed, as by the close-peer check.

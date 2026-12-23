@@ -67,7 +67,7 @@ from server.memory.store import conflict_candidates, key_write_lock, pg_memory, 
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
-from server.memory.store.rows import MemoryRow, next_version, version_over
+from server.memory.store.rows import Identity, MemoryRow, next_version, version_over
 from server.observability import degradations
 from server.settings import settings
 
@@ -112,6 +112,28 @@ def _absent(existing: Any) -> bool:
     return existing is None or (expires_at is not None and expires_at <= naive_utc_now())
 
 
+def _kept_tags(input: MemorySetInput, existing: Any) -> list[str]:
+    """The tags of a restatement of `existing`, which keeps its scope when the write names
+    none, unless the write's tags say it in full (`_states_scope`)."""
+    if input._states_scope:
+        return input.tags
+    return fact_scope.restated_tags(input.tags, existing.tags)
+
+
+def _writer(input: MemorySetInput) -> Identity:
+    return Identity(**{field: getattr(input, field) for field in Identity.model_fields})
+
+
+async def _key_holder(input: MemorySetInput, tags: list[str], ch: Any) -> PinnedHolder | None:
+    """The pinned row that holds the write's key in the scope of `tags`, under any identity.
+    A write that pins asks for none."""
+    key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
+    holders = await conflict_candidates.pinned_key_holders(
+        ch, _writer(input), [] if input.pinned else [key], [scope_id]
+    )
+    return holders.get((key, scope_id))
+
+
 async def _guard_existing_row(
     existing: Any, input: MemorySetInput, retyped_from: str, holder: PinnedHolder | None = None
 ) -> tuple[bool, MemorySetOutput | None]:
@@ -122,8 +144,9 @@ async def _guard_existing_row(
     guard, and a restatement of a pinned row keeps the pin. A changed value meets the lock
     first, then the pin: a write that does not itself pin never evicts a pinned row, nor
     stands beside one — 409 PINNED_CONFLICT, the refusal a close write against a pinned
-    peer gets, applied also to the same key the peer search excludes. A dry run answers the
-    refusal as a verdict instead of raising.
+    peer gets, applied also to the same key the peer search excludes. A restatement that
+    keeps its row's scope answers to the pin there. A dry run answers the refusal as a
+    verdict instead of raising.
 
     A row the caller's label scope leaves out restates nothing, so a value that passes its
     lock or pin confirms none of its content: its lock refuses every value and its pin every
@@ -149,14 +172,16 @@ async def _guard_existing_row(
             input.pinned = True
             return restated, None
         blocker = str(getattr(existing, "memory_id", "") or "")
-    elif (
-        holder is None
-        # A create over the writer's own row is told that the row exists.
-        or (input.if_match_sha256 == "absent" and not _absent(existing))
-        or not pin_guard.refuses(holder, sha, existing if restated else None)
-    ):
-        return restated, None
     else:
+        if restated and (kept := _kept_tags(input, existing)) != input.tags:
+            holder = await _key_holder(input, kept, get_client())
+        if (
+            holder is None
+            # A create over the writer's own row is told that the row exists.
+            or (input.if_match_sha256 == "absent" and not _absent(existing))
+            or not pin_guard.refuses(holder, sha, existing if restated else None)
+        ):
+            return restated, None
         blocker = pin_guard.blocker_id(holder)
     if input.dry_run:
         return restated, _pinned_dry_run_output(input, blocker, retyped_from)
@@ -345,32 +370,21 @@ async def _set_fetch_existing(
     _cfg_task = _cf.start_write_config(
         input.org, input.namespace, input.memory_type, input.memory_key
     )
-    writer = _mr.Identity(
-        org=input.org,
-        namespace=input.namespace,
-        agent=input.agent,
-        user_id=input.user_id,
-        session_id=input.session_id,
-    )
-    key = input.memory_key
-    scope_id = fact_scope.scope_id(input.tags or (), input.session_id)
     with traced("ch.query.existing_memory"):
         reads: list[Any] = await gather_or_cancel(
             _mr.get_by_key_for_write(
-                writer,
-                memory_key=key,
+                _writer(input),
+                memory_key=input.memory_key,
                 fresh=True,
                 strong=True,  # the guard sees the latest version
                 scope=request_scope(),
                 # Under Postgres a deleted head comes in the same read: the write goes above it.
                 include_tombstoned=pg.enabled(),
             ),
-            conflict_candidates.pinned_key_holders(
-                ch, writer, [] if input.pinned else [key], [scope_id]
-            ),
+            _key_holder(input, input.tags, ch),
         )
-    head, holders = reads
-    return _cfg_task, head, holders.get((key, scope_id))
+    head, holder = reads
+    return _cfg_task, head, holder
 
 
 async def _set_expiry(
@@ -550,13 +564,7 @@ async def _set_check_if_match(w: _SetWrite) -> None:
         import server.memory.store as memory_repo
 
         existing = await memory_repo.get_by_key_for_write(
-            memory_repo.Identity(
-                org=input.org,
-                namespace=input.namespace,
-                agent=input.agent,
-                user_id=input.user_id,
-                session_id=input.session_id,
-            ),
+            _writer(input),
             input.memory_key,
             fresh=True,
             # The precondition compares against the LATEST version; a lagging
@@ -840,8 +848,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
                 field="stage",
                 memory_key=input.memory_key,
             )
-        kept = fact_scope.restated_tags(input.tags, existing.tags)
-        if kept != input.tags and not input._states_scope:
+        kept = _kept_tags(input, existing)
+        if kept != input.tags:
             input = input.model_copy(update={"tags": kept})
             advice.append(fact_scope.KEPT_ADVISORY)
 
