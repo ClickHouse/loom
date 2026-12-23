@@ -302,18 +302,7 @@ async def _purge_group(
     it the group sends its own inside its fence."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
-    # 1: every id each key ever held, read before any delete, on every call
-    with decision_reads():
-        heads = await memory_rows_by_identity_keys(
-            identities, sequential=True, include_tombstoned=True
-        )
-    ids = await store.incarnations(org, namespace, group, identity=identity)
-    for ident, row in heads.items():
-        ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))
-    if pg.enabled() and identity == store.SHARED:
-        # A promoted row's head has its own id, which no memory row holds.
-        for key, head in (await pg_shared.promoted_heads(org, namespace, group)).items():
-            ids.setdefault(key, set()).add(head.memory_id)
+    heads, ids = await _held_ids(org, namespace, identity, group, identities)
     records = await store.record_ids(org, namespace, group, identity=identity, derived=derived)
     if pg.enabled():
         # A record whose send is pending is in no ClickHouse table yet.
@@ -389,6 +378,29 @@ async def _purge_group(
         )
         return []
     return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
+
+
+async def _held_ids(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    group: list[str],
+    identities: Sequence[IdentityKey],
+) -> tuple[dict[IdentityKey, MemoryRow], dict[str, set[str]]]:
+    """Step 1 of a group's purge, read before any delete, on every call: each key's head,
+    a tombstone included, and every id the key ever held."""
+    with decision_reads():
+        heads = await memory_rows_by_identity_keys(
+            identities, sequential=True, include_tombstoned=True
+        )
+    ids = await store.incarnations(org, namespace, group, identity=identity)
+    for ident, row in heads.items():
+        ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))
+    if pg.enabled() and identity == store.SHARED:
+        # A promoted row's head has its own id, which no memory row holds.
+        for key, head in (await pg_shared.promoted_heads(org, namespace, group)).items():
+            ids.setdefault(key, set()).add(head.memory_id)
+    return heads, ids
 
 
 async def _downgrade_and_announce(
