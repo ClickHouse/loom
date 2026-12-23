@@ -519,6 +519,21 @@ def sealed_hold_gap() -> tuple[str, str]:
     )
 
 
+def unopened_hold_gap() -> tuple[str, str]:
+    """Where a server holds model work as the committed configuration it held sealed opens
+    under none of its sealing roots now one answered
+    (`provider_runtime.held_configuration_unopened`): the line names the roots tried. The
+    doctor's line for an envelope it cannot open is `unopened_gap`."""
+    from server.core.secrets_at_rest import root_names
+
+    return (
+        "unavailable: session search by meaning — model work is held, as the configuration "
+        f"saved in Settings → Models & keys does not open with {root_names()}",
+        "set the previous root to the one that configuration was sealed under and run "
+        "`loom secrets reseal`",
+    )
+
+
 def _meaning_gap(
     models_served: bool | None,
     saved: SavedEmbedder | None,
@@ -526,14 +541,16 @@ def _meaning_gap(
     unread: str,
     refused: str,
     held_sealed: bool,
+    held_unopened: bool,
 ) -> tuple[str, str] | None:
     """The `session_search` line's detail and repair for no search by meaning, graded on
     the embedder that serves, with the fix of the problem that names the cause; None when
-    it embeds by meaning. A server's model work held, by the gateway check's refusal or
+    it embeds by meaning. A server's model work held, by the gateway check's refusal,
     while the committed configuration is sealed under a sealing root it does not hold
-    (`held_sealed`), is the cause whatever the embedder. Unread (`models_served` None),
-    the line is not checked whatever the settings read here embed, as a saved
-    configuration may replace them."""
+    (`held_sealed`), or once that configuration opens under no root (`held_unopened`), is
+    the cause whatever the embedder. Unread (`models_served` None), the line is not
+    checked whatever the settings read here embed, as a saved configuration may replace
+    them."""
     from server.embedding.embedder import saved_embedder_gap
     from server.observability.problems import MODEL_CONFIGURATION_REFUSED_FIX
 
@@ -546,6 +563,8 @@ def _meaning_gap(
         )
     if held_sealed:
         return sealed_hold_gap()
+    if held_unopened:
+        return unopened_hold_gap()
     if saved is not None:
         if (gap := saved_embedder_gap(saved)) is None:
             return None
@@ -600,6 +619,7 @@ async def session_search_checks(
     models_unread: str = "",
     refused: str = "",
     held_sealed: bool = False,
+    held_unopened: bool = False,
 ) -> list[OpsHealthCheck]:
     """The gaps in past-session search, a `warn` check named `session_search` each: the
     extraction worker is off (it writes the turns a client sends with `defer`, the only
@@ -624,6 +644,7 @@ async def session_search_checks(
         unread=models_unread,
         refused=refused,
         held_sealed=held_sealed,
+        held_unopened=held_unopened,
     ):
         checks.append(gap(*meaning))
     try:
@@ -667,9 +688,9 @@ async def session_search_checks(
 async def _served_session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     """`session_search_checks` for the model configuration this server applied: the saved
     one's embedder (`applied_saved_embedder`), why the gateway check refuses it, and
-    whether the committed one is held sealed (`sealed_configuration_held`), which holds
-    model work as that refusal does, or was and opens under no root
-    (`held_configuration_unopened`)."""
+    whether the committed one is held sealed (`sealed_configuration_held`) or was and
+    opens under no root (`held_configuration_unopened`), each of which holds model work as
+    that refusal does."""
     from server.embedding.embedder import applied_saved_embedder
     from server.insights.app.provider_runtime import (
         held_configuration_unopened,
@@ -679,10 +700,10 @@ async def _served_session_search_checks(ch: Any) -> list[OpsHealthCheck]:
 
     return await session_search_checks(
         ch,
-        models_served=not held_configuration_unopened(),
         saved_embedder=applied_saved_embedder(),
         refused=refused_configuration(),
         held_sealed=sealed_configuration_held(),
+        held_unopened=held_configuration_unopened(),
     )
 
 

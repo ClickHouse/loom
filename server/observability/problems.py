@@ -238,14 +238,14 @@ class HealthState:
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
-    # Whether the model settings and keys graded here are the ones the deployment serves:
-    # True in a server process, which grades what it loaded, or None while the committed
-    # configuration is held sealed (`provider_runtime.sealed_configuration_unread`). The
-    # doctor grades the environment's: True when no configuration saved in Settings →
-    # Models & keys is active, and when one is but the gateway check refuses it
-    # (`refused_configuration`), as a server then keeps the environment's; False when one
-    # is active and the doctor opened it and the gateway check accepts it, or when the
-    # doctor cannot open it; None when it could not read which.
+    # Whether the model settings and keys graded here are the ones the deployment serves. A
+    # server process grades what it loaded: True, None while the committed configuration is
+    # held sealed, or False once that configuration opens under no root
+    # (`provider_runtime.configuration_served`). The doctor grades the environment's: True
+    # when no configuration saved in Settings → Models & keys is active, and when one is but
+    # the gateway check refuses it (`refused_configuration`), as a server then keeps the
+    # environment's; False when one is active and the doctor opened it and the gateway check
+    # accepts it, or when the doctor cannot open it; None when it could not read which.
     models_served: bool | None = True
     # Where `models_served` is None, why the doctor could not read which configuration
     # serves (`doctor._read_failure`, or what is not set), or why a server does not know it.
@@ -335,11 +335,12 @@ def _why_boot_may_start(state: HealthState) -> str:
 
 
 def _saved_serves(state: HealthState) -> str:
-    """'' where the graded settings are the ones served (`models_served` True). Otherwise
-    why a configuration saved in Settings → Models & keys replaces them: it serves
-    (False), naming its embedder where the doctor opened it, or may (None), as the doctor
-    grades the environment's settings and the server boots on the saved ones, or as a
-    server holds the committed one sealed under a root it does not hold
+    """'' where the graded settings are the ones served (`models_served` True). Otherwise why a
+    configuration saved in Settings → Models & keys replaces them: it serves (False), naming
+    its embedder where the doctor opened it, and the roots tried where no root opens it, in
+    the doctor or in a server that holds it; or it may (None), as the doctor grades the
+    environment's settings and the server boots on the saved ones, or as a server holds the
+    committed one sealed under a root it does not hold
     (`provider_runtime.sealed_configuration_unread`). Whether the saved embedder embeds is
     graded on its own line (`_saved_embedder_problem`)."""
     if state.models_served is False:

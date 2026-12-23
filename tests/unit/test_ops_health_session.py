@@ -258,27 +258,35 @@ def test_ops_health_names_the_hold_of_a_configuration_held_sealed(
         assert check.detail.startswith("unavailable: session search by meaning — ")
 
 
-def test_the_line_of_a_held_configuration_no_root_opens_names_the_envelope(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("key", [True, False])
+def test_the_line_of_a_held_configuration_no_root_opens_names_the_hold(
+    monkeypatch: pytest.MonkeyPatch, key: bool
 ) -> None:
     """A configuration held sealed whose envelope the root the key manager answered does
-    not open: the session line names the saved configuration that does not open, with its
-    fix, as `loom doctor` does, whatever the environment's embedder. Fails with the line
-    graded on the environment's embedder."""
+    not open: model work is held, so search by meaning is unavailable whatever the
+    environment's embedder, and the line names the hold and the roots tried, with the fix
+    for an envelope sealed under a previous root. Fails with the line graded on the
+    environment's embedder, or given the doctor's line for a server that has started."""
     import server.core.ch as ch_module
     from server.insights.app import provider_runtime
 
     monkeypatch.setattr(settings, "extraction_queue_enabled", True)
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     monkeypatch.setattr(settings, "embedding_provider", "")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    if key:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    else:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("server.llm.gateway.keyless", lambda: False)
     monkeypatch.setattr(provider_runtime, "_held_unopened", True)
     monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
 
     out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
 
     [check] = [c for c in out.checks if c.name == "session_search"]
-    assert (check.status, check.detail, check.repair) == ("warn", *ops_mod.unopened_gap())
+    assert (check.status, check.detail, check.repair) == ("warn", *ops_mod.unopened_hold_gap())
+    assert check.detail.startswith("unavailable: session search by meaning — model work is held")
+    assert "loom secrets reseal" in check.repair
 
 
 @pytest.mark.parametrize(

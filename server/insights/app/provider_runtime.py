@@ -239,9 +239,21 @@ def sealed_configuration_held() -> bool:
 def held_configuration_unopened() -> bool:
     """Whether the committed configuration this process held sealed opens under none of its
     sealing roots now one answered (a key rotated without the previous root kept): model
-    work stays held, nothing of it applies, and `/v1/health` and `ops.health` grade it as
-    a saved configuration that serves and does not open, as `loom doctor` does."""
+    work stays held and nothing of it applies. `/v1/health` grades it as a saved
+    configuration that serves and does not open, as `loom doctor` does
+    (`configuration_served`), and `ops.health`'s session line names the hold
+    (`ops.unopened_hold_gap`)."""
     return _held_unopened
+
+
+def configuration_served() -> bool | None:
+    """Whether the settings this process loaded are the ones it serves, as
+    `HealthState.models_served` grades them: False while the committed configuration is
+    held and opens under no root (`held_configuration_unopened`), None while it is held
+    sealed (`sealed_configuration_held`), True otherwise."""
+    if _held_unopened:
+        return False
+    return None if _sealed_held else True
 
 
 def sealed_configuration_unread() -> str:

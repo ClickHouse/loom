@@ -193,14 +193,8 @@ def _health_provider_fields(
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
             refused_configuration=provider_runtime.refused_configuration(),
-            # Unknown while the committed configuration is held sealed, as the doctor
-            # grades it: the process started, and that configuration may serve instead.
-            # One held so that no root opens serves, unopened, as the doctor grades it.
-            models_served=(
-                False
-                if provider_runtime.held_configuration_unopened()
-                else (None if sealed_unread else True)
-            ),
+            # A held configuration is graded as the doctor grades its envelope.
+            models_served=provider_runtime.configuration_served(),
             models_unread=sealed_unread,
             # A saved configuration's embedder that cannot embed is named as the doctor
             # names it: the environment's key does not replace one it saves empty.
