@@ -1,9 +1,10 @@
 """help.search and help.get: the docs this build ships (`server.core.paths.DOCS_DIR`),
 indexed once per process.
 
-The index is built on the first call, in a worker thread so the event loop never waits
-on it, and kept for the life of the process: the docs are part of the build. A page that
-cannot be read is left out; a build with no docs at all answers `available: false`."""
+The index is built on the first search, in a worker thread so the event loop never waits
+on it, and kept for the life of the process: the docs are part of the build. A read
+before that splits its one page and builds nothing. A page that cannot be read is left
+out; a build with no docs at all answers `available: false`."""
 
 from __future__ import annotations
 
@@ -33,24 +34,38 @@ MAX_TEXT_CHARS = 16_000  # not a setting: bounds one tool result an agent reads
 _built: docs_index.Index | None = None
 _tried = False
 _build_lock = threading.Lock()
+# The pages this build ships, by path: walked once, since they change only with the build.
+_files: dict[str, Path] | None = None
+
+
+def page_files(root: Path) -> dict[str, Path]:
+    """The file of every indexed page under `root`, by the page's path, in path order."""
+    out: dict[str, Path] = {}
+    if not root.is_dir():
+        return out
+    for parent, dirs, files in root.walk():
+        dirs[:] = [name for name in dirs if not name.startswith(".") and name not in _SKIPPED_DIRS]
+        for name in files:
+            if name.endswith(".md"):
+                file = parent / name
+                out[file.relative_to(root).as_posix()] = file
+    return dict(sorted(out.items()))
+
+
+def _text(path: str, file: Path) -> str | None:
+    """A page's text, or None, with a warning, when it cannot be read."""
+    try:
+        return file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        log.warning("help leaves out %s, which cannot be read: %s", path, e)
+        return None
 
 
 def pages(root: Path) -> list[tuple[str, str]]:
     """Every indexed `(path, text)` page under `root`, in path order; a page that cannot
     be read is left out, with a warning."""
-    out: list[tuple[str, str]] = []
-    for parent, dirs, files in root.walk():
-        dirs[:] = [name for name in dirs if not name.startswith(".") and name not in _SKIPPED_DIRS]
-        for name in files:
-            if not name.endswith(".md"):
-                continue
-            file = parent / name
-            path = file.relative_to(root).as_posix()
-            try:
-                out.append((path, file.read_text(encoding="utf-8")))
-            except (OSError, UnicodeDecodeError) as e:
-                log.warning("help leaves out %s, which cannot be read: %s", path, e)
-    return sorted(out)
+    read = ((path, _text(path, file)) for path, file in page_files(root).items())
+    return [(path, text) for path, text in read if text is not None]
 
 
 def _build() -> docs_index.Index | None:
@@ -60,7 +75,7 @@ def _build() -> docs_index.Index | None:
     with _build_lock:
         if not _tried:
             try:
-                found = pages(DOCS_DIR) if DOCS_DIR.is_dir() else []
+                found = pages(DOCS_DIR)
                 _built = docs_index.build(found) if found else None
                 if not found:
                     log.warning("no documentation at %s: help answers unavailable", DOCS_DIR)
@@ -78,11 +93,33 @@ async def index() -> docs_index.Index | None:
     return _built if _tried else await asyncio.to_thread(_build)
 
 
+def _read_page(path: str) -> list[docs_index.Section] | None:
+    """One page's sections, split from its file alone: none for a page this build does
+    not ship or cannot read, None when it ships no docs."""
+    global _files
+    if _files is None:
+        _files = page_files(DOCS_DIR)
+    if not _files:
+        return None
+    file = _files.get(path)
+    text = _text(path, file) if file is not None else None
+    return docs_index.split_page(path, text) if text is not None else []
+
+
+async def page(path: str) -> list[docs_index.Section] | None:
+    """A page's sections, or None when this build has no docs to read. They come from
+    the index once a search has built it. Before that the one page is read and split, in
+    a worker thread, so a read never waits for every page to be indexed."""
+    if _tried:
+        return docs_index.page_sections(_built, path) if _built is not None else None
+    return await asyncio.to_thread(_read_page, path)
+
+
 def reset() -> None:
-    """Forget the index, so the next call reads the docs again (tests)."""
-    global _built, _tried
+    """Forget the index and the pages, so the next call reads the docs again (tests)."""
+    global _built, _tried, _files
     with _build_lock:
-        _built, _tried = None, False
+        _built, _tried, _files = None, False, None
 
 
 async def handle_help_search(inp: HelpSearchInput) -> HelpSearchOutput:
@@ -108,13 +145,13 @@ async def handle_help_search(inp: HelpSearchInput) -> HelpSearchOutput:
 
 
 async def handle_help_get(inp: HelpGetInput) -> HelpGetOutput:
-    ix = await index()
     path = inp.path.strip().removeprefix("docs/")
-    if ix is None:
+    sections = await page(path)
+    if sections is None:
         return HelpGetOutput(available=False, found=False, path=path)
     breadcrumb = docs_index.section_path(inp.section)
     anchor = inp.anchor.strip()
-    section = docs_index.section_text(ix, path, breadcrumb, anchor)
+    section = docs_index.section_text(sections, breadcrumb, anchor)
     if section is None:
         return HelpGetOutput(available=True, found=False, path=path)
     text = section.text[inp.offset :]
@@ -135,7 +172,7 @@ async def handle_help_get(inp: HelpGetInput) -> HelpGetOutput:
         next_offset=rest,
         sections=[
             HelpOutlineEntry(section=s.section, anchor=s.anchor, heading=s.heading)
-            for s in docs_index.page_sections(ix, path)
+            for s in sections
         ]
         if outline
         else [],
