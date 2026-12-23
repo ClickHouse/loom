@@ -23,6 +23,7 @@ from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.relations import _backfill_relations
 from server.memory.app.projections import write_entity_triples
 from server.memory.app.triple_projections import write_derived_facts
+from server.memory.domain.extracted_facts import keep_latest_relation_keyed
 from tests.unit.ch_fake import RecordingCH
 
 # The write's arrival, passed in: the stored rows depend on no clock.
@@ -52,10 +53,11 @@ async def _stored(
     relations: list[list[tuple[str, str, str]]],
     valid_at: list[datetime | None],
     concepts: list[str] | None = None,
+    files: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The `loom.entity_triples` rows one write of these entries inserts, by the agent
-    `coder`, each entry naming these code concepts. The fake reads no rows, so the
-    repair closes nothing."""
+    `coder`, each entry naming these code concepts and files. The fake reads no rows, so
+    the repair closes nothing."""
     write = MemoryBulkSetInput(
         org="o",
         namespace="ns",
@@ -67,6 +69,7 @@ async def _stored(
                 relations=rels,
                 valid_at=at,
                 concepts=concepts or [],
+                files=files or [],
             )
             for i, (rels, at) in enumerate(zip(relations, valid_at, strict=True))
         ],
@@ -118,6 +121,7 @@ async def test_an_extracted_ended_verb_moves_before_a_dated_value_as_a_point_wri
         ("null_checking", "TimeoutError", "fixes"),
         ("hit", "TimeoutError", "causes"),
         ("imports", "requests", "imports"),  # an explicit code verb, as written
+        ("fixes", "requests", "fixes"),
         ("uses", "requests", "references"),
     ],
 )
@@ -128,6 +132,25 @@ async def test_an_extracted_verb_types_a_code_facet_edge_as_a_bulk_writes(
     triple = ("acme", verb, "ann")
     from_extraction = await _stored(_extracted(triple), [None], [concept])
     from_bulk_write = await _stored(_stated(triple), [None], [concept])
+    assert [t["relation"] for t in from_extraction if t["subject"] == "coder"] == [edge]
+    assert from_extraction == from_bulk_write
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verb", "edge"),
+    [
+        ("fixes", "fixes"),  # an explicit code verb, as written, types every facet edge
+        ("causes", "causes"),
+        ("edits", "modifies"),
+    ],
+)
+async def test_an_extracted_code_verb_types_a_file_facet_edge_as_a_bulk_writes(
+    verb: str, edge: str
+) -> None:
+    triple = ("commit", verb, "timeouterror")
+    from_extraction = await _stored(_extracted(triple), [None], files=["server/x.py"])
+    from_bulk_write = await _stored(_stated(triple), [None], files=["server/x.py"])
     assert [t["relation"] for t in from_extraction if t["subject"] == "coder"] == [edge]
     assert from_extraction == from_bulk_write
 
@@ -278,34 +301,33 @@ async def test_a_first_pass_and_a_backfilled_fact_key_a_single_valued_verb_alike
 
 
 class _QueryLLM:
-    """States one query triple with `verb` and fails the verb-synonym call, so each verb
-    set holds the triple's own verb alone."""
+    """States one query triple with `verb`, and answers the verb-synonym call with
+    `synonyms`, or fails it when there are none, so the verb set holds the triple's own
+    verb alone."""
 
-    def __init__(self, verb: str) -> None:
+    def __init__(self, verb: str, synonyms: list[str] | None = None) -> None:
         self.verb = verb
+        self.synonyms = synonyms
 
     async def complete(self, system: str = "", user: str = "", **_: Any) -> LLMResult:
         if user.startswith("verb:"):
-            raise RuntimeError("synonym call failed")
-        text = json.dumps([{"s": "Acme", "v": self.verb, "o": "?"}])
+            if self.synonyms is None:
+                raise RuntimeError("synonym call failed")
+            text = json.dumps(self.synonyms)
+        else:
+            text = json.dumps([{"s": "Acme", "v": self.verb, "o": "?"}])
         return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="t", model="t")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("asked", "extracted"),
-    [("founded_by", "founded by"), ("released", "releases"), ("raises", "raised")],
-)
-async def test_a_graph_query_verb_asks_for_the_relation_an_extraction_stores(
-    monkeypatch: pytest.MonkeyPatch, asked: str, extracted: str
-) -> None:
+async def _asked(monkeypatch: pytest.MonkeyPatch, llm: _QueryLLM) -> tuple[str, list[str]]:
+    """The subject and the relation set graph-mode triple matching asks for, with `llm`
+    as the model."""
     import server.core.ch as ch_mod
     import server.llm.client as llm_client
     from server.memory.app.search.graph import _run_triple_matching
 
-    (row,) = await _stored(_extracted(("acme", extracted, "ann")), [None])
     ch = RecordingCH(strict=False)
-    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _QueryLLM(asked))
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: llm)
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     # No request org is bound, so neither LLM cache is read or stored.
     ctx = SimpleNamespace(
@@ -317,9 +339,39 @@ async def test_a_graph_query_verb_asks_for_the_relation_an_extraction_stores(
         namespaces=["ns"],
         triple_matched_by_ns={},
     )
-    await _run_triple_matching(ctx)
+    await _run_triple_matching(ctx)  # type: ignore[arg-type]
     (match,) = [c for c in ch.calls if "rels0" in c.params]
-    assert (match.params["sub0"], match.params["rels0"]) == (row["subject"], [row["relation"]])
+    return match.params["sub0"], match.params["rels0"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "extracted"),
+    [
+        ("founded_by", "founded by"),
+        ("released", "releases"),
+        ("raises", "raised"),
+        ("co-founded", "co-founded"),  # its stem keeps `-`; the relation turns it into `_`
+    ],
+)
+async def test_a_graph_query_verb_asks_for_the_relation_an_extraction_stores(
+    monkeypatch: pytest.MonkeyPatch, asked: str, extracted: str
+) -> None:
+    (row,) = await _stored(_extracted(("acme", extracted, "ann")), [None])
+    asked_for = await _asked(monkeypatch, _QueryLLM(asked))
+    assert asked_for == (row["subject"], [row["relation"]])
+
+
+@pytest.mark.asyncio
+async def test_a_graph_query_asks_each_verb_synonym_once_as_triples_store_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `co-created` and `co.created` stem apart (`co-creat`, `co.creat`) and are stored as
+    # one relation, asked once.
+    llm = _QueryLLM("co-founded", ["co-created", "co.created", "started"])
+    verbs = ("co-founded", "co-created", "started")
+    rows = await _stored(_extracted(*(("acme", v, "ann") for v in verbs)), [None] * 3)
+    assert await _asked(monkeypatch, llm) == ("acme", [row["relation"] for row in rows])
 
 
 @pytest.mark.parametrize(
@@ -327,15 +379,18 @@ async def test_a_graph_query_verb_asks_for_the_relation_an_extraction_stores(
     [
         # The triple writer stores `I` as `user`, and the key names it so.
         ("I", "I live in Paris.", ["I", "paris"], "user_lives_in"),
+        ("me", "Me, I live in Paris.", ["me", "paris"], "user_lives_in"),
+        # Any other subject keys as written, a first-person form the triple folds too.
+        ("the user", "The user lives in Paris.", ["user", "paris"], "the_user_lives_in"),
         # A subject the entities miss is named by a value that opens with it as written.
         ("I", "I live in Paris.", ["paris"], "user_lives_in"),
-        ("the company", "The company lives in Paris.", ["paris"], "company_lives_in"),
+        ("the company", "The company lives in Paris.", ["paris"], "the_company_lives_in"),
         ("O'Brien", "O'Brien lives in Paris.", ["paris"], "o_brien_lives_in"),
         # A value that only starts with the letter does not name the subject.
         ("I", "In 2020 I moved to Paris.", ["paris"], "home"),
     ],
 )
-def test_a_relation_key_names_its_subject_as_the_triple_stores_it(
+def test_a_relation_key_names_a_first_person_pronoun_user_and_any_other_subject_as_written(
     subject: str, value: str, entities: list[str], key: str
 ) -> None:
     stated = {"s": subject, "v": "lives in", "o": "Paris"}
@@ -343,6 +398,34 @@ def test_a_relation_key_names_its_subject_as_the_triple_stores_it(
     (fact,) = _parse_fact_list(json.dumps({"facts": [reply]}))
     (keyed,) = apply_relation_keys([fact])
     assert keyed.memory_key == key
+
+
+def test_a_customer_relation_keeps_its_own_key_beside_the_users_in_one_batch() -> None:
+    # The triples store both subjects as `user`; the keys stay apart, so neither fact
+    # drops the other before the write.
+    reply = {
+        "facts": [
+            {
+                "key": "job",
+                "value": "User works at Globex.",
+                "entities": ["user", "globex"],
+                "relations": [{"s": "user", "v": "works_at", "o": "globex"}],
+            },
+            {
+                "key": "job",
+                "value": "The customer works at Acme.",
+                "entities": ["customer", "acme"],
+                "relations": [{"s": "the customer", "v": "works_at", "o": "acme"}],
+            },
+        ]
+    }
+    keyed = apply_relation_keys(_parse_fact_list(json.dumps(reply)))
+    assert [(f.memory_key, f.key_from_relation) for f in keyed] == [
+        ("user_works_at", True),
+        ("the_customer_works_at", True),
+    ]
+    facts = [{"key": f.memory_key, "key_from_relation": f.key_from_relation} for f in keyed]
+    assert keep_latest_relation_keyed(facts) == (facts, [])
 
 
 async def _warnings(accepted: list[str], *verbs: str) -> list[str]:

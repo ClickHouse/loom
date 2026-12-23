@@ -159,8 +159,7 @@ async def extract_query_triples_llm(
     the matcher treats it as a SQL LIKE %% on that field. The subject and
     object are canonical; the verb is as said, case-folded and underscore-
     joined (`verb_phrase`) but not stemmed: `expand_verb_synonyms` stems it
-    once, to the form triples store, and a stem stemmed again can change
-    (`found_by` -> `find_by`).
+    once, and a stem stemmed again can change (`found_by` -> `find_by`).
 
     `on_llm_call` fires only when a real completion is issued (cache
     hits cost nothing).

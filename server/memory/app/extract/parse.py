@@ -20,7 +20,6 @@ from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
 from server.memory.domain.graph_quality import canonical_entity_text, stored_triple
 from server.memory.domain.search_text import canonicalize_verb
-from server.memory.domain.triples_follow_rows import Triple
 
 
 def reply_payload(text: str) -> dict[str, Any]:
@@ -38,13 +37,15 @@ def reply_payload(text: str) -> dict[str, Any]:
     return payload
 
 
-def relation_triple(rel: dict[str, Any]) -> tuple[Triple, Triple] | None:
-    """One `{"s", "v", "o"}` relation of a reply as the triple the triple writer stores
-    (`stored_triple`), which two spellings of one triple share, and the triple to pass
-    it; None where the writer drops it, as a point write refuses it. The subject and
-    object are lower-cased; the verb is kept as written, whitespace normalised, since the
-    writer stems it once, as it does a point write's, and a stem stemmed again can change
-    (found -> find)."""
+def relation_triple(
+    rel: dict[str, Any],
+) -> tuple[tuple[str, str, str], tuple[str, str, str]] | None:
+    """One `{"s", "v", "o"}` relation of a reply as `(stored, written)`, or None where the
+    triple writer drops it, as a point write refuses it. `stored` is the triple as the
+    writer stores it (`stored_triple`), which two spellings of one triple share, so it
+    dedupes; `written` is what the writer is given: the subject and object lower-cased,
+    the verb as written with whitespace normalised, since the writer stems it once, as it
+    does a point write's, and a stem stemmed again can change (found -> find)."""
     s = str(rel.get("s", "")).strip().lower()
     v = " ".join(str(rel.get("v", "")).split())
     o = str(rel.get("o", "")).strip().lower()
@@ -168,11 +169,12 @@ def _parse_fact_list(
         raw_relations = raw.get("relations", [])
         # Each triple as written under the triple the writer stores, so two spellings of
         # one triple are one relation (`acme's` and `acme`, `founded by` and `founded_by`).
-        relations: dict[Triple, Triple] = {}
+        relations: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         if isinstance(raw_relations, list):
             for rel in raw_relations[:4]:
                 if isinstance(rel, dict) and (pair := relation_triple(rel)):
-                    relations.setdefault(*pair)
+                    stored, written = pair
+                    relations.setdefault(stored, written)
 
         # Per-occurrence operands for cross-session count/sum/date-diff. The predicate
         # as written: the derived writer stems it once, as it does a bulk write's, and

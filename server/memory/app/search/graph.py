@@ -163,16 +163,22 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
         return
     from server.core.ch import get_client as _get_ch_t
     from server.memory.app.retrieval import fetch_triple_matched_memories
+    from server.memory.domain.graph_quality import canonical_relation
 
     # Expand each distinct verb once for every namespace: a failed expansion
     # is not cached, so asking again would repeat the slow call. The expansion
-    # stems the verb as said once, as the triple writer does, so its set holds
-    # the form the triple's own verb is stored in.
+    # stems each verb once, the form an operand's predicate is stored in
+    # (`co-founded` is `co-found`); a triple's relation also turns punctuation
+    # into `_` (`co_found`, as `lemma_relation` does), so each set is asked in
+    # that form.
     verbs = list(dict.fromkeys(v for (_, v, _) in ctx.query_triples))
     expanded = await asyncio.gather(
         *[expand_verb_synonyms(v, on_llm_call=ctx.search_budget.note_llm_call) for v in verbs]
     )
-    synonyms = dict(zip(verbs, expanded, strict=True))
+    synonyms = {
+        verb: list(dict.fromkeys(canonical_relation(stem).verb for stem in stems))
+        for verb, stems in zip(verbs, expanded, strict=True)
+    }
     verb_sets = [synonyms[v] for (_, v, _) in ctx.query_triples]
     _ch_t = _get_ch_t()
     for ns in ctx.namespaces:

@@ -209,6 +209,10 @@ def scope_session_state_keys(facts: list[ExtractedFact]) -> list[ExtractedFact]:
     return out
 
 
+# The subjects a relation key names `user`, as the triple writer stores them.
+_FIRST_PERSON_PRONOUNS = frozenset({"i", "me", "myself"})
+
+
 def relation_canonical_key(
     fact: ExtractedFact, declared: Mapping[str, str] | None = None
 ) -> str | None:
@@ -220,6 +224,7 @@ def relation_canonical_key(
     supersession retire real facts, and two relations leave the attribute
     ambiguous."""
     from server.memory.domain.graph_quality import (
+        SELF_SUBJECT,
         canonical_entity_text,
         is_single_valued_relation,
     )
@@ -229,8 +234,7 @@ def relation_canonical_key(
     if len(rels) != 1:
         return None
     raw_subject, verb, obj = (str(x or "").strip().lower() for x in rels[0])
-    # The subject as the triple writer stores it, so the key and the stored triple name
-    # one subject: every first-person form (`I`, `me`, `the customer`) is `user`.
+    # The subject as the triple writer stores it, to find it among the entities.
     subject = canonical_entity_text(raw_subject)
     if not subject or not verb or not obj:
         return None
@@ -246,10 +250,14 @@ def relation_canonical_key(
         fact.value.lower().lstrip('"'),
     ):
         return None
-    # The key spells the relation as the model wrote it (not its stem), so it
-    # matches the key a model writes for the same attribute when another
-    # version of the fact carries no relation.
-    key = _sanitize_key(f"{subject}_{verb_phrase(verb)}")
+    # The key spells the subject and the relation as the model wrote them (not the
+    # verb's stem), so it matches the key a model writes for the same attribute when
+    # another version of the fact carries no relation. A first-person pronoun keys
+    # `user`, as the triple stores it: the parser keeps an `I` subject, and no triple
+    # names `i`. Another first-person form (`the customer`) keys as written, so its
+    # fact does not take the key of the user's own.
+    key_subject = SELF_SUBJECT if raw_subject in _FIRST_PERSON_PRONOUNS else raw_subject
+    key = _sanitize_key(f"{key_subject}_{verb_phrase(verb)}")
     return key or None
 
 
