@@ -4548,6 +4548,7 @@ c04b2a7e308c	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 c055f7b252e0	SELECT org, namespace, substring(state_key, ?) AS source_name, state_value AS source_id, parseDateTime64BestEffortOrNull(JSONExtractString(detail, ?), ?, ?) AS pass_at, JSONLength(detail, ?) AS unsett
 c067fc892fd1	SELECT toString(memory_id) AS id, memory_key, value, agent, user_id, session_id, toString(content_sha256) AS content_sha256, valid_at, updated_at, status, superseded_by, tombstoned_at, tombstoned_at I
 c07f897a2ffd	SELECT count() AS n FROM loom.document_marks WHERE org = {org:String} AND user_id = {uid:String} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY JOIN
+c0850413eac8	SELECT source_uri, groupUniqArray(sha) AS shas FROM (SELECT source_uri, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} AND (blo
 c08820c92bcf	SELECT symbol_id, qualified_name, path, fan_in_calls, fan_in_nontest, fan_in_name, caller_files, defined_files, is_test FROM loom.code_symbol_stats FINAL WHERE org = {org:String} AND namespace = {ns:S
 c08871a97dca	SELECT pr_number, any(title) AS title, any(body_excerpt) AS body_excerpt, any(merge_commit_sha) AS merge_commit_sha, min(merged_at) AS merged_at, any(linked_issues) AS linked_issues FROM loom.code_pr_
 c08d6d75fc0e	SELECT max(toUInt32OrZero(extract(path, ?))) AS n FROM loom.code_files FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND startsWith(path, ?)

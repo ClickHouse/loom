@@ -600,6 +600,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.domain.legal_holds:held_documents_sql",
             "server.knowledge.domain.legal_holds:originals_sql",
+            "server.knowledge.store.legal_holds:addresses_naming",
             "server.knowledge.store.legal_holds:document_rows",
             "server.knowledge.store.legal_holds:documents_page",
             "server.knowledge.store.legal_holds:held_count_of_source",

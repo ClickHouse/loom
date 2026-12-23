@@ -2211,7 +2211,7 @@ An older build writes no receipt for `memory.history`, `knowledge.grep`, `live.q
 code read, `decision.pr_block`, `run.get`, `memory.timeline`, `memory.related`,
 `memory.inspect` or a write's `peers`, and over MCP labels none of `knowledge.grep`,
 `live.query`, `memory.inspect`, `run.get` and the code reads with the session's run, so
-a session of code reads alone begins no run there (rule 721). While both builds serve,
+a session of code reads alone begins no run there (rule 722). While both builds serve,
 such a read has receipts or none by the replica that answered it, and a missing receipt
 means "not recorded". A `code_unit` row has the columns of any receipt, so both builds
 erase it by namespace and by reader, and neither build's `run.reliance` lists it. Under
