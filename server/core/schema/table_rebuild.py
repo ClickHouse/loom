@@ -66,13 +66,6 @@ TWIN_SUFFIX = "_rebuild"
 PRE_SUFFIX = "_pre_rebuild"  # the old table after the tool's swap, kept for rollback
 TOOL = "scripts/ops/table_rebuild.py"
 
-
-def tool_command(table: str) -> str:
-    """The operator tool's command line for `table`, as a module: the image runs it so,
-    since the file has no execute bit there."""
-    return f"python -P -m scripts.ops.table_rebuild --table {table}"
-
-
 _DIRECTIVE_RE = re.compile(
     r"^--[ \t]*loom:[ \t]*rebuild-if-empty[ \t]+(\w+)[ \t]*(?:--.*)?$", re.MULTILINE
 )
@@ -367,6 +360,12 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
             + f". For each, {_rebuild_advice('<t>')}; then boot again"
         )
     return states
+
+
+def tool_command(table: str) -> str:
+    """The operator tool's command line for `table`, as a module: the image runs it so,
+    since the file has no execute bit there."""
+    return f"python -P -m scripts.ops.table_rebuild --table {table}"
 
 
 def _rebuild_advice(table: str) -> str:
