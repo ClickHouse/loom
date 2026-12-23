@@ -8,7 +8,7 @@ its op's output model:
 
 1. Seed. A reader of `eng` without `ops` (the outsider) records four answers:
    `knowledge.get` of `issue://example/app/1` with `links: {depth: 2}`, `loom_fetch` of it
-   with the same `links`, `search.query` for its address with `facet_counts:
+   with the same `links`, `loom_search` for its address with `facet_counts:
    ["target_branch"]` over `eng` and `ops`, and the resolution `knowledge.get` answers for
    an `eng` item that names the entity alias `svc-r`, which no record holds yet. Then R, a
    new item of `ops`, is written as the link writer stores it: a link from the issue to R,
@@ -142,7 +142,7 @@ async def _seed_restricted(org: str, ch_client: Any) -> None:
     corpus.insert(
         ch_client,
         "loom.address_aliases",
-        [corpus._lookup(org, corpus.OPS, RESTRICTED, version)],
+        [corpus.lookup(org, corpus.OPS, RESTRICTED, version)],
     )
     corpus.insert(
         ch_client,
@@ -195,7 +195,7 @@ async def _seed_restricted(org: str, ch_client: Any) -> None:
             record_input(
                 org,
                 "service",
-                corpus._SERVICE,
+                corpus.SERVICE,
                 key="svc-restricted",
                 names=["Restricted service"],
                 aliases=["svc-r"],
@@ -222,13 +222,13 @@ class _Reads:
         out = KnowledgeGetOutput.model_validate(self.op("knowledge.get", body))
         return out.model_dump(mode="json", by_alias=True)["graph"]
 
-    def fetched(self) -> dict[str, Any]:
-        arguments = {"namespace": corpus.ENG, "source_uri": ISSUE, "links": {"depth": 2}}
+    def tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """The structured answer of the MCP tool `name` on the `context` toolset."""
         body = {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "loom_fetch", "arguments": arguments},
+            "params": {"name": name, "arguments": arguments},
         }
         headers = {
             "Authorization": f"Bearer {self.token}",
@@ -243,21 +243,26 @@ class _Reads:
         assert r.status_code == 200, r.text[:400]
         result = r.json()["result"]
         assert result["isError"] is False, result
-        out = KnowledgeGetOutput.model_validate(result["structuredContent"])
+        return dict(result["structuredContent"])
+
+    def fetched(self) -> dict[str, Any]:
+        arguments = {"namespace": corpus.ENG, "source_uri": ISSUE, "links": {"depth": 2}}
+        out = KnowledgeGetOutput.model_validate(self.tool("loom_fetch", arguments))
         return out.model_dump(mode="json", by_alias=True)["graph"]
 
-    def searched(self) -> tuple[list[tuple[str, float]], dict[str, Any]]:
-        """The knowledge hits (address, score) in rank order and the facet counts."""
-        body = {
+    def searched(self) -> tuple[list[tuple[str, float | None]], dict[str, Any]]:
+        """The knowledge hits (address, score) of `loom_search` in rank order and its
+        facet counts."""
+        arguments = {
             "namespace": corpus.ENG,
             "query": ISSUE,
             "namespaces": [corpus.ENG, corpus.OPS],
             "facet_counts": ["target_branch"],
             "top_k": 20,
         }
-        out = SearchOutput.model_validate(self.op("search.query", body))
+        out = SearchOutput.model_validate(self.tool("loom_search", arguments))
         dumped = out.model_dump(mode="json")
-        hits = [(h["source_uri"], h["score"]) for h in dumped["knowledge"].get("results", [])]
+        hits = [(h["source_uri"], h.get("score")) for h in dumped["knowledge"].get("results", [])]
         return hits, dumped["facet_counts"]
 
     def mention(self) -> dict[str, Any]:
@@ -369,7 +374,8 @@ async def test_a_restricted_item_never_shows_through_links_counts_ranks_aliases_
     # names nothing of R's document; an admin who reads ops is shown it resolved.
     report, raw = admin.report()
     (group,) = _restricted(report)
-    assert group["unresolved"] >= 1 and RESTRICTED in group["samples"]
+    # the corpus's link to the ops runbook and the link to R
+    assert group["unresolved"] == 2 and RESTRICTED in group["samples"]
     assert TITLE not in raw and BRANCH not in raw and f'"{corpus.OPS}"' not in raw
     resolved, _ = ops_admin.report()
     assert [g["unresolved"] for g in _restricted(resolved)] == [0]
@@ -382,6 +388,3 @@ async def test_a_restricted_item_never_shows_through_links_counts_ranks_aliases_
     )
     assert none.sections and all(s.status == "not_provided" for s in none.sections)
     assert all(s.lacking == ["audience"] for s in none.sections)
-
-    # 4. Outcome: the seeded restricted item shows to the outsider through no link, count,
-    # rank, alias or report field that a missing item would not give.

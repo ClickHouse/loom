@@ -7,6 +7,7 @@ page reads the granules that hold its backlog, about min(backlog, granules) of t
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -400,8 +401,9 @@ async def test_the_report_counts_a_missing_target_once_per_link_and_samples_it_o
         for j in range(6)
     ]
     # a later link version writes a second row of its key, which FINAL reads once; a
-    # retracted link is out
+    # retracted link's tombstone is above its live row, so the link is out
     rows.append(check(owners[0], "issue://example/app/99", link_version=2))
+    rows.append(check(owners[0], "issue://example/app/98", link_version=1))
     rows.append(check(owners[0], "issue://example/app/98", removed=True, link_version=2))
     await insert(ch, "loom.link_target_checks", rows)
     got = await _report(ch, [NS])
@@ -440,6 +442,28 @@ async def test_a_target_held_only_out_of_reach_or_in_a_mirror_counts_unresolved(
         ("kb://ops", 0),
         ("kb://pub", 0),
     ]
+
+
+async def test_a_missing_target_and_one_held_out_of_reach_report_alike_after_a_recheck(
+    tmp_path: Path,
+) -> None:
+    """The worker looks up a target no namespace holds again and rewrites its row with a
+    later check time, and never rewrites a row whose target another namespace holds: the
+    report reads no check time, so to a caller who reads neither holder both read the
+    same."""
+    ch = kept(tmp_path)
+    missing = check("kb://a.md", "kb://x/1.md", ns="miss")
+    held = _held("kb://a.md", "kb://x/1.md", "ops", ns="held")
+    await insert(ch, "loom.link_target_checks", [missing, held])
+    later = missing["checked_at"] + timedelta(minutes=15)
+    await insert(ch, "loom.link_target_checks", [missing | {"checked_at": later}])
+
+    async def report(ns: str) -> list[dict[str, Any]]:
+        return await store.report(ORG, ns, ["tracker"], [ns], samples=20, groups=50, ch=ch)
+
+    assert await report("miss") == await report("held")
+    assert [(r["unresolved"], r["samples"]) for r in await report("miss")] == [(1, ["kb://x/1.md"])]
+    assert "checked_at" not in store.REPORT
 
 
 async def test_the_report_bounds_samples_and_groups_and_its_totals_count_every_group(

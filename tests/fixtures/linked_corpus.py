@@ -63,7 +63,8 @@ TRACKER_B_ITEMS = tuple(f"https://tickets.example.com/acme/{n}" for n in range(1
 LEGACY_PER_ITEM = 6
 MISSING = "issue://example/app/99"
 WRITER = Writer(actor=SYNC_WORKER_ACTOR, source_class="imported", user_id="sync@example.com")
-_SERVICE = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}", names=["title"])
+# The spec of the entity kind `service`, which `ops` accepts.
+SERVICE = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}", names=["title"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +148,7 @@ async def seed(org: str, ch_client: Any, *, version: int) -> Corpus:
     copy = await _mirrored_copy.install(
         org, ENG, "The restricted plan.", AccessList(owner="source-owner"), name="restricted"
     )
-    aliases = [_lookup(org, ns, uri, version) for ns, uri in _held(copy.mirror, copy.uri)]
+    aliases = [lookup(org, ns, uri, version) for ns, uri in _held(copy.mirror, copy.uri)]
     insert(ch_client, "loom.address_aliases", aliases)
     records = [_record(org, owner, TRACKER_A, version) for owner in (*ISSUES, *CHANGES)]
     records += [_record(org, owner, TRACKER_B, version) for owner in TRACKER_B_ITEMS]
@@ -161,7 +162,7 @@ async def seed(org: str, ch_client: Any, *, version: int) -> Corpus:
         OPS,
         "service",
         "catalog:inventory/services",
-        [record_input(org, "service", _SERVICE, key="billing", names=["Billing"])],
+        [record_input(org, "service", SERVICE, key="billing", names=["Billing"])],
         actor=cli_actor("entity-import"),
         source_class="external",
     )
@@ -173,7 +174,7 @@ def _held(mirror: str, copy_uri: str) -> list[tuple[str, str]]:
     return [(ENG, uri) for uri in (*ISSUES, *CHANGES)] + [(OPS, OPS_TARGET), (mirror, copy_uri)]
 
 
-def _lookup(org: str, ns: str, uri: str, version: int) -> dict[str, Any]:
+def lookup(org: str, ns: str, uri: str, version: int) -> dict[str, Any]:
     """A document's own lookup alias, as the link writer stores it for each item it
     derives: its address in canonical form names the address it is stored under."""
     return links_store.alias_row(
@@ -239,6 +240,6 @@ def _register_service(ch_client: Any, org: str) -> None:
     """`service` as an accepted entity kind of `ops`."""
     ch_client.insert(
         "loom.namespace_ontology",
-        [[org, OPS, "entity_type", "service", "accepted", _SERVICE.model_dump_json()]],
+        [[org, OPS, "entity_type", "service", "accepted", SERVICE.model_dump_json()]],
         column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
     )

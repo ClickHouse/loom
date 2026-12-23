@@ -4,8 +4,8 @@ the test server answers the list over HTTP. The namespace admin of `eng` sees tr
 five links to the missing issue as one unresolved group with one sample, its thirty legacy
 tickets counted apart, and `complete` once the pass walked the namespace; before the first
 pass, in an org of its own since the server keeps a report a minute, each source answers
-zeros and `complete: false`. A writer of `eng` gets no report,
-with the field named in `applied`. tracker_a's link to the `ops` runbook resolves for an
+zeros and `complete: false`. A writer of `eng` gets no report, with the field named in
+`applied`. tracker_a's link to the `ops` runbook resolves for an
 admin who reads `ops` and is unresolved for one who does not, and its link to a copy only a
 mirror holds is unresolved for both; no answer names a holder namespace or the held
 document's title.
@@ -108,7 +108,7 @@ async def test_an_admin_reads_each_sources_unresolved_links_within_their_reach(
         await _declare(org, ["legacy"])
         await link_checks.run_pass()
 
-    # F93.1: tracker_b's missing issue, five links and one sample; its legacy tickets apart
+    # a missing issue counts once per link and gives one sample; the legacy tickets count apart
     out, raw = listed(base, admin, org)
     assert out.applied == []
     b = reports(out)[corpus.TRACKER_B]
@@ -119,7 +119,7 @@ async def test_an_admin_reads_each_sources_unresolved_links_within_their_reach(
     }
     assert b["checked_at"] is not None and not b["truncated"]
 
-    # F93.3: what only ops or a mirror holds is unresolved for an admin who reads eng alone
+    # a target only ops or a mirror holds is unresolved for an admin who reads eng alone
     a = reports(out)[corpus.TRACKER_A]
     shown = groups(a)
     assert shown[("fixed_by", "change://example/app")] == (3, 0, 0, [])
@@ -139,9 +139,11 @@ async def test_an_admin_reads_each_sources_unresolved_links_within_their_reach(
     assert groups(known)[("references", "https://wiki.example.com/ops")] == (1, 0, 0, [])
     assert groups(known)[("references", "entity:service")] == (1, 0, 0, [])
     assert known["unresolved"] == 1  # the copy only a mirror holds
+    # the check time is the namespace's last recheck lap, the same whatever the reach
+    assert known["checked_at"] == a["checked_at"] == b["checked_at"]
 
     plain, plain_raw = listed(base, writer, org)
-    assert [(n.field, n.requested, n.served) for n in plain.applied] == [
-        ("unresolved", True, False)
+    assert [(n.field, n.requested, n.served, n.reason) for n in plain.applied] == [
+        ("unresolved", True, False, "admin_only")
     ]
     assert all("unresolved" not in e for e in json.loads(plain_raw)["sources"])

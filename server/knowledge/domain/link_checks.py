@@ -1,7 +1,8 @@
 """Target checks of source-asserted links (docs/architecture/links.md#target-checks): an
 address's scheme and container, a source's declared unresolvable schemes, how a target's
-holders settle a check, the rows of `loom.link_target_checks`, and whether the check
-worker's first walk of a namespace is done (`walked`), which a report of them states.
+holders settle a check, the rows of `loom.link_target_checks`, and what the check
+worker's cursor of a namespace says to a report of them: whether its first walk of the
+namespace is done (`walked`) and when its recheck rotation last ended a lap (`lapped_at`).
 
 A link a source's item asserts gets one check row, keyed as the link is: whether its
 target resolves to a stored document or entity, which ordinary namespaces hold it, and
@@ -18,7 +19,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
@@ -282,6 +283,14 @@ def walked(state: Mapping[str, Any]) -> bool:
     namespace's links is done: the version tail runs (`after`) and no backfill is under
     way. Empty before the worker's first visit."""
     return bool(state.get("after")) and not state.get("backfill")
+
+
+def lapped_at(state: Mapping[str, Any]) -> datetime | None:
+    """When the check worker's recheck rotation of a namespace last ended a lap, from its
+    cursor state; None before the first lap ended. The same for every caller: the time of
+    a row's own check moves only for a target no namespace holds."""
+    at = state.get("lap_at")
+    return datetime.fromtimestamp(int(at), UTC) if at else None
 
 
 def check_key(row: Mapping[str, Any]) -> CheckKey:

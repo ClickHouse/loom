@@ -307,20 +307,21 @@ async def holder_namespaces(
 # the caller reads holds its target: a target held only in a mirror has no holder.
 _UNRESOLVED: Final = "state != 'unresolvable' AND NOT hasAny(holders, {readable:Array(String)})"
 # The window totals count every group of a source, those LIMIT BY leaves out too. The
-# samples' parametric bound must be a literal: the code's ceiling, never a caller's value;
-# `arraySlice` applies the setting, after a sort that makes the samples of one set of rows
-# the same on every read.
+# samples' parametric bound must be a literal: the code's ceiling, never a caller's value.
+# It keeps the first distinct addresses the read meets, and `arraySlice` applies the
+# setting to them sorted, so a group with more than the ceiling lists any of its addresses
+# and can list others on the next read. No check time is read: the worker looks up again
+# only the rows no namespace holds, so a row's `checked_at` moves for a target missing
+# everywhere and stays for one held only outside the caller's reach.
 REPORT: Final = (
     "SELECT source_name, relation, scheme, container, links, unresolved, unresolvable, "
-    "samples, last_checked AS checked_at, sum(links) OVER s AS s_links, "
-    "sum(unresolved) OVER s AS s_unresolved, sum(unresolvable) OVER s AS s_unresolvable, "
-    "count() OVER s AS s_groups, max(last_checked) OVER s AS s_checked_at FROM ("
+    "samples, sum(links) OVER s AS s_links, sum(unresolved) OVER s AS s_unresolved, "
+    "sum(unresolvable) OVER s AS s_unresolvable, count() OVER s AS s_groups FROM ("
     "SELECT source_name, relation, scheme, container, count() AS links, "
     "countIf(state = 'unresolvable') AS unresolvable, "
     f"countIf({_UNRESOLVED}) AS unresolved, arraySlice(arraySort(groupUniqArrayIf("
     f"{int(UNRESOLVED_SAMPLES_CEILING)})(to_address, {_UNRESOLVED})), 1, {{samples:UInt32}}) "
-    "AS samples, max(checked_at) AS last_checked "
-    f"FROM {TABLE} FINAL WHERE {_NS} AND removed = 0 "
+    f"AS samples FROM {TABLE} FINAL WHERE {_NS} AND removed = 0 "
     "AND source_name IN {sources:Array(String)} "
     "GROUP BY source_name, relation, scheme, container) "
     "WINDOW s AS (PARTITION BY source_name) "
@@ -340,11 +341,11 @@ async def report(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Per source of `sources`, its `groups` (relation, scheme, container) with the most
-    unresolved links, each with its counts, up to `samples` distinct unresolved target
-    addresses and its newest check, and on every row the source's totals over all its
-    groups (`s_links`, `s_unresolved`, `s_unresolvable`, `s_groups`, `s_checked_at`). A
-    link is unresolved when no namespace of `readable` holds its target. FINAL: a recheck
-    writes a second version of a row, which would otherwise count twice."""
+    unresolved links, each with its counts and up to `samples` distinct unresolved target
+    addresses, and on every row the source's totals over all its groups (`s_links`,
+    `s_unresolved`, `s_unresolvable`, `s_groups`). A link is unresolved when no namespace
+    of `readable` holds its target. FINAL: a recheck writes a second version of a row,
+    which would otherwise count twice."""
     rows = await (ch or _default_client()).query_all(
         REPORT,
         params={

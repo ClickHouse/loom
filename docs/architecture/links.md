@@ -2157,15 +2157,15 @@ used in its outcome, and the metrics `loom.link_target_checks` and
 report of the links its items assert whose target the admin cannot read
 (`link_checks.fill_unresolved`, statements in `server/knowledge/store/link_checks.py`):
 
-| Field          | Meaning                                                                                        |
-| -------------- | ---------------------------------------------------------------------------------------------- |
-| `links`        | the source's links the worker has checked                                                      |
-| `unresolved`   | those whose target no namespace the admin reads holds                                          |
-| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up          |
-| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts |
-| `truncated`    | the source has more groups than `groups` lists; the totals count them all                      |
-| `checked_at`   | the newest check of the source's links; null before the worker reached the source              |
-| `complete`     | false while the worker's first walk of the namespace's links runs                              |
+| Field          | Meaning                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------- |
+| `links`        | the source's links the worker has checked                                                         |
+| `unresolved`   | those whose target no namespace the admin reads holds                                             |
+| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up             |
+| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts    |
+| `truncated`    | the source has more groups than `groups` lists; the totals count them all                         |
+| `checked_at`   | when the worker last ended a recheck lap of the namespace; null for a source with no checked link |
+| `complete`     | false while the worker's first walk of the namespace's links runs                                 |
 
 **Reach.** A target counts as resolved only when a namespace the admin reads holds it. The
 holder namespaces any check row of the namespace names, 1,000 at most, and the admin's
@@ -2178,25 +2178,31 @@ names nothing of the holding item: no title, no namespace, no address but the li
 **Samples.** A group lists up to `knowledge_unresolved_samples_max` distinct target
 addresses of its unresolved links (20 by default, 0 to 200, 0 for none), sorted. Five
 links to one missing item count 5 and give one sample. Each sample is an address a link
-in the admin's own namespace names.
+in the admin's own namespace names. A group with more than 200 distinct unresolved
+addresses lists some of them, sorted, and can list others on the next read.
 
 **Freshness.** The report reads the check rows as the worker last wrote them: an
 unresolved target found later leaves the report when the recheck rotation next reaches
 it, and a link written after the first walk appears within a pass or so. A target removed
-after its link resolved counts again only when that link is next written. `complete`
-reads the worker's cursor of the namespace on every list, so it turns true on the first
-list after the first walk ends; while it is false, links not checked yet are in no count
-and an empty report does not mean every link resolves. The holder namespaces are cached a
-minute per namespace for every caller; the report is cached a minute per namespace, set
-of sources, set of readable namespaces and sample count, after the reach checks, so two
-admins with different reach never share an answer.
+after its link resolved counts again only when that link is next written. `complete` and
+`checked_at` read the worker's cursor of the namespace on every list, so `complete` turns
+true on the first list after the first walk ends; while it is false, links not checked
+yet are in no count and an empty report does not mean every link resolves. `checked_at`
+is the end of the rotation's last lap, the same for every source and every caller: the
+check time of a row moves only when the row is looked up again, which happens to a target
+no namespace holds and never to one held only outside the admin's reach, so the report
+reads no row's own. The holder namespaces are cached a minute per namespace for every
+caller; the report is cached a minute per namespace, set of sources, set of readable
+namespaces and sample count, after the reach checks, so two admins with different reach
+never share an answer. Lists that miss the cache with the same key at once share one
+read.
 
 **Who sees it.** A caller who is not a namespace admin gets the plain list, with no
 `unresolved` key on any entry, and the answer's `applied` names the field
-(`{field: "unresolved", requested: true, served: false}`); that costs one admin check. A
-mirrored source has no check rows and no report. A server a release behind answers the
-plain list and names `unresolved` in `ignored_args`, which the SDKs raise as their
-not-applied error.
+(`{field: "unresolved", requested: true, served: false, reason: "admin_only"}`); that
+costs one admin check. A mirrored source has no check rows and no report. A server a
+release behind answers the plain list and names `unresolved` in `ignored_args`, which the
+SDKs raise as their not-applied error.
 
 ## Erasure
 

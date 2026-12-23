@@ -6,8 +6,10 @@ whose grant cannot be verified counted as readable; a report on a mirrored sourc
 source with no check rows left without its zeros; groups past the bound not marked
 `truncated`; the samples setting not passed to the statement; holders past the scan bound
 kept silently; `complete` read from anything but the worker's finished first walk; a
+check time read from anything but the rotation's last lap, which no reach changes; a
 cached report served to a caller with other reach, or a reach check skipped on a cache
-hit; the holder read run again within its minute, or shared across namespaces."""
+hit; the holder read run again within its minute, or shared across namespaces; lists that
+miss the cache at once each running the read; a cache past its byte bound."""
 
 from __future__ import annotations
 
@@ -22,7 +24,13 @@ from server.auth import authz
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, KnowledgeSourceListInput
 from server.knowledge.app import link_checks, source_controls
 from server.knowledge.app import sources as app
-from server.knowledge.domain.link_checks import CURSOR_NS, REPORT_GROUPS, cursor_key, walked
+from server.knowledge.domain.link_checks import (
+    CURSOR_NS,
+    REPORT_GROUPS,
+    cursor_key,
+    lapped_at,
+    walked,
+)
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import link_checks as store
 from server.operations.base import Role
@@ -32,7 +40,11 @@ from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 ENG = "eng"
 AT = datetime(2026, 3, 2, 9, 30, tzinfo=UTC)
-WALKED = {"after": [7, "", "", "", 0, 0], "recheck": ["", "", "", "", 0, 0]}
+WALKED = {
+    "after": [7, "", "", "", 0, 0],
+    "recheck": ["", "", "", "", 0, 0],
+    "lap_at": int(AT.timestamp()),
+}
 
 
 class _Checks:
@@ -49,6 +61,9 @@ class _Checks:
         # namespace -> what `row_reach` answers for it; a namespace missing reads True
         self.reach: dict[str, bool | None] = {}
         self.reach_asked: list[str] = []
+        # set: each report read waits for it, and sets `entered` first
+        self.gate: asyncio.Event | None = None
+        self.entered = asyncio.Event()
 
     async def holder_namespaces(self, org: str, namespace: str, *, n: int) -> list[str]:
         self.holder_reads.append((org, namespace, n))
@@ -74,6 +89,9 @@ class _Checks:
                 "groups": groups,
             }
         )
+        self.entered.set()
+        if self.gate is not None:
+            await self.gate.wait()
         return [r for r in self.rows if r["source_name"] in sources]
 
 
@@ -124,12 +142,10 @@ def _row(source: str, container: str, **kw: Any) -> dict[str, Any]:
         "unresolved": 5,
         "unresolvable": 0,
         "samples": [f"{container}/99"],
-        "checked_at": AT.replace(tzinfo=None),
         "s_links": 5,
         "s_unresolved": 5,
         "s_unresolvable": 0,
         "s_groups": 1,
-        "s_checked_at": AT.replace(tzinfo=None),
     }
     return row | kw
 
@@ -166,8 +182,8 @@ def test_a_caller_who_is_no_namespace_admin_gets_no_report_and_applied_names_the
         )
     )
     out = listed.model_dump(mode="json")
-    assert [(a["field"], a["requested"], a["served"], a["setting"]) for a in out["applied"]] == [
-        ("unresolved", True, False, None)
+    assert [(a["field"], a["requested"], a["served"], a["reason"]) for a in out["applied"]] == [
+        ("unresolved", True, False, "admin_only")
     ]
     assert out["sources"] and all("unresolved" not in e for e in out["sources"])
     assert (checks.holder_reads, checks.reports, checks.cursor_reads) == ([], [], [])
@@ -213,6 +229,28 @@ def test_complete_says_the_workers_first_walk_of_the_namespace_ended() -> None:
     # the backfill starts before the tail's cursor is set, and ends by setting it
     assert not walked({"after": [0, "", "", "", 0, 0], "backfill": {"to": 9, "key": []}})
     assert walked(WALKED)
+
+
+def test_the_check_time_is_when_the_rotation_last_ended_a_lap() -> None:
+    assert lapped_at({}) is None and lapped_at({"lap_at": 0}) is None
+    assert lapped_at(WALKED) == AT
+
+
+async def test_every_source_with_check_rows_carries_the_laps_time_whatever_the_reach(
+    checks: _Checks,
+) -> None:
+    checks.holders = ["ops"]
+    checks.rows = [_row("tracker_a", "issue://example/app"), _row("tracker_b", "kb://w")]
+    found = [_source("tracker_a"), _source("tracker_b"), _source("wiki")]
+    _, entries = await _fill(found)
+    checks.reach = {"ops": False}  # an admin with less reach
+    _, narrower = await _fill(found)
+    times = [e.unresolved.checked_at for e in (*entries, *narrower) if e.unresolved]
+    # a source with no checked link has none
+    assert times == [AT, AT, None, AT, AT, None]
+    checks.cursor = {"after": WALKED["after"]}  # no lap ended yet
+    _, early = await _fill(found)
+    assert [e.unresolved.checked_at for e in early if e.unresolved] == [None, None, None]
 
 
 @pytest.mark.parametrize(
@@ -261,7 +299,6 @@ async def test_only_mirrored_sources_read_nothing(checks: _Checks) -> None:
 async def test_a_source_with_no_check_rows_reports_zeros_and_no_check_time(
     checks: _Checks,
 ) -> None:
-    checks.cursor = {}
     _, [entry] = await _fill([_source("tracker_a")])
     assert entry.unresolved is not None
     assert entry.unresolved.model_dump() == {
@@ -271,7 +308,7 @@ async def test_a_source_with_no_check_rows_reports_zeros_and_no_check_time(
         "groups": [],
         "truncated": False,
         "checked_at": None,
-        "complete": False,
+        "complete": True,
     }
 
 
@@ -320,9 +357,19 @@ async def test_a_report_is_cached_per_readable_set_and_reach_is_judged_every_cal
 ) -> None:
     checks.holders = ["ops"]
     checks.rows = [_row("tracker_a", "issue://example/app")]
+    checks.cursor = {}
     first = (await _fill([_source("tracker_a")]))[1][0].unresolved
+    checks.cursor = dict(WALKED)
     again = (await _fill([_source("tracker_a")]))[1][0].unresolved
-    assert len(checks.reports) == 1 and first == again
+    assert len(checks.reports) == 1 and first is not None and again is not None
+    # the cached report takes each list's own `complete` and check time
+    assert (first.complete, first.checked_at, again.complete, again.checked_at) == (
+        False,
+        None,
+        True,
+        AT,
+    )
+    assert first.groups == again.groups
     assert checks.reach_asked == [ENG, "ops", ENG, "ops"]
     # a caller who does not read `ops` gets a report of its own, never the cached one
     checks.reach = {"ops": False}
@@ -344,3 +391,34 @@ async def test_the_holder_list_is_read_once_a_minute_per_namespace_for_every_cal
     assert checks.reach_asked == [ENG, "ops", "sales", ENG, "ops", "sales"]
     await _fill([_source("tracker_a")], namespace="research")
     assert [r[1] for r in checks.holder_reads] == [ENG, "research"]
+
+
+async def test_lists_that_miss_the_cache_at_once_share_one_read(checks: _Checks) -> None:
+    checks.holders = ["ops"]
+    checks.rows = [_row("tracker_a", "issue://example/app")]
+    checks.gate = asyncio.Event()
+    lists = [asyncio.create_task(_fill([_source("tracker_a")])) for _ in range(3)]
+    await checks.entered.wait()
+    for _ in range(10):  # the other lists reach the read under way
+        await asyncio.sleep(0)
+    checks.gate.set()
+    answers = [entries[0].unresolved for _, entries in await asyncio.gather(*lists)]
+    assert len(checks.holder_reads) == 1 and len(checks.reports) == 1
+    assert answers[0] is not None and answers.count(answers[0]) == 3
+    assert sorted(checks.reach_asked) == [ENG] * 3 + ["ops"] * 3  # judged for each list
+
+
+async def test_the_report_cache_drops_the_least_recent_past_its_byte_bound(
+    checks: _Checks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks.holders = ["ops"]
+    checks.rows = [_row("tracker_a", "issue://example/app")]
+    await _fill([_source("tracker_a")])
+    await _fill([_source("tracker_a")])
+    assert len(checks.reports) == 1
+    monkeypatch.setattr(link_checks._REPORTS, "maxweight", 1)
+    checks.reach = {"ops": False}  # another readable set: a second entry, past the bound
+    await _fill([_source("tracker_a")])
+    checks.reach = {}
+    await _fill([_source("tracker_a")])
+    assert [r["readable"] for r in checks.reports] == [[ENG, "ops"], [ENG], [ENG, "ops"]]

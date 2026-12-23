@@ -4745,10 +4745,6 @@ settings:
   # 422 `limit_exceeded` naming this setting. [live]
   # knowledge_facet_count_max_fields: 8
 
-  # The distinct sample addresses each group of a source's unresolved-reference report
-  # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
-  # knowledge_unresolved_samples_max: 20
-
   # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
   # the rest sum in `other_count`. A larger `facet_values` is served at this value.
   # [live]
@@ -4768,6 +4764,10 @@ settings:
   # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
   # A lead-serving version stays on the admins' worklist until it passes. [live]
   # knowledge_extractor_audit_min_labels: 50
+
+  # The distinct sample addresses each group of a source's unresolved-reference report
+  # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
+  # knowledge_unresolved_samples_max: 20
 
   # ===== The live broker: legs read from upstreams at request time =====
 

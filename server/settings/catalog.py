@@ -4122,11 +4122,6 @@ class KnowledgeSettings(BaseModel):
     knowledge_facet_count_max_fields: Annotated[int, LIVE] = Field(
         default=8, ge=1, le=FACET_COUNT_FIELDS_CEILING
     )
-    # The distinct sample addresses each group of a source's unresolved-reference report
-    # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none.
-    knowledge_unresolved_samples_max: Annotated[int, LIVE] = Field(
-        default=20, ge=0, le=UNRESOLVED_SAMPLES_CEILING
-    )
     # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
     # the rest sum in `other_count`. A larger `facet_values` is served at this value.
     knowledge_facet_count_max_values: Annotated[int, LIVE] = Field(default=50, ge=1, le=1_000)
@@ -4145,6 +4140,11 @@ class KnowledgeSettings(BaseModel):
     # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
     # A lead-serving version stays on the admins' worklist until it passes.
     knowledge_extractor_audit_min_labels: Annotated[int, LIVE] = Field(default=50, ge=20, le=1_000)
+    # The distinct sample addresses each group of a source's unresolved-reference report
+    # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none.
+    knowledge_unresolved_samples_max: Annotated[int, LIVE] = Field(
+        default=20, ge=0, le=UNRESOLVED_SAMPLES_CEILING
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -10913,10 +10913,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "unresolved": a list with each source's unresolved-reference report: one admin
     # check, the namespace's holder namespaces (cached a minute), a reach check per holder,
     # one aggregate over the namespace's check rows with FINAL (cached a minute per readable
-    # set) and the check worker's cursor. Measured at 10 million check rows in one
-    # namespace: the uncached aggregate reads about 850 MiB in 1.6 s from one merged part,
-    # and twice as long across six unmerged ones.
-    "knowledge.source.list": {"unresolved": 2000},
+    # set) and the check worker's cursor. The uncached aggregate at 10 million check rows in
+    # one namespace, on a 16-core node: p99 280 ms from one merged part, 640 ms across six
+    # unmerged ones; 900 ms on 8 threads. ClickHouse gives a query a thread per GiB of free
+    # memory, so a node with less runs it slower.
+    "knowledge.source.list": {"unresolved": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the

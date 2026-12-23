@@ -351,6 +351,8 @@ _ADMIN_FIELDS = (
     "rate",
     "rate_budget",
 )
+# A list entry's: also the unresolved-reference report, on a list with `unresolved` alone.
+_ENTRY_ADMIN_FIELDS = (*_ADMIN_FIELDS, "unresolved")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -2173,9 +2175,10 @@ class UnresolvedGroup(BaseModel):
     unresolved: int = Field(ge=0)
     # Those in a scheme the source declares unresolvable, never looked up.
     unresolvable: int = Field(ge=0)
-    # Distinct target addresses of unresolved links, up to the setting
+    # Distinct target addresses of unresolved links, sorted, up to the setting
     # knowledge_unresolved_samples_max; each is an address a link of the caller's own
-    # namespace names.
+    # namespace names. A group with more than 200 of them lists some, which can change from
+    # one read to the next.
     samples: list[str] = Field(default_factory=list, max_length=UNRESOLVED_SAMPLES_CEILING)
 
 
@@ -2190,7 +2193,9 @@ class KnowledgeSourceUnresolved(BaseModel):
     groups: list[UnresolvedGroup] = Field(default_factory=list, max_length=REPORT_GROUPS)
     # Whether the source has more groups than `groups` lists; the totals count them all.
     truncated: bool = False
-    # The newest check of the source's links; null before the worker reached the source.
+    # When the check worker last ended a lap of looking up again the namespace's links no
+    # namespace held; the same for every source of the namespace, and null for a source
+    # with no checked link.
     checked_at: AwareDatetime | None = None
     # False while the check worker's first walk of the namespace's links runs: links not
     # checked yet are in no count, so an empty report does not mean every link resolves.
@@ -2411,7 +2416,7 @@ class KnowledgeSourceEntry(BaseModel):
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), (*_ADMIN_FIELDS, "unresolved"))
+        return omit_none(handler(self), _ENTRY_ADMIN_FIELDS)
 
 
 class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):

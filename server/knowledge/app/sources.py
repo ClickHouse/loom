@@ -1782,7 +1782,6 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
-    applied = await _fill_unresolved(input, found, entries)
     await _fill_profiles(
         input.org,
         input.namespace,
@@ -1798,7 +1797,7 @@ async def handle_knowledge_source_list(
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
-        applied=applied,
+        applied=await _fill_unresolved(input, found, entries),
         revoked_sources=revoked,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
