@@ -26,6 +26,7 @@ from typing import Any
 
 from server.code.domain.index import content_stores, repos
 from server.code.store.index.rows import build_row
+from server.core.listed_names import quoted_name
 
 # Statement parameters this module adds; no caller's statement uses these names.
 STORE_PARAM = "content_store"
@@ -402,7 +403,7 @@ async def write_chunk_rows(
     write is needed, and none could be protected from a write another branch has buffered."""
     src = chunk_source(org, ns)
     if granted_route(org, ns) is None and (src.shared or repos.route_undecided(org, ns)):
-        raise NotGranted(f"{ns}: no claim routes its chunk rows")
+        raise NotGranted(f"{quoted_name(ns)}: no claim routes its chunk rows")
     if not src.shared:
         await repo.insert_rows("code_chunks", [*new, *moved, *gone])
         return
