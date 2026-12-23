@@ -23,7 +23,7 @@ import pytest
 
 from server.core import ch, jobs, pg, pg_lease
 from server.erasure.app import saga_steps
-from server.erasure.store import census, steps_pg
+from server.erasure.store import census, memory_names, steps_pg
 from server.knowledge.app import state_publish, state_restore, state_retention, thread_retention
 from server.knowledge.store import conversations as conversation_store
 from server.knowledge.store import pg_conversation_states as states
@@ -711,7 +711,12 @@ async def test_a_user_census_counts_the_rows_of_the_keys_its_erasure_took(
         key = ("n", "t", "a", "m1")
         return steps_pg.ErasedMessages([key], [(key, AT.replace(tzinfo=None))])
 
+    async def none_named(*args: Any, **kwargs: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     monkeypatch.setattr(census, "erased_messages", erased)
+    # The memories naming the user are read from the Postgres heads this test has none of.
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
     fake = _CountingCH()
     counts = await census.table_residue("o", "user_id", "u", ch=fake, spellings=["u"])
     assert counts["loom.conversations"] == 4  # the saved key's rows and the released one's

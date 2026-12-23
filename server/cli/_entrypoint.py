@@ -33,10 +33,10 @@ def main(argv: list[str] | None = None) -> int:
         from server.cli.cell_each_run import main as each_main
 
         return each_main(raw[2:])
-    from server.cli.login import SDK_COMMANDS
+    from server.cli.login import runs_sdk_command
 
     # SDK commands use their session; Lite's child reads its data directory's file.
-    if raw[:1] != ["lite"] and not (raw and raw[0] in SDK_COMMANDS):
+    if raw[:1] != ["lite"] and not runs_sdk_command(raw):
         _load_dotenv_like_the_container()
     from server.cli.app import main as server_main
 

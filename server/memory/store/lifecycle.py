@@ -1210,7 +1210,8 @@ async def bulk_tombstone_scope(
 
     The handler requires a concrete `user_id` or `agent` other than `'-'`
     (`"*"` arrives as unset); the repo runs the query as given (a scope-less
-    call would clear the whole namespace — that's `erasure.request_namespace`'s job).
+    call would clear the whole namespace: that is the job of `erasure.request` with
+    `scope_type: namespace`).
 
     Each page writes complete tombstone versions, announces them when requested,
     then retires its older vectors. A final scoped cleanup removes orphan vectors.

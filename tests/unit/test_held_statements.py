@@ -574,7 +574,7 @@ def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
     held namespaces, the held documents and, of the originals the held documents name,
     those the user's upload records name."""
     from server.core import authority_copy, pg
-    from server.erasure.store import census
+    from server.erasure.store import census, memory_names
 
     document, original = (NS, "doc://held.md"), (NS, "a" * 64)
     asked: list[tuple[Any, ...]] = []
@@ -591,7 +591,11 @@ def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
     async def nothing(*_: Any, **__: Any) -> dict[str, int]:
         return {}
 
+    async def none_named(*_: Any, **__: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
     monkeypatch.setattr(steps_held, "held_addresses", held_addresses)
     monkeypatch.setattr(census, "pg_residue", pg_residue)
     monkeypatch.setattr(census, "table_residue", nothing)

@@ -489,6 +489,14 @@ stderr; 2 when the chain cannot be read (bad arguments, no database, a failed qu
 unreadable key history while a checkpoint it checks carries a note). The command reads
 every org's rows of its range, so its time grows with the deployment.
 
+### Exporting an evidence pack
+
+An org admin exports the audit rows, read receipts and erasure receipts their own reads
+return for a window as a signed zip, and anyone checks it offline with
+`loom compliance verify`: see [evidence pack](./evidence-pack.md). The pack proves its
+files unaltered since export; `verify-chain` above proves the stored rows were not edited
+before it.
+
 ## Read receipts
 
 `audit.reads` lists the [read receipts](../../architecture/read-receipts.md) of the
@@ -677,6 +685,7 @@ All settings are in the [configuration reference](../../reference/configuration.
 
 ## Related
 
+- [Evidence pack](./evidence-pack.md): a signed export of the trail, verified offline.
 - [Telemetry](./telemetry.md): the ledger, metrics and query attribution.
 - [Cost and usage](./cost-and-usage.md).
 - [Security architecture](../../architecture/security.md).

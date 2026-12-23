@@ -34,6 +34,7 @@ class AuditClient:
         event_type: str | None = None,
         actor: list[str] | None = None,
         since: datetime | None = None,
+        until: datetime | None = None,
         limit: int = 50,
         cursor: str | None = None,
         fields: list[str] | None = None,
@@ -53,6 +54,9 @@ class AuditClient:
             payload["actor"] = actor
         if since is not None:
             payload["since"] = since.isoformat()
+        if until is not None:
+            # Only rows before this instant.
+            payload["until"] = until.isoformat()
         if cursor is not None:
             payload["cursor"] = cursor
         if fields:

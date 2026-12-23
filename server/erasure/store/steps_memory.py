@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from datetime import datetime
 from functools import partial
 from itertools import groupby
@@ -28,7 +28,14 @@ from server.core.ch import (
     statement_timeout,
 )
 from server.core.ch_errors import error_code
-from server.core.ch_params import chunks, chunks_multi, fits, pair_widths, rendered_width
+from server.core.ch_params import (
+    chunks,
+    chunks_multi,
+    fits,
+    one_of_by_statement,
+    pair_widths,
+    rendered_width,
+)
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -36,8 +43,9 @@ from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import fill_wait_sql
-from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, MEMORY_PRINCIPALS, RESOLVER, WRITER
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store import memory_names
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store.ledger import open_user_erasures
@@ -63,6 +71,9 @@ from server.erasure.store.predicates import (
     ORG_UID,
     PARENT_KEYS_IN,
     PROMOTED_FROM_USER,
+    RESOLVED_BY_USER,
+    RESOLVER_ERASED,
+    RESOLVER_SCRUB,
     SHARED_VERSION_BEFORE,
     SPEAKER_EVENT_SQL,
     SPEAKER_NAMES,
@@ -72,8 +83,9 @@ from server.erasure.store.predicates import (
     SUMMARY_CHUNKS_IN,
     UID,
     USER_SUMMARY_IDS,
-    VERIFIED_BY_USER,
-    VERIFIED_BY_USER_BEFORE,
+    memory_act,
+    names_user,
+    resolver_pattern,
     session_pred,
 )
 from server.erasure.store.scope_reads import (
@@ -1589,81 +1601,162 @@ async def delete_memory_chunks_by_namespace(
     )
 
 
-# The memory tables whose rows carry an attestation: the rows and their history.
-VERIFIER_TABLES = ("loom.memory", "loom.memory_versions")
-# `<erased>` in place of the user as the verifier, of the kind of principal the attestation
-# named: the attestation stays, with its time and the hash it covers, as a decision's review
-# records stay after `decision_reviews.scrub` and project `<erased>` there.
-VERIFIER_SCRUB = (
-    f"UPDATE verified_by = if(startsWith(verified_by, '{PROCESS_PREFIX}'), "
-    f"'{PROCESS_PREFIX}{ERASED}', '{HUMAN_PREFIX}{ERASED}')"
-)
+# The memory tables whose rows name the principals of acts on a memory: the rows and their
+# history.
+PRINCIPAL_TABLES = ("loom.memory", "loom.memory_versions")
 
 
-def _names_verifier(
+def _erased(column: str) -> str:
+    """`<erased>` in place of the principal `column` names, of the kind it named: a service
+    account's act stays `process:`, so the trust the row reads with does not change."""
+    return (
+        f"if(startsWith({column}, '{PROCESS_PREFIX}'), "
+        f"'{PROCESS_PREFIX}{ERASED}', '{HUMAN_PREFIX}{ERASED}')"
+    )
+
+
+def _acts_named(before: bool) -> str:
+    """A memory version whose check or lock names the user (`MEMORY_ACTS`)."""
+    return "(" + " OR ".join(memory_act(c, before=before) for c in MEMORY_ACTS) + ")"
+
+
+def _acts_scrub(before: bool) -> str:
+    """Each act that names the user rewritten, the other kept. The act stays, with its time,
+    its mode and the hash a check covers, as a decision's review records stay after
+    `decision_reviews.scrub` and project `<erased>` there."""
+    return "UPDATE " + ", ".join(
+        f"{c} = if({memory_act(c, before=before)}, {_erased(c)}, {c})" for c in MEMORY_ACTS
+    )
+
+
+# The principals a memory's versions name that `memory_names` finds by memory: the
+# condition naming the user on a version and its rewrite.
+_BY_MEMORY = {
+    WRITER: (names_user(WRITER), f"{WRITER} = {_erased(WRITER)}"),
+    RESOLVER: (RESOLVED_BY_USER, f"{RESOLVER} = {RESOLVER_SCRUB}"),
+}
+
+
+def _by_memory(
+    named: memory_names.Named, params: dict[str, Any]
+) -> Iterator[tuple[str, str, str, dict[str, Any]]]:
+    """For the writer and the resolver, per statement's share of the memories `named` takes
+    (`one_of_by_statement`: a mutation takes no subquery, and its parameters ride its
+    URL), the principal, the condition naming the user on those memories' versions, its
+    rewrite and the parameters."""
+    for column, memories in ((WRITER, named.writes), (RESOLVER, named.resolves)):
+        names, rewrite = _BY_MEMORY[column]
+        extra = _resolver_params(params["spellings"]) if column == RESOLVER else {}
+        for term, bound in one_of_by_statement(
+            "(namespace, memory_id)", memories, "memories", of="Tuple(String, UUID)"
+        ):
+            where = f"org = {{org:String}} AND {names} AND {term}"
+            yield column, where, rewrite, {**params, **extra, **bound}
+
+
+def _resolver_params(spellings: Sequence[str]) -> dict[str, str]:
+    return {"resolver": resolver_pattern(spellings), "resolver_erased": RESOLVER_ERASED}
+
+
+def _principal_params(
     org: str, spellings: Sequence[str], before: datetime | None
-) -> tuple[str, dict[str, Any]]:
-    """The memory versions of org `org` that name the user (`spellings`, lower-cased) as
-    their verifier, with `before` only in an attestation made before that time, and the
-    parameters that condition binds. The spellings are sorted, as the label scrub's: a
-    rerun's mutation tag then matches its own pending mutation."""
+) -> dict[str, Any]:
+    """The parameters of the conditions above for the user (`spellings`, lower-cased), with
+    `before` as their time bound. The spellings are sorted, as the label scrub's: a rerun's
+    mutation tag then matches its own pending mutation."""
     params: dict[str, Any] = {"org": org, "spellings": sorted(set(spellings))}
-    if before is None:
-        return f"org = {{org:String}} AND {VERIFIED_BY_USER}", params
-    params["cut"] = before
-    return f"org = {{org:String}} AND {VERIFIED_BY_USER_BEFORE}", params
+    if before is not None:
+        params["cut"] = before
+    return params
 
 
-async def scrub_verifier_by_user(
+async def scrub_principals_by_user(
     org: str,
     spellings: Sequence[str],
     *,
     before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """`<erased>` in place of the user wherever a memory of any writer, in any namespace
-    of the org, names them as its verifier (`spellings`, lower-cased), on every version
-    of the rows and of their history; with `before`, only an attestation made before that
-    time. The versions rewritten."""
-    where, params = _names_verifier(org, spellings, before)
+    """`<erased>` in place of the user wherever a memory of any writer, in any namespace of
+    the org, names them (`spellings`, lower-cased) as the principal of an act on it, on
+    every version of its rows and history (`MEMORY_PRINCIPALS`): as its verifier, as the
+    holder of its lock and as who settled a conflict over it, and as its writer unless the
+    memory is their own (`memory_names`); with `before`, only an act made before that
+    time. The versions each statement rewrote, summed: one naming the user in an act, as
+    its writer and in a marker counts once for each of the three."""
+    if not spellings:
+        return 0
+    ch = ch or _default_client()
+    bounded = before is not None
+    params = _principal_params(org, spellings, before)
+    acts = f"org = {{org:String}} AND {_acts_named(bounded)}"
     total = 0
-    for table in VERIFIER_TABLES:
+    for table in PRINCIPAL_TABLES:
         total += await count_then_mutate(
             table,
-            count_where=where,
-            mutation=VERIFIER_SCRUB,
-            mutation_where=where,
+            count_where=acts,
+            mutation=_acts_scrub(bounded),
+            mutation_where=acts,
             params=params,
             final=False,  # every version, so no read of the history names the user
             ch=ch,
         )
+    named = await memory_names.named_memories(org, spellings, before=before, ch=ch)
+    for _, where, rewrite, bound in _by_memory(named, params):
+        for table in PRINCIPAL_TABLES:
+            total += await count_then_mutate(
+                table,
+                count_where=where,
+                mutation="UPDATE " + rewrite,
+                mutation_where=where,
+                params=bound,
+                final=False,
+                ch=ch,
+            )
     return total
 
 
-async def count_verifier(
+async def count_principals(
     org: str,
     spellings: Sequence[str],
     *,
     before: datetime | None = None,
+    named: memory_names.Named | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """The memory versions, current and past, of any writer that name the user as their
-    verifier (`spellings`, lower-cased), per table of `VERIFIER_TABLES`, as
-    `scrub_verifier_by_user` finds them: a user census's residue, or with `before` (a
-    completed user erasure's census) what an erasure run by a build with no
-    `verified_by.scrub` left. Read as the census reads the user's own rows of these
-    tables, with no sequential consistency, under the DDL class's deadline as a user
-    census count: no sort key orders the rows by verifier, so each count reads the org's
-    whole table."""
+    """The memory versions, current and past, of any writer that name the user (`spellings`,
+    lower-cased) as `scrub_principals_by_user` finds them, per census key
+    (`<column>:<table>`): a user census's residue, or with `before` (a completed user
+    erasure's census) what an erasure run by a build with no `memory_principals.scrub`
+    left. Read as the census reads the user's own rows of these tables, with no sequential
+    consistency, under the DDL class's deadline as a user census count: no sort key orders
+    the rows by a principal, so each table's count of the acts reads the org's whole table,
+    and the memories the writer and the resolver are found by are read from the history,
+    unless the caller read them (`named`, `memory_names.named_memories` with `before`)."""
+    out = {f"{c}:{t}": 0 for t in PRINCIPAL_TABLES for c in MEMORY_PRINCIPALS}
+    if not spellings:
+        return out
     ch = ch or _default_client()
-    where, params = _names_verifier(org, spellings, before)
-    out: dict[str, int] = {}
+    bounded = before is not None
+    params = _principal_params(org, spellings, before)
+    # Aliased apart from the columns: a ClickHouse alias shadows a column of its name.
+    counts = ", ".join(f"countIf({memory_act(c, before=bounded)}) AS n_{c}" for c in MEMORY_ACTS)
+    anyone = " OR ".join(names_user(c) for c in MEMORY_ACTS)
     with statement_timeout(class_timeout_s("ddl")):
-        for table in VERIFIER_TABLES:
+        for table in PRINCIPAL_TABLES:
             row = await ch.query_one(
-                f"SELECT count() AS n FROM {table} WHERE {where}", params=params
+                f"SELECT {counts} FROM {table} WHERE org = {{org:String}} AND ({anyone})",
+                params=params,
             )
-            out[table] = int((row or {}).get("n") or 0)
+            out.update({f"{c}:{table}": int((row or {}).get(f"n_{c}") or 0) for c in MEMORY_ACTS})
+        if named is None:
+            named = await memory_names.named_memories(org, spellings, before=before, ch=ch)
+        for column, where, _, bound in _by_memory(named, params):
+            for table in PRINCIPAL_TABLES:
+                row = await ch.query_one(
+                    f"SELECT count() AS n FROM {table} WHERE {where}", params=bound
+                )
+                out[f"{column}:{table}"] += int((row or {}).get("n") or 0)
     return out
 
 
