@@ -11,6 +11,8 @@ parameter holds, and a source list or worklist that names a version's audit wron
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from types import SimpleNamespace
@@ -26,16 +28,19 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.identity.domain import relations
 from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor
 from server.knowledge.app import item_links_read, item_links_write, link_audits, source_profile
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, Resolved, StrongOnly
+from server.knowledge.domain.addresses import key
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import link_audits as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.link_audits import Position
 from server.operations.base import Role
 from server.settings import settings
 
@@ -76,15 +81,30 @@ def _doc(uri: str, title: str, content: str, revision: int = 4) -> DocumentRow:
     )
 
 
-def _link(owner: str, to: str = TARGET, sample_id: str = "") -> dict[str, Any]:
+def _link(
+    owner: str,
+    to: str = TARGET,
+    sample_id: str = "",
+    *,
+    relation: str = "references",
+    swapped: bool = False,
+) -> dict[str, Any]:
+    """A live link `owner` holds to `to`, as `item_links` stores it: `swapped` for an
+    inverse spelling, which stores the ends the other way."""
+    ends = (to, owner) if swapped else (owner, to)
     return {
         "owner_uri": owner,
-        "asserted_revision": 1,
-        "relation": "references",
-        "from_address": owner,
-        "to_address": to,
+        "relation": relation,
+        "from_address": ends[0],
+        "to_address": ends[1],
+        "to_key": key(ORG, ends[1]),
+        "from_key": key(ORG, ends[0]),
         "sample_id": sample_id or f"{abs(hash((owner, to))):016x}"[:16],
     }
+
+
+def _key(link: Mapping[str, Any]) -> tuple[str, str, int, int]:
+    return (link["owner_uri"], link["relation"], link["to_key"], link["from_key"])
 
 
 class World:
@@ -96,8 +116,13 @@ class World:
         self.docs: dict[str, DocumentRow] = {}
         # owners the caller may not read
         self.hidden: set[str] = set()
+        # the live links of the version, read in key order past each arm's position
         self.candidates: list[dict[str, Any]] = []
+        # sample ids of links a later version retracted
+        self.retracted: set[str] = set()
         self.candidate_calls: list[dict[str, Any]] = []
+        self.scopes = 0
+        self.text_reads = 0
         self.rows: dict[str, dict[str, Any]] = {}
         self.inserted: list[dict[str, Any]] = []
         self.noted: list[tuple[str, str, int]] = []
@@ -125,15 +150,36 @@ class World:
             org: str,
             ns: str,
             asserter: str,
-            starts: Sequence[str],
+            arms: Sequence[Position],
             drawn: Sequence[str],
             *,
             per: int,
         ) -> list[dict[str, Any]]:
             w.candidate_calls.append(
-                {"asserter": asserter, "starts": list(starts), "drawn": list(drawn)}
+                {"asserter": asserter, "arms": list(arms), "drawn": list(drawn)}
             )
-            return [dict(c) for c in w.candidates if c["sample_id"] not in drawn]
+            links = sorted(w.candidates, key=_key)
+            return [
+                {**c, "arm": i}
+                for i, at in enumerate(arms)
+                for c in [
+                    c
+                    for c in links
+                    if c["owner_uri"] >= at.owner_uri
+                    and _key(c) > tuple(at)
+                    and c["sample_id"] not in drawn
+                ][:per]
+            ]
+
+        async def live_samples(org: str, ns: str, asserter: str, owners: Sequence[str]) -> set[str]:
+            return {
+                c["sample_id"]
+                for c in w.candidates
+                if c["owner_uri"] in owners and c["sample_id"] not in w.retracted
+            }
+
+        async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
+            return relations.index(())
 
         async def samples(*audit: Any) -> list[dict[str, Any]]:
             return sorted((dict(r) for r in w.rows.values()), key=lambda r: r["sample_id"])
@@ -156,6 +202,7 @@ class World:
             return labels.count("correct"), labels.count("incorrect"), labels.count("unlabelled")
 
         async def scope_for(org: str, namespace: str) -> Any:
+            w.scopes += 1
             return SimpleNamespace(org=org)
 
         async def head_columns(
@@ -184,6 +231,7 @@ class World:
             }
 
         async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
+            w.text_reads += 1
             return [w.docs[u] for u in uris if u in w.docs]
 
         monkeypatch.setattr(sources_store, "get_source", get_source)
@@ -191,8 +239,10 @@ class World:
         monkeypatch.setattr(item_links_write, "links_open", links_open)
         monkeypatch.setattr(source_profile, "read", read)
         monkeypatch.setattr(source_profile, "known_numbers", known_numbers)
+        monkeypatch.setattr(link_audits, "load_relations", load_relations)
         for name, fn in (
             ("candidates", candidates),
+            ("live_samples", live_samples),
             ("samples", samples),
             ("sample", sample),
             ("insert_samples", insert_samples),
@@ -216,6 +266,7 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     link_audits._serving.clear()
     link_audits._starts.clear()
+    link_audits._arms.clear()
     w = World()
     w.install(monkeypatch)
     token = current_auth_var.set(
@@ -278,8 +329,10 @@ async def test_only_the_current_version_is_sampled_or_labelled(world: World) -> 
             "extractor_version_not_current",
         )
     earlier = await link_audits.handle_knowledge_links_audit(_input(version=1))
-    # An earlier version's rows read as leads, whatever its labels.
+    # An earlier version's rows read as leads, whatever its labels, and no label it could
+    # be given would promote it.
     assert (earlier.version, earlier.serving, earlier.origin) == (1, "lead", "deployment")
+    assert earlier.labels_to_pass is None
 
 
 async def test_status_answers_before_the_gate_and_sample_waits(world: World) -> None:
@@ -301,6 +354,22 @@ async def test_status_answers_before_the_gate_and_sample_waits(world: World) -> 
 # --- drawing and showing samples ----------------------------------------------------------
 
 
+def _stored(link: Mapping[str, Any], revision: int, span: tuple[int, int]) -> dict[str, Any]:
+    """`link` as a sample drawn at the owner's `revision`, unlabelled."""
+    return store.sample_row(
+        org=ORG,
+        namespace=NS,
+        source="tickets",
+        extractor="ticket_refs",
+        version=2,
+        owner_namespace=NS,
+        owner_revision=revision,
+        link=link,
+        span=span,
+        actor="sys",
+    )
+
+
 async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     world.docs = {
         A: _doc(A, "Login fails", "Blocked by OPS-7 since Monday."),
@@ -310,16 +379,8 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     }
     world.hidden = {B}
     drawn = _link(C, sample_id="00000000000000aa")
-    world.rows[drawn["sample_id"]] = store.sample_row(
-        org=ORG,
-        namespace=NS,
-        source="tickets",
-        extractor="ticket_refs",
-        version=2,
-        owner_namespace=NS,
-        link={**drawn, "asserted_revision": 4},
-        span=(len("Old\n\nSee "), len("Old\n\nSee OPS-7")),
-        actor="sys",
+    world.rows[drawn["sample_id"]] = _stored(
+        drawn, 4, (len("Old\n\nSee "), len("Old\n\nSee OPS-7"))
     )
     world.rows[drawn["sample_id"]]["label"] = "correct"
     world.candidates = [
@@ -327,11 +388,18 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
         _link(B, sample_id="00000000000000b1"),
         drawn,
     ]
-
     answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
 
-    [call] = world.candidate_calls
-    assert call == {"asserter": ASSERTER, "starts": [A, B], "drawn": ["00000000000000aa"]}
+    # Two arms, then the next start's in place of the two that read to the end; a link
+    # drawn already, or examined in the round before, is not read again.
+    assert world.candidate_calls == [
+        {"asserter": ASSERTER, "arms": [Position(A), Position(B)], "drawn": ["00000000000000aa"]},
+        {
+            "asserter": ASSERTER,
+            "arms": [Position(C)],
+            "drawn": ["00000000000000a1", "00000000000000aa", "00000000000000b1"],
+        },
+    ]
     [shown] = answer.samples
     assert (shown.sample_id, shown.owner.address, shown.owner.title) == (
         "00000000000000a1",
@@ -354,6 +422,81 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     )
     assert world.noted == [(NS, A, 4)]
     assert (answer.correct, answer.unlabelled) == (1, 1)
+    # One scope for the call, and each round's owners' text read once.
+    assert (world.scopes, world.text_reads) == (1, 1)
+
+
+async def test_a_draw_reads_on_past_the_links_it_left_out(world: World) -> None:
+    """Every arm's first links are of owners the caller cannot read. A draw reads on past
+    them round after round, and the next call reads on from where the last one stopped,
+    to the readable links behind them."""
+    owners = [f"https://tracker.example.com/OPS/{100 + i}" for i in range(24)]
+    world.docs = {u: _doc(u, f"Ticket {u[-3:]}", "Blocked by OPS-7.") for u in owners}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    world.hidden = set(owners[:20])
+    world.candidates = [_link(u, sample_id=f"{i:016x}") for i, u in enumerate(owners)]
+    world.starts = [owners[0]]
+    per_call = link_audits.DRAW_ROUNDS * link_audits.PER_START
+
+    first = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    examined = len(world.candidate_calls)
+    second = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    assert first.samples == [] and examined == link_audits.DRAW_ROUNDS
+    # The second call's arm starts past the last link the first examined.
+    assert world.candidate_calls[examined]["arms"] == [
+        Position(*_key(world.candidates[per_call - 1]))
+    ]
+    [shown] = second.samples
+    assert shown.owner.address == owners[20] and shown.span is not None
+
+
+async def test_an_arm_past_the_last_link_is_not_read_again(world: World) -> None:
+    world.docs = {TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    world.hidden = {A}
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=3))
+    calls = len(world.candidate_calls)
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=3))
+    # Each start's arm read to the end of the links: the hour's next call reads none.
+    assert calls == 1 and len(world.candidate_calls) == calls
+
+
+async def test_a_link_retracted_since_is_not_drawn(world: World) -> None:
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    world.retracted = {"00000000000000a1"}
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    assert answer.samples == [] and world.inserted == []
+
+
+@pytest.mark.parametrize(
+    ("relation", "stored", "swapped"),
+    [
+        # an inverse spelling: stored under its relation, the ends swapped
+        ("blocked_by", "blocks", True),
+        # an alias: stored under the relation it names
+        ("related_to", "references", False),
+    ],
+)
+async def test_a_link_is_matched_in_the_form_it_is_stored(
+    world: World, relation: str, stored: str, swapped: bool
+) -> None:
+    rule = {**TICKET, "output": [{"type": "link", "relation": relation}]}
+    world.profile = StoredProfile(SourceProfile.model_validate({"extractors": [rule]}), version=3)
+    world.docs = {A: _doc(A, "Login fails", "Waits on OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    link = _link(A, sample_id="00000000000000a1", relation=stored, swapped=swapped)
+    world.candidates = [link]
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+
+    [shown] = answer.samples
+    assert (shown.relation, shown.from_.address, shown.to.address) == (
+        stored,
+        link["from_address"],
+        link["to_address"],
+    )
+    assert shown.span is not None and shown.span.text == "OPS-7"
 
 
 async def test_a_link_whose_match_is_gone_is_not_drawn(world: World) -> None:
@@ -364,25 +507,46 @@ async def test_a_link_whose_match_is_gone_is_not_drawn(world: World) -> None:
     assert answer.samples == [] and world.inserted == []
 
 
-async def test_a_sample_of_a_revised_owner_shows_no_text(world: World) -> None:
-    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
-    world.candidates = [_link(A, sample_id="00000000000000a1")]
-    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
-    world.docs[A] = _doc(A, "Login fails", "Rewritten: nothing about OPS-7 here.", revision=5)
+async def test_a_revised_owner_is_cut_again_or_shown_last_with_no_text(world: World) -> None:
+    world.docs = {
+        A: _doc(A, "Login fails", "Blocked by OPS-7."),
+        B: _doc(B, "Slow page", "See OPS-7."),
+        C: _doc(C, "Crash", "Also OPS-7."),
+        TARGET: _doc(TARGET, "Root", "x"),
+    }
+    world.candidates = [_link(u, sample_id=f"00000000000000{n}") for n, u in (("a1", A), ("b1", B))]
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
+    # A still asserts the link at its new revision, B no longer does; C was added since.
+    world.docs[A] = _doc(A, "Login fails", "Rewritten. Still waits on OPS-7.", revision=5)
+    world.docs[B] = _doc(B, "Slow page", "Rewritten: nothing about it here.", revision=5)
+    world.candidates.append(_link(C, sample_id="00000000000000c1"))
     world.noted.clear()
 
-    again = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    again = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
 
-    [shown] = again.samples
-    assert (shown.span, shown.stale, shown.owner.state, shown.owner_revision) == (
+    # A is cut again from its text now; B's stale sample does not fill the count, so C is
+    # drawn beside it, and B is answered after them only when room is left.
+    cut, drawn = again.samples
+    assert (cut.sample_id, cut.owner_revision, cut.stale, cut.owner.state) == (
+        "00000000000000a1",
+        5,
+        False,
+        "live",
+    )
+    assert cut.span is not None and cut.span.text == "OPS-7"
+    assert world.rows["00000000000000a1"]["owner_revision"] == 5
+    assert world.rows["00000000000000a1"]["version"] == store.SAMPLE_VERSION + 1
+    assert drawn.sample_id == "00000000000000c1"
+    assert {n[1] for n in world.noted} == {A, C}
+    roomy = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=5))
+    stale = roomy.samples[-1]
+    assert (stale.sample_id, stale.span, stale.stale, stale.owner.state, stale.owner_revision) == (
+        "00000000000000b1",
         None,
         True,
         "revised",
         4,
     )
-    assert world.noted == []
-    # The unlabelled sample is answered again before any new one is drawn.
-    assert len(world.candidate_calls) == 1
 
 
 # --- labels -------------------------------------------------------------------------------
@@ -501,6 +665,16 @@ async def test_serving_index_costs_three_statements(
     }
 
 
+async def test_callers_that_miss_the_index_at_once_share_one_read(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    reads = IndexReads(monkeypatch, [])
+    first, second = await asyncio.gather(
+        link_audits.serving_index(ORG), link_audits.serving_index(ORG)
+    )
+    assert first is second and reads.calls == ["sources", "profiles", "labels"]
+
+
 async def test_serving_index_unreadable_fails_closed(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
@@ -548,7 +722,9 @@ async def test_a_below_floor_default_is_due_and_counted(
         return [ORG]
 
     monkeypatch.setattr(store, "labelled_orgs", labelled_orgs)
-    assert await link_audits.below_floor_count() == 1
+    assert await link_audits.below_floor_count(stop_at=time.monotonic() + 60) == 1
+    # A count the deadline cuts short is no count, not a part of one.
+    assert await link_audits.below_floor_count(stop_at=time.monotonic()) is None
 
 
 async def test_source_list_fills_each_extractor_audit(

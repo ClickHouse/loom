@@ -43,7 +43,8 @@ export interface AuditTarget {
   lead: boolean;
 }
 
-const targetKey = (t: Pick<AuditTarget, "source" | "extractor">) => `${t.source}\u0000${t.extractor}`;
+/** An extractor id holds no `/`, so the key names one extractor of one source. */
+const targetKey = (t: Pick<AuditTarget, "source" | "extractor">) => `${t.source}/${t.extractor}`;
 
 /** The interval in words: "92.9% to 100%", or "no labels yet". */
 export function intervalWords(a: Pick<LinkAudit, "lower_bound" | "upper_bound">): string {
@@ -71,6 +72,8 @@ export function LinkAuditsPanel() {
   const identity = useIdentity();
   const pickedSource = useUrlParam("audit_source");
   const pickedExtractor = useUrlParam("audit_extractor");
+  // Writing the address draws nothing: the count draws the panel again.
+  const [, setPickWrites] = useState(0);
   const [targets, setTargets] = useState<AuditTarget[] | null>(null);
   const [listError, setListError] = useState<unknown>(null);
   const [listRetry, setListRetry] = useState(0);
@@ -120,6 +123,7 @@ export function LinkAuditsPanel() {
     if (!t) return;
     setViewParam("audit_source", t.source);
     setViewParam("audit_extractor", t.extractor);
+    setPickWrites((n) => n + 1);
   };
   return (
     <div className="space-y-4">
@@ -157,6 +161,8 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   const [retry, setRetry] = useState(0);
   // The draws made: a new one when every card is labelled or skipped.
   const [draws, setDraws] = useState(0);
+  // A draw is under way: its cards are still to come, whatever the last answer held.
+  const [drawing, setDrawing] = useState(true);
   // Samples skipped in this view: not drawn again until the page reloads.
   const skipped = useRef(new Set<string>());
   const [busy, setBusy] = useState<string | null>(null);
@@ -174,16 +180,22 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   useAbortableEffect(
     (signal, live) => {
       setError(null);
+      setDrawing(true);
       auditLinks(identity, source, extractor, { action: "sample", count: DRAW }, { signal })
         .then((a) => {
           if (!live()) return;
           const shown = a.samples.filter((s) => !skipped.current.has(s.sample_id));
           setAudit(a);
           setSamples(shown);
+          setDrawing(false);
           // A draw after the last card left puts the focus on the first new card.
           if (draws > 0) focusAt(shown, 0);
         })
-        .catch((e) => live() && setError(e));
+        .catch((e) => {
+          if (!live()) return;
+          setError(e);
+          setDrawing(false);
+        });
     },
     [identity.org, identity.namespace, source, extractor, retry, draws],
   );
@@ -210,8 +222,11 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
     const i = samples.findIndex((s) => s.sample_id === sample.sample_id);
     const rest = samples.filter((s) => s.sample_id !== sample.sample_id);
     setSamples(rest);
-    if (rest.length === 0) setDraws((n) => n + 1);
-    else focusAt(rest, i);
+    if (rest.length === 0) {
+      // Set with the draw, so no frame says every sample is labelled before it answers.
+      setDrawing(true);
+      setDraws((n) => n + 1);
+    } else focusAt(rest, i);
   };
   const label = async (sample: LinkAuditSample, verdict: "correct" | "incorrect") => {
     setBusy(sample.sample_id);
@@ -233,7 +248,11 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   return (
     <div className="space-y-4">
       <AuditHeader audit={audit} headingRef={heading} />
-      {samples.length === 0 ? (
+      {samples.length === 0 && drawing ? (
+        <LoadingSkeleton label="Loading samples">
+          <Skeleton className="h-28 w-full" />
+        </LoadingSkeleton>
+      ) : samples.length === 0 ? (
         <p className="m-0 text-sm text-text-muted" role="status">
           {audit.unlabelled > 0 && skipped.current.size > 0
             ? "Every sample drawn is labelled or skipped."

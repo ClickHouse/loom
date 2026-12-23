@@ -7,6 +7,7 @@ version takes effect at the next read. Pure."""
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass
 from enum import StrEnum
@@ -59,6 +60,9 @@ def _passes(correct: int, n: int, *, floor: float, min_labels: int) -> bool:
     return n >= min_labels and bounds is not None and bounds[0] >= floor
 
 
+# Kept by its arguments: a serving index computes it for every extractor version of an
+# org, and most versions share their counts (a fresh one has none).
+@functools.lru_cache(maxsize=4_096)
 def labels_to_pass(correct: int, incorrect: int, *, floor: float, min_labels: int) -> int | None:
     """The least k >= 0 such that k more correct labels make the verdict `passing`. None
     when it passes already, or when no k up to LABELS_TO_PASS_MAX does. The lower bound

@@ -1435,7 +1435,8 @@ the profile no longer runs serves leads until the backfill derives its owners ag
 **Serving index.** `serving_index` reads every current extractor version of an org's
 active sources with its labels in three statements, whatever the number of sources: the
 sources, their profiles (`source_profile.read_org`) and the label counts. It is kept 30 s
-per replica, and a label drops the labelling replica's entry. A source whose links are
+per replica, the reads that miss an org's entry at once share one read, and a label drops
+the labelling replica's entry. A source whose links are
 off, a worker's source and a source with no home list nothing. `item_links_read.scope_for`
 binds the pairs of owner namespace and asserter that serve strong, within the reader's
 namespaces, as `StrongOnly`; past 4,096 pairs, or when the index cannot be read, it binds
@@ -1444,15 +1445,34 @@ namespaces, as `StrongOnly`; past 4,096 pairs, or when the index cannot be read,
 **Samples.** A sample is a row of `link_audit_labels` keyed by the source's registration
 namespace and name, the extractor id and version, and the link's key hashed (16 hex
 digits). A draw starts from 100 of the source's item addresses in hash order, read once an
-hour per source, so the first draw of the hour reads them and is slower. As many starts as
-samples are wanted each read the version's links from that owner on, in key order, past
-the samples already drawn, in one `UNION ALL` statement sorted by start, then by key. A
-link is kept only when the caller may read its owner and both ends, and when the
-extractor's match that asserts it is found in the owner's live text. The sample records its characters in the title and body joined by a
-blank line, and the owner's revision. A sample is shown with its span only while its
-owner is at that revision; after an edit it answers `stale` and no text. Drawn rows carry
+hour per source and replica: one read of the source's live documents, which took about
+70 ms over 1,000,000 documents of one source on clickhouse-local, paid by the first draw
+of the hour. As many arms as samples are wanted, one from each start that has links left,
+each read up to four of the version's links past their position, in key order, past the
+samples already drawn, in one `UNION ALL` statement sorted by arm, then by key. An arm is
+read without FINAL, which would read its whole key range, so it stops at its limit: about
+two granules of `item_links` in each part that holds its range, whatever the size of the
+namespace (`tests/unit/test_link_audits_index.py`). A keyed read of the found links'
+owners then keeps those whose newest version is live, as the write path reads them.
+
+A link is kept only when the caller may read its owner and both ends, and when the
+extractor's match that asserts it is found in the owner's live text: the extractor runs
+on the title and body joined by a blank line, and a match's output is compared with the
+stored row as the write path stores it, its addresses in their stored form, its relation
+under its registered name and its ends swapped for an inverse spelling. Each link an arm
+examines moves it past that link, kept or left out (an owner or end the caller cannot
+read, an end Loom does not store, a match no longer in the text), so a draw reads on for
+up to three rounds until it has the samples wanted, and the next draw of the hour reads on
+from there; an arm that reads to the end of the version's links is not read again that
+hour. The positions are kept per replica, by owner namespace and asserter, so a link one
+admin's draw left out waits for the next hour for another admin.
+
+The sample records the match's characters and the owner's revision. Drawn rows carry
 version 1 and every label a later one, so a draw repeated by a concurrent call never
-undoes a label. Unlabelled samples are answered again before new ones are drawn. An
+undoes a label. Unlabelled samples are answered again before new ones are drawn. One whose
+owner changed since is cut again from the owner's text now when the match is still there,
+stored as a later version that a label still outranks; one whose match is gone answers
+`stale` and no text, after the fresh samples, so stale samples never fill an answer. An
 answer that serves a span records a read receipt for the owner.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
@@ -1461,7 +1481,8 @@ it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
 `knowledge.source.list` answers each extractor's `serving`, `labels`, `lower_bound` and
 `labels_to_pass` to a namespace admin. Each `knowledge_source_governance` pass counts the
 versions below the floor across the deployment, over the orgs that hold labels, into
-`loom.extractors.below_floor`
+`loom.extractors.below_floor`; a count the pass's deadline cuts short is not published, and
+the last one ages out
 ([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
 
 **Gate.** `sample` and `label` wait for the link writers' gate (`links_open`, 503

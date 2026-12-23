@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
+from server.core import ch_params
+from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.item_links import AUDIT_TABLE, LINK_TABLE
@@ -67,14 +69,27 @@ def _version_params(
     return {"org": org, "ns": namespace, "src": source, "ext": extractor, "v": version}
 
 
+class Position(NamedTuple):
+    """Where a draw's arm reads on from in one extractor version's links: past this key,
+    `item_links`' sort key after the org, the namespace and the one asserter. A start's
+    arm begins before every link of its owner."""
+
+    owner_uri: str
+    relation: str = ""
+    to_key: int = 0
+    from_key: int = 0
+
+
 def _arm(i: int) -> str:
-    """The `i`th arm of a draw: the live links of the asserter from one owner on, in key
-    order, not yet drawn, each with the arm's number."""
+    """The `i`th arm of a draw: the asserter's links stored live past one position, in key
+    order, not yet drawn, each with the arm's number. Read without FINAL, which would read
+    the arm's whole key range, so it stops at its limit."""
     return (
-        f"(SELECT {i} AS arm, owner_uri, asserted_revision, relation, from_address, "
-        f"to_address, to_key, from_key, {SAMPLE_ID_SQL} AS sample_id FROM {LINK_TABLE} FINAL "
+        f"(SELECT {i} AS arm, owner_uri, relation, from_address, to_address, to_key, "
+        f"from_key, {SAMPLE_ID_SQL} AS sample_id FROM {LINK_TABLE} "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND owner_uri >= {{s{i}:String}} "
+        f"AND owner_uri >= {{o{i}:String}} AND (owner_uri, relation, to_key, from_key) > "
+        f"({{o{i}:String}}, {{r{i}:String}}, {{t{i}:UInt64}}, {{f{i}:UInt64}}) "
         "AND asserter = {asserter:String} AND removed = 0 "
         f"AND {SAMPLE_ID_SQL} NOT IN {{drawn:Array(String)}} "
         "ORDER BY org, namespace, owner_uri, asserter, relation, to_key, from_key "
@@ -86,17 +101,18 @@ async def candidates(
     org: str,
     owner_namespace: str,
     asserter: str,
-    starts: Sequence[str],
+    arms: Sequence[Position],
     drawn: Sequence[str],
     *,
     per: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `per` live links of `asserter` from each of `starts` on, past the sample ids
-    in `drawn`, by start in the order given, then in key order: one key-range arm per
-    start, joined in one statement, so no arm reads the namespace's whole key set. Arms
-    from near starts may answer a link twice."""
-    if not starts:
+    """Up to `per` links of `asserter` past each of `arms`, past the sample ids in
+    `drawn`, by arm in the order given, then in key order, each with its arm's index: one
+    key-range arm per position, joined in one statement, each reading about two granules
+    of each part that holds its range. Arms from near positions may answer a link twice,
+    and a version answered may be one a later version retracted (`live_samples`)."""
+    if not arms:
         return []
     params: dict[str, Any] = {
         "org": org,
@@ -105,15 +121,55 @@ async def candidates(
         "drawn": list(drawn),
         "per": per,
     }
-    params |= {f"s{i}": start for i, start in enumerate(starts)}
+    for i, p in enumerate(arms):
+        params |= {
+            f"o{i}": p.owner_uri,
+            f"r{i}": p.relation,
+            f"t{i}": p.to_key,
+            f"f{i}": p.from_key,
+        }
     # The arms' rows come back in no set order: the outer sort puts them back in order.
-    arms = " UNION ALL ".join(_arm(i) for i in range(len(starts)))
+    union = " UNION ALL ".join(_arm(i) for i in range(len(arms)))
     rows = await (ch or _default_client()).query_all(
-        "SELECT owner_uri, asserted_revision, relation, from_address, to_address, sample_id "
-        f"FROM ({arms}) ORDER BY arm, owner_uri, relation, to_key, from_key",
+        "SELECT arm, owner_uri, relation, from_address, to_address, to_key, from_key, sample_id "
+        f"FROM ({union}) ORDER BY arm, owner_uri, relation, to_key, from_key",
         params=params,
     )
     return [dict(r) for r in rows]
+
+
+# The sample ids of an asserter's links of some owners whose newest version is live:
+# keyed by owner and read without FINAL, the newest version of each key by `LIMIT 1 BY`,
+# as the write path reads them.
+_LIVE: Final = (
+    f"SELECT sample_id FROM (SELECT removed, {SAMPLE_ID_SQL} AS sample_id FROM {LINK_TABLE} "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND owner_uri IN {owners:Array(String)} AND asserter = {asserter:String} "
+    "ORDER BY owner_uri, relation, to_key, from_key, version DESC "
+    "LIMIT 1 BY owner_uri, relation, to_key, from_key) WHERE removed = 0"
+)
+
+
+async def live_samples(
+    org: str,
+    owner_namespace: str,
+    asserter: str,
+    owners: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The sample ids of the links of `asserter` that `owners` hold live now: one keyed
+    read per form field's worth of owners."""
+    client = ch or _default_client()
+    out: set[str] = set()
+    with sequential_reads():
+        for part in ch_params.chunks(sorted(set(owners))):
+            rows = await client.query_all(
+                _LIVE,
+                params={"org": org, "ns": owner_namespace, "asserter": asserter, "owners": part},
+            )
+            out |= {str(r["sample_id"]) for r in rows}
+    return out
 
 
 def sample_row(
@@ -124,12 +180,13 @@ def sample_row(
     extractor: str,
     version: int,
     owner_namespace: str,
+    owner_revision: int,
     link: Mapping[str, Any],
     span: tuple[int, int],
     actor: str,
 ) -> dict[str, Any]:
-    """The unlabelled row of one drawn link, with the span of the match that asserted it
-    in the owner's text at the revision the link was written at."""
+    """The unlabelled row of one drawn link, with the span of the match that asserts it
+    in the owner's text at `owner_revision`, the revision that text was read at."""
     return {
         "org": org,
         "namespace": namespace,
@@ -139,7 +196,7 @@ def sample_row(
         "sample_id": str(link["sample_id"]),
         "owner_namespace": owner_namespace,
         "owner_uri": str(link["owner_uri"]),
-        "owner_revision": int(link["asserted_revision"]),
+        "owner_revision": owner_revision,
         "relation": str(link["relation"]),
         "from_address": str(link["from_address"]),
         "to_address": str(link["to_address"]),
@@ -152,6 +209,20 @@ def sample_row(
         "session_id": "-",
         "actor": actor,
         "version": SAMPLE_VERSION,
+    }
+
+
+def recut_row(row: Mapping[str, Any], owner_revision: int, span: tuple[int, int]) -> dict[str, Any]:
+    """`row`, an unlabelled sample whose owner changed since it was drawn, cut again from
+    the owner's text at `owner_revision`: a version above the stored one and far below
+    every label's, so a label given meanwhile stands."""
+    return {
+        **{c: row[c] for c in COLUMNS if c in row},
+        "owner_revision": owner_revision,
+        "span_start": span[0],
+        "span_end": span[1],
+        "removed": 0,
+        "version": int(row["version"]) + 1,
     }
 
 
@@ -169,8 +240,9 @@ async def samples(
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every sample of one extractor version, labelled or not, by sample id: as many as
-    its admins labelled and at most one draw more."""
+    """Every sample of one extractor version, labelled or not, by sample id: those its
+    admins labelled, and those drawn and not labelled yet, which a call answers again
+    before it draws more."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_SAMPLE_COLUMNS} FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} ORDER BY sample_id",
         params=_version_params(org, namespace, source, extractor, version),

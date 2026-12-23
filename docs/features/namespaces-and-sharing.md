@@ -1792,7 +1792,9 @@ was added for a profile never applied. The entries are ordered by source and ext
 
 A version leaves the kind when its labels pass it (`settle_op: knowledge.links.audit`,
 `settle_role: admin`), labelled on the dashboard's Review queue → Link audits, or when the
-profile stops running it. Every replica lists the change within 30 seconds.
+profile stops running it. Every replica lists the change within 30 seconds. `loom
+worklist` names `loom call knowledge.links.audit action=status` with the version's source,
+extractor and version to read one: its counts and interval, with no label written.
 
 #### Channels waiting for their notice in the worklist
 

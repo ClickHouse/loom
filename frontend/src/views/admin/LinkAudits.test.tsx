@@ -206,6 +206,98 @@ describe("The Review queue's Link audits tab", () => {
     expect(first.querySelector("mark")).toBeNull();
   });
 
+  // Fails if the tab adds a keyboard shortcut or shows a key hint: a letter typed on a
+  // focused card labels nothing and skips nothing.
+  it("adds no keyboard shortcut and shows no key hint", async () => {
+    const fetchMock = stubFetch([json(audit({ samples: [sample(1), sample(2)] }))]);
+    seed();
+    const { container } = render(<LinkAuditsPanel />);
+    await screen.findByRole("region", { name: "Sample from Ticket 1" });
+    expect(container.querySelector("kbd")).toBeNull();
+    expect(container.querySelector("[aria-keyshortcuts]")).toBeNull();
+    expect(container).not.toHaveTextContent(/shortcut|press /i);
+    within(card(1)).getByRole("button", { name: "Correct" }).focus();
+    await userEvent.keyboard("cis");
+    card(1).focus();
+    await userEvent.keyboard("cis");
+    expect(auditCalls(fetchMock)).toHaveLength(1);
+    expect(card(1)).toBeInTheDocument();
+  });
+
+  // Fails if the tab shows no shapes while its samples load, or says there is nothing to
+  // label while a draw after the last card is still under way.
+  it("shows the cards' shapes while a draw is under way", async () => {
+    const answers: ((r: Response) => void)[] = [];
+    const later = () => new Promise<Response>((resolve) => answers.push(resolve));
+    const fetchMock = stubFetch([]);
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).endsWith("/v1/knowledge.source.list") ? json(SOURCES) : later(),
+    );
+    seed();
+    render(<LinkAuditsPanel />);
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(screen.getByRole("status", { name: "Loading link audits" })).toBeInTheDocument();
+    answers[0](json(audit({ samples: [sample(1)] })));
+    await screen.findByRole("region", { name: "Sample from Ticket 1" });
+    await userEvent.click(within(card(1)).getByRole("button", { name: "Correct" }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    answers[1](json(audit({ labels: 1, correct: 1, unlabelled: 0 })));
+    // The label's answer leaves no card, and the next draw is under way.
+    await waitFor(() => expect(answers).toHaveLength(3));
+    expect(screen.getByRole("status", { name: "Loading samples" })).toBeInTheDocument();
+    expect(screen.queryByText("Every sample of this version is labelled.")).toBeNull();
+    answers[2](json(audit({ labels: 1, correct: 1, unlabelled: 0 })));
+    expect(await screen.findByText("Every sample of this version is labelled.")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading samples" })).toBeNull();
+  });
+
+  // Fails if a failed draw shows no error state, leaves out its request id, or Retry does
+  // not draw again.
+  it("shows a failed draw with its request id and draws again on Retry", async () => {
+    const failed = new Response(JSON.stringify({ detail: "boom" }), {
+      status: 500,
+      headers: { "X-Request-Id": "req-7" },
+    });
+    const fetchMock = stubFetch([failed, json(audit({ samples: [sample(1)] }))]);
+    seed();
+    render(<LinkAuditsPanel />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load link audits");
+    expect(within(alert).getByText("req-7")).toBeInTheDocument();
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("region", { name: "Sample from Ticket 1" })).toBeInTheDocument();
+    expect(auditCalls(fetchMock)).toHaveLength(2);
+  });
+
+  // Fails if a pick does not land in the address, or a reload of that address audits
+  // another extractor.
+  it("keeps a pick in the address", async () => {
+    const fetchMock = stubFetch([json(audit({ samples: [sample(1)] }))]);
+    seed();
+    render(<LinkAuditsPanel />);
+    await screen.findByRole("region", { name: "Sample from Ticket 1" });
+    await userEvent.click(screen.getByLabelText("Extractor"));
+    // Click UI's Select items carry no option role.
+    const item = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[cui-select-item][data-value="wiki/page_refs"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    await userEvent.click(item);
+    await waitFor(() => expect(auditCalls(fetchMock).at(-1)).toMatchObject({ source: "wiki", extractor: "page_refs" }));
+    const address = new URLSearchParams(window.location.search);
+    expect([address.get("tab"), address.get("audit_source"), address.get("audit_extractor")]).toEqual([
+      "link_audits",
+      "wiki",
+      "page_refs",
+    ]);
+    cleanup();
+    const reloaded = stubFetch([json(audit({ source: "wiki", extractor: "page_refs", serving: "strong" }))]);
+    render(<LinkAuditsPanel />);
+    expect(await screen.findByText("Links are strong")).toBeInTheDocument();
+    expect(auditCalls(reloaded)).toEqual([expect.objectContaining({ source: "wiki", extractor: "page_refs" })]);
+  });
+
   // Fails if a namespace whose sources run no extractor shows an error or a picker, or if a
   // server without the audit shows an error banner rather than saying so.
   it("says when nothing can be audited", async () => {

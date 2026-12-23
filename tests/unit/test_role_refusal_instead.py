@@ -4,7 +4,8 @@
 (`Operation.refused_instead`). The shared gate ends the role refusal with it, so the HTTP
 403 and an MCP role refusal carry it alike; a caller the gate keeps out of the namespace
 gets the refusal as an op without one answers it, which tells nothing about the
-namespace."""
+namespace. `knowledge.links.audit` names the dashboard tab where admins label samples, and
+its MCP refusal carries the same words and the read that answers an extractor's state."""
 
 from __future__ import annotations
 
@@ -17,10 +18,11 @@ from server.auth.jwt import AuthInfo
 from server.core.grant_cache import GrantMap
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.transport import gates
+from server.transport import gates, mcp_op
 from tests.unit.ch_fake import RecordingCH
 
 DECIDE = OPERATIONS_BY_NAME["entity.decide"]
+AUDIT = OPERATIONS_BY_NAME["knowledge.links.audit"]
 POINTER = "Graph view, select the name, then Identity"
 
 
@@ -77,3 +79,13 @@ async def test_an_admin_is_admitted() -> None:
     admin = _token("people", role=Role.ADMIN)
     target = gates.authz_target(DECIDE, org="acme", namespace="people", auth=admin)
     await gates.authorize(DECIDE, admin, target, transport="http")
+
+
+async def test_a_writer_or_viewer_is_told_where_admins_audit_links() -> None:
+    for role in (Role.WRITER, Role.VIEWER):
+        said = await _refusal(AUDIT, _token("people", role=role))
+        assert said.endswith(f" {AUDIT.refused_instead}"), said
+    hidden = mcp_op.hidden_refusal(AUDIT.name, None)
+    assert hidden is not None
+    assert AUDIT.refused_instead in hidden["instead"]
+    assert "knowledge.source.list" in hidden["instead"]

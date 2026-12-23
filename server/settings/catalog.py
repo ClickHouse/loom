@@ -9914,10 +9914,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # rows) and one of the decision rows; then namespace.audit in process (sample_limit 0)
     # for its memory findings.
     "knowledge.inspect": 4000,
-    # The source's profile, its version's labels, and for a sample up to 100 key-range arms
-    # of item_links (a few granules each), one insert, the owners' heads and text and the
-    # visibility checks. The first sample of a source each hour also reads its item
-    # addresses in hash order.
+    # The source's profile, its version's labels, and for a sample up to three rounds of
+    # up to 100 key-range arms of item_links (about two granules of each part each, read
+    # without FINAL), the found owners' newest links, heads and text and the visibility
+    # checks, and one insert. The first sample of a source each hour also reads its item
+    # addresses in hash order (about 70 ms over 1,000,000 items on clickhouse-local).
     "knowledge.links.audit": 500,
     "knowledge.list": 150,
     "knowledge.outline": 80,

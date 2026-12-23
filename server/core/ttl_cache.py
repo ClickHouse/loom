@@ -224,6 +224,7 @@ CACHE_NAMES = frozenset(
         "knowledge.extractors.known",
         "knowledge.index_skips",
         "knowledge.ivf_routers",
+        "knowledge.link_audit_arms",
         "knowledge.link_audit_starts",
         "knowledge.owner_screen_policy",
         "knowledge.query_history_breakers",

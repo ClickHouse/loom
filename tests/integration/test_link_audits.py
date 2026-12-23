@@ -1,15 +1,21 @@
-"""`knowledge.links.audit` against a ClickHouse server, through the profile, sync write
-and audit calls in this process: an extractor held inline in a source's profile derives a
-`mentions` link from a synced item, an admin's sample draws that link with the span that
-matched in the item's text, and a label counts toward the version's interval and leaves
-the sample out of the next draw; another org's admin, or an admin of another namespace,
-with a source of the same name, who names that sample gets the answer for a sample
-nobody drew and labels nothing.
+"""`knowledge.links.audit` against a ClickHouse server, through the profile, sync write,
+audit, links read, worklist and erasure calls in this process: an extractor held inline
+in a source's profile derives links from synced items, an admin's sample draws them with
+the span that matched in each item's text, and each label counts toward the version's
+interval and leaves the sample out of the next draw. Until the labels pass a version whose
+links a trust entry stores strong, a links read serves them as leads and the admins'
+worklist lists it; once they pass, both change at the next read. Labels that put the version below the floor keep
+its links leads and count it for the alert. Another org's admin, or an admin of another
+namespace, with a source of the same name, who names a sample gets the answer for a
+sample nobody drew and labels nothing; an end in a namespace the admin does not read is
+never sampled; and the labelling admin's erasure, then the namespace's, leave no label.
 
 A defect these fail on: a draw statement ClickHouse refuses or that misses the version's
 live links, a span cut from other text than the one the derive matched, a sample drawn
-twice, and a sample or label keyed without the namespace or org. The wire cases are the
-unit tests' (`test_link_audits_app.py`). Skips without LOOM_CH_HOST."""
+twice, a sample or label keyed without the namespace or org, a links read that serves an
+unaudited extractor's links strong, or a passing one's as leads, a label no erasure
+finds. The wire cases are the unit tests' (`test_link_audits_app.py`). Skips without
+LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -22,10 +28,14 @@ import pytest
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core.errors import NotFoundError
+from server.erasure.app import saga_steps
+from server.erasure.store import steps_item_links
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_link_audits import (
     KnowledgeLinksAuditInput,
     KnowledgeLinksAuditOutput,
 )
+from server.knowledge.api.models_links import LinksRequest
 from server.knowledge.app import (
     item_links_read,
     item_links_write,
@@ -34,11 +44,14 @@ from server.knowledge.app import (
     source_profile,
     source_sync,
 )
+from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.store import documents as documents_store
 from server.knowledge.store import sources as sources_store
 from server.memory.domain.provenance import pipeline_actor
 from server.operations.base import Role
+from server.settings import settings
 from tests.integration._in_process import drain, stores
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
@@ -55,6 +68,17 @@ ERROR_CODES: dict[str, Any] = {
     "output": [{"type": "mention", "entity_kind": "error_code", "capture": "code"}],
 }
 PROFILE = SourceProfile.model_validate({"extractors": [ERROR_CODES]})
+TICKETS: dict[str, Any] = {
+    "id": "ticket_refs",
+    "pattern": r"\bACME-(?P<number>[0-9]{1,6})\b",
+    "address": {"template": "https://tracker.example.com/acme/{number}", "context": "none"},
+    "output": [{"type": "link", "relation": "references"}],
+}
+# `mentions` links are leads whatever the trust policy says; the trust entry stores the
+# ticket extractor's `references` links strong, so they read strong once it passes.
+TRUSTED = SourceProfile.model_validate(
+    {"extractors": [TICKETS], "trust": [{"id": "refs", "rule": TICKETS["id"]}]}
+)
 URI = "https://tracker.example.com/acme/41"
 TEXT = "The deploy failed with error 62."
 NOBODY = "0" * 16
@@ -90,30 +114,83 @@ async def _as[T](org: str, ns: str, call: Callable[[], Awaitable[T]]) -> T:
         current_auth_var.reset(token)
 
 
-async def _source(ch_client: Any, org: str, ns: str) -> KnowledgeSource:
-    """The source NAME of `ns`, its profile the inline extractor."""
+async def _source(
+    ch_client: Any, org: str, ns: str, profile: SourceProfile = PROFILE
+) -> KnowledgeSource:
+    """The source NAME of `ns`, its profile `profile`."""
     seed_source(ch_client, org, ns, NAME)
     src = await sources_store.get_source(org, ns, NAME)
     assert src is not None
-    await _as(org, ns, lambda: source_profile.apply(src, PROFILE))
+    await _as(org, ns, lambda: source_profile.apply(src, profile))
     return src
 
 
-async def _synced(src: KnowledgeSource) -> None:
-    """URI written as the source's sync writes an item, its links derived."""
+async def _synced(src: KnowledgeSource, uri: str = URI, text: str = TEXT) -> None:
+    """`uri` written as the source's sync writes an item, its links derived."""
     now = datetime.now(UTC).replace(microsecond=0).isoformat()
-    item = {"id": URI.rsplit("/", 1)[-1], "name": "Ticket", "modifiedTime": now}
+    item = {"id": uri.rsplit("/", 1)[-1], "name": "Ticket", "modifiedTime": now}
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await source_sync.write_document(src, item, URI, TEXT, ingested_format="")
+        assert await source_sync.write_document(src, item, uri, text, ingested_format="")
     await drain()
 
 
-async def _audit(org: str, ns: str, **args: Any) -> KnowledgeLinksAuditOutput:
-    """`knowledge.links.audit` of the inline extractor, as an admin of `org` in `ns`."""
-    body = KnowledgeLinksAuditInput(
-        org=org, namespace=ns, source=NAME, extractor=ERROR_CODES["id"], **args
-    )
+# 13 items that each name the next five: 65 links of the ticket extractor, each item a
+# start and every end an item of the source.
+ITEMS = [f"https://tracker.example.com/acme/{100 + i}" for i in range(13)]
+
+
+async def _many(src: KnowledgeSource) -> None:
+    for i, uri in enumerate(ITEMS):
+        refs = ", ".join(f"ACME-{100 + (i + n) % len(ITEMS)}" for n in range(1, 6))
+        await _synced(src, uri, f"Blocked by {refs}.")
+
+
+async def _label_next(org: str, n: int, label: str = "correct") -> list[KnowledgeLinksAuditOutput]:
+    """Label `n` samples of the ticket extractor `label`, drawing as they run out: each
+    label's answer."""
+    out: list[KnowledgeLinksAuditOutput] = []
+    while len(out) < n:
+        drawn = await _tickets(org, action="sample", count=min(20, n - len(out)))
+        assert drawn.samples, f"no sample left after {len(out)} labels"
+        for sample in drawn.samples[: n - len(out)]:
+            out.append(await _tickets(org, action="label", sample_id=sample.sample_id, label=label))
+    return out
+
+
+async def _extractor_links(org: str, authority: str = "strong") -> dict[str, set[str]]:
+    """The authority a links read serves each of the items' extractor links at, by item,
+    as `knowledge.get` reads them."""
+    out: dict[str, set[str]] = {}
+    rows = await documents_store.get_many_by_uris(org, NS, ITEMS)
+    for seed in rows:
+        body = KnowledgeGetInput(
+            org=org,
+            namespace=NS,
+            source_uri=seed.source_uri,
+            links=LinksRequest(authority=authority),
+        )
+        graph, _, _ = await _as(org, NS, lambda b=body, d=seed: item_links_read.read_links(b, d))
+        out[seed.source_uri] = {
+            e.authority for e in graph.edges if any(a.startswith("extractor:") for a in e.asserters)
+        }
+    return out
+
+
+async def _due(org: str) -> list[Any]:
+    _, _, entries = await knowledge_worklist.extractors_due(org, NS, 10, None)  # type: ignore[arg-type]
+    return entries
+
+
+async def _audit(
+    org: str, ns: str, extractor: str = ERROR_CODES["id"], **args: Any
+) -> KnowledgeLinksAuditOutput:
+    """`knowledge.links.audit` of an inline extractor, as an admin of `org` in `ns`."""
+    body = KnowledgeLinksAuditInput(org=org, namespace=ns, source=NAME, extractor=extractor, **args)
     return await _as(org, ns, lambda: link_audits.handle_knowledge_links_audit(body))
+
+
+async def _tickets(org: str, **args: Any) -> KnowledgeLinksAuditOutput:
+    return await _audit(org, NS, TICKETS["id"], **args)
 
 
 async def _missing(org: str, ns: str, sample_id: str) -> str:
@@ -169,3 +246,125 @@ async def test_knowledge_links_audit_out_of_reach_answers_as_missing(
         assert named.replace(sample.sample_id, NOBODY) == nobody
     assert theirs.labels == next_door.labels == home.labels == 0
     assert home.unlabelled == 1
+
+
+async def test_twelve_then_thirty_eight_labels_promote_and_settle(
+    ch_client: Any, gate_open: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At a floor of 0.90, 12 correct labels leave the ticket extractor serving leads: the
+    worklist lists it and a read of strong links leaves its links out. 38 more, the lower
+    bound rising with each, pass it: the entry settles and the links read strong."""
+    monkeypatch.setattr(settings, "knowledge_extractor_precision_floor", 0.90)
+    org = unique_org("audit-promote")
+    async with stores():
+        src = await _source(ch_client, org, NS, TRUSTED)
+        await _many(src)
+        first = await _label_next(org, 12)
+        due = await _due(org)
+        strong_before = await _extractor_links(org)
+        every_before = await _extractor_links(org, "all")
+        rest = await _label_next(org, 38)
+        due_after = await _due(org)
+        strong_after = await _extractor_links(org)
+    assert (first[-1].labels, first[-1].serving, first[-1].labels_to_pass) == (12, "lead", 38)
+    [entry] = due
+    assert (entry.ref, entry.state) == ("tickets/ticket_refs@1", "too_few_labels")
+    assert entry.label.endswith("38 more correct labels to promote")
+    assert all(not a for a in strong_before.values())
+    assert set().union(*every_before.values()) == {"lead"}
+    bounds = [a.lower_bound or 0.0 for a in [*first, *rest]]
+    assert bounds == sorted(bounds)
+    assert (rest[-1].labels, rest[-1].verdict, rest[-1].serving) == (50, "passing", "strong")
+    assert rest[-1].labels_to_pass is None and due_after == []
+    assert set().union(*strong_after.values()) == {"strong"}
+
+
+async def test_below_floor_reads_lead_and_is_counted(ch_client: Any, gate_open: None) -> None:
+    """51 correct labels of 60 put the ticket extractor below the floor: its links, stored
+    strong, read as leads, a read of strong links leaves them out, the worklist names why,
+    and the floor leg counts the version."""
+    org = unique_org("audit-floor")
+    async with stores():
+        src = await _source(ch_client, org, NS, TRUSTED)
+        await _many(src)
+        await _label_next(org, 51)
+        labelled = await _label_next(org, 9, "incorrect")
+        every = await _extractor_links(org, "all")
+        strong = await _extractor_links(org)
+        due = await _due(org)
+        index = await link_audits.read_index(org)
+        counted = await link_audits.below_floor_count(stop_at=float("inf"))
+    last = labelled[-1]
+    assert (last.correct, last.incorrect, last.verdict, last.serving) == (
+        51,
+        9,
+        "below_floor",
+        "lead",
+    )
+    assert set().union(*every.values()) == {"lead"} and all(not a for a in strong.values())
+    [entry] = due
+    assert entry.state == "below_floor"
+    assert [a.ref for a in index.versions if a.serving.verdict == "below_floor"] == [
+        "tickets/ticket_refs@1"
+    ]
+    assert counted is not None and counted >= 1
+
+
+SECRET = "https://tracker.example.com/acme/99"
+NEXT_DOOR = "https://tracker.example.com/acme/42"
+
+
+async def test_an_end_the_admin_cannot_read_is_never_sampled(
+    ch_client: Any, gate_open: None
+) -> None:
+    """An item of the source links to one stored in a namespace the admin does not read,
+    and to one it reads. Only the readable link is sampled, and nothing of the other
+    item, not its title, is answered."""
+    org = unique_org("audit-reach")
+    async with stores():
+        seed_source(ch_client, org, "restricted", "vault")
+        vault = await sources_store.get_source(org, "restricted", "vault")
+        assert vault is not None
+        await _synced(vault, SECRET, "Secret plan for the launch.")
+        seed_source(ch_client, org, NS, NAME)
+        src = await sources_store.get_source(org, NS, NAME)
+        assert src is not None
+        await _as(org, NS, lambda: source_profile.apply(src, TRUSTED))
+        await _synced(src, NEXT_DOOR, "The login page times out.")
+        await _synced(src, URI, "Blocked by ACME-99 and ACME-42.")
+        drawn = await _tickets(org, action="sample", count=10)
+    assert [(s.owner.address, s.to.address) for s in drawn.samples] == [(URI, NEXT_DOOR)]
+    shown = drawn.model_dump_json()
+    assert "restricted" not in shown and "Secret plan" not in shown and SECRET not in shown
+
+
+async def _rows(ch_client: Any, org: str) -> list[tuple[str, str]]:
+    """Every version of every audit row of `org`, as (sample id, label)."""
+    return [
+        (str(r[0]), str(r[1]))
+        for r in ch_client.query(
+            "SELECT sample_id, toString(label) FROM loom.link_audit_labels WHERE org = {org:String}",
+            parameters={"org": org},
+        ).result_rows
+    ]
+
+
+async def test_erasure_removes_labels(ch_client: Any, gate_open: None) -> None:
+    """The labelling admin's erasure finds the sample they labelled by their principal and
+    deletes every version of it; the namespace's erasure deletes the rest."""
+    org = unique_org("audit-erase")
+    async with stores():
+        src = await _source(ch_client, org, NS, TRUSTED)
+        await _many(src)
+        drawn = await _tickets(org, action="sample", count=3)
+        labelled = drawn.samples[0].sample_id
+        await _tickets(org, action="label", sample_id=labelled, label="correct")
+        before = await _rows(ch_client, org)
+        await saga_steps._step_delete_link_audits_by_user(org, "ops@example.com")
+        after_user = await _rows(ch_client, org)
+        await steps_item_links.delete_audits_by_namespace(org, NS)
+        after_namespace = await _rows(ch_client, org)
+    assert (labelled, "correct") in before and len({s for s, _ in before}) == 3
+    assert labelled not in {s for s, _ in after_user}
+    assert {s for s, _ in after_user} == {s.sample_id for s in drawn.samples[1:]}
+    assert after_namespace == []

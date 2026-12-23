@@ -427,14 +427,15 @@ Fix an extractor below the floor by narrowing its pattern or adding a validator,
 the change with a dry run and apply it with a new `version`. The admins' worklist lists
 each version that serves leads (`loom worklist --kind extractor_audit_due`), and
 `knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_pass` to an administrator. From a terminal:
+`labels_to_pass` to an administrator. From a terminal, read the counts, draw five
+samples, and label one by the `sample_id` the draw answered:
 
 ```bash
 loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs
 loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
   action=sample count=5
 loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
-  action=label sample_id=<id> label=correct
+  action=label sample_id=0123456789abcdef label=correct
 ```
 
 ## On the dashboard

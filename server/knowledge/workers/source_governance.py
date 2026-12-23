@@ -84,7 +84,7 @@ async def run_pass() -> dict[str, int]:
         set_worker_identity(WORKER)
         optout = await _optout_leg(stop_at=started + MAX_PASS_SECONDS)
         set_worker_identity(WORKER)
-        await _extractor_floor_leg()
+        await _extractor_floor_leg(stop_at=started + MAX_PASS_SECONDS)
         failed_before = _failures()
         advice = await _advice_leg(
             reads, stop_at=started + MAX_PASS_SECONDS - mode_advice.ADVICE_NAMESPACE_S
@@ -223,13 +223,15 @@ async def _advice_leg(reads: source_governance.PassReads, *, stop_at: float) -> 
         return mode_advice.Tally()
 
 
-async def _extractor_floor_leg() -> None:
+async def _extractor_floor_leg(*, stop_at: float) -> None:
     """Count the current extractor versions below the precision floor for the alert's
-    gauge; a failed read leaves the last count to age out."""
+    gauge; a failed read, or a count the pass's deadline cut short, leaves the last count
+    to age out."""
     try:
         with query_tag("worker.knowledge_source_governance.extractor_floor"):
-            n = await link_audits.below_floor_count()
+            n = await link_audits.below_floor_count(stop_at=stop_at)
     except Exception as e:  # noqa: BLE001 — a failed count must not fail the other legs
         pass_context.note_failure(e, "extractor floor")
         return
-    metrics_gauges.set_extractors_below_floor(n)
+    if n is not None:
+        metrics_gauges.set_extractors_below_floor(n)

@@ -660,9 +660,12 @@ _INSTEAD: dict[str, str] = {
         "the user which names and what you believe is wrong, such as 'not the same as …'. "
         f"{_NO_WORKAROUND}"
     ),
+    # The op's own role refusal, so this answer and the HTTP one cannot drift, then the
+    # read that answers an extractor's serving state.
     "knowledge.links.audit": person_decision(
-        "Review queue → Link audits in the dashboard, where a namespace admin labels an "
-        "extractor's samples",
+        f"{OPERATIONS_BY_NAME['knowledge.links.audit'].refused_instead} knowledge.source.list "
+        "answers each extractor's serving state to a namespace admin; a person labels its "
+        "samples on that tab",
         "the CLI's `loom call` with this operation",
     ),
 }

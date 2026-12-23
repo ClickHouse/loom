@@ -313,6 +313,17 @@ class Plan:
         return {o.entry.item.owner_uri: o.counts for o in self.owners}
 
 
+def normalised(
+    index: RelationIndex, relation: str, from_address: str, to_address: str
+) -> relations.Normalised | relations.Refusal:
+    """A link between two addresses in their stored form, as the write path stores it:
+    the relation under its registered name, the ends swapped for an inverse spelling or
+    for a direction they fit only reversed (`relations.normalise` over their end kinds)."""
+    return relations.normalise(
+        index, relation, end_kind(from_address), end_kind(to_address), from_address, to_address
+    )
+
+
 def _retired(index: RelationIndex) -> frozenset[str]:
     return frozenset(n for n, d in index.relations.items() if d.status == "tombstoned")
 
@@ -349,7 +360,7 @@ def _checked(
         except ValueError:
             counts["address_invalid"] += 1
             continue
-        n = relations.normalise(index, a.relation, end_kind(f), end_kind(t), f, t)
+        n = normalised(index, a.relation, f, t)
         if isinstance(n, relations.Refusal):
             counts[n.reason] += 1
             continue

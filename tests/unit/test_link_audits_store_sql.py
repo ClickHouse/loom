@@ -41,7 +41,7 @@ def link(
     )  # fmt: skip
 
 
-async def test_a_draw_reads_each_start_on_in_key_order_past_the_drawn(tmp_path: Path) -> None:
+async def test_a_draw_reads_each_arm_on_in_key_order_past_the_drawn(tmp_path: Path) -> None:
     ch = item_link_rows.kept(tmp_path)
     t = "https://tracker.example.com/OPS/{}"
     await insert(
@@ -57,28 +57,44 @@ async def test_a_draw_reads_each_start_on_in_key_order_past_the_drawn(tmp_path: 
             link(OWNERS[2], t.format(75)),
         ],
     )
+    at = [store.Position(o) for o in OWNERS]
 
-    every = await store.candidates(ORG, NS, X, [OWNERS[0]], [], per=10, ch=ch)
+    every = await store.candidates(ORG, NS, X, at[:1], [], per=10, ch=ch)
+    # Read without FINAL: the retracted link's live version is answered, and the keyed
+    # read of the owners' newest versions tells it apart.
     assert {(r["owner_uri"], r["to_address"]) for r in every} == {
         (OWNERS[0], t.format(70)),
         (OWNERS[0], t.format(71)),
         (OWNERS[1], t.format(72)),
         (OWNERS[2], t.format(74)),
+        (OWNERS[2], t.format(75)),
+    }
+    live = await store.live_samples(ORG, NS, X, OWNERS, ch=ch)
+    assert {r["to_address"] for r in every if r["sample_id"] in live} == {
+        t.format(n) for n in (70, 71, 72, 74)
     }
     assert [r["owner_uri"] for r in every] == sorted(r["owner_uri"] for r in every)
-    assert {r["owner_uri"] for r in every} == set(OWNERS)
     assert all(re.fullmatch(r"[0-9a-f]{16}", r["sample_id"]) for r in every)
-    assert len({r["sample_id"] for r in every}) == 4
+    assert len({r["sample_id"] for r in every}) == 5
 
-    # One arm a start, each stopping at its limit, answered in the starts' order; a drawn
-    # link is skipped.
+    # One arm a position, each stopping at its limit, answered in the arms' order with
+    # its index; a drawn link is skipped.
     first = every[0]["sample_id"]
+    third = next(r for r in every if r["owner_uri"] == OWNERS[2])
     for _ in range(5):
-        arms = await store.candidates(ORG, NS, X, [OWNERS[2], OWNERS[0]], [first], per=1, ch=ch)
-        assert [r["owner_uri"] for r in arms] == [OWNERS[2], OWNERS[0]]
-        assert [r["to_address"] for r in arms] == [t.format(74), t.format(71)]
-    again = await store.candidates(ORG, NS, X, [OWNERS[0]], [], per=10, ch=ch)
+        arms = await store.candidates(ORG, NS, X, [at[2], at[0]], [first], per=1, ch=ch)
+        assert [(r["arm"], r["owner_uri"]) for r in arms] == [(0, OWNERS[2]), (1, OWNERS[0])]
+        assert [r["sample_id"] for r in arms] == [third["sample_id"], every[1]["sample_id"]]
+    again = await store.candidates(ORG, NS, X, at[:1], [], per=10, ch=ch)
     assert [r["sample_id"] for r in again] == [r["sample_id"] for r in every]
+
+    # An arm reads on past the key of the last link it examined, into the next owner.
+    second = every[1]
+    past = store.Position(
+        second["owner_uri"], second["relation"], second["to_key"], second["from_key"]
+    )
+    on = await store.candidates(ORG, NS, X, [past], [], per=2, ch=ch)
+    assert [r["sample_id"] for r in on] == [r["sample_id"] for r in every[2:4]]
 
 
 def test_a_sample_id_keeps_its_leading_zeros() -> None:
@@ -106,10 +122,10 @@ def sample(sample_id: str, *, version: int = 2, owner: str = OWNERS[0]) -> dict[
         extractor="ticket_refs",
         version=version,
         owner_namespace=NS,
+        owner_revision=4,
         link={
             "sample_id": sample_id,
             "owner_uri": owner,
-            "asserted_revision": 4,
             "relation": "references",
             "from_address": owner,
             "to_address": "https://tracker.example.com/OPS/70",
@@ -147,6 +163,27 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
     assert await store.label_counts(*audit, ch=ch) == (1, 0, 1)
     assert await store.label_counts(ORG, NS, "tickets", "ticket_refs", 1, ch=ch) == (0, 0, 1)
     assert await store.sample(*audit, "0123456789abcdef", ch=ch) is None
+
+    # An unlabelled sample cut again at its owner's new revision; a label given before
+    # the cut was stored stands.
+    a2 = await store.sample(*audit, "00000000000000a2", ch=ch)
+    assert a2 is not None
+    await store.insert_samples([store.recut_row(a2, 5, (10, 15))], ch=ch)
+    # a1 as read before its label
+    stale_cut = store.recut_row(row, 5, (10, 15))
+    await store.insert_samples([stale_cut], ch=ch)
+    recut = {r["sample_id"]: r for r in await store.samples(*audit, ch=ch)}
+    assert (
+        recut["00000000000000a2"]["owner_revision"],
+        recut["00000000000000a2"]["span_start"],
+    ) == (
+        5,
+        10,
+    )
+    assert (recut["00000000000000a1"]["label"], recut["00000000000000a1"]["owner_revision"]) == (
+        "correct",
+        4,
+    )
 
     counts = await store.org_label_counts(ORG, ch=ch)
     assert sorted((r["extractor_version"], r["correct"], r["incorrect"]) for r in counts) == [
