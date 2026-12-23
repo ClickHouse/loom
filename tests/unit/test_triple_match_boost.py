@@ -104,17 +104,38 @@ class _SynonymLLM:
 _TWO_VERBS = [("alice", "works_at", "acme"), ("?", "lives_in", "paris")]
 
 
+def _registered(monkeypatch: pytest.MonkeyPatch, verbs: dict[str, tuple[Any, ...]]) -> None:
+    """Each namespace of `verbs` registers those relation verbs; any other none. A value
+    that is an exception is raised by the namespace's snapshot read."""
+    from server.identity.app import namespace_ontology
+    from server.identity.domain import relation_map, relations
+
+    async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
+        defs = verbs.get(ns, ())
+        if defs and isinstance(defs[0], Exception):
+            raise defs[0]
+        return namespace_ontology.OntologySnapshot(
+            entries=(), relations=relations.index(defs), relation_map=relation_map.build(defs)
+        )
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
+
+
 async def _triple_matching_over_three_namespaces(
     monkeypatch: pytest.MonkeyPatch,
     llm: _SynonymLLM,
     triples: list[tuple[str, str, str]] = _TWO_VERBS,
+    verbs: dict[str, tuple[Any, ...]] | None = None,
 ) -> tuple[_CH, list[int]]:
     """Run the graph stage's triple matching with `triples` and no request
-    org bound, so the synonym cache is neither read nor stored."""
+    org bound, so the synonym cache is neither read nor stored. Each namespace registers
+    the relation verbs `verbs` names for it (`_registered`), none by default."""
     import server.core.ch as ch_mod
     import server.llm.client as llm_client
     from server.memory.app import search_llm
     from server.memory.app.search.graph import _run_triple_matching
+
+    _registered(monkeypatch, verbs or {})
 
     async def extracted(query: str, **kw: Any) -> list[tuple[str, str, str]]:
         return triples
@@ -178,6 +199,25 @@ async def test_a_verb_shared_by_two_triples_is_expanded_once(
     assert len(llm.verbs) == 1 and sum(counted) == 1
     for _sql, params in ch.calls:
         assert params["rels0"] == params["rels1"] and len(params["rels0"]) > 1
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_reads_a_registered_verbs_aliases_and_never_its_inverse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.identity.domain.relations import RelationDef
+
+    # n1 registers `works_at` with an alias and an inverse; n2 registers nothing; n3's
+    # ontology cannot be read, and its leg reads the verbs as sent.
+    works = RelationDef("works_at", inverse="employs", aliases=("employed_by_company",))
+    llm = _SynonymLLM(answer=None)
+    verbs = {"n1": (works,), "n3": (RuntimeError("ontology down"),)}
+    ch, _ = await _triple_matching_over_three_namespaces(monkeypatch, llm, verbs=verbs)
+    by_ns = [params for _sql, params in ch.calls]
+    assert sorted(by_ns[0]["rels0"]) == sorted(["work_at", "employ_by_company"])
+    assert "employ" not in by_ns[0]["rels0"]
+    assert by_ns[0]["rels1"] == ["live_in"]
+    assert by_ns[1]["rels0"] == by_ns[2]["rels0"] == ["work_at"]
 
 
 @pytest.mark.asyncio

@@ -14,10 +14,12 @@ from pydantic import BaseModel
 
 from server.core import governance_journal
 from server.core.ch import get_client
-from server.core.ch_params import chunks, fitting
+from server.core.ch_params import chunks, fitting, one_of
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.past_time import kind_coverage, todays_coverage
 from server.core.ttl_cache import TtlCache
+from server.identity.domain import relation_map
+from server.identity.domain.relation_map import Forms, RelationMap, stored_form
 from server.memory.api.models_facts import (
     FactRow,
     FactsExpireByAdapterInput,
@@ -37,6 +39,7 @@ from server.memory.api.models_facts import (
 )
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.app import identity as identity_app
+from server.memory.app.facts_served import anchor_of, asked_forms, serve_edges, serve_rows
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.entity_identity import not_current_across_names
@@ -48,10 +51,12 @@ from server.memory.store.fact_graph import (
     _path_frontier_sql,
     _traverse_hop_sql,
 )
+from server.memory.store.graph_support import SOURCE_KEYS
 from server.observability import degradations, metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.identity.app.namespace_ontology import OntologySnapshot
     from server.memory.app.facts_closure import Closure
     from server.memory.app.graph_write_marks import LastWrite
 
@@ -67,6 +72,42 @@ def query_relation(raw: str) -> str:
     from server.memory.domain.search_text import canonicalize_verb
 
     return canonical_relation(canonicalize_verb(raw)).verb or raw.strip().lower()
+
+
+async def _snapshot_for_read(org: str, namespace: str, op: str) -> OntologySnapshot | None:
+    """The namespace's ontology snapshot (a cache hit, mostly), for the registered names a
+    read serves; None when it cannot be read, and the read serves the verbs as stored."""
+    from server.identity.app.namespace_ontology import load_snapshot
+
+    try:
+        return await load_snapshot(org, namespace)
+    except Exception as e:  # noqa: BLE001 — names label a facts read; it serves stored verbs
+        degradations.partial(op, "ontology_unread", e)
+        log.warning("%s: ontology unread (%s); serving the verbs as stored", op, e)
+        return None
+
+
+async def _relation_map_for_read(org: str, namespace: str, op: str) -> RelationMap:
+    """The relation map of the namespace's snapshot (`_snapshot_for_read`); the map that
+    holds no verb when the snapshot cannot be read."""
+    snapshot = await _snapshot_for_read(org, namespace, op)
+    return snapshot.relation_map if snapshot is not None else relation_map.IDENTITY
+
+
+def walked_relations(rmap: RelationMap, relations: Iterable[str]) -> tuple[list[Forms], list[str]]:
+    """(the forms of each relation a typed walk names that the map holds, every stored form
+    the walk reads): a registered verb's name, aliases and inverse, and any other relation
+    as a write stores it (`query_relation`)."""
+    asked: list[Forms] = []
+    stored: dict[str, None] = {}
+    for relation in relations:
+        forms = asked_forms(rmap, relation)
+        if forms is None:
+            stored[query_relation(relation)] = None
+            continue
+        asked.append(forms)
+        stored.update(dict.fromkeys(sorted(forms.fwd | forms.bwd)))
+    return asked, list(stored)
 
 
 def _dated[T: BaseModel](out: T, input: Any) -> T:
@@ -129,11 +170,14 @@ def _asked(input: FactsListInput) -> dict[str, str]:
 
 
 def _list_filters(
-    input: FactsListInput, identity: EntityIdentity
+    input: FactsListInput, identity: EntityIdentity, *, oriented: bool = False
 ) -> tuple[list[str], dict[str, Any], str] | None:
     """(the predicates over a relation's raw rows, their parameters, the test of its
     summed rows) of a `facts.list`, or None when a name it filters by matches no stored
-    name: one with no canonical form is no node, and a hidden one is no entity."""
+    name: one with no canonical form is no node, and a hidden one is no entity.
+    `oriented`: a read over a registered relation's halves, which bind the names and the
+    relation each in its own way (`fact_relations.oriented_list_sql`): their predicates are
+    left out, their names' parameters bound."""
     where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "lim": input.limit + 1}
     # A name matches its cluster in the namespace's identity, in every spelling a stored
@@ -144,12 +188,14 @@ def _list_filters(
         if not (names := identity.matching(raw)):
             return None
         params[name] = list(names)
+        if oriented:
+            continue
         where.append(
             "(subject IN {ent:Array(String)} OR object IN {ent:Array(String)})"
             if name == "ent"
             else f"{column[name]} IN {{{name}:Array(String)}}"
         )
-    if input.relation is not None:
+    if input.relation is not None and not oriented:
         # Stored relations went through canonicalize_verb and canonical_relation at
         # write time ("works_at" -> "work_at"), so the read normalizes the same way.
         where.append("relation = {rel:String}")
@@ -172,18 +218,31 @@ def _list_filters(
 
 
 async def _facts_list(input: FactsListInput) -> FactsListOutput:
-    asked = list(_asked(input).values())
+    """A page of relations, each served under its registered name: a `relation` with
+    aliases or an inverse reads its halves in one statement (`_oriented_list_sql`), any
+    other read today's statement, whose rows are named and merged after the read
+    (`facts_served.serve_rows`)."""
+    named_ends = _asked(input)
+    asked_names = list(named_ends.values())
     ch = get_client()
-    identity = await identity_app.resolve(input.org, input.namespace, asked, op="facts.list", ch=ch)
-    identity_app.note_capped("facts.list", identity, asked)
+    identity = await identity_app.resolve(
+        input.org, input.namespace, asked_names, op="facts.list", ch=ch
+    )
+    identity_app.note_capped("facts.list", identity, asked_names)
     block = identity.block() or None
-    filters = _list_filters(input, identity)
+    rmap = await _relation_map_for_read(input.org, input.namespace, "facts.list")
+    asked = asked_forms(rmap, input.relation)
+    anchor = anchor_of(input)
+    oriented = asked if asked is not None and not asked.trivial(anchor) else None
+    filters = _list_filters(input, identity, oriented=oriented is not None)
     if filters is None:
         return FactsListOutput(rows=[], identity=block)
     where, params, having = filters
     supported = await _needs_support(input.org, input.namespace)
     cut_short = False
-    if supported:
+    if oriented is not None:
+        first, second, sql = _oriented_list_sql(input, oriented, anchor, where, params, supported)
+    elif supported:
         named = (input.entity, input.subject, input.object, input.relation)
         first, second = fact_relations.list_statements(
             where,
@@ -220,18 +279,7 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         identity,
         op="facts.list",
     )
-    sources: dict[tuple[str, str, str], list[str]] = {}
-    if (input.include_sources or input.include_source_status) and page:
-        # A relation read under the support test carries the keys of the rows behind
-        # it; one no row link is read for is listed by the keys that name it.
-        keyed = [r for r in page if not supported or r.get("facet_only")]
-        sources = await _source_keys_for(ch, input, keyed) if keyed else {}
-        for r in page:
-            if supported and not r.get("facet_only"):
-                sources[_triple_of(r)] = [str(k) for k in r.get("source_keys") or []]
-    status_of: dict[str, str] = {}
-    if input.include_source_status and sources:
-        status_of = await _source_statuses_for(ch, input, sources)
+    sources, status_of = await _page_sources(ch, input, page, supported=supported, asked=oriented)
 
     def _row(r: dict[str, Any]) -> FactRow:
         key = _triple_of(r)
@@ -244,7 +292,7 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         # A relation the support test served has a row behind it. Only one served on its
         # interval alone can be open with no live row.
         unbacked = not supported or bool(r.get("facet_only"))
-        return FactRow(
+        row = FactRow(
             provenance=str(r.get("provenance_tier") or ""),
             subject=key[0],
             relation=key[1],
@@ -257,10 +305,93 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
             sources=refs,
             stale=unbacked and triple_is_stale([ref.status for ref in refs]),
         )
+        return _marked(row, r, oriented)
 
     served = [_row(r) for r in page]
-    await _one_current_across_names(input, served, identity)
+    if oriented is None:
+        await _one_current_across_names(input, served, identity)
+        served = serve_rows(served, rmap, asked=asked, anchor=anchor)
+    else:
+        # Cardinality holds per stored subject: an oriented row is probed by the form it
+        # was stored under, and one read the other way is not probed.
+        await _one_current_across_names(input, served, identity, probe=lambda r: r._stored[0])
     return FactsListOutput(rows=served, truncated=has_more or cut_short, identity=block)
+
+
+def _marked(row: FactRow, read: dict[str, Any], oriented: Forms | None) -> FactRow:
+    """`row` with the stored forms behind it, and on a row an oriented page read (served
+    as read: its ends and relation are the ones asked) the marks of its halves."""
+    if oriented is None:
+        row._stored = (row.relation,)
+        return row
+    row._stored = tuple(str(f) for f in read["stored_relations"])
+    row.via_inverse = bool(read["via_inverse"])
+    row.read_from = oriented.read_from if row.via_inverse else None
+    shown = stored_form(oriented.shown)
+    row.relation_stored = next((f for f in row._stored if f != shown), None)
+    return row
+
+
+async def _page_sources(
+    ch: Any,
+    input: FactsListInput,
+    page: list[dict[str, Any]],
+    *,
+    supported: bool,
+    asked: Forms | None,
+) -> tuple[dict[tuple[str, str, str], list[str]], dict[str, str]]:
+    """(the keys of the memories behind each relation of `page`, the status of each key)
+    as `include_sources` and `include_source_status` ask. A relation read under the
+    support test carries the keys of the rows behind it; one no row link is read for is
+    listed by the keys that name it, those of an oriented page's (`asked`) stored triples
+    in both orientations."""
+    sources: dict[tuple[str, str, str], list[str]] = {}
+    if not (input.include_sources or input.include_source_status) or not page:
+        return sources, {}
+    keyed = [r for r in page if not supported or r.get("facet_only")]
+    if keyed:
+        sources = await (
+            _oriented_source_keys(ch, input, keyed, asked)
+            if asked is not None
+            else _source_keys_for(ch, input, keyed)
+        )
+    for r in page:
+        if supported and not r.get("facet_only"):
+            sources[_triple_of(r)] = [str(k) for k in r.get("source_keys") or []]
+    status_of: dict[str, str] = {}
+    if input.include_source_status and sources:
+        status_of = await _source_statuses_for(ch, input, sources)
+    return sources, status_of
+
+
+def _oriented_list_sql(
+    input: FactsListInput,
+    asked: Forms,
+    anchor: Any,
+    where: list[str],
+    params: dict[str, Any],
+    supported: bool,
+) -> tuple[str, str, str]:
+    """(the first read, the read made when the first is short, the read with no support
+    test) of a `facts.list` over `asked`'s halves, whose parameters it binds in `params`;
+    the reads the page does not make are "". A symmetric verb read with no side anchor
+    reads its forms once: read the other way too, each fact would be served twice."""
+    backward = bool(asked.bwd) and not (asked.symmetric and anchor != "side")
+    params |= {"fwd": sorted(asked.fwd), "shown": asked.shown}
+    if backward:
+        params["bwd"] = sorted(asked.bwd)
+    shape: dict[str, Any] = {
+        "ends": list(_asked(input)),
+        "backward": backward,
+        "min_co": input.min_co_occur > 1,
+        "sort_by": input.sort_by,
+    }
+    if supported:
+        first, second = fact_relations.oriented_statements(
+            where, past=input.as_of is not None, **shape
+        )
+        return first, second, ""
+    return "", "", fact_relations.oriented_list_sql(where, **shape)
 
 
 # not a setting: the times a page that hidden rows shortened is read again, each time
@@ -300,25 +431,32 @@ async def _visible(
 
 
 async def _one_current_across_names(
-    input: FactsListInput, rows: list[FactRow], identity: EntityIdentity
+    input: FactsListInput,
+    rows: list[FactRow],
+    identity: EntityIdentity,
+    *,
+    probe: Callable[[FactRow], str] = lambda r: r.relation,
 ) -> None:
     """Mark older values of a single-valued relation that the identity joins under one
     entity as not current: for each (cluster, relation), the value seen last stays
     current, and a different value stated under another stored name of the cluster is
     `current: false`, with the reason. Rows are served under their stored names and
-    nothing is written."""
+    nothing is written. `probe` names the stored form a row's declared cardinality is
+    read by; a row read the other way (`via_inverse`) has the other end as its stored
+    subject and is left as it is."""
     from server.identity.app.namespace_ontology import load_relation_cardinality
     from server.memory.domain.graph_quality import is_single_valued_relation
 
+    stated = [r for r in rows if not r.via_inverse]
     replaced = not_current_across_names(
-        ((r.subject, r.relation, r.object, r.last_seen) for r in rows), identity.by_name
+        ((r.subject, r.relation, r.object, r.last_seen) for r in stated), identity.by_name
     )
     if not replaced:
         return
     declared = await load_relation_cardinality(input.org, input.namespace)
-    for row in rows:
+    for row in stated:
         current = replaced.get((row.subject, row.relation, row.object))
-        if current is None or not is_single_valued_relation(row.relation, declared):
+        if current is None or not is_single_valued_relation(probe(row), declared):
             continue
         display = identity.display(row.subject)
         other = display if display != row.subject else current[0]
@@ -347,6 +485,35 @@ async def _source_keys_for(
         },
     )
     return {_triple_of(r): list(r.get("source_keys") or []) for r in src_rows}
+
+
+async def _oriented_source_keys(
+    ch: Any, input: FactsListInput, page: list[dict[str, Any]], asked: Forms
+) -> dict[tuple[str, str, str], list[str]]:
+    """`_source_keys_for` of an oriented page: the keys of its stored triples, each served
+    row's pair under its stored forms in both orientations, by the row they are served
+    in."""
+    pairs = {(str(r["subject"]), str(r["object"])) for r in page}
+    ends = sorted({end for pair in pairs for end in pair})
+    src_rows = await ch.query_all(
+        fact_relations.KEY_SOURCES_SQL,
+        params={
+            "org": input.org,
+            "ns": input.namespace,
+            "subjects": ends,
+            "relations": sorted({str(f) for r in page for f in r["stored_relations"]}),
+            "objects": ends,
+        },
+    )
+    out: dict[tuple[str, str, str], list[str]] = {}
+    for src in src_rows:
+        subject, relation, obj = _triple_of(src)
+        for pair, half in (((subject, obj), asked.fwd), ((obj, subject), asked.bwd)):
+            if relation in half and pair in pairs:
+                out.setdefault((pair[0], asked.shown, pair[1]), []).extend(
+                    str(k) for k in src.get("source_keys") or []
+                )
+    return {key: list(dict.fromkeys(keys))[:SOURCE_KEYS] for key, keys in out.items()}
 
 
 async def _source_statuses_for(
@@ -432,14 +599,23 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     if input.as_of is not None:
         params["as_of"] = input.as_of
     past = input.as_of is not None
+    # A relation stored under an inverse reads the other way round: its neighbour takes
+    # the other side of the entity.
+    inverse = ""
+    rmap = await _relation_map_for_read(input.org, input.namespace, "facts.related")
+    if inv := rmap.inverse_stored():
+        inverse, bound = one_of("relation", sorted(inv), "inv")
+        params.update(bound)
     supported = await _needs_support(input.org, input.namespace)
-    first, second = fact_relations.related_statements(past=past) if supported else ("", "")
+    first, second = (
+        fact_relations.related_statements(past=past, inverse=inverse) if supported else ("", "")
+    )
 
     async def neighbours(lim: int) -> list[dict[str, Any]]:
         at = {**params, "lim": lim}
         if supported:
             return await _supported_rows(ch, "facts.related", first, second, at)
-        return await ch.query_all(fact_relations.related_sql(past=past), params=at)
+        return await ch.query_all(fact_relations.related_sql(past=past, inverse=inverse), params=at)
 
     # A list whose refills ran out is served short: more than three in four of the
     # strongest four times `top_k` neighbours are hidden.
@@ -566,10 +742,11 @@ _walks: TtlCache[tuple[Any, ...], _Walked] = TtlCache(
 
 
 async def _remembered_walk(
-    input: FactsTraverseInput, *, follow: Closure | None
+    input: FactsTraverseInput, *, follow: Closure | None, rmap: RelationMap
 ) -> FactsTraverseOutput:
     """The walk, from the memo when one is kept; `follow` is what a closure's relation
-    resolved to, None for a walk that is not a closure."""
+    resolved to, None for a walk that is not a closure, and `rmap` the relation map a typed
+    walk serves its edges by."""
     from server.core.ch import sequential_reads, sequential_reads_active
     from server.memory.store import read_your_writes_enabled
 
@@ -579,9 +756,9 @@ async def _remembered_walk(
     except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
         degradations.partial("facts.traverse", "graph_marks_unread", e)
         log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
-        return await _handle_facts_traverse_uncached(input, follow=follow)
+        return await _handle_facts_traverse_uncached(input, follow=follow, rmap=rmap)
     started = marks.started
-    key = _traverse_key(input, follow=follow)
+    key = _traverse_key(input, follow=follow, rmap=rmap)
     hit = _walks.get(key)
     if (
         hit is not None
@@ -596,9 +773,9 @@ async def _remembered_walk(
     with degradations.unit():
         if settling and read_your_writes_enabled() and not sequential_reads_active():
             with sequential_reads():
-                out = await _handle_facts_traverse_uncached(input, follow=follow)
+                out = await _handle_facts_traverse_uncached(input, follow=follow, rmap=rmap)
         else:
-            out = await _handle_facts_traverse_uncached(input, follow=follow)
+            out = await _handle_facts_traverse_uncached(input, follow=follow, rmap=rmap)
         whole = degradations.keepable()  # a walk a read left smaller is not kept
     # A seed too long to be an entity is not kept either: no writer stores a node of that
     # length, and the walk answers the seed as sent.
@@ -627,14 +804,17 @@ def walk_hops(input: FactsTraverseInput) -> int:
     return int(input.max_hops)
 
 
-def _traverse_key(input: FactsTraverseInput, *, follow: Closure | None) -> tuple[Any, ...]:
+def _traverse_key(
+    input: FactsTraverseInput, *, follow: Closure | None, rmap: RelationMap
+) -> tuple[Any, ...]:
     """A digest of the walk's seed and arguments, so the key does not follow the arguments
     a request sent; the org and the namespace stay as text. The hops are those the walk
     takes, so a closure that sent no `max_hops` and one that sent 4 share an entry. A
     closure keeps no per-parent top-K, stops at no hub and ranks by `co_occur` alone, so
     closures that differ only in those fields share an entry too. A closure also keys by
-    `follow`, the stored forms and the direction its relation resolved to in the relation
-    map: a register that changes the verb's aliases or inverse changes what it walks."""
+    `follow`, the stored forms, the direction and the names its relation resolved to in
+    the relation map, and a typed walk by the map's fingerprint: a register that changes a
+    verb's aliases or inverse changes what a walk reads and the names it serves."""
     trim: tuple[Any, ...] = ()
     if not input.closure:
         # The EFFECTIVE hub thresholds: a request that leaves them unset must not read a
@@ -650,7 +830,8 @@ def _traverse_key(input: FactsTraverseInput, *, follow: Closure | None) -> tuple
         bool(input.labeled),
         trim,
         input.closure or "",
-        (follow.forms, follow.direction) if follow is not None else (),
+        follow.key() if follow is not None else (),
+        rmap.fingerprint,
     )
     digest = hashlib.blake2b(repr(walk).encode(), digest_size=16)
     return (input.org, input.namespace, digest.hexdigest())
@@ -674,16 +855,19 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     relation unmarked or retired is refused at once, never served from the memo, and the
     refusal neither waits for the graph projections nor reads the seed."""
     follow: Closure | None = None
+    rmap = relation_map.IDENTITY
     if input.closure:
         # Imported here: the closure module imports this one.
         from server.memory.app.facts_closure import require_transitive
 
         follow = await require_transitive(input)
-    return _dated(await _remembered_walk(input, follow=follow), input)
+    elif input.labeled or input.relations:
+        rmap = await _relation_map_for_read(input.org, input.namespace, "facts.traverse")
+    return _dated(await _remembered_walk(input, follow=follow, rmap=rmap), input)
 
 
 async def _handle_facts_traverse_uncached(
-    input: FactsTraverseInput, *, follow: Closure | None
+    input: FactsTraverseInput, *, follow: Closure | None, rmap: RelationMap
 ) -> FactsTraverseOutput:
     """N-hop entity graph walk, one bounded ClickHouse query per hop; a hop under the
     support test whose window cannot answer is read a second time (`_supported_rows`).
@@ -713,6 +897,9 @@ async def _handle_facts_traverse_uncached(
     the shortest chain the walk found and a reader can draw the result as
     a tree.
 
+    A typed walk reads every stored form of a registered relation it names and serves
+    each edge under the name asked (`facts_served.serve_edges`, over `rmap`).
+
     A closure follows one transitive relation in one direction instead, over `follow`,
     what `handle_facts_traverse` resolved its relation to (`facts_closure.closure_walk`).
     """
@@ -728,11 +915,15 @@ async def _handle_facts_traverse_uncached(
     if setup.hidden:
         return setup.unwalked()
     params, supported = setup.params, setup.supported
+    asked: list[Forms] = []
+    if input.relations:
+        asked, params["rels"] = walked_relations(rmap, input.relations)
+    typed = bool(input.labeled or input.relations)
     # Typed walk: the edge set comes from entity_triples, carrying the relation and its
     # direction, with an optional label filter. Same aggregation, same trim: only the
     # edge source changes.
     hop: dict[str, Any] = {
-        "typed": bool(input.labeled or input.relations),
+        "typed": typed,
         "relation_predicate": RELATIONS_SQL if input.relations else "",
         "validity_predicate": setup.validity,
         "rank_by": _rank_by_for(input),
@@ -755,7 +946,8 @@ async def _handle_facts_traverse_uncached(
             return await ch.query_all(sql, params=at)
 
         found = await asyncio.gather(*(part(names) for names in chunks(frontier)))
-        return [r for rows in found for r in rows]
+        rows = [r for rows in found for r in rows]
+        return serve_edges(rows, asked, rmap) if typed else rows
 
     hub_degree, hub_share = _hub_policy_for(input)
     seed, nodes, truncated, hubs = await _walk(
@@ -781,9 +973,9 @@ async def _handle_facts_traverse_uncached(
     )
 
 
-# The relation filter of a typed walk over `params["rels"]`, the write path's canonical
-# verbs (`query_relation`), as facts.path and facts.list filter it: a plain lower-case
-# form would miss every inflected verb (`works_at` is stored `work_at`).
+# The relation filter of a typed walk over `params["rels"]`, the stored forms of the
+# relations it names (`walked_relations`), as facts.path and facts.list filter it: a plain
+# lower-case form would miss every inflected verb (`works_at` is stored `work_at`).
 RELATIONS_SQL = "AND relation IN {rels:Array(String)}"
 
 
@@ -848,8 +1040,6 @@ async def walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
     }
     if input.as_of is not None:
         params["as_of"] = input.as_of
-    if input.relations:
-        params["rels"] = [query_relation(r) for r in input.relations]
     # Both typed and untyped edges use half-open validity intervals.
     interval = fact_relations.interval_sql(past=input.as_of is not None)
     validity_predicate = f"""
@@ -1067,6 +1257,9 @@ async def _walk(
                 via_co_occur=int(r["pair_co_occur"]),
                 via_relation=str(r.get("relation") or ""),
                 via_direction=str(r.get("direction") or ""),
+                via_inverse=bool(r.get("via_inverse")),
+                read_from=r.get("read_from"),
+                relation_stored=r.get("relation_stored"),
                 via_provenance=str(r.get("provenance") or ""),
                 valid_from=iso_utc_ms(r.get("valid_from")),
                 valid_to=iso_utc_ms(r.get("valid_to")),
@@ -1194,6 +1387,21 @@ async def _path_between(input: FactsPathInput) -> FactsPathOutput:
     return await _path_search(input, a_names, b_names, identity)
 
 
+async def _path_relations(
+    input: FactsPathInput, params: dict[str, Any]
+) -> tuple[RelationMap, list[Forms], str]:
+    """(the relation map a typed path serves its edges by, the forms of the relations it
+    names, its relation filter), binding the stored forms it reads in `params`. A path
+    over pairs reads no map."""
+    if not (input.labeled or input.relations):
+        return relation_map.IDENTITY, [], ""
+    rmap = await _relation_map_for_read(input.org, input.namespace, "facts.path")
+    if not input.relations:
+        return rmap, [], ""
+    asked, params["rels"] = walked_relations(rmap, input.relations)
+    return rmap, asked, "AND relation IN {rels:Array(String)}"
+
+
 async def _path_search(
     input: FactsPathInput,
     a_spellings: list[str],
@@ -1225,10 +1433,7 @@ async def _path_search(
               AND {interval}
     """
     typed = bool(input.labeled or input.relations)
-    relation_predicate = ""
-    if input.relations:
-        params["rels"] = [query_relation(r) for r in input.relations]
-        relation_predicate = "AND relation IN {rels:Array(String)}"
+    rmap, asked, relation_predicate = await _path_relations(input, params)
     supported = not typed and await _needs_support(input.org, input.namespace)
     past = input.as_of is not None
     edge_union = _edge_set_sql(
@@ -1266,6 +1471,8 @@ async def _path_search(
         # orders them, so a name two parents reach keeps the same parent.
         found = await asyncio.gather(*(part(names) for names in chunks(side.frontier)))
         rows = sorted((r for got in found for r in got), key=lambda r: str(r["src"]))
+        if typed:
+            rows = serve_edges(rows, asked, rmap)
         if any(int(r.get("degree") or 0) > int(input.top_k_per_hop) for r in rows):
             trimmed = True
         # Each name reached brings its cluster: one more read of the identity per step.
@@ -1284,18 +1491,7 @@ async def _path_search(
                 entity_b=b_text,
                 found=True,
                 path=[identity.display(n) for n in nodes],
-                edges=[
-                    _PathEdge(
-                        entity_a=e.entity_a,
-                        entity_b=e.entity_b,
-                        relation=e.relation,
-                        direction=e.direction,
-                        co_occur=e.co_occur,
-                        valid_from=e.valid_from,
-                        valid_to=e.valid_to,
-                    )
-                    for e in edges
-                ],
+                edges=[_PathEdge.model_validate(e, from_attributes=True) for e in edges],
                 hops=len(edges),
                 truncated=False,
                 identity=block,

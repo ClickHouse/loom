@@ -11,6 +11,10 @@ A register checks a new spelling against `spelling_claims` instead: every accept
 pending verb's spellings by stored form, collisions included, since a pending verb's facts
 would share the form once it is accepted.
 
+Facts reads serve each stored form back under its registered name (`serve`,
+`edge_reading`), and a read of one spelling reads the forms `forms` names: the verb's
+name and aliases as stated, and its inverse with the ends swapped.
+
 Pure. `namespace_ontology` builds one map per ontology snapshot from the namespace's own
 relation verbs, so a seed relation counts only once the namespace registers it, and the
 register builds the claims from the rows it read under the scope's claim.
@@ -18,11 +22,11 @@ register builds the claims from the rows it read under the scope's claim.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from server.identity.domain.relations import RelationDef
 from server.memory.domain.graph_quality import CARDINALITY_MANY, CARDINALITY_ONE, lemma_relation
@@ -47,6 +51,32 @@ class Resolved:
     inverse: str  # the registered inverse name; "" for none
     is_inverse: bool  # the spelling reads the relation from its other end
     via: Literal["name", "alias", "inverse"]
+
+
+# What a facts read is anchored by: `subject` and `object` together (`pair`), one of them
+# (`side`), `entity`, or nothing (`none`).
+Anchor = Literal["pair", "side", "entity", "none"]
+
+
+@dataclass(frozen=True, slots=True)
+class Forms:
+    """What a read of one relation spelling reads and serves (`RelationMap.forms`)."""
+
+    fwd: frozenset[str]  # the stored forms read as stated
+    bwd: frozenset[str]  # the stored forms read with the ends swapped; empty for none
+    shown: str  # the registered name the rows are served under
+    read_from: str  # the registered name the `bwd` facts are stored under
+
+    @property
+    def symmetric(self) -> bool:
+        """A verb that is its own inverse reads the same forms both ways."""
+        return self.fwd == self.bwd
+
+    def trivial(self, anchor: Anchor) -> bool:
+        """Whether the read is the one statement over one stored form: one form and no
+        inverse, or a symmetric verb's one form with no side anchor, where reading it the
+        other way too would serve each fact twice."""
+        return len(self.fwd) == 1 and (not self.bwd or (self.symmetric and anchor != "side"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +105,63 @@ class RelationMap:
     collisions: Mapping[str, tuple[str, ...]]
     # `cardinality()`, built once with the map: every write with relations reads it
     _cardinality: Mapping[str, str] = field(repr=False)
+    # registered name -> the stored forms read with the ends swapped: its inverse's, or
+    # for a verb that is its own inverse its `forward` forms
+    backward: Mapping[str, frozenset[str]]
+    # `inverse_stored()`, built once with the map
+    _inverse_stored: frozenset[str] = field(repr=False)
+    # An order-free hash of what the map serves, so a memo of a read keyed by it is not
+    # reused once the map changes. In-process: `hash` of text is salted per process.
+    fingerprint: int
+
+    @property
+    def identity(self) -> bool:
+        """No accepted verb has a form in the map: every read serves the stored forms and
+        runs the statement it runs without a registry."""
+        return not self.by_stored
+
+    def forms(self, stored: str) -> Forms | None:
+        """What a read of the spelling stored as `stored` reads: named by the verb's name
+        or an alias, its name and aliases as stated and its inverse swapped, served under
+        its name; named by the inverse, the inverse as stated and the name and aliases
+        swapped, served under the inverse. None for a form no accepted verb holds."""
+        hit = self.by_stored.get(stored)
+        if hit is None:
+            return None
+        name, is_inverse = hit
+        inverse = self.defs[name].inverse
+        fwd = self.forward.get(name, frozenset())
+        bwd = self.backward.get(name, frozenset())
+        if is_inverse:
+            return Forms(bwd, fwd, inverse, name)
+        return Forms(fwd, bwd, name, inverse)
+
+    def display(self, stored: str, *, swapped: bool = False) -> str | None:
+        """The registered name a row stored under `stored` reads as: the verb's name for
+        its name and aliases, its inverse for the inverse form, and the other one of the
+        two when the row's ends are `swapped`. None for a form outside the map, and for a
+        swapped form whose verb registers no inverse."""
+        hit = self.by_stored.get(stored)
+        if hit is None:
+            return None
+        name, is_inverse = hit
+        if is_inverse == swapped:
+            return name
+        return self.defs[name].inverse or None
+
+    def alias_forms(self, stored: str) -> frozenset[str]:
+        """The forms that state what `stored` states as stated: every form of the verb's
+        name and aliases when `stored` is one of them, else `stored` alone. An inverse form
+        has no alias form: its facts hold their ends the other way round."""
+        hit = self.by_stored.get(stored)
+        if hit is None or hit[1]:
+            return frozenset((stored,))
+        return self.forward[hit[0]]
+
+    def inverse_stored(self) -> frozenset[str]:
+        """Every inverse form of a verb that is not its own inverse: the facts a read of
+        neighbours serves with their ends the other way round."""
+        return self._inverse_stored
 
     def resolve(self, stored: str) -> Resolved | None:
         """The accepted verb with a spelling stored as `stored` (`lemma_relation` of the
@@ -159,6 +246,7 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
                 claims.setdefault(stored, set()).add((d.name, is_inverse))
     by_stored: dict[str, tuple[str, bool]] = {}
     forward: dict[str, set[str]] = {}
+    inverse: dict[str, set[str]] = {}
     collisions: dict[str, tuple[str, ...]] = {}
     for stored, claimants in claims.items():
         if len(claimants) > 1:
@@ -166,8 +254,7 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
             continue
         ((name, is_inverse),) = claimants
         by_stored[stored] = (name, is_inverse)
-        if not is_inverse:
-            forward.setdefault(name, set()).add(stored)
+        (inverse if is_inverse else forward).setdefault(name, set()).add(stored)
     declared = {
         stored: card
         for name, forms in forward.items()
@@ -175,12 +262,22 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
         in (CARDINALITY_ONE, CARDINALITY_MANY)
         for stored in forms
     }
+    frozen = {name: frozenset(forms) for name, forms in forward.items()}
+    backward = {name: frozenset(forms) for name, forms in inverse.items()}
+    # A verb that is its own inverse claims no inverse form: it reads its forms both ways.
+    backward.update({n: forms for n, forms in frozen.items() if accepted[n].inverse == n})
+    fingerprint = 0
+    for stored, (name, is_inverse) in by_stored.items():
+        fingerprint ^= hash((stored, name, is_inverse, accepted[name].inverse))
     return RelationMap(
         by_stored=MappingProxyType(by_stored),
-        forward=MappingProxyType({name: frozenset(forms) for name, forms in forward.items()}),
+        forward=MappingProxyType(frozen),
         defs=MappingProxyType(accepted),
         collisions=MappingProxyType(collisions),
         _cardinality=MappingProxyType(declared),
+        backward=MappingProxyType(backward),
+        _inverse_stored=frozenset(f for forms in inverse.values() for f in forms),
+        fingerprint=fingerprint,
     )
 
 
@@ -195,3 +292,72 @@ def spelling_claims(defs: Iterable[RelationDef]) -> SpellingClaims:
                     (d.name, spelling, _role_at(at))
                 )
     return SpellingClaims(MappingProxyType({k: tuple(v) for k, v in spelled.items()}))
+
+
+# The map of a namespace with no accepted verb, and of a read whose snapshot failed.
+IDENTITY = build(())
+
+
+class Served(NamedTuple):
+    """One stored row as a facts read serves it."""
+
+    subject: str
+    relation: str  # the registered name, or the stored form outside the map
+    object: str
+    swapped: bool  # the ends are the stored row's the other way round
+    read_from: str | None  # on a swapped row, the registered name it is stored under
+
+
+def serve(
+    stored: str,
+    subject: str,
+    object: str,
+    rmap: RelationMap,
+    *,
+    asked: Forms | None,
+    anchor: Anchor,
+) -> Served:
+    """A row stored as `subject stored object`, read by the statement that reads stored
+    rows, as served. `asked` is what `relation=` named when its read is that statement
+    (`Forms.trivial`), else None. A form outside the map is served as stored. A row of the
+    verb's name or an alias is served under the name; one of the inverse under the inverse
+    name with its ends as stored when one end anchors the read (a swap would move the asked
+    name to the other side), and else under the name with its ends swapped."""
+    hit = rmap.by_stored.get(stored)
+    if hit is None:
+        return Served(subject, stored, object, False, None)
+    if asked is not None:
+        return Served(subject, asked.shown, object, False, None)
+    name, is_inverse = hit
+    if not is_inverse:
+        return Served(subject, name, object, False, None)
+    if anchor == "side":
+        return Served(subject, rmap.defs[name].inverse, object, False, None)
+    return Served(object, name, subject, True, rmap.display(stored))
+
+
+def swapped(stored: str, rmap: RelationMap, *, asked: Forms | None, anchor: Anchor) -> bool:
+    """Whether `serve` swaps the ends of a row stored under `stored`."""
+    return serve(stored, "", "", rmap, asked=asked, anchor=anchor).swapped
+
+
+def edge_reading(
+    stored: str, rmap: RelationMap, asked: Sequence[Forms]
+) -> tuple[str, bool, str | None] | None:
+    """(the name served, whether the edge reads the other way, the registered name it is
+    stored under when it does) for a walked edge stored under `stored`; None to serve it as
+    stored. A walk over named relations (`asked`, their `forms`) serves each in the
+    orientation asked; one over every typed edge serves the verb's name."""
+    if asked:
+        for forms in asked:
+            if stored in forms.fwd:
+                return forms.shown, False, None
+        for forms in asked:
+            if stored in forms.bwd:
+                return forms.shown, True, forms.read_from
+        return None
+    hit = rmap.by_stored.get(stored)
+    if hit is None:
+        return None
+    name, is_inverse = hit
+    return (name, True, rmap.defs[name].inverse) if is_inverse else (name, False, None)

@@ -17,6 +17,8 @@ import {
   asOfInstant,
   chainFacts,
   edgeSource,
+  mergeFacts,
+  readFromText,
   relationLabel,
   shorten,
   type Provenance,
@@ -261,6 +263,7 @@ function FactList({
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-xs text-text-muted min-w-0 flex-wrap">
                 {f.provenance && <Badge text={f.provenance} state="neutral" size="sm" />}
+                {f.via_inverse && f.read_from && <span>{readFromText(f.read_from)}</span>}
                 {f.last_seen && <ListTime time={f.last_seen} quiet />}
                 {f.stale ? (
                   <span className="inline-flex items-center gap-1 text-warn">
@@ -429,7 +432,9 @@ export function Inspector({
             listFacts(id, { subject: b, object: a, limit: 12, as_of: asOfInstant(asOf), provenance: prov, signal }),
           ])
             .then(([ab, ba]) => {
-              if (live()) setFacts([...(ab.rows || []), ...(ba.rows || [])]);
+              // Each read finds the facts stored with its subject first; a fact stored both
+              // ways, or read from its relation's inverse, comes from both reads as one row.
+              if (live()) setFacts(mergeFacts([...(ab.rows || []), ...(ba.rows || [])]));
             })
             .catch((e) => {
               if (live()) setFactsError(e);
@@ -491,7 +496,12 @@ export function Inspector({
         <MetaList className="mt-2" aria-label="Edge detail">
           <MetaRow label="relation" mono={Boolean(c.via_relation)}>
             {c.via_relation ? (
-              relationLabel(c.via_relation)
+              <>
+                {relationLabel(c.via_relation)}
+                {c.via_inverse && c.read_from && (
+                  <span className="text-text-muted font-sans"> ({readFromText(c.read_from)})</span>
+                )}
+              </>
             ) : (
               <span className="text-text-muted font-sans">co-mention (no typed relation)</span>
             )}

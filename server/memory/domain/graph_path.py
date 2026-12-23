@@ -14,7 +14,7 @@ chain, and this module answers the question itself.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 
@@ -29,16 +29,19 @@ class PathEdge:
     co_occur: int = 0
     valid_from: Any = None
     valid_to: Any = None
+    # Typed walk only: some fact behind the edge is stored under the relation's inverse,
+    # the registered name it is stored under, and the verb as stored when it is not the
+    # stored form of `relation` (`facts_served.serve_edges`).
+    via_inverse: bool = False
+    read_from: str | None = None
+    relation_stored: str | None = None
 
     def reversed(self) -> PathEdge:
-        return PathEdge(
+        return replace(
+            self,
             entity_a=self.entity_b,
             entity_b=self.entity_a,
-            relation=self.relation,
             direction={"out": "in", "in": "out"}.get(self.direction, self.direction),
-            co_occur=self.co_occur,
-            valid_from=self.valid_from,
-            valid_to=self.valid_to,
         )
 
 
@@ -78,7 +81,8 @@ class Side:
 
 def row_edge(row: Mapping[str, Any]) -> PathEdge:
     """A fetched frontier row (src, dst, relation, direction, pair_co_occur,
-    valid_from, valid_to) as the edge src -> dst."""
+    valid_from, valid_to, and as served via_inverse, read_from, relation_stored) as the
+    edge src -> dst."""
     return PathEdge(
         entity_a=str(row.get("src") or ""),
         entity_b=str(row.get("dst") or ""),
@@ -87,6 +91,9 @@ def row_edge(row: Mapping[str, Any]) -> PathEdge:
         co_occur=int(row.get("pair_co_occur") or 0),
         valid_from=row.get("valid_from"),
         valid_to=row.get("valid_to"),
+        via_inverse=bool(row.get("via_inverse")),
+        read_from=row.get("read_from"),
+        relation_stored=row.get("relation_stored"),
     )
 
 

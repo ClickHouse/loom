@@ -1,4 +1,12 @@
-import type { PathEdge, PathResponse, RelatedEntity, TaxonomyEntry, TraverseResponse, TraversalNode } from "../../api";
+import type {
+  FactRow,
+  PathEdge,
+  PathResponse,
+  RelatedEntity,
+  TaxonomyEntry,
+  TraverseResponse,
+  TraversalNode,
+} from "../../api";
 
 /**
  * The Explorer's walk model: one normalised tree, seed first, that a `facts.traverse`
@@ -27,8 +35,13 @@ export interface XNode {
   entity: string;
   hop: number;
   via_co_occur: number;
+  /** The edge's relation under its registered name; `via_direction` is the one it reads,
+   *  so an edge read from the relation's inverse is drawn once, in that direction. */
   via_relation: string;
   via_direction: string;
+  /** Some fact behind the edge is stored the other way, under `read_from`. */
+  via_inverse?: boolean;
+  read_from?: string | null;
   via_provenance: string;
   valid_from: string;
   valid_to: string;
@@ -86,6 +99,45 @@ export function edgeSource(n: Pick<XNode, "path" | "parent">): string | null {
   return n.path.at(-2) ?? n.parent;
 }
 
+/** The inverse an edge's facts are read from, on an edge that has one; nothing else, so a
+ *  node of a server a release behind reads as before. */
+function readFrom(e: { via_inverse?: boolean; read_from?: string | null }): Pick<XNode, "via_inverse" | "read_from"> {
+  return e.via_inverse ? { via_inverse: true, read_from: e.read_from ?? null } : {};
+}
+
+/** Rows of one fact the reads of a pair served apart, as one: the two reads of an edge's
+ *  ends each find the facts stored with that end first, so a fact stored both ways, or
+ *  read the other way from its inverse, comes once from each. Keyed by the displayed
+ *  subject, relation and object, in the order first read: co-mentions summed, the latest
+ *  sighting, the sources of both, stale and not current only when both are, and the
+ *  inverse a row is read from when either is. */
+export function mergeFacts(rows: readonly FactRow[]): FactRow[] {
+  const out = new Map<string, FactRow>();
+  for (const row of rows) {
+    const key = `${row.subject}|${row.relation}|${row.object}`;
+    const held = out.get(key);
+    if (!held) {
+      out.set(key, row);
+      continue;
+    }
+    const sources = new Map(held.sources.map((s) => [s.memory_key, s]));
+    for (const s of row.sources) if (!sources.has(s.memory_key)) sources.set(s.memory_key, s);
+    const inverse = held.via_inverse || row.via_inverse;
+    const current = held.current !== false && row.current !== false;
+    out.set(key, {
+      ...held,
+      co_occur: held.co_occur + row.co_occur,
+      last_seen: held.last_seen >= row.last_seen ? held.last_seen : row.last_seen,
+      source_keys: [...new Set([...held.source_keys, ...row.source_keys])],
+      sources: [...sources.values()],
+      stale: held.stale && row.stale,
+      ...(current ? {} : { current: false, not_current_reason: held.not_current_reason || row.not_current_reason }),
+      ...(inverse ? { via_inverse: true, read_from: held.read_from || row.read_from || null } : {}),
+    });
+  }
+  return [...out.values()];
+}
+
 /** A `facts.traverse` result as a model. The seed is the tree's root and is
  *  not in `nodes` (the server does not echo it as a hop-0 row). */
 export function fromTraverse(res: TraverseResponse): WalkModel {
@@ -98,6 +150,7 @@ export function fromTraverse(res: TraverseResponse): WalkModel {
       via_co_occur: n.via_co_occur,
       via_relation: n.via_relation || "",
       via_direction: n.via_direction || "",
+      ...readFrom(n),
       via_provenance: n.via_provenance || "",
       valid_from: n.valid_from || "",
       valid_to: n.valid_to || "",
@@ -147,6 +200,7 @@ export function fromPath(res: PathResponse): WalkModel | null {
       via_co_occur: e?.co_occur ?? 0,
       via_relation: e?.relation || "",
       via_direction: e?.direction || "",
+      ...(e ? readFrom(e) : {}),
       via_provenance: "",
       valid_from: e?.valid_from || "",
       valid_to: e?.valid_to || "",
@@ -327,6 +381,12 @@ export function matchEntities(entities: TaxonomyEntry[], q: string, cap: number)
 
 export function relationLabel(relation: string): string {
   return relation.replace(/_/g, " ");
+}
+
+/** The mark of a fact or an edge read from its relation's inverse `name`: it is stored
+ *  the other way, under that name. */
+export function readFromText(name: string): string {
+  return `read from ${relationLabel(name)}`;
 }
 
 export function shorten(s: string, n: number): string {

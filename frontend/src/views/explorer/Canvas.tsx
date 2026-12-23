@@ -15,6 +15,7 @@ import { Chip, LoadingSkeleton } from "../../components/ui";
 import { Skeleton } from "../../components/Skeleton";
 import {
   edgeSource,
+  readFromText,
   relationLabel,
   shorten,
   viaText,
@@ -234,9 +235,9 @@ function badgeWidth(n: number): number {
 }
 
 function edgeText(n: XNode, typed: boolean): string {
-  return typed && n.via_relation
-    ? `${relationLabel(n.via_relation)} (${directionWord(n.via_direction)})`
-    : `co-mentioned ${n.via_co_occur}×`;
+  if (!typed || !n.via_relation) return `co-mentioned ${n.via_co_occur}×`;
+  const read = n.via_inverse && n.read_from ? `, ${readFromText(n.read_from)}` : "";
+  return `${relationLabel(n.via_relation)} (${directionWord(n.via_direction)}${read})`;
 }
 
 function window_(n: XNode): string {

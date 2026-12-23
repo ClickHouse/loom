@@ -1,0 +1,226 @@
+"""`loom facts` (the Python SDK's command): what each command sends, what it prints for a
+fact read the other way, and its exit codes."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom import cli
+
+from tests.unit.test_cli_curator import _wired
+
+
+class _Wire:
+    """A server that answers each call with the next body and keeps what it got."""
+
+    def __init__(self, *replies: dict[str, Any]) -> None:
+        self.replies = list(replies)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append((request.url.path.removeprefix("/v1/"), json.loads(request.content)))
+        return httpx.Response(200, json=self.replies.pop(0))
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    def wire(*replies: dict[str, Any]) -> _Wire:
+        return _wired(monkeypatch, tmp_path, _Wire(*replies))
+
+    return wire
+
+
+def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, list[str], str]:
+    code = cli.main(["facts", *argv])
+    printed = capsys.readouterr()
+    return code, printed.out.splitlines(), printed.err
+
+
+OWNED = {
+    "subject": "bob",
+    "relation": "owns",
+    "object": "acme",
+    "co_occur": 5,
+    "last_seen": "2026-12-01T10:00:00Z",
+    "via_inverse": True,
+    "read_from": "owned_by",
+    "relation_stored": "own_by",
+}
+RENTED = {
+    "subject": "bob",
+    "relation": "rents",
+    "object": "flat 4",
+    "co_occur": 1,
+    "last_seen": "2026-11-02T08:30:00Z",
+}
+
+
+def test_list_prints_a_fact_read_the_other_way_with_the_name_it_is_read_from(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired({"rows": [OWNED, RENTED], "truncated": False})
+    code, out, err = _run(capsys, "list", "--namespace", "team", "subject=bob", "limit:=5")
+    assert (code, err) == (0, "")
+    ((op, body),) = wire.calls
+    assert op == "facts.list" and body["namespace"] == "team"
+    assert (body["subject"], body["limit"]) == ("bob", 5)
+    assert out == [
+        "SUBJECT  RELATION                   OBJECT  CO_OCCUR  LAST_SEEN",
+        "bob      owns (read from owned_by)  acme    5         2026-12-01 10:00 UTC",
+        "bob      rents                      flat 4  1         2026-11-02 08:30 UTC",
+    ]
+    # The verb as stored is the API's alone.
+    assert "own_by" not in "\n".join(out)
+
+
+def test_json_prints_the_answer_whole(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    answer = {"rows": [OWNED], "truncated": False, "degraded": ["facts.list: ontology_unread"]}
+    wired(answer)
+    code, out, err = _run(capsys, "list", "--namespace", "team", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads("\n".join(out)) == answer
+
+
+def test_an_empty_cell_and_an_empty_answer_print_their_placeholders(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired({"rows": [{**RENTED, "relation": "", "last_seen": None}]}, {"rows": []})
+    _, out, _ = _run(capsys, "list", "--namespace", "team")
+    assert out[1].split() == ["bob", "-", "flat", "4", "1", "-"]
+    assert _run(capsys, "list", "--namespace", "team")[1] == ["No fact matches."]
+
+
+def test_related_prints_each_neighbour_with_its_role(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired(
+        {
+            "entity": "acme",
+            "related": [
+                {"entity": "bob", "co_occur": 5, "role": "subject"},
+                {"entity": "globex", "co_occur": 2, "role": "both"},
+            ],
+        }
+    )
+    code, out, _ = _run(capsys, "related", "--namespace", "team", "entity=acme")
+    assert code == 0 and wire.calls[0][0] == "facts.related"
+    assert wire.calls[0][1]["entity"] == "acme"
+    assert out == [
+        "NEIGHBOR  ROLE     CO_OCCUR",
+        "bob       subject  5",
+        "globex    both     2",
+    ]
+
+
+def test_traverse_prints_each_edge_as_its_relation_reads(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    node = {"cumulative_weight": 1.0, "via_co_occur": 3}
+    wired(
+        {
+            "seed": "acme",
+            "nodes": [
+                {**node, "entity": "acme", "hop": 0, "path": ["acme"]},
+                {
+                    **node,
+                    "entity": "bob",
+                    "hop": 1,
+                    "path": ["acme", "bob"],
+                    "via_relation": "owns",
+                    "via_direction": "in",
+                    "via_inverse": True,
+                    "read_from": "owned_by",
+                },
+                {
+                    **node,
+                    "entity": "flat 4",
+                    "hop": 2,
+                    "path": ["acme", "bob", "flat 4"],
+                    "via_relation": "rents",
+                    "via_direction": "out",
+                },
+            ],
+        }
+    )
+    code, out, _ = _run(
+        capsys, "traverse", "--namespace", "team", "seed_entity=acme", "relations=owns"
+    )
+    assert code == 0
+    assert out == [
+        "HOP  SUBJECT  RELATION                   OBJECT  CO_OCCUR",
+        "1    bob      owns (read from owned_by)  acme    3",
+        "2    bob      rents                      flat 4  3",
+    ]
+
+
+def test_path_prints_its_edges_in_order_and_says_when_there_is_none(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edge = {"co_occur": 2}
+    wired(
+        {
+            "entity_a": "acme",
+            "entity_b": "flat 4",
+            "found": True,
+            "path": ["acme", "bob", "flat 4"],
+            "edges": [
+                {
+                    **edge,
+                    "entity_a": "acme",
+                    "entity_b": "bob",
+                    "relation": "owned_by",
+                    "direction": "out",
+                },
+                {**edge, "entity_a": "bob", "entity_b": "flat 4"},
+            ],
+            "hops": 2,
+            "truncated": False,
+        },
+        {
+            "entity_a": "acme",
+            "entity_b": "x",
+            "found": False,
+            "path": [],
+            "edges": [],
+            "hops": 3,
+            "truncated": False,
+        },
+    )
+    code, out, _ = _run(capsys, "path", "--namespace", "team", "entity_a=acme", "entity_b=flat 4")
+    assert code == 0
+    assert out == [
+        "SUBJECT  RELATION  OBJECT  CO_OCCUR",
+        "acme     owned_by  bob     2",
+        "bob      -         flat 4  2",
+    ]
+    assert _run(capsys, "path", "--namespace", "team", "entity_a=acme", "entity_b=x")[1] == [
+        "No path from acme to x was found."
+    ]
+
+
+def test_what_the_server_did_not_apply_is_printed_after_the_text(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired({"rows": [], "ignored_args": ["subject_type"], "degraded": ["facts.list: x"]})
+    code, out, err = _run(capsys, "list", "--namespace", "team", "subject=bob")
+    assert code == 0 and out == ["No fact matches."]
+    assert err.splitlines() == [
+        "not applied by the server: subject_type",
+        "degraded: facts.list: x",
+    ]
+
+
+def test_a_field_unknown_or_set_twice_is_refused_before_a_request(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired()
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["facts", "list", "--namespace", "team", "subjekt=bob"])
+    assert stop.value.code == 2
+    code, _, err = _run(capsys, "list", "--namespace", "team", "namespace=other")
+    assert code == 2 and "namespace is set by a flag and by a field" in err
+    assert wire.calls == []

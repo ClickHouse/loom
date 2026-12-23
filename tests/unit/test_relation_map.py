@@ -209,3 +209,127 @@ def test_the_verb_itself_and_the_spellings_it_already_holds_are_not_checked_agai
     assert hit is not None and hit.reason == "relation_name_unstorable"
     # Its own forms are its own: re-registering a verb refuses nothing.
     assert relation_map.spelling_claims([CUSTOMER]).collides(CUSTOMER) is None
+
+
+OWNS = RelationDef("owns", inverse="owned_by", aliases=("holds",))
+MARRIED = RelationDef("married_to", inverse="married_to")
+
+
+def test_a_verb_reads_its_inverse_forms_with_the_ends_swapped() -> None:
+    rmap = relation_map.build([OWNS, MARRIED])
+    assert rmap.backward == {
+        "owns": frozenset({"own_by"}),
+        "married_to": frozenset({"marri_to"}),
+    }
+    assert rmap.inverse_stored() == frozenset({"own_by"})
+    assert not rmap.identity and relation_map.IDENTITY.identity
+
+
+def test_forms_reads_the_spelling_asked_in_its_own_orientation() -> None:
+    rmap = relation_map.build([OWNS])
+    named = rmap.forms(stored_form("owns"))
+    assert named == relation_map.Forms(
+        frozenset({"own", "hold"}), frozenset({"own_by"}), "owns", "owned_by"
+    )
+    assert rmap.forms(stored_form("holds")) == named
+    assert rmap.forms(stored_form("owned by")) == relation_map.Forms(
+        frozenset({"own_by"}), frozenset({"own", "hold"}), "owned_by", "owns"
+    )
+    assert rmap.forms(stored_form("rents")) is None
+
+
+def test_a_read_is_trivial_with_one_form_and_no_inverse_or_a_symmetric_one_unsided() -> None:
+    lone = relation_map.build([RelationDef("rents")]).forms("rent")
+    assert lone is not None and all(lone.trivial(a) for a in ("pair", "side", "entity", "none"))
+    owns = relation_map.build([OWNS]).forms("own")
+    assert owns is not None and not owns.trivial("none")
+    married = relation_map.build([MARRIED]).forms("marri_to")
+    assert married is not None and married.symmetric
+    assert [married.trivial(a) for a in ("pair", "side", "entity", "none")] == [
+        True,
+        False,
+        True,
+        True,
+    ]
+    aliased = relation_map.build([RelationDef("rents", aliases=("leases",))]).forms("rent")
+    assert aliased is not None and not aliased.trivial("pair")
+
+
+def test_display_names_a_stored_form_in_the_orientation_it_is_read() -> None:
+    rmap = relation_map.build([OWNS, RelationDef("rents")])
+    assert rmap.display("hold") == rmap.display("own") == "owns"
+    assert rmap.display("own_by") == "owned_by"
+    assert rmap.display("own_by", swapped=True) == "owns"
+    assert rmap.display("own", swapped=True) == "owned_by"
+    assert rmap.display("rent", swapped=True) is None
+    assert rmap.display("lease") is None
+
+
+def test_alias_forms_widen_a_name_or_alias_and_never_add_the_inverse() -> None:
+    rmap = relation_map.build([OWNS])
+    assert rmap.alias_forms("own") == rmap.alias_forms("hold") == frozenset({"own", "hold"})
+    assert rmap.alias_forms("own_by") == frozenset({"own_by"})
+    assert rmap.alias_forms("rent") == frozenset({"rent"})
+
+
+def test_the_fingerprint_is_order_free_and_moves_with_what_is_served() -> None:
+    rents = RelationDef("rents")
+    assert relation_map.build([OWNS, rents]).fingerprint == (
+        relation_map.build([rents, OWNS]).fingerprint
+    )
+    renamed = RelationDef("owns", inverse="held_by", aliases=("holds",))
+    assert relation_map.build([OWNS]).fingerprint != relation_map.build([renamed]).fingerprint
+    assert relation_map.build([OWNS]).fingerprint != relation_map.IDENTITY.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("stored", "anchor", "served"),
+    [
+        # A name or alias row is served under the name, ends as stored, at every anchor.
+        ("hold", "none", ("bob", "owns", "acme", False, None)),
+        ("own", "side", ("bob", "owns", "acme", False, None)),
+        # An inverse row is swapped to the name unless one end anchors the read.
+        ("own_by", "none", ("acme", "owns", "bob", True, "owned_by")),
+        ("own_by", "entity", ("acme", "owns", "bob", True, "owned_by")),
+        ("own_by", "pair", ("acme", "owns", "bob", True, "owned_by")),
+        ("own_by", "side", ("bob", "owned_by", "acme", False, None)),
+        # A form outside the map is served as stored.
+        ("rent", "none", ("bob", "rent", "acme", False, None)),
+    ],
+)
+def test_serve_names_each_stored_row_per_anchor(
+    stored: str, anchor: relation_map.Anchor, served: tuple[object, ...]
+) -> None:
+    rmap = relation_map.build([OWNS])
+    assert tuple(relation_map.serve(stored, "bob", "acme", rmap, asked=None, anchor=anchor)) == (
+        served
+    )
+    assert relation_map.swapped(stored, rmap, asked=None, anchor=anchor) is served[3]
+
+
+def test_serve_names_a_trivial_relation_read_as_asked() -> None:
+    rmap = relation_map.build([OWNS, RelationDef("rents")])
+    asked = rmap.forms("rent")
+    assert relation_map.serve("rent", "bob", "flat", rmap, asked=asked, anchor="none") == (
+        relation_map.Served("bob", "rents", "flat", False, None)
+    )
+
+
+def test_a_symmetric_row_is_served_as_stated() -> None:
+    rmap = relation_map.build([MARRIED])
+    assert relation_map.serve("marri_to", "ann", "bob", rmap, asked=None, anchor="none") == (
+        relation_map.Served("ann", "married_to", "bob", False, None)
+    )
+
+
+def test_a_walked_edge_reads_in_the_orientation_asked() -> None:
+    rmap = relation_map.build([OWNS, RelationDef("rents")])
+    owned_by = rmap.forms("own_by")
+    assert owned_by is not None
+    assert relation_map.edge_reading("own_by", rmap, [owned_by]) == ("owned_by", False, None)
+    assert relation_map.edge_reading("hold", rmap, [owned_by]) == ("owned_by", True, "owns")
+    assert relation_map.edge_reading("rent", rmap, [owned_by]) is None
+    # A walk over every typed edge serves the verb's name.
+    assert relation_map.edge_reading("own_by", rmap, []) == ("owns", True, "owned_by")
+    assert relation_map.edge_reading("hold", rmap, []) == ("owns", False, None)
+    assert relation_map.edge_reading("lease", rmap, []) is None

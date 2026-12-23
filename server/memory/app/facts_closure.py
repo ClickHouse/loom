@@ -23,7 +23,7 @@ from server.core.datetimes import iso_utc_ms
 from server.core.errors import ValidationError
 from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import OntologySnapshot
-from server.identity.domain.relation_map import RelationMap, Resolved, stored_form
+from server.identity.domain.relation_map import Forms, RelationMap, Resolved, stored_form
 from server.identity.domain.relations import RelationDef, RelationIndex
 from server.memory.api.models_facts import (
     FactsTraverseInput,
@@ -38,6 +38,7 @@ from server.memory.app.facts import (
     walk_hops,
     walk_setup,
 )
+from server.memory.app.facts_served import serve_edges
 from server.memory.domain.graph_closure import ClosureNode, ClosureWalk
 from server.memory.domain.graph_path import Side
 from server.memory.domain.graph_quality import lemma_relation
@@ -51,15 +52,25 @@ NEEDS_ONE_RELATION = (
 TAG: Final = "memory.facts_closure"
 # The direction an inverse walks: its facts are stored from the other end.
 _REVERSED: Final[dict[str, Literal["out", "in"]]] = {"out": "in", "in": "out"}
+# The relation filter of a closure's other half, over the stored forms of the verb's
+# inverse.
+INVERSE_SQL: Final = "AND relation IN {irels:Array(String)}"
 
 
 @dataclass(frozen=True, slots=True)
 class Closure:
     """What a closure walks: the stored forms of the verb's name and aliases, read in
-    `direction`."""
+    `direction`, and those of its inverse, read the other way, its edges served as the
+    spelling sent reads them (`asked`)."""
 
     forms: tuple[str, ...]
     direction: Literal["out", "in"]
+    inverse: tuple[str, ...]
+    asked: Forms
+
+    def key(self) -> tuple[object, ...]:
+        """What the walk memo keys a closure by: what it reads and the names it serves."""
+        return (self.forms, self.direction, self.inverse, self.asked.shown, self.asked.read_from)
 
 
 async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> FactsTraverseOutput:
@@ -70,6 +81,8 @@ async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> F
     if setup.hidden:
         return setup.unwalked()
     setup.params["rels"] = list(follow.forms)
+    if follow.inverse:
+        setup.params["irels"] = list(follow.inverse)
     sql = _traverse_hop_sql(
         typed=True,
         relation_predicate=RELATIONS_SQL,
@@ -77,6 +90,7 @@ async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> F
         supported=setup.supported,
         past=setup.past,
         closure=follow.direction,
+        inverse_predicate=INVERSE_SQL if follow.inverse else None,
     )
     roots = Side(root=setup.seeds[0], spellings=tuple(setup.seeds[1:]))
     walk = ClosureWalk(roots, max_hops=walk_hops(input), max_nodes=int(input.max_nodes))
@@ -88,7 +102,7 @@ async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> F
                 # The first of the seed's names with an edge, as a walk names the seed.
                 with_edges = {str(r["src"]) for r in rows}
                 seed = next((s for s in setup.seeds if s in with_edges), seed)
-            walk.take(rows, seen)
+            walk.take(serve_edges(rows, [follow.asked]), seen)
     nodes = sorted((_node(walk, n) for n in walk.nodes.values()), key=lambda n: (n.hop, n.entity))
     seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
@@ -147,6 +161,9 @@ def _node(walk: ClosureWalk, node: ClosureNode) -> _TraversalNode:
         via_co_occur=last.co_occur,
         via_relation=last.relation,
         via_direction=last.direction,
+        via_inverse=last.via_inverse,
+        read_from=last.read_from,
+        relation_stored=last.relation_stored,
         via_provenance=node.provenance,
         valid_from=iso_utc_ms(last.valid_from),
         valid_to=iso_utc_ms(last.valid_to),
@@ -159,10 +176,11 @@ async def require_transitive(input: FactsTraverseInput) -> Closure:
     """What the closure walks: the accepted verb its relation names in the namespace's
     relation map, which must be marked transitive. The verb's name or an alias walks in
     the direction asked, its inverse the other way, each over the stored forms of the
-    verb's name and aliases. Refuse (422) a closure that does not follow one relation, or
-    whose relation names no accepted verb marked transitive with a form in the map, or
-    a verb whose name or an alias stores as a collision (`_collided`). A failed read of
-    the namespace's ontology raises: a closure never guesses."""
+    verb's name and aliases and, the other way round, of its inverse. Refuse (422) a
+    closure that does not follow one relation, or whose relation names no accepted verb
+    marked transitive with a form in the map, or a verb whose name or an alias stores as
+    a collision (`_collided`). A failed read of the namespace's ontology raises: a
+    closure never guesses."""
     if len(input.relations) != 1 or input.labeled:
         raise ValidationError(NEEDS_ONE_RELATION, reason="closure_needs_one_relation")
     sent = input.relations[0].strip()
@@ -174,9 +192,16 @@ async def require_transitive(input: FactsTraverseInput) -> Closure:
     if hit is not None and rmap.defs[hit.canonical].transitive:
         forms = rmap.forward.get(hit.canonical)
         if forms and _collided(hit.canonical, rmap) is None:
-            asked = input.closure
-            assert asked is not None  # only a closure is checked
-            return Closure(tuple(sorted(forms)), _REVERSED[asked] if hit.is_inverse else asked)
+            direction = input.closure
+            assert direction is not None  # only a closure is checked
+            asked = rmap.forms(stored)
+            assert asked is not None  # `stored` resolved
+            return Closure(
+                tuple(sorted(forms)),
+                _REVERSED[direction] if hit.is_inverse else direction,
+                tuple(sorted(rmap.backward.get(hit.canonical, ()))),
+                asked,
+            )
     text, name = _refusal_text(sent, stored, hit, snapshot, input.namespace)
     raise ValidationError(text, reason="relation_not_transitive", relation=name)
 

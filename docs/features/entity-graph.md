@@ -86,8 +86,8 @@ edges of the entities its writer declared, never its text.
    verb is compared in the form triples store it with the stored form of each accepted name and alias.
    A verb entry can also carry the fields links read (an inverse, a direction, an authority class, endpoint types,
    attributes and aliases: [relation registry](../architecture/links.md#relation-registry)). Triples are stored as
-   stated; a verb's declared cardinality covers its aliases, a closure over it walks its aliases' facts too, and a
-   closure over its inverse walks its facts the other way ([below](#following-one-transitive-relation)).
+   stated; a verb's declared cardinality covers its aliases, and a read serves the facts stored under its aliases and
+   its inverse under its name ([relation names](#relation-names)).
    Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.
@@ -390,6 +390,44 @@ cluster out, and keeps each triple with its ends named by their clusters. `--no-
 memory, map and decision versions: a write, a join, a decision or a revoke makes the next call compute it again. The
 versions are read as the decisions are. An answer computed while the identity could not be read is not kept.
 
+### Relation names
+
+The graph reads serve each relation under the name the namespace registers for it
+([team vocabulary](team-vocabulary.md#terms-and-fields)), whatever spelling the writer stored. A fact stored under an
+alias is served under the verb's name, and a fact stored under the verb's inverse is read the other way round:
+`acme owned_by bob` is served as `bob owns acme`, so it and `bob owns acme` stored as stated are one fact.
+
+| Read                                                                | A fact stored under an alias        | A fact stored under the inverse                                                                   |
+| ------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `facts.list` with `subject` or `object` alone, and no `relation`    | The name, ends as stored            | The inverse's name, ends as stored: the end asked for stays on its side                           |
+| `facts.list` with `entity`, both `subject` and `object`, or no name | The name, ends as stored            | The name, ends swapped, `via_inverse: true` and `read_from`, the inverse's name                   |
+| `facts.list` with `relation`                                        | The spelling's name, ends as stored | The spelling's name, ends swapped, `via_inverse` and `read_from`; the asked end stays on its side |
+| `facts.traverse` and `facts.path` with `relations`                  | The spelling's name                 | The spelling's name, `via_direction` or `direction` flipped, `via_inverse` and `read_from`        |
+| `facts.traverse` and `facts.path` with `labeled`                    | The name                            | The name, the direction flipped, `via_inverse` and `read_from`                                    |
+
+- **A pair.** `subject` and `object` together read the facts stored with `subject` first: a fact stored the other way
+  under the inverse is read by the pair asked the other way round, and served under the name with `via_inverse`. The
+  dashboard's Inspector reads an edge's pair both ways and merges the rows.
+- **One row a fact.** Rows that then state one fact are merged: `co_occur` summed, the latest `last_seen` and the
+  strongest tier, the sources of both, `stale` and not `current` only when both are. A merged page may hold fewer than
+  `limit` rows with `truncated: true`: raise `limit`. Walked edges of one pair and relation merge the same way.
+- **`relation`.** A list or a walk asked for a registered name, an alias or the inverse reads every spelling of the
+  verb: its name and aliases as stated, its inverse with the ends swapped, in one statement, and serves the rows under
+  the name asked: `relation=owned_by` lists `acme owned_by bob` for `bob owns acme`.
+- **`relation_stored`.** A row, node or edge carries the verb as stored when it is not the stored form of the name
+  served (an alias's, or the inverse's). The command line and the dashboard print `read_from` and never the stored
+  verb; `--json` and the API carry it.
+- **`facts.related`.** `role` counts a fact stored under an inverse as its verb reads it: the neighbour of `acme
+owned_by bob` from `acme` is a `subject`.
+- **Single values.** A `one` relation holds one value per stored subject, so a row read the other way is never marked
+  not `current`.
+- **As stored.** A verb the namespace does not register, one whose stored form two registered spellings share
+  ([how the graph is built](#how-the-graph-is-built), step 4), and every verb of a namespace with no registered verb
+  are served as stored, with the statements those reads run with no registry. A read that cannot read the namespace's
+  ontology serves the verbs as stored too and lists `<op>: ontology_unread` in `degraded`.
+- **Recall.** The graph leg of `memory.search` matches a query's verb against its aliases' facts too, never its
+  inverse's: a query triple binds each end to its side.
+
 ### `facts.list`
 
 Unfiltered, it returns the top triples by `co_occur`; `sort_by="recency"` orders by `last_seen`.
@@ -437,6 +475,14 @@ From the command line, the triples about one entity with their sources, and the 
 ```bash
 loom call facts.list --namespace local subject=alice include_source_status:=true
 loom call facts.list --namespace local as_of="$AS_OF"
+```
+
+`loom facts list` takes the same fields and prints one line a fact, a fact read the other way marked
+`(read from <inverse>)`; `loom facts related`, `traverse` and `path` print a neighbour or an edge a line:
+
+```bash
+loom facts list --namespace local subject=alice
+loom facts traverse --namespace local seed_entity=checkout relations=depends_on
 ```
 
 ### `facts.traverse`
@@ -500,8 +546,8 @@ retires nothing and changes no value records none, so the remembered walks stay.
 validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends. A walk
 from a seed too long to be an entity name (more than 256 characters as written or once normalised) is not remembered:
 no node is stored under such a name. A closure is remembered per the stored forms and the direction its relation
-resolves to as well: once a process's ontology cache holds a change of the relation's aliases or inverse, its next
-closure walks again.
+resolves to as well, and a walk over typed triples per the namespace's relation names: once a process's ontology
+cache holds a change of a relation's aliases or inverse, its next walk reads again.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
@@ -520,8 +566,9 @@ recorded in memories, not code imports: for code dependencies use `code.impact` 
 counts once the namespace stores an entry of its name, which takes the seed's aliases and inverse when it sets no
 relation field: `references` marked transitive walks the `related_to` facts too. An alias walks as the name does.
 The inverse walks the other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed.
-Every hop reads the facts stored under the relation's name and each alias, not those stated under its inverse: a fact
-written `payment needed_by checkout` is not walked. Otherwise the call is refused 422 with reason
+Every hop reads the facts stored under the relation's name and each alias, and those stored under its inverse from the
+other end: a fact written `payment needed_by checkout` is walked as `checkout depends_on payment`, with
+`via_inverse` and `read_from` ([relation names](#relation-names)). Otherwise the call is refused 422 with reason
 `relation_not_transitive` and `detail.relation`. The message says why: not marked, pending, retired, no such
 relation, two relations stored as one verb, one relation that stores a spelling both as stated and from the other end
 (an alias, or its name, stored as its inverse is), or a name stored as no verb (one character or none, under which no

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { FactRow } from "../../api";
 import {
   edgeSource,
   emptyFilters,
+  fromPath,
   fromTraverse,
   isProvenance,
   matchEntities,
+  mergeFacts,
   type Provenance,
   visibleNodes,
   type WalkModel,
@@ -117,5 +120,94 @@ describe("a walk that leaves from two spellings of the seed", () => {
       new Set(["blemish"]),
     );
     expect(pinned.nodes.map((n) => n.entity)).toEqual(["blemish"]);
+  });
+});
+
+describe("facts read from a relation's inverse", () => {
+  const row = (fields: Partial<FactRow>): FactRow => ({
+    subject: "bob",
+    relation: "owns",
+    object: "acme",
+    co_occur: 1,
+    last_seen: "2026-10-01T00:00:00Z",
+    provenance: "extracted",
+    source_keys: [],
+    sources: [],
+    stale: false,
+    ...fields,
+  });
+
+  it("merges the rows of one served fact, keeping what it is read from", () => {
+    const merged = mergeFacts([
+      row({ co_occur: 2, source_keys: ["k1"], sources: [{ memory_key: "k1", status: "active" }], stale: true }),
+      row({ subject: "bob", relation: "rents", object: "flat" }),
+      row({
+        co_occur: 3,
+        last_seen: "2026-11-01T00:00:00Z",
+        via_inverse: true,
+        read_from: "owned_by",
+        source_keys: ["k2", "k1"],
+        sources: [{ memory_key: "k2", status: "active" }],
+        current: false,
+        not_current_reason: "identity: bob is the same entity as robert",
+      }),
+    ]);
+    expect(merged.map((f) => f.relation)).toEqual(["owns", "rents"]);
+    expect(merged[0]).toMatchObject({
+      co_occur: 5,
+      last_seen: "2026-11-01T00:00:00Z",
+      source_keys: ["k1", "k2"],
+      stale: false,
+      current: false,
+      not_current_reason: "identity: bob is the same entity as robert",
+      via_inverse: true,
+      read_from: "owned_by",
+    });
+    expect(merged[0].sources.map((s) => s.memory_key)).toEqual(["k1", "k2"]);
+    expect(merged[1]).not.toHaveProperty("via_inverse");
+  });
+
+  it("carries an edge's inverse into the walk and the path, and nothing for one read as stored", () => {
+    const node = { hop: 1, cumulative_weight: 0, via_co_occur: 1, community_id: null };
+    const walk = fromTraverse({
+      seed: "acme",
+      seed_community_id: null,
+      nodes: [
+        {
+          ...node,
+          entity: "bob",
+          via_relation: "owns",
+          via_direction: "in",
+          via_inverse: true,
+          read_from: "owned_by",
+          path: ["acme", "bob"],
+        },
+        { ...node, entity: "flat", via_relation: "rents", via_direction: "out", path: ["acme", "flat"] },
+      ],
+    });
+    expect(walk.nodes.get("bob")).toMatchObject({ via_direction: "in", via_inverse: true, read_from: "owned_by" });
+    expect(walk.nodes.get("flat")).not.toHaveProperty("via_inverse");
+    const path = fromPath({
+      entity_a: "acme",
+      entity_b: "bob",
+      found: true,
+      path: ["acme", "bob"],
+      edges: [
+        {
+          entity_a: "acme",
+          entity_b: "bob",
+          relation: "owns",
+          direction: "in",
+          co_occur: 1,
+          valid_from: null,
+          valid_to: null,
+          via_inverse: true,
+          read_from: "owned_by",
+        },
+      ],
+      hops: 1,
+      truncated: false,
+    });
+    expect(path?.nodes.get("bob")).toMatchObject({ via_relation: "owns", via_inverse: true, read_from: "owned_by" });
   });
 });

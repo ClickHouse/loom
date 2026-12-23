@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
-agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
-tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
+stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -92,6 +92,8 @@ SDK_COMMANDS = {
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
     "refs, transitive verbs), follow a transitive relation, confirm stale terms and try a "
     "prompt (`loom ontology --help`).",
+    "facts": "Read a namespace's entity graph under its registered relation names: facts, "
+    "an entity's neighbours, a walk and a path (`loom facts --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "
     "and accept, reject or rewrite it, a curator's draft by the hash of the text read "
     "(`loom learnings --help`).",

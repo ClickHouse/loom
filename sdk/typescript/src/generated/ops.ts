@@ -7535,6 +7535,9 @@ export interface FactRow {
   stale?: boolean;
   current?: boolean;
   not_current_reason?: string | null;
+  via_inverse?: boolean;
+  read_from?: string | null;
+  relation_stored?: string | null;
 }
 
 export interface SourceRef {
@@ -7595,6 +7598,9 @@ export interface PathEdge {
   co_occur: number;
   valid_from?: string | null;
   valid_to?: string | null;
+  via_inverse?: boolean;
+  read_from?: string | null;
+  relation_stored?: string | null;
 }
 
 export interface FactsPathOutput {
@@ -7674,6 +7680,9 @@ export interface TraversalNode {
   degree?: number;
   via_relation?: string;
   via_direction?: string;
+  via_inverse?: boolean;
+  read_from?: string | null;
+  relation_stored?: string | null;
   via_provenance?: string;
   valid_from?: string;
   valid_to?: string;

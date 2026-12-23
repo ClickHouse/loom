@@ -51,6 +51,27 @@ const model = fromTraverse({
   ],
 });
 
+// A walk over `owns` from acme: bob owns acme, stored as `acme owned_by bob`.
+const owned = fromTraverse({
+  seed: "acme",
+  seed_community_id: null,
+  truncated: false,
+  nodes: [
+    {
+      entity: "bob",
+      hop: 1,
+      cumulative_weight: 0,
+      via_co_occur: 5,
+      via_relation: "owns",
+      via_direction: "in",
+      via_inverse: true,
+      read_from: "owned_by",
+      community_id: null,
+      path: ["acme", "bob"],
+    },
+  ],
+});
+
 function inspector(props: Partial<Parameters<typeof Inspector>[0]> = {}) {
   return (
     <Inspector
@@ -178,6 +199,48 @@ describe("Inspector lists", () => {
     expect(error.mock.calls.filter((c) => String(c[0]).includes("same key"))).toEqual([]);
     error.mockRestore();
     vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
+
+// A fact stored both ways, `bob owns acme` and `acme owned_by bob`, is one fact: each read
+// of the edge's ends finds one of its rows, and the server serves both as `bob owns acme`.
+describe("Inspector facts read from an inverse", () => {
+  const row = (fields: Record<string, unknown>) => ({
+    subject: "bob",
+    relation: "owns",
+    object: "acme",
+    co_occur: 2,
+    provenance: "extracted",
+    last_seen: "2026-11-01T00:00:00Z",
+    stale: false,
+    source_keys: [],
+    sources: [],
+    ...fields,
+  });
+
+  it("lists an edge's fact once, summed, and marks what it is read from", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) =>
+      opts.subject === "bob"
+        ? ({ rows: [row({})], truncated: false } as never)
+        : ({
+            rows: [row({ co_occur: 3, via_inverse: true, read_from: "owned_by", relation_stored: "own_by" })],
+            truncated: false,
+          } as never),
+    );
+    mount({ selection: { kind: "edge", parent: "acme", child: "bob" }, model: owned });
+    await waitFor(() => expect(screen.getAllByText("read from owned by")).toHaveLength(1));
+    const listed = screen.getAllByRole("listitem").filter((li) => li.textContent?.includes("owns"));
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toHaveTextContent("5×");
+    // The stored verb is the API's alone.
+    expect(document.body).not.toHaveTextContent("own_by");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names the inverse an edge of the walk is read from", async () => {
+    mount({ selection: { kind: "edge", parent: "acme", child: "bob" }, model: owned, typed: true });
+    const detail = await screen.findByLabelText("Edge detail");
+    expect(detail).toHaveTextContent("owns (read from owned by)");
   });
 });
 

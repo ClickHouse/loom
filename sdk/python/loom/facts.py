@@ -61,6 +61,13 @@ class FactsClient:
         stated them. `provenance` keeps the tiers named: any of
         "extracted", "inferred", "facet".
 
+        Each row's `relation` is the name the namespace registers for it. A
+        fact stored under the relation's inverse is served the other way
+        round, merged with the same fact stored as stated, and marked
+        `via_inverse` with `read_from`, the inverse it is stored under.
+        `relation` reads a registered name, alias or inverse spelling, and
+        the facts stored under each of them.
+
         Returns `{"rows": [{subject, relation, object, co_occur,
         last_seen, provenance, source_keys, sources, stale, subject_type,
         object_type}, ...], "truncated": bool}`; a type is "" when the entity
