@@ -845,26 +845,53 @@ def test_a_lost_fence_says_the_task_was_taken_and_exits_1(
     assert code == 1 and "claimant (re\\x1b[31mporter) before" in err
 
 
+@pytest.mark.parametrize(
+    ("status", "refusal", "line"),
+    [
+        (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "the outcome is too large",
+                "errors": [{"loc": ["outcome"], "msg": "at most 262144 bytes"}],
+            },
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused outcome; fix it and run the command again to"
+            " complete it",
+        ),
+        (
+            409,
+            {"code": "CONFLICT", "message": "the outcome is too large"},
+            "loom tasks complete: this run claimed the task and the call that completes it"
+            " failed; run the command again to complete it",
+        ),
+    ],
+    ids=["refused-input", "other-failure"],
+)
 def test_a_complete_that_fails_after_its_own_claim_says_to_run_it_again(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    refusal: dict[str, Any],
+    line: str,
 ) -> None:
+    """Fails when a complete that fails after this run's claim does not say the task stays
+    claimed and what to do: a refused input names the fields to fix, since the same call
+    is refused again; any other failure says to run the command again."""
     server = _wired(monkeypatch, tmp_path, _Server([_task(fence=3)]))
     # A refusal the transport never sends again.
-    large = {"code": "VALIDATION_FAILED", "message": "the outcome is too large"}
-    server.refusals[COMPLETE] = (422, large)
-    refused = "loom tasks: [VALIDATION_FAILED] the outcome is too large"
+    server.refusals[COMPLETE] = (status, refusal)
+    refused = f"loom tasks: [{refusal['code']}] the outcome is too large"
+    fields = [f"  {e['loc'][0]}: {e['msg']}" for e in refusal.get("errors", ())]
     code, out, err = _run(capsys, "complete", TID)
     assert (code, out) == (1, "")
-    assert err.splitlines() == [
-        "loom tasks complete: this run claimed the task and the call that completes it "
-        "failed; run the command again to complete it",
-        refused,
-    ]
+    assert err.splitlines() == [line, refused, *fields]
     assert server.ops() == [GET, CLAIM, COMPLETE]
     # The task is now in progress under this run's claim: on a task read in progress
     # the same failure is the server's line alone.
     code, out, err = _run(capsys, "complete", TID)
-    assert (code, out, err) == (1, "", f"{refused}\n")
+    assert (code, out, err.splitlines()) == (1, "", [refused, *fields])
     # The second run completes with the fence it reads.
     del server.refusals[COMPLETE]
     server.calls.clear()

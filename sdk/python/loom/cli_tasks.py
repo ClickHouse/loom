@@ -44,12 +44,13 @@ posted. A reminder is closed with `dismiss`; it is not completed or reassigned.
 `complete` finishes a task as done. It reads the task, claims a todo task for a day and
 completes it with the fence of that claim. A task already in progress, also one an agent
 holds, is completed with the fence read, and the line printed names the holder.
-`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard
-input. `--note` is free text. When another claimant takes the task between the calls,
-nothing is completed, nothing is sent again and the command says so. When the call that
-completes fails after this run's claim, the command says to run it again: a refused call
-leaves the task in progress under that claim, and a call that got no answer may have
-completed it.
+`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as
+`@-` for standard input. `--note` is free text. When another claimant takes the task
+between the calls, nothing is completed, nothing is sent again and the command says so.
+When the call that completes fails after this run's claim, the task stays in progress
+under that claim: the command names the fields the server refused, to fix before running
+it again, and after any other failure says to run it again, since a call that got no
+answer may have completed it.
 
 `dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is
 how a weekly reminder is closed. `reassign` cancels a task and posts its copy to another
@@ -212,7 +213,10 @@ def _complete_parser(actions: Any) -> None:
     p.add_argument(
         "--outcome",
         metavar="JSON",
-        help="the result as a JSON object; @file reads it from a file, @- from standard input",
+        help=(
+            "the result as a JSON object of at most 256 KiB; @file reads it from a file, @- from"
+            " standard input"
+        ),
     )
     p.add_argument("--note", metavar="TEXT", help="free text stored with the event")
 
@@ -708,15 +712,28 @@ async def _claim_then_complete(
                 _taken(args, e)
                 return task, None
             if claimed:
-                # A call that got no answer may have completed the task, so the line
-                # does not say that it was not.
-                print(
-                    "loom tasks complete: this run claimed the task and the call that "
-                    "completes it failed; run the command again to complete it",
-                    file=sys.stderr,
-                )
+                print(_after_claim(e), file=sys.stderr)
             raise
         return task, answer
+
+
+def _after_claim(e: LoomError) -> str:
+    """The line after this run's claim when the call that completes the task failed: a
+    refused input names the fields to fix, since the same call is refused again; any other
+    failure says to run the command again, and not that nothing was completed, since a call
+    that got no answer may have completed the task."""
+    if e.code == "VALIDATION_FAILED":
+        errors = [err for err in e.detail.get("errors") or () if isinstance(err, Mapping)]
+        named = sorted({str(err["loc"][0]) for err in errors if err.get("loc")})
+        return (
+            "loom tasks complete: this run claimed the task, which stays in progress under "
+            f"that claim, and the server refused {', '.join(named) or 'its input'}; fix it and "
+            "run the command again to complete it"
+        )
+    return (
+        "loom tasks complete: this run claimed the task and the call that completes it "
+        "failed; run the command again to complete it"
+    )
 
 
 def _complete(args: argparse.Namespace, base_url: str | None) -> int:

@@ -1,7 +1,7 @@
 """The task plane's free text and objects have caps of their own, below the request body
 limit: a brief or an outcome is at most `TASK_OBJECT_MAX_BYTES` of compact JSON in UTF-8,
-an accept's `constraints` at most 8,000 characters, and a name in an inbox's `posters` at
-most `POSTER_MAX_CHARS`. Over HTTP an overlong value answers the 422 VALIDATION_FAILED every
+an accept's `constraints` at most 8,000 characters, and a poster name (an inbox's
+`posters`, a policy's `poster`, a task list's `posted_by`) at most `POSTER_MAX_CHARS`. Over HTTP an overlong value answers the 422 VALIDATION_FAILED every
 other refused field answers, naming the field, and the handler never runs; a value at the
 cap is served."""
 
@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -20,6 +21,7 @@ from server.tasks.api.models_task import (
     POSTER_MAX_CHARS,
     TASK_OBJECT_MAX_BYTES,
     InboxPayload,
+    TaskCreateInput,
     TaskPayload,
 )
 
@@ -31,6 +33,8 @@ _BASE: dict[str, dict[str, Any]] = {
     "task.complete": {**_CALLER, "task_id": "t", "fence": 1},
     "task.fail": {**_CALLER, "task_id": "t", "fence": 1, "reason": "r"},
     "inbox.register": {**_CALLER, "inbox": "i", "owner_agent": "a"},
+    "inbox.policy_set": {**_CALLER, "inbox": "i", "mode": "review"},
+    "task.list": {**_CALLER, "inbox": "i"},
 }
 # `{"t":""}` is 8 bytes: the rest of a capped object is the string it holds.
 _FRAME = len('{"t":""}')
@@ -44,6 +48,10 @@ def _answer(op_name: str) -> Any:
     out = OPERATIONS_BY_NAME[op_name].output_model
     if op_name == "inbox.register":
         return out.model_construct(inbox=InboxPayload.model_construct(inbox="i"), created=True)
+    if op_name == "inbox.policy_set":
+        return out.model_construct(policy=None, removed=True)
+    if op_name == "task.list":
+        return out.model_construct(tasks=[], truncated=False)
     task = TaskPayload.model_construct(task_id="t", status="todo")
     return out.model_construct(task=task, created=True, seq=1)
 
@@ -111,6 +119,8 @@ _FIELDS = pytest.mark.parametrize(
             ["sa:bot", "p" * POSTER_MAX_CHARS],
             ["sa:bot", "p" * (POSTER_MAX_CHARS + 1)],
         ),
+        ("inbox.policy_set", "poster", "p" * POSTER_MAX_CHARS, "p" * (POSTER_MAX_CHARS + 1)),
+        ("task.list", "posted_by", "p" * POSTER_MAX_CHARS, "p" * (POSTER_MAX_CHARS + 1)),
     ],
     ids=[
         "create-brief",
@@ -120,6 +130,8 @@ _FIELDS = pytest.mark.parametrize(
         "brief-in-utf8-bytes",
         "accept-constraints",
         "register-posters",
+        "policy-poster",
+        "list-posted-by",
     ],
 )
 
@@ -155,10 +167,6 @@ def test_a_value_over_the_cap_is_refused_as_any_invalid_field(
 def test_an_overlong_object_is_refused_with_its_size() -> None:
     """Fails when the refusal of an overlong brief does not say the cap and the size sent,
     which a caller needs to know how much to cut."""
-    from pydantic import ValidationError
-
-    from server.tasks.api.models_task import TaskCreateInput
-
     with pytest.raises(ValidationError) as e:
         TaskCreateInput(
             **_BASE["task.create"], brief=_object("x" * (TASK_OBJECT_MAX_BYTES - _FRAME + 5))

@@ -36,8 +36,9 @@ from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskSt
 
 # The long-poll ceiling: a pull or an updates read may hold this long.
 MAX_WAIT_SECONDS = 30
-# The longest name in an inbox's `posters`: a subject or an agent label. A person's
-# subject can be an address of up to 320 characters.
+# The longest poster name an inbox lists (`posters`), a rule covers (`poster`) or a task
+# list filters by (`posted_by`): a subject or an agent label. A person's subject can be an
+# address of up to 320 characters.
 POSTER_MAX_CHARS = 512  # not a setting: the wire contract's bound
 # The most a task's brief or outcome holds, in bytes of its compact JSON in UTF-8.
 TASK_OBJECT_MAX_BYTES = 256 * 1024  # not a setting: the wire contract's bound
@@ -290,7 +291,7 @@ class InboxPolicySetInput(_Caller):
     inbox: str
     # Whom the rule covers: a subject, an agent label, or `*` for every poster. A label's
     # `auto` holds only for writers on the owner namespace.
-    poster: str = Field(min_length=1, max_length=256)
+    poster: str = Field(min_length=1, max_length=POSTER_MAX_CHARS)
     # The task kind the rule covers; `*` covers every kind. The most specific
     # (poster, kind) row wins.
     kind: str = Field(default="*", min_length=1, max_length=128)
@@ -601,7 +602,7 @@ class TaskListInput(_Caller, ReplyResume, PerItemInput, AudienceInput):
     posted_by_me: bool = False
     # Owner side: the tasks one poster (subject or agent) sent to ``inbox`` —
     # the track record shown beside a triage decision.
-    posted_by: str | None = Field(default=None, max_length=256)
+    posted_by: str | None = Field(default=None, max_length=POSTER_MAX_CHARS)
     # Only these statuses; empty lists every status.
     statuses: list[TaskStatus] = Field(default_factory=list, fail_fast=True)
     # Only these kinds; empty lists every kind.
