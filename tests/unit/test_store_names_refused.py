@@ -652,14 +652,21 @@ async def test_no_mirror_read_plan_is_made_for_a_store(monkeypatch: pytest.Monke
 
     checked: list[str] = []
 
+    class _Reached(Exception):
+        pass
+
     async def _reached(auth: AuthInfo, role: Role, org: str, namespace: str) -> None:
         checked.append(namespace)  # a plan's reads start with each namespace's grant
+        raise _Reached  # `prepare` makes the plan unread, so no later read needs a store
 
     monkeypatch.setattr(source_access, "current_auth", _platform_admin)
     monkeypatch.setattr(type(source_access.settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(source_access, "check_authorized", _reached)
     plan = await source_access.prepare("o", ["team", STORE])
     assert plan.org == "o" and not plan.marked and checked == []
+    # Without the store the same request reaches the grant check: the probe above is live.
+    plan = await source_access.prepare("o", ["team"])
+    assert checked == ["team"] and plan.unread
 
 
 # --- what stays a mirror's alone -----------------------------------------------------
