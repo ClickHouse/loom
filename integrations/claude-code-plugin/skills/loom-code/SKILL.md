@@ -57,6 +57,7 @@ Grep UNCOMMITTED or unindexed files.
   session primer says your checkout is behind, report them as the index's. A
   `Loom:` line after an answer names files you changed.
 - Caller and impact counts are floors: static evidence may miss dynamic calls.
+  `registrations` says where a function without callers is registered; it is not dead code.
   A structural claim ("nothing calls X") needs `loom_code_callers`
   evidence, not a hunch.
 

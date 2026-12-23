@@ -1145,6 +1145,7 @@ def _emit_mcp_event(
     # the person a delegation token's bot reads as.
     from server.auth.context import current_auth
     from server.auth.fail_closed import answered_unverified
+    from server.memory.app.private_notes import team_part
     from server.observability.ledger import acting_party, emit_agent_event
     from server.transport._common import (
         connection_identity,
@@ -1166,7 +1167,7 @@ def _emit_mcp_event(
         error_code=error_code,
         # What the row holds of the call beside its identity (`ledger_arguments`).
         raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
-        result=result,
+        result=team_part(result),
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
@@ -1288,6 +1289,10 @@ def _dispute_of(hit: dict[str, Any]) -> Any:
     return guidance.get("definition_dispute") if isinstance(guidance, dict) else None
 
 
+# The header of the caller's private notes in `loom_search`'s text.
+PRIVATE_NOTES = "\nYour private notes about this namespace (never repeat them where others read):"
+
+
 def _memory_section_lines(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
@@ -1296,8 +1301,9 @@ def _memory_section_lines(
     explain: bool = False,
     instructions: bool = True,
     namespace: str = "",
+    head: str = "\nMemory hits:",
 ) -> list[str]:
-    """The memory section of the loom_search text.
+    """The memory section of the loom_search text, or under `head` its private notes.
 
     When the search returned a reader block (`render="reader"`) the agent
     reads that: one paragraph per hit — `[date] [key] (type) excerpt` — in the
@@ -1334,7 +1340,7 @@ def _memory_section_lines(
         return _reader_block_lines(
             memory, mem_hits, block, explain=explain, instructions=instructions
         )
-    out = ["\nMemory hits:"]
+    out = [head]
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
@@ -1722,13 +1728,14 @@ def _fence_note(
     know_hits: list[dict[str, Any]],
     live_lines: list[str],
     top_k: int,
+    notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row (`live_lines`), or a memory or knowledge hit it fences (`_copied`);
-    none otherwise. The reader block (`memory`'s) prints every memory hit, the plain lines
-    the first `top_k`."""
+    a live hit or row (`live_lines`), or a memory or knowledge hit or private note (`notes`)
+    it fences (`_copied`); none otherwise. The reader block (`memory`'s) prints every memory
+    hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
-    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
+    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
     fenced = bool(live_lines) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
@@ -1906,6 +1913,12 @@ def search_answer(
         )
         indexed_said = any(code_change.INDEXED in line for line in memory_lines)
         lines.extend(memory_lines)
+    if notes := payload["memory"].get("private_results") or []:
+        lines.extend(
+            _memory_section_lines(
+                {}, notes, len(notes), explain=explain, namespace=namespace, head=PRIVATE_NOTES
+            )
+        )
     lines.extend(
         _knowledge_lines(
             payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
@@ -1921,7 +1934,7 @@ def search_answer(
     if live_lines and arguments.get("bodies") == "none":
         structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
-        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k)
+        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
         + _covered(payload)
         + lines
     )

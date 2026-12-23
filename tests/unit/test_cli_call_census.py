@@ -106,11 +106,11 @@ def test_the_help_reference_of_every_op_is_a_section_the_server_serves() -> None
     holds no section for the op: an op with one dot, with two, or with an underscore in
     its group."""
     pages = [page for page in docs.pages(DOCS_DIR) if page[0].startswith("reference/operations/")]
-    served = index.build(pages)
+    served = {path: index.split_page(path, text) for path, text in pages}
     wrong = []
     for op in ALL_OPERATIONS:
         path, anchor = cli._reference(op.name)
-        section = index.section_text(served, path, (), anchor)
+        section = index.section_text(served.get(path, []), (), anchor)
         heading = f"`{op.name}`"
         if (
             anchor != index.slug(heading)

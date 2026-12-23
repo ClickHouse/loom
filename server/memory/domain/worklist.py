@@ -61,6 +61,9 @@ LEARNING = "learning"
 # The kind of the pending link and kind suggestions the suggestion pass made
 # (`server.memory.app.link_suggestions`).
 LINK_SUGGESTION = "link_suggestion"
+# The kind of the memories agents ask a person to change
+# (`server.memory.app.change_requests`): one entry a memory.
+CHANGE_REQUEST = "change_request"
 # The kind of the Slack channels a follow item matched that wait for their notice, listed
 # by the knowledge plane: one entry a channel.
 CHANNEL_PENDING_NOTICE = "channel_pending_notice"
@@ -249,6 +252,20 @@ KINDS: tuple[Kind, ...] = (
             "back."
         ),
         settle_op="memory.suggestion_decide",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=CHANGE_REQUEST,
+        reason=(
+            "An agent asks to change a memory that a person pinned or verified, or that is "
+            "pinned, and its own write was refused. A person who may write to the namespace "
+            "reads what it asks with memory.change_requests and rejects it, or accepts a new "
+            "text, which is then their own change and keeps the pin. They make any other "
+            "change on the memory, which settles the request."
+        ),
+        settle_op="memory.change_request_decide",
         settle_role="writer",
         row=False,
         listing_role="viewer",

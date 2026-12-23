@@ -378,6 +378,8 @@ OpName = Literal[
     "memory.bulk_get",
     "memory.bulk_set",
     "memory.chain",
+    "memory.change_request_decide",
+    "memory.change_requests",
     "memory.changes",
     "memory.clean_up",
     "memory.clear",
@@ -451,6 +453,7 @@ OpName = Literal[
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggest_change",
     "memory.suggestion_decide",
     "memory.suggestions",
     "memory.sweep_expired",
@@ -970,6 +973,8 @@ OP_NAMES: tuple[str, ...] = (
     "memory.bulk_get",
     "memory.bulk_set",
     "memory.chain",
+    "memory.change_request_decide",
+    "memory.change_requests",
     "memory.changes",
     "memory.clean_up",
     "memory.clear",
@@ -1043,6 +1048,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggest_change",
     "memory.suggestion_decide",
     "memory.suggestions",
     "memory.sweep_expired",
@@ -5123,6 +5129,30 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.change_request_decide": OpSpec(
+        "memory.change_request_decide",
+        "MemoryChangeRequestDecideInput",
+        "MemoryChangeRequestDecideBody",
+        "MemoryChangeRequestDecideOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
+    "memory.change_requests": OpSpec(
+        "memory.change_requests",
+        "MemoryChangeRequestsInput",
+        "MemoryChangeRequestsBody",
+        "MemoryChangeRequestsOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
     "memory.changes": OpSpec(
         "memory.changes",
         "MemoryChangesInput",
@@ -6004,6 +6034,18 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         True,
+    ),
+    "memory.suggest_change": OpSpec(
+        "memory.suggest_change",
+        "MemorySuggestChangeInput",
+        "MemorySuggestChangeBody",
+        "MemorySuggestChangeOutput",
+        True,
+        "writer",
+        "experimental",
+        600,
+        True,
+        False,
     ),
     "memory.suggestion_decide": OpSpec(
         "memory.suggestion_decide",
@@ -8712,12 +8754,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
         "audience": "audience",
     },
-    "knowledge.vector_search_set": {"scope": "", "vector_class": "", "audience": "audience"},
-    "knowledge.vector_search_status": {
-        "vector_class": "",
-        "reply_offset": "",
-        "audience": "audience",
-    },
+    "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
+    "knowledge.vector_search_status": {"vector_class": "", "reply_offset": ""},
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
@@ -8945,6 +8983,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.bulk_get": {"reply_offset": "", "audience": "audience"},
     "memory.bulk_set": {"audience": "audience"},
     "memory.chain": {"audience": "audience"},
+    "memory.change_requests": {"audience": "audience"},
     "memory.changes": {"reply_offset": ""},
     "memory.consolidate": {"audience": "audience"},
     "memory.copy_rule.list": {"reply_offset": ""},
@@ -9319,6 +9358,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_backlinks": "memory.backlinks",
     "loom_memory_brief": "memory.brief",
     "loom_memory_chain": "memory.chain",
+    "loom_memory_change_requests": "memory.change_requests",
     "loom_memory_changes": "memory.changes",
     "loom_memory_clean_up": "memory.clean_up",
     "loom_memory_clear": "memory.clear",
@@ -9384,6 +9424,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_set_from_messages": "memory.set_from_messages",
     "loom_memory_stack": "memory.stack",
     "loom_memory_statuses": "memory.statuses",
+    "loom_memory_suggest_change": "memory.suggest_change",
     "loom_memory_suggestion_decide": "memory.suggestion_decide",
     "loom_memory_suggestions": "memory.suggestions",
     "loom_memory_timeline": "memory.timeline",
@@ -11176,6 +11217,8 @@ class CodeCallersOutput(TypedDict, total=False):
     causes: NotRequired[list[str]]
     by_hop_counts: NotRequired[dict[str, int]]
     candidate_sites: NotRequired[Optional["CodeCandidateSitesWire"]]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
     cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     trace_run_id: NotRequired[str]
 
@@ -11372,7 +11415,7 @@ class CodeCandidateGroupWire(TypedDict, total=False):
 
 
 class CodeCandidateSiteWire(TypedDict, total=False):
-    "One declined call site that MAY call (callers) or MAY be called by"
+    "One call site that MAY call (callers) or MAY be called by (callees) the seed: one the"
 
     path: Required[str]
     line: Required[int]
@@ -11382,6 +11425,17 @@ class CodeCandidateSiteWire(TypedDict, total=False):
     confidence: Required[float]
     disposition: Required[str]
     candidates: NotRequired[int]
+
+
+class RegistrationWire(TypedDict, total=False):
+    "One place that puts a function in a table, an event emitter or a list."
+
+    text: Required[str]
+    role: Required[str]
+    key: Required[str]
+    container: NotRequired[str]
+    path: Required[str]
+    line: Required[int]
 
 
 class CrossRepoBlock(TypedDict, total=False):
@@ -12376,6 +12430,8 @@ class CodeSymbolOutput(TypedDict, total=False):
     lessons_left_out: NotRequired[int]
     ambiguous: NotRequired[bool]
     hierarchy: NotRequired[dict[str, list[dict[str, Any]]]]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
     candidates: NotRequired[list[dict[str, Any]]]
     tokens_returned: NotRequired[int]
     trace_run_id: NotRequired[str]
@@ -26835,6 +26891,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     withheld_n1: NotRequired[Optional[int]]
     profile: NotRequired[Optional["SourceProfile"]]
     profile_version: NotRequired[Optional[int]]
+    derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -27163,6 +27220,18 @@ class SourceDecisions(TypedDict, total=False):
     frozen: NotRequired[int]
 
 
+class KnowledgeSourceDerivation(TypedDict, total=False):
+    "The source's re-derivation of its stored items: current, a backfill after a"
+
+    profile_version: NotRequired[int]
+    state: NotRequired[Literal["current", "backfill", "catch_up", "cancelled"]]
+    done: NotRequired[int]
+    total: NotRequired[int]
+    unprocessed: NotRequired[dict[str, int]]
+    started_at: NotRequired[str]
+    finished_at: NotRequired[str]
+
+
 class KnowledgeSourceListInput(TypedDict, total=False):
     "A namespace's document sources, each with its sync state and who reads its copies."
 
@@ -27269,6 +27338,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]
     extractors: NotRequired[list["SourceExtractor"]]
+    derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
 
 
 class SourceExtractor(TypedDict, total=False):
@@ -27838,6 +27908,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -27916,6 +27987,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -27952,6 +28024,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     profile: NotRequired[Optional["ProfileAnswer"]]
     preview: NotRequired[Optional["ProfilePreview"]]
+    derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
 
 
 class ReadsAsLabel(TypedDict, total=False):
@@ -27973,6 +28046,7 @@ class ProfilePreview(TypedDict, total=False):
     totals: NotRequired[dict[str, int]]
     rules: NotRequired[dict[str, "RuleChanges"]]
     truncated: NotRequired[bool]
+    backfill: NotRequired[Optional["PreviewBackfill"]]
 
 
 class PreviewItem(TypedDict, total=False):
@@ -28035,6 +28109,13 @@ class RuleChanges(TypedDict, total=False):
     added: NotRequired[list[str]]
     removed: NotRequired[list[str]]
     changed: NotRequired[list[str]]
+
+
+class PreviewBackfill(TypedDict, total=False):
+    "What an apply of the change would re-derive."
+
+    items: NotRequired[int]
+    classes: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -31096,6 +31177,8 @@ class MemoryAskOutput(TypedDict, total=False):
 
 
 class MemorySearchHit(TypedDict, total=False):
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -31459,6 +31542,8 @@ class MemoryBulkGetOutput(TypedDict, total=False):
 
 class MemoryGetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -31494,6 +31579,7 @@ class MemoryGetOutput(TypedDict, total=False):
     withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
     next: NotRequired[str]
+    namespace: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
     memory_id: NotRequired[str]
@@ -31844,6 +31930,92 @@ class ChainSuggestion(TypedDict, total=False):
     suggested_kind: NotRequired[str]
     said_by: Required[str]
     sentence: Required[str]
+
+
+class MemoryChangeRequestDecideInput(TypedDict, total=False):
+    "Accept or reject what an agent asked for. Accepting writes the suggested text as"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_id: Required[str]
+    fingerprint: Required[str]
+    decision: Required[Literal["accept", "reject"]]
+    if_version: Required[Union[int, str]]
+
+
+class MemoryChangeRequestDecideBody(TypedDict, total=False):
+    "Accept or reject what an agent asked for. Accepting writes the suggested text as"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_id: Required[str]
+    fingerprint: Required[str]
+    decision: Required[Literal["accept", "reject"]]
+    if_version: Required[Union[int, str]]
+
+
+class MemoryChangeRequestDecideOutput(TypedDict, total=False):
+    decided: Required[bool]
+    state: NotRequired[str]
+
+
+class MemoryChangeRequestsInput(TypedDict, total=False):
+    "What agents ask a person to change on the namespace's pinned and protected memories:"
+
+    org: Required[str]
+    namespace: Required[str]
+    fresh: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class MemoryChangeRequestsBody(TypedDict, total=False):
+    "What agents ask a person to change on the namespace's pinned and protected memories:"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    fresh: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class MemoryChangeRequestsOutput(TypedDict, total=False):
+    cards: NotRequired[list["ChangeRequestCard"]]
+    total: NotRequired[int]
+    next_cursor: NotRequired[str]
+
+
+class ChangeRequestCard(TypedDict, total=False):
+    memory_id: Required[str]
+    memory_key: Required[str]
+    current: Required["CurrentMemory"]
+    suggestions: Required[list["ChangeSuggestion"]]
+    more_suggestions: NotRequired[int]
+    may_decide: NotRequired[bool]
+
+
+class CurrentMemory(TypedDict, total=False):
+    "The memory as it is now, which a decision sends back as its `if_version`."
+
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    withheld: NotRequired[bool]
+    version: Required[int]
+    version_text: Required[str]
+    changed_by: NotRequired[str]
+    changed_at: NotRequired[Optional[str]]
+
+
+class ChangeSuggestion(TypedDict, total=False):
+    fingerprint: Required[str]
+    action: Required[str]
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    reason: NotRequired[str]
+    asked: Required[int]
+    agents: Required[int]
+    asked_agent: NotRequired[str]
+    asked_at: Required[str]  # date-time as ISO-8601 text
+    changed_by: NotRequired[str]
+    changed_at: NotRequired[Optional[str]]
 
 
 class MemoryChangesInput(TypedDict, total=False):
@@ -33202,6 +33374,8 @@ class MemoryForFileOutput(TypedDict, total=False):
 
 
 class MemoryForFileHit(TypedDict, total=False):
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -34488,6 +34662,7 @@ class MemoryListInput(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    private_to: NotRequired[str]
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
@@ -34533,6 +34708,7 @@ class MemoryListBody(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    private_to: NotRequired[str]
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
@@ -34559,9 +34735,14 @@ class MemoryListOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     next_cursor: NotRequired[Optional[str]]
     degraded: NotRequired[list[str]]
+    private_entries: NotRequired[list["MemoryListEntry"]]
+    private_total: NotRequired[int]
+    private_namespace: NotRequired[str]
 
 
 class MemoryListEntry(TypedDict, total=False):
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -36102,6 +36283,7 @@ class MemorySearchOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     results: Required[list["MemorySearchHit"]]
     taken_up_results: NotRequired[list["MemorySearchHit"]]
+    private_results: NotRequired[list["MemorySearchHit"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]
@@ -36746,6 +36928,53 @@ class MemoryStatus(TypedDict, total=False):
     memory_id: Required[str]
     status: Required[str]
     superseded_by: NotRequired[str]
+
+
+class MemorySuggestChangeInput(TypedDict, total=False):
+    "Ask a person to change a memory that is pinned or protected, after a write to it was"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    action: NotRequired[
+        Literal[
+            "text", "delete", "retire", "move", "unpin", "unverify", "lower", "reject", "expire"
+        ]
+    ]
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    reason: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    agent: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+
+
+class MemorySuggestChangeBody(TypedDict, total=False):
+    "Ask a person to change a memory that is pinned or protected, after a write to it was"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    action: NotRequired[
+        Literal[
+            "text", "delete", "retire", "move", "unpin", "unverify", "lower", "reject", "expire"
+        ]
+    ]
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    reason: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    agent: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+
+
+class MemorySuggestChangeOutput(TypedDict, total=False):
+    recorded: Required[bool]
+    asked: NotRequired[int]
+    agents: NotRequired[int]
+    rejected_on: NotRequired[Optional[str]]
 
 
 class MemorySuggestionDecideInput(TypedDict, total=False):

@@ -568,6 +568,16 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             serialized_value="Checkout uses Adyen until March",
             embedding=[0.1, 0.2],
             peer_rows=None,
+            # The row the write built from `inp` before its verdict, as far as it reads it.
+            memory_row={
+                "memory_type": "semantic",
+                "tags": [],
+                "pinned": 0,
+                "content_sha256": "s",
+                "verified_by": "",
+                "verified_sha256": "",
+                "source_trace": "",
+            },
         )
         with pytest.raises(_Stop):
             await set_commit._set_conflict_verdict(w, cfg())

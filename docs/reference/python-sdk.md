@@ -133,7 +133,9 @@ caller's namespaces the search did not read (address one by name to search it), 
 `next_page` holds the handle a search sent with `paging=True` asked for: send it back as
 `page=` for the next slice. Under
 `namespace_scope="taken_up"` the hits of the taken-up namespaces are in the result's
-`taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
+`taken_up_results`, apart from the list, each with its `namespace` and `author`. The
+caller's own [private notes](../architecture/security.md#private-notes) about the namespace
+are in `private_results` in the same way. With the
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
 
@@ -1031,6 +1033,13 @@ retries of an idempotent op honour.
 Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land in
 `PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`,
 `LLM_DISABLED`) are not fixed by resending; match on `.code`.
+
+A write that a pinned key (`PreconditionFailed`, code `PINNED_CONFLICT`) or a protected
+memory (`Locked`, `.reason == "memory_protected"`) refuses has `.next`, the
+`memory.suggest_change` call (`op` and `arguments`) that
+[asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change),
+or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejected_on` is
+`''` when the refusal carries neither.
 
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
