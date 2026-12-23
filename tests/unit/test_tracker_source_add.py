@@ -2862,3 +2862,43 @@ async def test_a_change_in_flight_while_its_source_is_registered_again_writes_no
     assert registered is not None and registered.created_at == later
     assert registered.namespaces[PRIVATE]["audience"]["containers"] == ["acme/own"]
     assert (registered.user, registered.password, registered.mapping_json) == ("loom_ro", "", "")
+
+
+@pytest.mark.parametrize("change", ["remove", "rotate", "set_audience", "set_mapping"])
+async def test_a_change_in_flight_while_its_source_takes_other_namespaces_writes_nothing(
+    _cfg, monkeypatch, change
+) -> None:
+    """Fails when a change is written to a source that feeds other namespaces than the
+    ones its caller was checked for. The name was removed and registered again in the
+    second its first registration holds, with the public namespace alone, so the two
+    rows read as one registration (`_stored`) and differ in the namespaces they name. A
+    removal, a rotation and a mapping change answer that the source changed, and an
+    audience change that its namespace is not one of the source's. None writes a row,
+    and the removal deletes no namespace."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input(password=""))
+    deleted = _namespaces_soft_deleted(ch, monkeypatch)
+    hold = {"remove": _first_authority_held, "set_audience": _first_check_held}
+    held = hold.get(change, _first_probe_held)(monkeypatch)
+    task = asyncio.create_task(_CHANGES[change]())
+    await held.began()
+    assert (await _removal()).deactivated
+    first = ch.inserted["loom.qa_sources"][0]
+    monkeypatch.setattr(rs, "_now", lambda: first["created_at"])
+    public, _private = _add_input().namespaces
+    await handle_tracker_source_add(_add_input(password="", namespaces=[public]))
+    written = _written(ch)
+    held.release.set()
+    if change == "set_audience":
+        with pytest.raises(ValidationError) as refused:
+            await asyncio.wait_for(task, BOUND_S)
+        assert refused.value.to_detail()["code"] == "NOT_A_NAMESPACE"
+    else:
+        with pytest.raises(GrantBusyError, match="changed while this call ran") as busy:
+            await asyncio.wait_for(task, BOUND_S)
+        assert busy.value.to_detail()["code"] == "GRANT_BUSY" and busy.value.status_code == 503
+    assert ch.inserted == written and deleted == ["tracker-clickstack", PRIVATE]
+    await rs.refresh_db_sources(force=True)
+    registered = rs.find(ORG, "clickstack")
+    assert registered is not None and registered.created_at == first["created_at"]
+    assert sorted(registered.namespaces) == ["tracker-clickstack"]

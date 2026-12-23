@@ -4591,16 +4591,16 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   client for the source: a process that holds none answers its namespaces as unavailable,
   and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again. Every op that writes a source's
-  row holds the source's claim and carries the row as read under it, two versions or more
-  past the newest stored: a row holds the credential of the newest rotation, and a change
-  that began before a removal ended writes nothing, whether the name is then free
-  (`NOT_A_SOURCE`) or registered again (503 `GRANT_BUSY`). `loom secrets reseal` takes no
-  claim: it writes its copy of a row one version past the one it read, so a change
-  written meanwhile stays the newer row. A mapping change or a rotation whose probe ran
-  before another change replaced the source's endpoint, credential or mapping answers 503
-  `GRANT_BUSY` and stores nothing, so no credential and mapping are stored together that
-  no probe read through
+  `tracker.source.rotate` enters the credential again. Every op that writes a source's row
+  holds the source's claim and writes two versions or more past the newest stored; a
+  change of a registered source carries the row as read under the claim: a row holds the
+  credential of the newest rotation, and a change that began before a removal ended writes
+  nothing, whether the name is then free (`NOT_A_SOURCE`) or registered again (503
+  `GRANT_BUSY`). `loom secrets reseal` takes no claim: it writes its copy of a row one
+  version past the one it read, so a change written meanwhile stays the newer row. A
+  mapping change or a rotation whose probe ran before another change replaced the source's
+  endpoint, credential or mapping answers 503 `GRANT_BUSY` and stores nothing, so no
+  credential and mapping are stored together that no probe read through
   ([adding a tracker source](../features/tracker/record-contract.md#adding-a-tracker-source)).
   A sign-in session's refresh
   token from the identity provider is sealed the same way. When it does not open, the

@@ -185,12 +185,12 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
     return sources.registered()
 
 
-async def read_registry(*, ch: Any | None = None) -> bool:
+async def read_registry() -> bool:
     """A forced read of the registry that says whether it landed, for a change that
     decides from the rows as stored: False when the read failed and the snapshot is the
     last one read, which can miss a write another process made. Its caller has required
     self-service (`tracker_self_service_enabled`), which is not read here."""
-    return await _read(force=True, ch=ch)
+    return await _read(force=True, ch=None)
 
 
 async def _read(*, force: bool, ch: Any | None) -> bool:
@@ -295,12 +295,12 @@ async def insert_source(
     a new one, sealed here; without it the row carries the sealed password `src` was read
     with (`_sealed_password`), and a `src` whose password is not the one its sealed
     password opens to is refused. The caller holds the source's claim
-    (`grant_claims.source_change`) and passes the row as it read it there. The version is
-    past the newest row stored for the name, a retired one included, on ClickHouse's
-    clock: under FINAL the highest version is the row, whatever host wrote it. It is
-    past the version after that row too, which `loom secrets reseal` writes its copy of
-    the row at without the claim, so a change stays the newer row whenever the copy
-    lands."""
+    (`grant_claims.source_change`) and passes the row as it read it there, or for an add
+    the row it built. The version is past the newest row stored for the name, a retired
+    one included, on ClickHouse's clock: under FINAL the highest version is the row,
+    whatever host wrote it. It is past the version after that row too, which `loom
+    secrets reseal` writes its copy of the row at without the claim, so a change stays
+    the newer row whenever the copy lands."""
     from server.core.ch import get_client
 
     client = ch or get_client()

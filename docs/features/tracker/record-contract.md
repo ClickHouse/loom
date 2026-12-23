@@ -112,12 +112,13 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    than 10 seconds, or when what the call checked was replaced meanwhile: for
    `set_mapping`, `set_audience`, `rotate` and `remove` the source itself, removed and
    registered again under its name; for `set_mapping` and `rotate` the source's endpoint,
-   credential or mapping (a rotation, another mapping, or `loom secrets reseal` sealing
-   the stored password again); and for those two and `remove` the namespaces the source
-   feeds. Send the same call again: it checks the source as it is then. On `add` and
-   `rotate`, which are not idempotent, the refusal carries `retryable: false`; the call
-   wrote nothing and is safe to send again. A call that cannot read the registry while it
-   holds the source answers 503 `BACKEND_UNAVAILABLE` with
+   credential or mapping (a rotation, another mapping, or the stored password sealed again
+   under the sealing root, which `loom secrets reseal` does and so does another change's
+   write while a previous root opens it); and for those two and `remove` the namespaces
+   the source feeds. Send the same call again: it checks the source as it is then. On
+   `add` and `rotate`, which are not idempotent, the refusal carries `retryable: false`;
+   the call wrote nothing and is safe to send again. A call that cannot read the registry
+   while it holds the source answers 503 `BACKEND_UNAVAILABLE` with
    `reason: "sources_registry_unread"` and `retryable: true`, on any of the five ops:
    nothing was written, so send it again. A call that finds the source removed since it
    began answers `NOT_A_SOURCE`, and an `add` whose name another add registered meanwhile
