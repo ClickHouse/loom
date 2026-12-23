@@ -1318,6 +1318,30 @@ run's writes can be labelled with what the run read; no write is labelled from i
   of it on the grant watermark (`LOOM_ACL_WATERMARK_POLL_SECONDS`); a process that
   cannot read the watermark remembers them for at most five minutes.
 
+### Labelling a write from its run
+
+`memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label from the
+writer's run and what the write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
+
+- **The run.** A bot's write reads its run's record and the runs it continues; when that
+  holds no read, its token run's. A person's write reads neither.
+- **`derived_from_run`** cites another run whose reads the write derives from: one of the
+  writer's family, or of a bot that names the writer its companion writer, begun within
+  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run answers 422 `derivation_unknown`, one body
+  for every case.
+- **`derived_from`** names items the write was built from, `memory:<namespace>/<key>` on
+  the memory writes; an item the writer cannot read adds nothing.
+- **`labels`** names namespaces the content came from beyond what the run recorded;
+  `labels: []` declares content from outside Loom.
+
+What every reader of the target reaches anyway is dropped. A write whose label is then
+empty is stored and answers `label_checked: true`. No labelled write is stored yet: a
+write whose label names a namespace is refused 422 `label_too_wide` with `cause:
+unstored`, naming them. A bot's write that declares nothing after a run that read nothing
+is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
+`derivation_required` on `memory.pin` and `knowledge.upsert`. A record that cannot be read refuses the
+write 503 `derivation_pending`; retry after `Retry-After`.
+
 Nothing is recorded, and nothing refused, until every live replica runs the release that
 added the record; until then a process that cannot read which releases serve records
 nothing. The first process to find them all at it keeps that fact in the deployment's

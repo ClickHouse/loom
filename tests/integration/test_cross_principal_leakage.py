@@ -3265,7 +3265,9 @@ def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, 
     assert {k: after.get(k) for k in ("revision", "doc_id", "content", "title")} == {
         k: before.get(k) for k in ("revision", "doc_id", "content", "title")
     }
+    # `labels: []`: B's bot writes content from outside Loom, having read nothing.
     own = {**a_doc, "namespace": seed.ns_b, "content": "tenant B's", "expected_revision": 1}
+    own["labels"] = []
     r = _post(control_plane_url, tokens["b_writer"], "knowledge.upsert", own)
     assert r.status_code == 200, r.text[:200]
     out = r.json()
@@ -5654,12 +5656,12 @@ def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_tes
     guide = {"content": f"The guide code is {guide_nonce}.", "expected_revision": 0}
     ok(ann, "namespace.guide_set", {**scope, **guide})
     pin = {"agent": "a", "memory_key": "rules/code", "value": f"The pin code is {pin_nonce}."}
-    ok(ann, "memory.pin", {**scope, **pin})
+    ok(ann, "memory.pin", {**scope, **pin, "labels": []})  # content from outside Loom
     # cat holds a grant ann made and has not opened the namespace; bob holds none.
     ok(ann, "grants.create", {**scope, "subject": f"cat-{tag}", "role": "viewer"})
     acl_change_adopted()
     for own in cat_own[1:]:
-        row = {"agent": "a", "memory_key": "rule", "value": f"A rule of {own}."}
+        row = {"agent": "a", "memory_key": "rule", "value": f"A rule of {own}.", "labels": []}
         ok(cat, "memory.pin", {"org": org, "namespace": own, **row})
 
     # Positive control: ann's token names the namespace, so her pack elsewhere serves it.
@@ -7397,7 +7399,8 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
         {**w, "declared": f"repo:{r.rid}", "text": w["text"].replace(_NO_REPO, r.rid)}
         for w in unknown
     ]
-    over = {**at, "source_uri": read_uri, "tags": tagged}
+    # `labels: []`: the writer's bot declares content from outside Loom.
+    over = {**at, "source_uri": read_uri, "tags": tagged, "labels": []}
     assert _anchor_warnings(base, writer, "knowledge.upsert", over) == alike
     outline = _post(base, writer, "knowledge.outline", {**at, "source_uri": read_uri})
     assert outline.status_code == 200, outline.text[:300]
@@ -10679,7 +10682,14 @@ def test_list_mine_review_counts_reach_publishers_only(control_plane_url, mint_t
     ok(owner, "grants.create", namespace=col, subject=f"vic-{tag}", role="viewer")
     ok(owner, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# Deploy\n")
     ok(owner, "collection.document_rules_set", namespace=col, document_review="agent_drafts")
-    held = ok(agent, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# v2\n")
+    held = ok(
+        agent,
+        "knowledge.upsert",
+        namespace=col,
+        source_uri="deploy.md",
+        content="# v2\n",
+        labels=[],
+    )
     assert held["outcome"] == "draft", held
 
     def rows(tok: str) -> dict[str, dict[str, Any]]:
@@ -15189,7 +15199,8 @@ def built_from(control_plane_url: str, mint_test_token) -> _BuiltFrom:
         reader,
     )
     source = {"source_uri": s.secret_uri, "title": s.secret_title}
-    s.ok(both, "knowledge.upsert", {**source, "content": "Bands rise 3 percent."}, secret_ns)
+    outside = {**source, "labels": []}  # the bot's content from outside Loom
+    s.ok(both, "knowledge.upsert", {**outside, "content": "Bands rise 3 percent."}, secret_ns)
     s.ok(
         both,
         "knowledge.upsert",
@@ -15199,7 +15210,7 @@ def built_from(control_plane_url: str, mint_test_token) -> _BuiltFrom:
             "derived_from": [{"namespace": secret_ns, "source_uri": s.secret_uri, "revision": 1}],
         },
     )
-    s.ok(both, "knowledge.upsert", {**source, "content": "Bands rise 4 percent."}, secret_ns)
+    s.ok(both, "knowledge.upsert", {**outside, "content": "Bands rise 4 percent."}, secret_ns)
     return s
 
 
@@ -15988,6 +15999,7 @@ def _held_draft(base: str, mint_test_token: Any) -> _HeldDraft:
     r = _post(base, tokens["a_person"], "knowledge.upsert", doc)
     assert r.status_code == 200 and r.json()["outcome"] == "published", r.text
     edit = {**doc, "content": f"# Deploy\n\nRoll it with {canary}.\n", "expected_revision": 1}
+    edit["labels"] = []  # the bot declares content from outside Loom
     r = _post(base, tokens["a_agent"], "knowledge.upsert", edit)
     assert r.status_code == 200 and r.json()["outcome"] == "draft", r.text
     out = r.json()

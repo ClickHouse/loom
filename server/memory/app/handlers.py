@@ -59,6 +59,7 @@ from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import (
     graph_write_marks,
+    labels,
     names_replaced,
     past_time,
     pg_admission,
@@ -87,7 +88,7 @@ from server.memory.app.get_output import (
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream import RowUpstream, upstream_changes
-from server.memory.app.write import handle_memory_set
+from server.memory.app.write import handle_memory_set, write_label
 from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
@@ -126,6 +127,8 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+MEMORY_PIN = "memory.pin"
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -1058,11 +1061,19 @@ async def _read_flagged_fields(
         out.shared = copy is not None and copy["tombstoned_at"] is None
 
 
+async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
+    """memory.pin over the wire: its label is computed as memory.set's is
+    (`write.handle_memory_set_op`)."""
+    input._label = await write_label(input, MEMORY_PIN)
+    out = await handle_memory_pin(input)
+    return out.model_copy(update=labels.reply_fields(input._label))
+
+
 async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
     """Explicit-save variant. Forces `pinned=True`; otherwise shares the
     `memory.set` write path."""
     input.pinned = True
-    return await handle_memory_set(input, op="memory.pin", retry_what="the pin")
+    return await handle_memory_set(input, op=MEMORY_PIN, retry_what="the pin")
 
 
 async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:

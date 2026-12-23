@@ -705,5 +705,6 @@
  "worker_backoff_base_s",
  "worker_backoff_cap_s",
  "worker_partial_retry_s",
- "working_memory_lease_wait_s"
+ "working_memory_lease_wait_s",
+ "write_label_max_namespaces"
 ]

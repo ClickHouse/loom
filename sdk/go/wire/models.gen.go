@@ -14597,6 +14597,9 @@ type KnowledgeUpdateMetadataOutput struct {
 
 // KnowledgeUpsertInput is the request to knowledge.upsert.
 type KnowledgeUpsertInput struct {
+	DerivedFromRun      *string                     `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string]          `json:"labels,omitempty"`
+	DerivedFromComplete *bool                       `json:"derived_from_complete,omitempty"`
 	Audience            Optional[string]            `json:"audience,omitempty"`
 	Org                 string                      `json:"org"`
 	Namespace           string                      `json:"namespace"`
@@ -14627,35 +14630,37 @@ type KnowledgeUpsertInput struct {
 
 // KnowledgeUpsertOutput is the response from knowledge.upsert.
 type KnowledgeUpsertOutput struct {
-	IgnoredArgs         *[]string                 `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string        `json:"did_you_mean,omitempty"`
-	Mirrored            *bool                     `json:"mirrored,omitempty"`
-	Degraded            *[]string                 `json:"degraded,omitempty"`
-	Audience            Optional[string]          `json:"audience,omitempty"`
-	Outcome             Optional[string]          `json:"outcome,omitempty"`
-	Revision            Optional[int64]           `json:"revision,omitempty"`
-	Written             Optional[bool]            `json:"written,omitempty"`
-	Conflict            *bool                     `json:"conflict,omitempty"`
-	Current             Optional[DocumentCurrent] `json:"current,omitempty"`
-	MarksCleared        *[]MarkRef                `json:"marks_cleared,omitempty"`
-	MarksOpen           *[]MarkRef                `json:"marks_open,omitempty"`
-	Note                *string                   `json:"note,omitempty"`
-	DraftID             *string                   `json:"draft_id,omitempty"`
-	ContentSHA256       *string                   `json:"content_sha256,omitempty"`
-	LastDecision        Optional[LastDecisionOut] `json:"last_decision,omitempty"`
-	DocID               string                    `json:"doc_id"`
-	ChunksCreated       int64                     `json:"chunks_created"`
-	ChunksSuperseded    int64                     `json:"chunks_superseded"`
-	EmbeddingModel      string                    `json:"embedding_model"`
-	EmbeddingDim        int64                     `json:"embedding_dim"`
-	DuplicateOfURI      *string                   `json:"duplicate_of_uri,omitempty"`
-	DuplicateChunkCount *int64                    `json:"duplicate_chunk_count,omitempty"`
-	Namespace           *string                   `json:"namespace,omitempty"`
-	SourceURI           *string                   `json:"source_uri,omitempty"`
-	AnchorWarnings      *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
-	PropertiesSkipped   *[]string                 `json:"properties_skipped,omitempty"`
-	LinkWarnings        *[]LinkWarningOut         `json:"link_warnings,omitempty"`
-	DecisionWarnings    *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
+	IgnoredArgs          *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                     `json:"mirrored,omitempty"`
+	Degraded             *[]string                 `json:"degraded,omitempty"`
+	LabelChecked         Optional[bool]            `json:"label_checked,omitempty"`
+	LabelUncheckedReason *string                   `json:"label_unchecked_reason,omitempty"`
+	Audience             Optional[string]          `json:"audience,omitempty"`
+	Outcome              Optional[string]          `json:"outcome,omitempty"`
+	Revision             Optional[int64]           `json:"revision,omitempty"`
+	Written              Optional[bool]            `json:"written,omitempty"`
+	Conflict             *bool                     `json:"conflict,omitempty"`
+	Current              Optional[DocumentCurrent] `json:"current,omitempty"`
+	MarksCleared         *[]MarkRef                `json:"marks_cleared,omitempty"`
+	MarksOpen            *[]MarkRef                `json:"marks_open,omitempty"`
+	Note                 *string                   `json:"note,omitempty"`
+	DraftID              *string                   `json:"draft_id,omitempty"`
+	ContentSHA256        *string                   `json:"content_sha256,omitempty"`
+	LastDecision         Optional[LastDecisionOut] `json:"last_decision,omitempty"`
+	DocID                string                    `json:"doc_id"`
+	ChunksCreated        int64                     `json:"chunks_created"`
+	ChunksSuperseded     int64                     `json:"chunks_superseded"`
+	EmbeddingModel       string                    `json:"embedding_model"`
+	EmbeddingDim         int64                     `json:"embedding_dim"`
+	DuplicateOfURI       *string                   `json:"duplicate_of_uri,omitempty"`
+	DuplicateChunkCount  *int64                    `json:"duplicate_chunk_count,omitempty"`
+	Namespace            *string                   `json:"namespace,omitempty"`
+	SourceURI            *string                   `json:"source_uri,omitempty"`
+	AnchorWarnings       *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped    *[]string                 `json:"properties_skipped,omitempty"`
+	LinkWarnings         *[]LinkWarningOut         `json:"link_warnings,omitempty"`
+	DecisionWarnings     *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
@@ -19157,43 +19162,47 @@ type MemorySetFromMessagesOutput struct {
 
 // MemorySetInput is the request to memory.set.
 type MemorySetInput struct {
-	Audience         Optional[string]   `json:"audience,omitempty"`
-	Org              string             `json:"org"`
-	Namespace        string             `json:"namespace"`
-	Agent            string             `json:"agent"`
-	UserID           *string            `json:"user_id,omitempty"`
-	SessionID        *string            `json:"session_id,omitempty"`
-	RunID            *string            `json:"run_id,omitempty"`
-	MemoryKey        string             `json:"memory_key"`
-	MemoryType       *string            `json:"memory_type,omitempty"`
-	Value            json.RawMessage    `json:"value"`
-	Tags             *[]string          `json:"tags,omitempty"`
-	Stage            *string            `json:"stage,omitempty"`
-	OnlyFor          *string            `json:"only_for,omitempty"`
-	Private          *bool              `json:"private,omitempty"`
-	Entities         *[]string          `json:"entities,omitempty"`
-	Relations        *[][3]string       `json:"relations,omitempty"`
-	Files            Optional[[]string] `json:"files,omitempty"`
-	Confidence       *float64           `json:"confidence,omitempty"`
-	SourceTrace      *string            `json:"source_trace,omitempty"`
-	SourceClass      Optional[string]   `json:"source_class,omitempty"`
-	EvidenceClass    *string            `json:"evidence_class,omitempty"`
-	SourceResourceID *string            `json:"source_resource_id,omitempty"`
-	TTLSeconds       Optional[int64]    `json:"ttl_seconds,omitempty"`
-	ClearExpiry      *bool              `json:"clear_expiry,omitempty"`
-	OnExpire         *string            `json:"on_expire,omitempty"`
-	ExpireReason     *string            `json:"expire_reason,omitempty"`
-	ValidAt          Optional[string]   `json:"valid_at,omitempty"`
-	ValidTo          Optional[string]   `json:"valid_to,omitempty"`
-	Pinned           *bool              `json:"pinned,omitempty"`
-	Classify         *bool              `json:"classify,omitempty"`
-	IfMatchSHA256    *string            `json:"if_match_sha256,omitempty"`
-	CharLimit        Optional[int64]    `json:"char_limit,omitempty"`
-	Sensitivity      *string            `json:"sensitivity,omitempty"`
-	DryRun           *bool              `json:"dry_run,omitempty"`
-	Proposed         *bool              `json:"proposed,omitempty"`
-	Citations        *[]Citation        `json:"citations,omitempty"`
-	IncludePerItem   json.RawMessage    `json:"include_per_item,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Audience            Optional[string]   `json:"audience,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	MemoryKey           string             `json:"memory_key"`
+	MemoryType          *string            `json:"memory_type,omitempty"`
+	Value               json.RawMessage    `json:"value"`
+	Tags                *[]string          `json:"tags,omitempty"`
+	Stage               *string            `json:"stage,omitempty"`
+	OnlyFor             *string            `json:"only_for,omitempty"`
+	Private             *bool              `json:"private,omitempty"`
+	Entities            *[]string          `json:"entities,omitempty"`
+	Relations           *[][3]string       `json:"relations,omitempty"`
+	Files               Optional[[]string] `json:"files,omitempty"`
+	Confidence          *float64           `json:"confidence,omitempty"`
+	SourceTrace         *string            `json:"source_trace,omitempty"`
+	SourceClass         Optional[string]   `json:"source_class,omitempty"`
+	EvidenceClass       *string            `json:"evidence_class,omitempty"`
+	SourceResourceID    *string            `json:"source_resource_id,omitempty"`
+	TTLSeconds          Optional[int64]    `json:"ttl_seconds,omitempty"`
+	ClearExpiry         *bool              `json:"clear_expiry,omitempty"`
+	OnExpire            *string            `json:"on_expire,omitempty"`
+	ExpireReason        *string            `json:"expire_reason,omitempty"`
+	ValidAt             Optional[string]   `json:"valid_at,omitempty"`
+	ValidTo             Optional[string]   `json:"valid_to,omitempty"`
+	Pinned              *bool              `json:"pinned,omitempty"`
+	Classify            *bool              `json:"classify,omitempty"`
+	IfMatchSHA256       *string            `json:"if_match_sha256,omitempty"`
+	CharLimit           Optional[int64]    `json:"char_limit,omitempty"`
+	Sensitivity         *string            `json:"sensitivity,omitempty"`
+	DryRun              *bool              `json:"dry_run,omitempty"`
+	Proposed            *bool              `json:"proposed,omitempty"`
+	Citations           *[]Citation        `json:"citations,omitempty"`
+	DerivedFrom         Optional[[]string] `json:"derived_from,omitempty"`
+	IncludePerItem      json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemorySetOutput is the response from memory.set.
@@ -19202,6 +19211,8 @@ type MemorySetOutput struct {
 	DidYouMean               *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored                 *bool              `json:"mirrored,omitempty"`
 	Degraded                 *[]string          `json:"degraded,omitempty"`
+	LabelChecked             Optional[bool]     `json:"label_checked,omitempty"`
+	LabelUncheckedReason     *string            `json:"label_unchecked_reason,omitempty"`
 	Audience                 Optional[string]   `json:"audience,omitempty"`
 	Version                  int64              `json:"version"`
 	Pinned                   *bool              `json:"pinned,omitempty"`

@@ -1430,6 +1430,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
         # A task's owner side, which marks only where it alone refused.
         ("server/tasks/app/common.py", "_owner_check", never),
+        # A write's `derived_from` item whose reach cannot be read refuses the write 503
+        # `derivation_pending`, which is the server's on its own.
+        ("server/memory/app/labels.py", "_item", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer

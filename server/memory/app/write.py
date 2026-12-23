@@ -40,6 +40,7 @@ from server.memory.app import (
     change_requests,
     graph_holders,
     kind_status,
+    labels,
     pg_admission,
     pin_guard,
     private_notes,
@@ -74,6 +75,7 @@ from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import PRIVATE_TO, carry_state, state_writer
 from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
@@ -93,6 +95,8 @@ from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+MEMORY_SET = "memory.set"
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -275,8 +279,24 @@ def _pinned_dry_run_output(
     )
 
 
+async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
+    """memory.set over the wire: the write's label is computed once, from the caller's
+    reads and declarations, before any lock or retry, and rides the input to the audit
+    receipt as the citations do."""
+    input._label = await write_label(input, MEMORY_SET)
+    out = await handle_memory_set(input)
+    return out.model_copy(update=labels.reply_fields(input._label))
+
+
+async def write_label(input: MemorySetInput, op: str) -> LabelSet:
+    """The label of a memory.set or memory.pin write (`labels.label_for_write`)."""
+    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    refs = [labels.parse_ref(r) for r in input.derived_from or ()]
+    return await labels.label_for_write(ctx, labels.Declared.of(input, refs))
+
+
 async def handle_memory_set(
-    input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
+    input: MemorySetInput, *, op: str = MEMORY_SET, retry_what: str = "the write"
 ) -> MemorySetOutput:
     """Count the write outcome for every terminal shape, then delegate; a write that stored
     a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
