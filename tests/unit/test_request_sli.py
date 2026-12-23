@@ -1465,8 +1465,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
         ("server/knowledge/app/protection.py", "_require_remover", never),
         ("server/knowledge/app/decision_confirm.py", "_readable", never),
-        # (AUTH_UNAVAILABLE: the restricted gate of whoami's ceiling access, which leaves
-        # out no namespace whose verdict it could not read)
+        # whoami's ceiling access, a route with no ledger row: an unread restricted verdict
+        # answers 503 AUTH_UNAVAILABLE, never a shorter list.
         ("server/auth/ceiling_access.py", "_restricted_admitted", never),
         # (OVERLOADED, retried: the trunk's maintainer check of the draft targets)
         ("server/code/app/draft_targets.py", "handle_code_draft_targets", never),
