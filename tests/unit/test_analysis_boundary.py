@@ -149,7 +149,8 @@ def test_documents_grants_name_no_text_column() -> None:
 
 
 def test_the_pins_come_after_every_policy_and_before_every_grant() -> None:
-    # A new pin is in force before the grant it guards.
+    # A pin this build drops holds until no older policy is left, and a new pin is in
+    # force before the grant it guards.
     pins = next(
         i for i, s in enumerate(SQL) if s.startswith("ALTER SETTINGS PROFILE `loom_analyst`")
     )
@@ -490,8 +491,8 @@ def test_a_key_literal_a_syntax_error_cuts_short_is_cut_out() -> None:
 
 
 def test_policy_reads_every_setting_as_a_string() -> None:
-    # A typed override (SQL_loom_ns = 5) would make the policy throw, and the
-    # error would quote the policy, key included.
+    # A typed override (SQL_loom_ns = 5) reads nothing, as a changed scope does,
+    # rather than make the policy throw an error that quotes it.
     policy = _policies(boundary.POLICY_NAME)["memory"]
     assert policy.count("getSetting(") == policy.count("toString(getSetting(")
 

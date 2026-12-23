@@ -353,6 +353,27 @@ async def test_under_postgres_a_write_with_no_stored_rows_to_a_head_keyed_apart_
 
 
 @pytest.mark.parametrize("table", KEYED_APART)
+async def test_the_unit_suites_stand_in_for_the_read_refuses_as_the_read_does(
+    monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    # No `journal` fixture: the read is the conftest's stand-in (`_no_governance_reads`).
+    monkeypatch.setattr(governance_journal.pg, "enabled", lambda: True)
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(governance_journal, "record", Journal().record)
+    monkeypatch.setattr(governance_journal, "_actor", lambda: ACTOR)
+    writes: list[str] = []
+
+    async def write() -> None:
+        writes.append(table)
+
+    with pytest.raises(RuntimeError, match="keys its rows apart"):
+        await governance_journal.governed_write(table, [_keyed(table)], write)
+    assert writes == []
+    await governance_journal.governed_write(table, [_keyed(table)], write, stored=[])
+    assert writes == [table]
+
+
+@pytest.mark.parametrize("table", KEYED_APART)
 async def test_under_clickhouse_alone_a_head_keyed_apart_reads_its_table(
     monkeypatch: pytest.MonkeyPatch, table: str
 ) -> None:
