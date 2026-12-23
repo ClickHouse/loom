@@ -1359,7 +1359,7 @@ async def test_a_platform_admin_pages_the_canary_rows_by_their_key(monkeypatch) 
 async def test_an_org_admin_reads_one_empty_canary_page(monkeypatch) -> None:
     class _OrgAdmin:
         def has_role(self, role: Any) -> bool:
-            return role != sections.AuthRole.PLATFORM_ADMIN
+            return role != sections.Role.PLATFORM_ADMIN
 
     monkeypatch.setattr(sections, "current_auth", lambda: _OrgAdmin())
     monkeypatch.setattr(settings, "security_canary_org", ORG)

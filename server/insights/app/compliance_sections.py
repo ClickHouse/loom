@@ -15,12 +15,13 @@ import asyncio
 import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
+from datetime import datetime
 from typing import Any, Final, Protocol
 
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.core.ch import get_client
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.erasure.app import as_caller as erasures
 from server.insights.api.models_reads import ReceiptRow
 from server.insights.app.audit import org_wide_pages, org_wide_scope
@@ -308,7 +309,7 @@ class _Canaries:
         n = await canary_store.count_between(canary_org, window.since, window.until)
         return n * ROW_BYTES["canaries"]
 
-    async def pages(self, org: str, window: Window) -> AsyncIterator[list[dict[str, Any]]]:
+    async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
         canary_org = self._org()
         if not canary_org:
             yield []
@@ -318,11 +319,20 @@ class _Canaries:
             rows = await canary_store.results_between(
                 canary_org, window.since, window.until, after=after, limit=PAGE_CANARIES
             )
-            yield [project("canaries", r) for r in rows]
+            yield [project("canaries", _canary_row(r)) for r in rows]
             if len(rows) < PAGE_CANARIES:
                 return
             last = rows[-1]
             after = (last["started_at"], str(last["round_id"]), str(last["check"]))
+
+
+def _canary_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A canary row with its times in the pack's time format, as JSON values."""
+    return {
+        **row,
+        "started_at": iso_utc_ms(row["started_at"]),
+        "ended_at": iso_utc_ms(row["ended_at"]),
+    }
 
 
 READERS: Final[dict[str, SectionReader]] = {
