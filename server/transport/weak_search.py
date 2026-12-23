@@ -14,9 +14,9 @@ from server.code.domain.clients import listed
 
 # The note names the fewest directories, at most `MAX_DIRS`, that hold `SHARE` of the places.
 SHARE: Final = 0.6
-MAX_DIRS: Final = 3
+MAX_DIRS: Final = 3  # not a setting: how many directories the note's one sentence names
 MIN_PLACES: Final = 3
-MAX_DEPTH: Final = 3  # path segments of a directory
+MAX_DEPTH: Final = 3  # not a setting: the path segments of a directory the note names
 
 
 def weak_search_note(
