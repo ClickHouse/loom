@@ -26,8 +26,8 @@ import {
   utcMinute,
   windowOf,
 } from "../../lib/compliance";
-import { ApiError, errorRequestId } from "../../lib/errors";
-import { humanizeError, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
+import { ApiError } from "../../lib/errors";
+import { errorLine, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
 import { openFileSink, SinkTooLarge, type FileSink } from "../../lib/fileSink";
 import { isOpAbsent } from "../../lib/opAbsent";
 
@@ -67,9 +67,7 @@ type Export =
  *  its request id. */
 function refusalLine(error: unknown): string {
   if (isRolloutIncomplete(error) || isOpAbsent(error)) return ROLLOUT_LINE;
-  const line = humanizeError(error);
-  const rid = errorRequestId(error);
-  return rid && !line.includes(rid) ? `${line} Request id ${rid}.` : line;
+  return errorLine(error, { bare: false });
 }
 
 function sizesOf(error: unknown): [string, number][] {

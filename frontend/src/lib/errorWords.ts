@@ -387,12 +387,11 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   return withTail(text, retryTail(err, read));
 }
 
-/** An inline line's reason ("Couldn't load …:"): the bare words and, when the failure
- *  carried one, the request id, since the sentence may ask the reader to send it. A read
- *  passes `read`; without it the line keeps the write warning, as `humanizeError` does. */
-export function errorLine(err: unknown, opts: { read?: boolean } = {}): string {
+/** Include the request id once. Inline callers supply their own lead-in by default.
+ *  A standalone alert keeps the full sentence with `bare: false`. */
+export function errorLine(err: unknown, opts: HumanizeOptions = {}): string {
   const rid = errorRequestId(err);
-  const text = humanizeError(err, { bare: true, read: opts.read === true });
+  const text = humanizeError(err, { ...opts, bare: opts.bare ?? true });
   return rid && !text.includes(rid) ? withTail(text, `Request id ${rid}.`) : text;
 }
 
