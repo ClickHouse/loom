@@ -130,7 +130,7 @@ class Attempt:
 @dataclass(frozen=True)
 class Drill:
     """The newest restore drill: whether it passed, when it ended, and its report without
-    the scope timings (`loom restore-drill record`)."""
+    the per-scope maps (`loom restore-drill record`)."""
 
     passed: bool
     finished_at: datetime

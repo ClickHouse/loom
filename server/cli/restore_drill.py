@@ -20,8 +20,10 @@ before the restore writes there. Steps, each timed:
    on;
 3. build every `hnsw` index whose build has not ended for its newest reset (one the
    reconcile reset, or one restored mid-build), with the build passes run in this process,
-   until each is ready or failed or the recovery time is spent. An index whose build had
-   failed or was held for that reset is left as found, and only named in the report;
+   each class on a task of its own at its worker's interval, until each is ready or failed
+   or the recovery time is spent. An index whose build had failed or was held for that
+   reset is left as found, and only named in the report; so is one no worker would build:
+   with every index switched off, or of an org that takes no work;
 4. load each ready index's graphs once, as a replica's first search does, and check each
    still reads within the rescoring bound its build was called ready under (the graph files
    restored with its parts);
@@ -57,7 +59,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from server import __version__
-from server.cli._ch import run_connected, writes
+from server.cli._ch import ClickHouseUnreachable, OrgNotHeld, run_connected, writes
 from server.core.backup_groups import (
     GROUPS,
     RECOVERY_TIME,
@@ -71,13 +73,12 @@ from server.core.error_summary import error_with_code
 if TYPE_CHECKING:
     from server.cli.journal_replay import JournalRun
     from server.cli.restore import StepTime
+    from server.core.backup_points import PointRow
     from server.core.vectors.index.build import Plane
     from server.core.vectors.index.domain import IndexState
     from server.workers.pass_context import PassContext
 
 CAPACITY_CLASSES: Final = get_args(CapacityClass)
-# The pause between two build passes of the rebuild step, as the worker's own cadence.
-REBUILD_POLL_S: Final = 1.0
 # The most scopes each of the report's per-scope maps names one by one.
 NAMED_SCOPES: Final = 10_000
 OWN_POSTGRES: Final = (
@@ -108,7 +109,10 @@ class IndexRebuild(_Model):
     reset: int  # scopes left to build after the reconcile: reset, or restored mid-build
     rebuilt: int  # of those, ready again
     failed: int
-    seconds: float  # from the first build pass to the last scope ready
+    # of those, the scopes no build pass takes, left as found: every index is switched
+    # off, or the org takes no work
+    not_taken: int
+    seconds: float  # from the first build pass until the class's rebuild ended
 
 
 class DrillReport(_Model):
@@ -132,8 +136,9 @@ class DrillReport(_Model):
     # `<class>:<org>/<namespace>` -> its graphs' load, in seconds
     scopes_warm_s: dict[str, float] = Field(default_factory=dict, max_length=NAMED_SCOPES)
     # `<class>:<org>/<namespace>` -> why its index is not ready: `failed` or `not rebuilt`
-    # for one the drill built, `failed before the drill` or `held before the drill` for
-    # one it left as found
+    # for one the drill built; `failed before the drill` or `held before the drill` for
+    # one it left as found, and `switched off` or `org takes no work` for one no build
+    # pass takes
     scopes_not_ready: dict[str, str] = Field(default_factory=dict, max_length=NAMED_SCOPES)
     # each step that raised or noted a failure: its error's type and code, never a value
     errors: list[str] = []
@@ -157,7 +162,7 @@ def verdict(report: DrillReport) -> list[str]:
     for cls, r in sorted(report.index_rebuild.items()):
         if r.failed:
             reasons.append(f"{cls}: {r.failed} of {r.reset} reset scopes failed their build")
-        if left := r.reset - r.rebuilt - r.failed:
+        if left := r.reset - r.not_taken - r.rebuilt - r.failed:
             reasons.append(f"{cls}: {left} of {r.reset} reset scopes not rebuilt")
     found = sum(r.reset for r in report.index_rebuild.values())
     if report.index_resets > found:
@@ -183,9 +188,11 @@ def _seconds(s: float) -> timedelta:
 @dataclass
 class Measured:
     """What the steps after the restore found, in one connection: filled as they run, so a
-    connection that fails keeps what was measured before."""
+    connection that fails keeps what was measured before. The reconcile's exit is 2 until
+    the steps begin, as `loom reconcile`'s is until it connects: a store was unreachable,
+    and no record was replayed."""
 
-    reconcile_exit: int = 1
+    reconcile_exit: int = 2
     reconcile_steps: list[StepTime] = field(default_factory=list)
     reconcile_s: float = 0.0
     census_s: float = 0.0
@@ -212,7 +219,8 @@ def scope_id(cls: str, state: IndexState) -> str:
 
 def reached(state: IndexState) -> str:
     """The value a scope's build reached for its newest reset, `ready`, `failed` or `held`;
-    '' while it is still to build: begun for an older reset, queued or building."""
+    '' while it is still to build: begun for an older reset, queued, building, or `off`,
+    from which a build begins while indexes are on."""
     from server.core.vectors.index import domain as vi
 
     if state.detail.get("reset") != state.reset:
@@ -236,17 +244,25 @@ async def rebuild(
 ) -> tuple[dict[str, IndexRebuild], dict[str, str]]:
     """Every `hnsw` scope whose build has not ended for its newest reset, built by the
     class's build pass run in this process until each is ready or failed or `deadline`
-    (monotonic) passes: one entry per class with such a scope. A scope whose build had
-    failed or was held for its newest reset is left as found: the reconcile did not reset
-    it, and a failed build stays failed until its method is set again. Also each scope
-    that is not ready at the end, with why (`DrillReport.scopes_not_ready`). A held build
-    of a scope being built is not an end: it may wait for a build slot. Each pass is bound
-    as a worker pass resuming from the cursor the class's previous pass left, so the
-    hourly orphan sweep runs hourly here too. A pass that raises or notes a failure ends
-    its class's rebuild, its cause in `errors`: polling on would wait out the deadline,
-    since such a pass leaves its scopes as they were."""
+    (monotonic) passes: one entry per class with such a scope. Each class runs on a task of
+    its own and waits the worker's interval (`build.PASS_INTERVAL_SECONDS`) after each pass,
+    as the class's worker does on a recovering deployment, so the rebuild takes as long as
+    theirs would. Each pass is bound as a worker pass resuming from the cursor the class's
+    previous pass left, so the hourly orphan sweep runs hourly here too.
+
+    A scope whose build had failed or was held for its newest reset is left as found: the
+    reconcile did not reset it, and a failed build stays failed until its method is set
+    again. So is a scope no pass takes, as no worker would build it: every index is
+    switched off (`budget.switched_off`), or its org takes no work
+    (`org_registry.takes_work`); it counts in its class's `not_taken`. A held build of a
+    scope being built is not an end: it waits for room in the memory budget, then for a
+    recall-check slot. A pass that raises or notes a failure ends its class's rebuild, its
+    cause in `errors`: polling on would wait out the deadline, since such a pass leaves its
+    scopes as they were. Also each scope that is not ready at the end, with why
+    (`DrillReport.scopes_not_ready`)."""
+    from server.core import org_registry
     from server.core.ch import set_query_tag
-    from server.core.vectors.index import build
+    from server.core.vectors.index import budget, build
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as index_state
     from server.workers import pass_context
@@ -257,69 +273,78 @@ async def rebuild(
         for scope in sorted(scopes)[: NAMED_SCOPES - len(not_ready)]:
             not_ready[scope] = why
 
+    off = budget.switched_off()
+    # None while the orgs that take work cannot be read: the passes then decide.
+    refused = await org_registry.work_refused()
+
+    def untaken(s: IndexState) -> str:
+        if off:
+            return "switched off"
+        if refused is not None and not org_registry.takes_work(s.org, refused):
+            return "org takes no work"
+        return ""
+
     pending: dict[str, set[str]] = {}
+    not_taken: Counter[str] = Counter()
     for cls, plane in by_class.items():
         scopes: set[str] = set()
         for s in await index_state.build_states(plane.spec):
             if s.method != vi.HNSW:
                 continue
-            if not (end := reached(s)):
-                scopes.add(scope_id(cls, s))
-            elif end != vi.READY:
-                name({scope_id(cls, s)}, f"{end} before the drill")
-        if scopes:
+            scope = scope_id(cls, s)
+            if end := reached(s):
+                if end != vi.READY:
+                    name({scope}, f"{end} before the drill")
+            elif why := untaken(s):
+                not_taken[cls] += 1
+                name({scope}, why)
+            else:
+                scopes.add(scope)
+        if scopes or not_taken[cls]:
             pending[cls] = scopes
-    reset = {cls: len(scopes) for cls, scopes in pending.items()}
-    counts: dict[str, Counter[str]] = {cls: Counter() for cls in pending}
-    seconds: dict[str, float] = {}
-    cursors: dict[str, str] = {}
     start = time.monotonic()
-    try:
-        while any(pending.values()) and time.monotonic() < deadline:
-            for cls, scopes in pending.items():
-                if not scopes:
-                    continue
-                plane = by_class[cls]
-                set_query_tag(f"restore_drill.rebuild.{cls}")
-                ctx = pass_context.begin(f"restore_drill.{cls}", resume_cursor=cursors.get(cls, ""))
-                why = ""
-                try:
-                    outcome = await build.run_once(plane)
-                except Exception as e:  # noqa: BLE001 — a failing pass ends the class's rebuild, a finding of the drill
-                    why = f"failed: {error_with_code(e)}"
-                else:
-                    cursors[cls] = ctx.cursor or ctx.resume_cursor
-                    for s in await index_state.build_states(plane.spec):
-                        scope = scope_id(cls, s)
-                        if scope in scopes and (end := reached(s)) in (vi.READY, vi.FAILED):
-                            counts[cls][end] += 1
-                            scopes.discard(scope)
-                            if end == vi.FAILED:
-                                name({scope}, "failed")
-                    why = noted(ctx, outcome)
-                if why:
-                    _failure(errors, f"the {cls} build pass {why}")
-                    name(scopes, "not rebuilt")
-                    scopes.clear()
-                if not scopes:
-                    seconds[cls] = time.monotonic() - start
-            if any(pending.values()):
-                await asyncio.sleep(REBUILD_POLL_S)
-    finally:
-        pass_context.clear()
-        set_query_tag("")
-    for scopes in pending.values():
+
+    async def build_class(cls: str, scopes: set[str]) -> IndexRebuild:
+        """The class's rebuild; its pass binding and query tag end with its task."""
+        plane = by_class[cls]
+        set_query_tag(f"restore_drill.rebuild.{cls}")
+        reset, cursor = len(scopes), ""
+        ends: Counter[str] = Counter()
+        while scopes and time.monotonic() < deadline:
+            ctx = pass_context.begin(f"restore_drill.{cls}", resume_cursor=cursor)
+            try:
+                outcome = await build.run_once(plane)
+                states = await index_state.build_states(plane.spec)
+            except Exception as e:  # noqa: BLE001 — a failing pass ends the class's rebuild, a finding of the drill
+                why = f"failed: {error_with_code(e)}"
+            else:
+                cursor = ctx.cursor or ctx.resume_cursor
+                for s in states:
+                    scope = scope_id(cls, s)
+                    if scope in scopes and (end := reached(s)) in (vi.READY, vi.FAILED):
+                        ends[end] += 1
+                        scopes.discard(scope)
+                        if end == vi.FAILED:
+                            name({scope}, "failed")
+                why = noted(ctx, outcome)
+            if why:
+                _failure(errors, f"the {cls} build pass {why}")
+                break
+            if scopes:
+                left = max(0.0, deadline - time.monotonic())
+                await asyncio.sleep(min(build.PASS_INTERVAL_SECONDS, left))
         name(scopes, "not rebuilt")
-    rebuilt = {
-        cls: IndexRebuild(
-            reset=reset[cls],
-            rebuilt=counts[cls][vi.READY],
-            failed=counts[cls][vi.FAILED],
-            seconds=round(seconds.get(cls, time.monotonic() - start), 3),
+        return IndexRebuild(
+            reset=reset + not_taken[cls],
+            rebuilt=ends[vi.READY],
+            failed=ends[vi.FAILED],
+            not_taken=not_taken[cls],
+            seconds=round(time.monotonic() - start, 3),
         )
-        for cls in reset
-    }
-    return rebuilt, not_ready
+
+    async with asyncio.TaskGroup() as tasks:
+        classes = {cls: tasks.create_task(build_class(cls, s)) for cls, s in pending.items()}
+    return {cls: task.result() for cls, task in classes.items()}, not_ready
 
 
 async def warm_up(
@@ -347,7 +372,7 @@ async def warm_up(
                 if time.monotonic() >= deadline:
                     unloaded += 1
                     continue
-                scope = f"{cls}:{s.org}/{s.namespace}"
+                scope = scope_id(cls, s)
                 start = time.monotonic()
                 try:
                     for key in await store.sample(s.org, s.namespace, model=model, vectors=1):
@@ -432,6 +457,7 @@ async def measure(
     from server.cli import journal_replay, restore
 
     start = time.monotonic()
+    out.reconcile_exit = 1  # a reconcile that raises fails the run
     try:
         out.reconcile_exit = await restore.reconcile(
             "clickhouse",
@@ -510,7 +536,11 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
                 lambda ch: measure(ch, journal, measured, deadline=deadline, by_class=planes()),
                 org_free=writes("reconciles and rebuilds the drill deployment's restored copy"),
             )
-        except Exception as e:  # noqa: BLE001 — a connection that fails after the restore is the drill's finding, in its report
+        # The connect and its acceptance check refuse with SystemExits, which `except
+        # Exception` misses.
+        except (ClickHouseUnreachable, OrgNotHeld, Exception) as e:  # noqa: BLE001 — a connection that fails after the restore is the drill's finding, in its report
+            if isinstance(e, SystemExit):
+                print(f"loom restore-drill: {str(e).strip().removeprefix('✗ ')}", file=sys.stderr)
             _failure(measured.errors, f"the connection failed: {error_with_code(e)}")
         finally:
             restore.end_report(
@@ -581,7 +611,7 @@ def read_report(path: Path) -> DrillReport:
         raise ValueError(f"not a restore drill report: {where}: {first['msg']}") from None
 
 
-def drill_row(report: DrillReport, *, actor: str) -> Any:
+def drill_row(report: DrillReport, *, actor: str) -> PointRow:
     """The `drill` row of `loom.backup_points` for `report`: its detail is the report
     without the per-scope maps, whose scope ids stay in the operator's file."""
     from server.core.backup_points import DRILL, PointRow
@@ -647,7 +677,7 @@ def _add_restore_drill_parser(sub: Any) -> None:
 
 def _refusal(args: argparse.Namespace) -> tuple[list[tuple[str, str]], str]:
     """The (group, path) pairs, or why the drill may not start: before anything is
-    restored, the paths pass every check of `loom backup restore`'s, and name every group."""
+    restored, the paths pass every check `loom backup restore` makes, and name every group."""
     from server.cli.backup import restore_refusal
     from server.cli.hygiene import bucket_client_installed
     from server.cli.restore_report import refusal

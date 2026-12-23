@@ -1968,7 +1968,8 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
   its `errors` name a build pass that failed. Indexes not rebuilt within the recovery time
   on a drill deployment smaller than production want its `vector_index_memory_budget_bytes`
   and `vector_index_builds_in_flight` at production's. An index named `failed before the
-  drill` or `held before the drill` was so before the restore and fails no drill.
+  drill` or `held before the drill` was so before the restore, and one named `switched off`
+  or `org takes no work` is one no worker would build; none of them fails a drill.
 - `a ready vector index did not load its graphs or reads past the rescoring bound`: the
   drill's error output names the index whose load failed; otherwise a graph index's files
   did not restore with its parts. Check that the backup destination keeps every file of a

@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import json
 import stat
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,14 +20,15 @@ from pydantic import ValidationError
 
 from server import __version__
 from server.cli import backup, restore, restore_drill
+from server.cli._ch import ClickHouseUnreachable
 from server.cli.restore import StepTime
 from server.cli.restore_drill import DrillReport, DrillTimings, IndexRebuild, drill_row
-from server.core import backup_points
+from server.core import backup_points, org_registry
 from server.core import governance_journal_store as journal_store
 from server.core.backup_groups import GROUPS, RECOVERY_TIME, backup_path
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import migration_number
-from server.core.vectors.index import build
+from server.core.vectors.index import budget, build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
@@ -65,8 +67,8 @@ def _report(**fields: Any) -> DrillReport:
         "census_rows": 0,
         "index_resets": 3,
         "index_rebuild": {
-            "documents": IndexRebuild(reset=3, rebuilt=3, failed=0, seconds=120.0),
-            "memory": IndexRebuild(reset=1, rebuilt=1, failed=0, seconds=30.0),
+            "documents": IndexRebuild(reset=3, rebuilt=3, failed=0, not_taken=0, seconds=120.0),
+            "memory": IndexRebuild(reset=1, rebuilt=1, failed=0, not_taken=0, seconds=30.0),
         },
         "graphs_restored": True,
         "scopes_warm_s": {"documents:acme/docs": 1.5},
@@ -94,7 +96,9 @@ def test_a_drill_that_meets_every_condition_passes() -> None:
         (
             {
                 "index_rebuild": {
-                    "documents": IndexRebuild(reset=41, rebuilt=38, failed=0, seconds=9.0)
+                    "documents": IndexRebuild(
+                        reset=41, rebuilt=38, failed=0, not_taken=0, seconds=9.0
+                    )
                 },
                 "index_resets": 41,
             },
@@ -103,7 +107,9 @@ def test_a_drill_that_meets_every_condition_passes() -> None:
         (
             {
                 "index_rebuild": {
-                    "documents": IndexRebuild(reset=3, rebuilt=2, failed=1, seconds=9.0)
+                    "documents": IndexRebuild(
+                        reset=3, rebuilt=2, failed=1, not_taken=0, seconds=9.0
+                    )
                 }
             },
             "documents: 1 of 3 reset scopes failed their build",
@@ -151,10 +157,16 @@ def test_the_report_needs_its_loom_version_and_its_own_format() -> None:
 
 
 def _state(
-    ns: str, build_value: str, *, reset: int, built_for: int, method: str = vi.HNSW
+    ns: str,
+    build_value: str,
+    *,
+    reset: int,
+    built_for: int,
+    method: str = vi.HNSW,
+    org: str = "acme",
 ) -> IndexState:
     return IndexState(
-        org="acme",
+        org=org,
         namespace=ns,
         method=method,
         method_age_ms=0,
@@ -187,9 +199,22 @@ class _Planes:
         return {}
 
 
+@pytest.fixture(autouse=True)
+def refused_orgs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The orgs that take no work (`org_registry.work_refused`): none unless a case adds
+    one."""
+    refused: list[str] = []
+
+    async def work_refused() -> list[str]:
+        return refused
+
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    return refused
+
+
 @pytest.fixture
 def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(restore_drill, "REBUILD_POLL_S", 0)
+    monkeypatch.setattr(build, "PASS_INTERVAL_SECONDS", 0)
 
 
 def test_the_rebuild_reports_each_class_it_built_again(
@@ -263,7 +288,8 @@ def test_a_restored_index_that_failed_or_was_held_for_its_reset_is_left_and_name
 def test_a_build_held_while_it_is_built_again_is_waited_for(
     monkeypatch: pytest.MonkeyPatch, no_wait: None
 ) -> None:
-    """A reset index held behind a taken build slot begins once the slot frees."""
+    """A reset index whose filled build is held, waiting for room in the memory budget and
+    then for a recall-check slot, is waited for until it is ready."""
     fake = _Planes(
         {
             "documents": [
@@ -278,6 +304,157 @@ def test_a_build_held_while_it_is_built_again_is_waited_for(
     out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), []))
     assert (out["documents"].reset, out["documents"].rebuilt) == (1, 1)
     assert not_ready == {} and fake.passes == {"documents": 2}
+
+
+def test_with_every_index_switched_off_no_scope_is_built_or_fails_the_drill(
+    monkeypatch: pytest.MonkeyPatch, no_wait: None
+) -> None:
+    """With the memory budget at 0 each build pass turns every `hnsw` index off: the drill
+    builds none, as no worker would, and still counts the scopes the reconcile reset."""
+    fake = _Planes(
+        {
+            "documents": [
+                [
+                    _state("a", vi.READY, reset=7, built_for=5),
+                    _state("b", vi.OFF, reset=7, built_for=7),
+                ]
+            ]
+        }
+    )
+    monkeypatch.setattr(budget, "switched_off", lambda: True)
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", fake.run_once)
+    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), []))
+    assert fake.passes == {"documents": 0}
+    assert out["documents"].model_dump(exclude={"seconds"}) == {
+        "reset": 2,
+        "rebuilt": 0,
+        "failed": 0,
+        "not_taken": 2,
+    }
+    assert not_ready == {"documents:acme/a": "switched off", "documents:acme/b": "switched off"}
+    report = _report(index_rebuild=out, index_resets=2, scopes_not_ready=not_ready)
+    assert restore_drill.verdict(report) == []
+
+
+def test_a_scope_of_an_org_that_takes_no_work_is_left_and_named(
+    monkeypatch: pytest.MonkeyPatch, no_wait: None, refused_orgs: list[str]
+) -> None:
+    """A suspended or deleting org's index is built by no worker: the drill leaves it as
+    found, builds the others, and counts it among the scopes the reconcile reset."""
+    refused_orgs.append("globex")
+    fake = _Planes(
+        {
+            "documents": [
+                [
+                    _state("a", vi.READY, reset=7, built_for=5),
+                    _state("b", vi.READY, reset=7, built_for=5, org="globex"),
+                ],
+                [
+                    _state("a", vi.READY, reset=7, built_for=7),
+                    _state("b", vi.READY, reset=7, built_for=5, org="globex"),
+                ],
+            ]
+        }
+    )
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", fake.run_once)
+    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), []))
+    assert out["documents"].model_dump(exclude={"seconds"}) == {
+        "reset": 2,
+        "rebuilt": 1,
+        "failed": 0,
+        "not_taken": 1,
+    }
+    assert not_ready == {"documents:globex/b": "org takes no work"}
+    assert fake.passes == {"documents": 1}
+    report = _report(index_rebuild=out, index_resets=2, scopes_not_ready=not_ready)
+    assert restore_drill.verdict(report) == []
+
+
+def test_orgs_that_cannot_be_read_leave_every_scope_to_the_passes(
+    monkeypatch: pytest.MonkeyPatch, no_wait: None
+) -> None:
+    """An unread org registry takes no scope out of the rebuild: a drill that left them
+    would pass without building them."""
+
+    async def unread() -> None:
+        return None
+
+    fake = _Planes(
+        {
+            "documents": [
+                [_state("a", vi.BUILDING, reset=3, built_for=3)],
+                [_state("a", vi.READY, reset=3, built_for=3)],
+            ]
+        }
+    )
+    monkeypatch.setattr(org_registry, "work_refused", unread)
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", fake.run_once)
+    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), []))
+    assert (out["documents"].rebuilt, out["documents"].not_taken) == (1, 0)
+    assert not_ready == {}
+
+
+def test_each_class_builds_on_its_own_task_and_waits_the_workers_interval_after_a_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recovering deployment's two workers build at the same time, each waiting its
+    interval after each pass: a drill that built the classes in turn, or ran its passes
+    back to back, would time a shorter rebuild than theirs. The memory pass here ends only
+    once the documents class ran its second pass, after its pause."""
+    fake = _Planes(
+        {
+            "documents": [
+                [_state("d", vi.BUILDING, reset=3, built_for=3)],
+                [_state("d", vi.BUILDING, reset=3, built_for=3)],
+                [_state("d", vi.READY, reset=3, built_for=3)],
+            ],
+            "memory": [
+                [_state("m", vi.BUILDING, reset=3, built_for=3)],
+                [_state("m", vi.READY, reset=3, built_for=3)],
+            ],
+        }
+    )
+    second_documents_pass = asyncio.Event()
+
+    async def run_once(plane: Any) -> dict[str, int]:
+        await fake.run_once(plane)
+        if plane.spec.name == "memory":
+            await asyncio.wait_for(second_documents_pass.wait(), timeout=10)
+        elif fake.passes["documents"] == 2:
+            second_documents_pass.set()
+        return {}
+
+    pauses: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", run_once)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    errors: list[str] = []
+    out, not_ready = asyncio.run(
+        restore_drill.rebuild(fake.planes, time.monotonic() + 3600, errors)
+    )
+    assert errors == [] and not_ready == {}
+    assert {cls: r.rebuilt for cls, r in out.items()} == {"documents": 1, "memory": 1}
+    assert pauses == [build.PASS_INTERVAL_SECONDS]
+
+
+def test_the_pause_after_a_pass_ends_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _Planes({"documents": [[_state("a", vi.BUILDING, reset=3, built_for=3)]]})
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", fake.run_once)
+    began = time.monotonic()
+    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, began + 0.2, []))
+    assert time.monotonic() - began < build.PASS_INTERVAL_SECONDS / 2
+    assert (out["documents"].rebuilt, fake.passes) == (0, {"documents": 1})
+    assert not_ready == {"documents:acme/a": "not rebuilt"}
 
 
 def test_nothing_reset_reports_no_class_and_no_rebuild_time(
@@ -301,6 +478,7 @@ def test_a_rebuild_stops_at_the_deadline_leaving_the_rest_not_rebuilt(
         "reset": 1,
         "rebuilt": 0,
         "failed": 0,
+        "not_taken": 0,
     }
     assert not_ready == {"documents:acme/a": "not rebuilt"}
 
@@ -766,20 +944,28 @@ def test_a_connection_that_fails_after_the_restore_still_writes_both_reports(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """`run_connected` refuses with a SystemExit when it cannot connect: the drill still
+    writes both reports, the reconcile's exit 2, as no record was replayed."""
+
     def run_connected(go: Any, **_: Any) -> Any:
         drill_env["connections"] += 1
-        raise ConnectionError("ClickHouse of acme refused the connection")
+        raise ClickHouseUnreachable(
+            "  ✗ could not connect to ClickHouse at ch.example.com:8123 (refused): run this "
+            "where the deployment's LOOM_CH_* settings are set"
+        )
 
     monkeypatch.setattr(restore_drill, "run_connected", run_connected)
     path = tmp_path / "drill.json"
     assert restore_drill.run("10m", PATHS, path) == 1
     report = DrillReport.model_validate_json(path.read_text())
-    assert report.verdict == "failed" and report.reconcile_exit == 1
-    assert report.errors == ["the connection failed: ConnectionError"]
+    assert report.verdict == "failed" and report.reconcile_exit == 2
+    assert report.errors == ["the connection failed: ClickHouseUnreachable"]
     assert report.errors[0] in report.reasons
     assert report.timings.migrate_s == 15.0 and report.timings.restore_s == 100.0
-    assert (tmp_path / "drill.json.reconcile.json").exists()
-    assert "the connection failed" in capsys.readouterr().err
+    reconciled = json.loads((tmp_path / "drill.json.reconcile.json").read_text())
+    assert restore._UNMET[2] in reconciled["recovery_target_reasons"]
+    err = capsys.readouterr().err
+    assert "the connection failed" in err and "could not connect to ClickHouse" in err
 
 
 def test_a_refused_restore_stops_the_drill_with_no_report(

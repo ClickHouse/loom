@@ -109,12 +109,12 @@ class Production:
         return drill | {"LOOM_PG_DSN": dsn}
 
 
-@pytest.fixture(params=["clickhouse", "postgres"])
+@pytest.fixture
 def production(request: pytest.FixtureRequest) -> Iterator[Production]:
-    """A deployment of its own under the authority the case names, in databases of its
-    own, its workers on so the drainer fills the journal, once the journal's coverage starts
-    a reconcile's margin before now: a backup taken earlier would replay from before the
-    journal's first record."""
+    """A deployment of its own under the authority the case names (`request.param`), in
+    databases of its own, its workers on so the drainer fills the journal, once the
+    journal's coverage starts a reconcile's margin before now: a backup taken earlier
+    would replay from before the journal's first record."""
     from server.cli.restore import margin
 
     authority = request.param
@@ -223,17 +223,12 @@ def _drill_rows(database: str) -> list[tuple[Any, ...]]:
         client.close()
 
 
-def test_a_drill_restores_every_group_makes_the_erasure_again_and_passes(
-    production: Production, tmp_path: Path
-) -> None:
-    """Fails when the drill does not restore the paths `loom backup run` printed into an
-    empty ClickHouse with stores of its own, when its reconcile does not read an erasure
-    from the journal's copy or make it again, or its census finds a row of it, when under
-    the Postgres authority the reset `hnsw` index is not built again and loaded within the
-    drill's time, when the report lacks a step's time or does not pass, or when `record`
-    writes no passed drill row."""
+def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str, Any]:
+    """A memory and a document written in `org`'s team namespace, every group backed up,
+    the namespace erased, and the drill run from the paths into the second ClickHouse: its
+    report, once it passed with each step timed, its reconcile read the erasure's records
+    from the journal's copy and made them again, and `record` wrote a passed drill row."""
     url, env = production.url, production.env
-    org = unique_org("drill")
     admin = token(org, TEAM, f"sa:admin-{uuid.uuid4().hex[:6]}", role="admin")
     at = {"org": org, "namespace": TEAM}
     _ok(
@@ -257,9 +252,6 @@ def test_a_drill_restores_every_group_makes_the_erasure_again_and_passes(
             },
         )
     )
-    postgres = production.authority == "postgres"
-    if postgres:
-        _library(url, org)
     paths = _backup(env)
 
     erased = datetime.now(UTC)
@@ -290,7 +282,7 @@ def test_a_drill_restores_every_group_makes_the_erasure_again_and_passes(
         f"--report={report_path}",
     )
     assert run.returncode == 0, journal.output(run)
-    report = json.loads(report_path.read_text())
+    report: dict[str, Any] = json.loads(report_path.read_text())
     assert (report["verdict"], report["reasons"], report["errors"]) == ("passed", [], [])
     assert (report["reconcile_exit"], report["census_rows"]) == (0, 0)
     assert set(report["points"]) == set(GROUPS)
@@ -304,16 +296,45 @@ def test_a_drill_restores_every_group_makes_the_erasure_again_and_passes(
     reconciled = json.loads(report_path.with_name("drill.json.reconcile.json").read_text())
     statuses = {r["record_id"]: r["status"] for r in reconciled["restrictive"]}
     assert {statuses.get(r) for r in records} <= {"applied", "skipped"}, statuses
-    if not postgres:
-        assert report["removals_applied"] >= 1
-    else:
-        rebuilt = report["index_rebuild"]["documents"]
-        assert report["index_resets"] >= 1 and rebuilt["reset"] >= 1, report
-        assert (rebuilt["rebuilt"], rebuilt["failed"]) == (rebuilt["reset"], 0), report
-        assert timings["index_rebuild_s"] > 0, timings
-        assert f"documents:{org}/{LIBRARY}" in report["scopes_warm_s"], report
-        assert report["scopes_not_ready"] == {}, report
 
     recorded = journal.cli(env, "restore-drill", "record", f"--report={report_path}")
     assert recorded.returncode == 0, journal.output(recorded)
     assert ("completed", "passed") in _drill_rows(production.database)
+    return report
+
+
+@pytest.mark.parametrize("production", ["clickhouse"], indirect=True)
+def test_a_drill_from_a_copy_of_a_bucket_journal_makes_the_erasure_again_and_passes(
+    production: Production, tmp_path: Path
+) -> None:
+    """Fails when the drill does not restore the paths `loom backup run` printed into an
+    empty ClickHouse with a bucket of its own, when its reconcile does not read the erasure
+    from the copy of the journal that bucket holds or does not apply it again, or its census
+    finds a row of it, when the report lacks a step's time or does not pass, or when
+    `record` writes no passed drill row."""
+    report = _drill_passes(production, unique_org("drill"), tmp_path)
+    assert report["removals_applied"] >= 1, report
+
+
+@pytest.mark.parametrize("production", ["postgres"], indirect=True)
+def test_a_drill_beside_a_copy_of_postgres_builds_the_reset_index_again_and_passes(
+    production: Production, tmp_path: Path
+) -> None:
+    """Fails when the drill does not restore the paths `loom backup run` printed into an
+    empty ClickHouse beside a copy of the deployment's Postgres, when its reconcile does not
+    make the erasure again, when the `hnsw` index the reconcile reset is not built again
+    and loaded within the drill's time, when an index is left not ready, when the report
+    lacks a step's time or does not pass, or when `record` writes no passed drill row."""
+    org = unique_org("drill")
+    _library(production.url, org)
+    report = _drill_passes(production, org, tmp_path)
+    rebuilt = report["index_rebuild"]["documents"]
+    assert report["index_resets"] >= 1 and rebuilt["reset"] >= 1, report
+    assert (rebuilt["rebuilt"], rebuilt["failed"], rebuilt["not_taken"]) == (
+        rebuilt["reset"],
+        0,
+        0,
+    ), report
+    assert report["timings"]["index_rebuild_s"] > 0, report
+    assert f"documents:{org}/{LIBRARY}" in report["scopes_warm_s"], report
+    assert report["scopes_not_ready"] == {}, report

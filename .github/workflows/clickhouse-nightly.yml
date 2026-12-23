@@ -6,9 +6,23 @@ name: ClickHouse nightly
 # two replicas, one lost with its disk, under each storage authority. A restore drill of
 # every group into a second ClickHouse, under each storage authority. Each job's file is
 # the only evidence for what it covers, so a skipped case fails the job (tests/_no_skips.py).
+# It runs each night, and on a pull request that changes what it tests.
 on:
   schedule:
     - cron: "17 3 * * *"
+  pull_request:
+    paths:
+      - .github/workflows/clickhouse-nightly.yml
+      - dev/clickhouse_mixed_pair.sh
+      - dev/clickhouse-ci/mixed-pair/**
+      - server/cli/restore_drill.py
+      - server/cli/upgrade_check.py
+      - tests/_no_skips.py
+      - tests/integration/_journal.py
+      - tests/integration/_replica_shapes.py
+      - tests/integration/test_clickhouse_mixed_versions.py
+      - tests/integration/test_restore_drill.py
+      - tests/integration/test_two_replica_recovery.py
   workflow_dispatch:
 
 permissions:
@@ -16,7 +30,7 @@ permissions:
 
 concurrency:
   group: clickhouse-nightly-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   clickhouse:

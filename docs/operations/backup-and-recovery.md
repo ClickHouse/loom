@@ -344,10 +344,14 @@ It runs and times each step:
    provider to revoke a grant: production still serves on those grants;
 3. the build of every `hnsw` vector index whose build has not ended for its newest reset
    (one the reconcile reset, or one restored mid-build), by the build passes run in the
-   command itself, until each is ready or failed or the recovery time is spent. An index
-   whose build had failed or was held for that reset is left as it was, since the
-   reconcile did not reset it. A pass that fails, or that notes a failure such as an
-   unread memory budget, ends its vector class's rebuild, and the report names the step
+   command itself, until each is ready or failed or the recovery time is spent. Each vector
+   class builds at the same time as the other and waits its worker's interval after each
+   pass, as the two workers of a recovering deployment do, so the rebuild takes as long as
+   theirs would. An index whose build had failed or was held for that reset is left as it
+   was, since the reconcile did not reset it. So is one no worker would build: with every
+   index turned off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0`), or of an org that takes no
+   work (suspended or being deleted). A pass that fails, or that notes a failure such as
+   an unread memory budget, ends its vector class's rebuild, and the report names the step
    and the error type;
 4. the load of each ready index's graphs, as a replica's first search does, and a check that
    each still reads within the rescoring bound its build was called ready under: a part
@@ -365,10 +369,11 @@ It runs and times each step:
 The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
 census finds no row, every index it built is ready again, every ready index kept its graphs
 and no step failed. The report (`drill.json`, owner-only) holds each step's seconds, the
-rebuild per vector class with the count of indexes the reconcile reset, each index that is
-not ready with why (`scopes_not_ready`: `failed`, `not rebuilt`, `failed before the drill`
-or `held before the drill`), ids and the verdict with a reason for each failed condition;
-it never holds a value. The command exits 0 when the drill passed and 1 when it failed.
+rebuild per vector class with the count of indexes the reconcile reset and of those no
+worker would build, each index that is not ready with why (`scopes_not_ready`: `failed`,
+`not rebuilt`, `failed before the drill`, `held before the drill`, `switched off` or
+`org takes no work`), ids and the verdict with a reason for each failed condition; it
+never holds a value. The command exits 0 when the drill passed and 1 when it failed.
 Tear the drill deployment down afterwards.
 
 On production, record the report:

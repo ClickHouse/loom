@@ -4,10 +4,11 @@ governance journal, and then a grant revocation; ch-1 is lost with its disk two 
 later, and its server stops. ch-2 comes back alone, drops the lost replica from both Loom
 databases and from the cluster Loom reads through, and reconciles from the time it
 stopped. The report makes again or lists to make again every restrictive change the
-journal holds, and places the grant revocation after the journal's end when the journal
-lacks it. Once what it lists is made again through a server no client uses, that server
-refuses the revoked token and serves no deleted memory. A new replica then joins in place
-of the lost one under its name.
+journal holds. Under the ClickHouse authority it places the grant revocation after the
+journal's end when the journal lacks it; under the Postgres authority, whose outbox
+outlives ch-1, it drains the revocation and makes it again or lists it. Once what it lists
+is made again through a server no client uses, that server refuses the revoked token and
+serves no deleted memory. A new replica then joins in place of the lost one under its name.
 
 Under the ClickHouse authority the journal is a bucket on a local S3-compatible store
 (`LOOM_TEST_S3_ENDPOINT`); under the Postgres authority it is Postgres (`LOOM_PG_DSN`).
@@ -280,9 +281,10 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
 ) -> None:
     """Fails when a step of the runbook fails on the surviving replica, when its reconcile
     neither makes again nor lists a restrictive change the journal holds, or places one
-    it does not hold before the journal's end, when the surviving replica serves a revoked
-    token or a deleted memory once the reconcile's checklist is done, or when the new
-    replica cannot take the lost one's name."""
+    it does not hold before the journal's end, or under the Postgres authority leaves out
+    one the outbox holds, when the surviving replica serves a revoked token or a deleted
+    memory once the reconcile's checklist is done, or when the new replica cannot take the
+    lost one's name."""
     stack = deployment.stack
     org, namespace = unique_org("recovery"), "team"
     admin = token(org, namespace, f"sa:admin-{uuid.uuid4().hex[:6]}", role="admin")
@@ -325,10 +327,14 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
     last = report["journal"]["last_record_committed_at"]
     for record_id in made:
         assert records[record_id]["status"] in _KEPT, records
+    in_postgres = "LOOM_PG_DSN" in stack.env
     for r in late:
         if r.record_id in records:
             assert records[r.record_id]["status"] in _KEPT, records
         else:
+            # Under the Postgres authority the outbox outlives ch-1, and the reconcile drains
+            # every row the journal lacks.
+            assert not in_postgres, (r, records)
             # Not drained before the loss: the report places it after the journal's end.
             assert last is not None and r.committed_at >= datetime.fromisoformat(last), (r, last)
 
