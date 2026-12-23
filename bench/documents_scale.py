@@ -82,13 +82,13 @@ from bench.scale_load import (
     EMBED_MODEL,
     MONTH_S,
     LoopResult,
-    _env,
     _error_code,
     _pct,
     _save,
     call_outcome,
     ch_client,
     flush_logs,
+    harness_env,
     op_reads,
     open_loop,
     open_loop_at,
@@ -1357,7 +1357,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     _permissioned_args(p)
     args = p.parse_args(argv)
-    env = _env(args.env)
+    env = harness_env(args.env)
     base_url = args.base_url or env.get("LOOM_BASE_URL", "")
     if not base_url:
         raise SystemExit("no server: pass --base-url or set LOOM_BASE_URL")

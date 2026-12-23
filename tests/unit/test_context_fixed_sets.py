@@ -24,6 +24,7 @@ from server.settings import settings
 from server.transport import arg_check
 from server.transport import mcp_tools as mt
 from server.transport.mcp_context import (
+    CONTEXT_BARE_OBJECTS,
     CONTEXT_FIXED_SETS,
     CONTEXT_HIDDEN,
     CONTEXT_HIDDEN_ITEM_FIELDS,
@@ -186,3 +187,38 @@ def test_no_description_names_a_hidden_option(monkeypatch: pytest.MonkeyPatch) -
         hidden = CONTEXT_HIDDEN[tool].union(*by_option.values())
         named = sorted(name for name in hidden if f"`{name}`" in tools[tool]["description"])
         assert not named, f"{tool}: {named}"
+
+
+def test_links_is_listed_as_an_object_whose_sentence_names_its_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom_fetch` lists `links` as an object alone, its sentence naming the options an
+    agent picks; every nested option is read when sent, `authority` among them."""
+    assert ("loom_fetch", "links") in CONTEXT_BARE_OBJECTS
+    tools = _context_listing(monkeypatch)
+    schema = tools["loom_fetch"]["inputSchema"]
+    links = schema["properties"]["links"]
+    assert links == {
+        "type": "object",
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_fetch", "links")],
+    }
+    assert "LinksRequest" not in schema.get("$defs", {})
+    for name in ("depth", "relations", "direction", "limit"):
+        assert name in links["description"]
+    sent = {
+        "source_uri": "doc.md",
+        "links": {
+            "relations": ["fixes"],
+            "direction": "out",
+            "depth": 2,
+            "limit": 5,
+            "cursor": "c" * 40,
+            "authority": "all",
+            "as_of": "2026-01-01T00:00Z",
+        },
+    }
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    assert arg_check.ignored_block(op, {"org": "o", "namespace": "n", **sent}) == {}
+    read = op.input_model.model_validate({"org": "o", "namespace": "n", **sent})
+    assert read.links is not None and read.links.authority == "all" and read.links.as_of
+    assert (read.links.depth, read.links.limit, read.links.cursor) == (2, 5, "c" * 40)

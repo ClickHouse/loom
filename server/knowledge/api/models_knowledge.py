@@ -1338,9 +1338,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     source_uri: str = ""
     # Several documents in one call, answered in `items` in this order, each read as
     # current and whole or by its own `lines` or `chars`, at most
-    # `knowledge_fetch_max_items` (reason `limit_exceeded`). Not with `source_uri` or
-    # another field of a single document's read (reason `items_with_source_uri`). Past
-    # the reply budget the rest answer `deferred: true`, and `cut.next` reads them.
+    # `knowledge_fetch_max_items` (reason `limit_exceeded`); with `links`, at most
+    # `knowledge_links_traverse_max_seeds`, those past the first `knowledge_fetch_max_items`
+    # deferred. Not with `source_uri` or another field of a single document's read (reason
+    # `items_with_source_uri`). Past the reply budget the rest answer `deferred: true`,
+    # and `cut.next` reads them.
     items: list[FetchItem] | None = Field(
         default=None, min_length=1, max_length=FETCH_ITEMS_CEILING
     )
@@ -1379,8 +1381,10 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
     # `history_coverage`) and what says which span the answer holds and how it continues
     # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
-    # and with `fresh` `fresh` and `fresh_unavailable`), and the answer's `audience`; an
-    # unknown name is refused (reason `unknown_field`). Unset = every field.
+    # and with `fresh` `fresh` and `fresh_unavailable`), the answer's `audience`, and with
+    # `links` the graph and how it was read (`applied`, `ignored_args`,
+    # `namespaces_unread_count`): a read with `links` that names no other field reads the
+    # graph alone. An unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, answered in `fresh` or
     # `fresh_unavailable` and never stored; false serves the stored copy alone.
@@ -1412,9 +1416,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
-    # Linked items: relations, direction, depth, limit per item and cursor; strong links
-    # unless authority says otherwise. The answer's `graph` holds them; unset reads none.
-    # With `items` the items are read without links, and `ignored_args` names it.
+    # Linked items, hop by hop: relations, direction, depth, limit per node and cursor;
+    # strong links unless authority says otherwise. With `items`, one graph walks from
+    # every item. The answer's `graph` holds them; unset reads none.
     links: LinksRequest | None = None
 
     @model_validator(mode="after")
@@ -1905,10 +1909,21 @@ class DocumentAnswer(FetchEvidence):
 
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
-# What the answer of a read of several documents serves beside its items, the audience
-# echo and the `links` it did not read included.
+# What the answer of a read of several documents serves beside its items: their graph
+# too, with `links`.
 _ITEMS_ANSWER_FIELDS = frozenset(
-    {"found", "source_uri", "items", "truncated", "cut", "audience", "ignored_args"}
+    {
+        "found",
+        "source_uri",
+        "items",
+        "truncated",
+        "cut",
+        "audience",
+        "graph",
+        "applied",
+        "ignored_args",
+        "namespaces_unread_count",
+    }
 )
 
 
@@ -1929,31 +1944,34 @@ class FetchItemOut(DocumentAnswer):
 class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
-    # `source_uri` '', `truncated`, `cut`, `audience` and `ignored_args` alone. Absent on
-    # a read of one document.
+    # `source_uri` '', `truncated`, `cut` and the `audience` sent, and with `links` also
+    # `graph`, `applied`, `ignored_args` and `namespaces_unread_count`, and no other
+    # field. Absent on a read of one document.
     items: list[FetchItemOut] | None = None
 
     # Links, answered to a request that sent `links`
-    # The document's links the caller may read: the document and each linked item as
-    # nodes, each logical link once as an edge. Null when `links` was not sent.
+    # The links the caller may read, walked from the document or from every item: each
+    # item read and each item reached as nodes, each logical link once as an edge. Null
+    # when `links` was not sent.
     graph: Graph | None = None
-    # The `links` fields served otherwise than sent: a deeper `depth` is read as 1.
+    # The `links` fields served otherwise than sent: a `depth` past
+    # `knowledge_links_traverse_max_hops` is walked at that depth.
     applied: list[Applied] = Field(default_factory=list)
-    # The request fields this answer did not apply: `links` on a read at a past time, of
-    # a catalogue card or of several documents, and `links.as_of` and `links.derived`,
-    # which this server does not serve.
+    # The request fields this answer did not apply: `links` on a read at a past time or of
+    # a catalogue card, and `links.derived`, which this server does not serve.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
         # The links fields ride only on an answer to a request that sent `links`.
-        if self.items is not None:
-            return omit_none(project(data, _ITEMS_ANSWER_FIELDS), ("ignored_args",))
-        data.pop("items", None)
         if not self.applied:
             data.pop("applied", None)
-        return omit_none(data, ("graph", "ignored_args", "namespaces_unread_count"))
+        data = omit_none(data, ("graph", "ignored_args", "namespaces_unread_count"))
+        if self.items is not None:
+            return project(data, _ITEMS_ANSWER_FIELDS)
+        data.pop("items", None)
+        return data
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):

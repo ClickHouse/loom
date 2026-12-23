@@ -616,6 +616,7 @@ def _context_description(op_name: str) -> str:
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+        .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))
         .replace("{calls_max}", str(settings.live_query_max_calls))
         .replace("{result_mib}", str(settings.live_result_max_bytes // 2**20))
         .replace("{handle_ttl_s}", str(settings.live_handle_ttl_s))

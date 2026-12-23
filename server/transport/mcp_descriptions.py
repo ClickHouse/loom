@@ -205,7 +205,7 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
-    ("loom_fetch", "links"): "Also the document's links, in graph.",
+    ("loom_fetch", "links"): "Linked items: depth, relations, direction, limit.",
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
         "A stored result to page, as a call's next or a search's cut.next_live names it."
@@ -3120,9 +3120,9 @@ def every_tag_to_document_search(text: str) -> str:
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
 # RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
 # compact and plugin profiles keep, so the purpose and the empty-result rule survive
-# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{calls_max}`,
-# `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text names a value
-# of the caller's, so every caller reads the same listing.
+# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{seeds_max}`,
+# `{calls_max}`, `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text
+# names a value of the caller's, so every caller reads the same listing.
 CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search.query": (
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
@@ -3142,7 +3142,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: To find documents, search.query; a long one's sections, knowledge.outline.\n"
         "RETURNS: Text with range and complete; items in the order named, those past the "
         "budget deferred.\n"
-        "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
+        "LIMITS: items at most {items_max} ({seeds_max} with links); past the reply budget, "
+        "follow cut.next.\n"
         'EXAMPLE: {"source_uri": "docs/runbook.md", "lines": {"start": 1, "end": 40}}'
     ),
     "live.query": (

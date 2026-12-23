@@ -243,6 +243,17 @@ Then it writes from each build and reads from the other, and checks:
   text and `fresh_unavailable: no_binding`, over HTTP and as the MCP fetch tool; a base
   build without `fresh` serves the same text and names `fresh` in `ignored_args` on
   both;
+- over an item of 301 links, strong and lead, read with `authority: all` and `limit`
+  50, each `next` followed on N, on a base build that reads links at depth 1 and on the
+  two in turn serves every link once, strong before lead and newest first; N walks an
+  issue to its fix and the fix's backports at depth 2, which such a base build answers
+  at depth 1 with `links.depth` in `applied`; both walk on from a hub's `next`, which
+  asks for the graph alone by naming no field but `source_uri`; such a base build
+  refuses with a 422 a `cap` cut's `next` that keeps `links` past
+  `knowledge_fetch_max_items` items, reads one of no more items, which leaves `links`
+  out, and answers a read of two items with `links` with both, no `graph` and `links`
+  in `ignored_args` (skipped where the base build reads no links; a base build that
+  walks answers as N does);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
   not live are stored by neither on N, which answers `outcome: conflict` with
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
@@ -423,6 +434,8 @@ NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
 SETTLE_S = 90.0
 # How long a build may take to answer an op.
 CALL_TIMEOUT_S = 60.0
+# The most pages the links checks follow one read for: an item of 301 links, 50 a page.
+LINK_PAGES_MAX = 12
 # The most of a build's log a failed call prints.
 LOGGED_MAX = 20000
 # Where the record after a request's last one starts. uvicorn's `ERROR:` is left out:
@@ -797,6 +810,77 @@ class Server:
         return bool(lease.get("held")) and reason.startswith("holds "), reason
 
 
+class LinkGateWorld:
+    """The documents and links of the links checks, in a namespace of their own: a hub
+    item of 301 links (300 it states, every third a lead, a minute apart, and its fix's),
+    and an issue, the change that fixes it and two backports of the change."""
+
+    namespace = "mixed-links"
+    hub = "kb://boards/release.md"
+    issue, fix = "kb://issues/101.md", "kb://changes/7.md"
+    backports = ("kb://changes/8.md", "kb://changes/9.md")
+    leaves = tuple(f"kb://tasks/{i:03d}.md" for i in range(300))
+
+    def __init__(self, org: str) -> None:
+        self.org = org
+        self.scope = {"org": org, "namespace": self.namespace}
+        self.token = mint(org, self.namespace)
+        self.at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=1)
+
+    def documents(self) -> dict[str, Any]:
+        """The `knowledge.bulk_add` of every item."""
+        uris = [self.hub, self.issue, self.fix, *self.backports, *self.leaves]
+        entries = [{"source_uri": u, "title": u, "content": f"A note of {u}."} for u in uris]
+        return {**self.scope, "entries": entries}
+
+    def _links(self) -> list[tuple[str, str, datetime, bool]]:
+        """Each link as `(owner, target, asserted at, strong)`."""
+        plain = [(self.fix, self.issue), (self.fix, self.hub)]
+        plain += [(b, self.fix) for b in self.backports]
+        out = [(owner, target, self.at, True) for owner, target in plain]
+        for i, leaf in enumerate(self.leaves):
+            out.append((self.hub, leaf, self.at + timedelta(minutes=i + 1), i % 3 != 0))
+        return out
+
+    def link_rows(self) -> list[dict[str, Any]]:
+        """Every link's row of `loom.item_links`, as the link writer builds it, each time
+        naive UTC as ClickHouse reads a JSON row's."""
+        from server.knowledge.domain.item_links import (
+            STATED_ASSERTER,
+            Authority,
+            Basis,
+            ItemRef,
+            LinkAssertion,
+            Writer,
+        )
+        from server.knowledge.store.item_links import link_row
+
+        writer = Writer(actor="human:gate", source_class="derived", user_id="gate")
+        rows = []
+        for version, (owner, target, at, strong) in enumerate(self._links(), 1):
+            authority = Authority.STRONG if strong else Authority.LEAD
+            a = LinkAssertion("references", owner, target, Basis.STATED, authority, STATED_ASSERTER)
+            item = ItemRef(self.org, self.namespace, owner, 1)
+            rows.append(link_row(item, a, writer, asserted_at=at, version=version))
+        return rows
+
+    def hub_order(self) -> list[tuple[str, str]]:
+        """The hub's links as a read serves them, strong before lead, newest first: each
+        one's other end and authority."""
+        mine = [
+            (target if owner == self.hub else owner, at, strong)
+            for owner, target, at, strong in self._links()
+            if self.hub in (owner, target)
+        ]
+        mine.sort(key=lambda m: (not m[2], -m[1].timestamp()))
+        return [(other, "strong" if strong else "lead") for other, _, strong in mine]
+
+
+def _hops(answer: dict[str, Any]) -> dict[str, int]:
+    """Each node of an answer's graph and the hop it was reached at."""
+    return {n["address"]: n["hop"] for n in (answer.get("graph") or {}).get("nodes") or []}
+
+
 class StoreRows:
     """The gate's ClickHouse as a store's row writer reaches it: the rows are inserted
     as the writer built them."""
@@ -978,6 +1062,7 @@ class Scenario:
         self.context_listing_across()
         self.fetch_items_across()
         self.fetch_fresh_across()
+        self.links_across()
         self.catalog_section_across()
         self.guarded_writes_across()
         self.publication_across()
@@ -4717,6 +4802,157 @@ class Scenario:
                 body.get("fresh_unavailable") == "no_binding",
                 f"{label} answers fresh_unavailable: no_binding over MCP",
             )
+
+    def links_across(self) -> None:
+        """`knowledge.get` with `links` on each build, over links inserted as the link
+        writer stores them: the order and continuation of an item's links
+        (`links_order_across`), a walk past depth 1 and its hub (`links_depth_across`) and a
+        read of several items (`links_items_across`). Skipped where the base build reads no
+        links."""
+        tree = self.builds["N-1"].tree
+        if not (tree / "server" / "knowledge" / "app" / "item_links_read.py").is_file():
+            print("  skip  links across: N-1 reads no links")
+            return
+        domain = tree / "server" / "knowledge" / "domain" / "item_links.py"
+        walks = "def plan_hop(" in domain.read_text()
+        world = LinkGateWorld(self.org)
+        try:
+            self.call("N", "knowledge.bulk_add", world.documents(), world.token)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.bulk_add")
+            return
+        asyncio.run(StoreRows(self.ch_port).insert("loom.item_links", world.link_rows()))
+        try:
+            self.links_order_across(world)
+            self.links_depth_across(world, walks)
+            self.links_items_across(world, walks)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers knowledge.get with links")
+
+    def links_pages(self, world: LinkGateWorld, order: list[str]) -> list[tuple[str, str]]:
+        """The hub's links read with `authority: all` and `limit` 50, a page from each
+        build of `order` in turn, each page by the `next` of the one before: each link's
+        other end and authority, in the order served; [] when a build fails a page."""
+        links = {"authority": "all", "limit": 50}
+        body: dict[str, Any] = {**world.scope, "source_uri": world.hub, "links": links}
+        served: list[tuple[str, str]] = []
+        for page in range(LINK_PAGES_MAX):
+            try:
+                graph = self.call(order[page % len(order)], "knowledge.get", body, world.token)
+            except AssertionError as e:
+                print(f"  {e}")
+                return []
+            graph = graph.get("graph") or {}
+            for edge in graph.get("edges") or []:
+                other = edge["to"] if edge["from"] == world.hub else edge["from"]
+                served.append((other, edge["authority"]))
+            node = (graph.get("nodes") or [{}])[0]
+            nxt = (node.get("cut") or graph.get("cut") or {}).get("next")
+            if nxt is None:
+                break
+            body = nxt["arguments"]
+        return served
+
+    def links_order_across(self, world: LinkGateWorld) -> None:
+        """Each build orders and continues an item's links alike: following each `next` on
+        N, on N-1 and on the two in turn serves every link once, strong before lead and
+        newest first, so either build continues the other's `limit` cursor."""
+        expected = world.hub_order()
+        for order in (["N"], ["N-1"], ["N", "N-1"], ["N-1", "N"]):
+            self.check(
+                self.links_pages(world, order) == expected,
+                f"{' then '.join(order)} serve every link of an item once, strong then newest",
+            )
+
+    def links_depth_across(self, world: LinkGateWorld, walks: bool) -> None:
+        """N walks an issue to its fix and the fix's backports at depth 2; a base build that
+        reads at depth 1 answers that read at depth 1 with `links.depth` in `applied`. From
+        the fix, N lists the hub at hop 1 with a `next` that asks for the graph alone, by
+        naming no field but `source_uri`, which each build walks on from: the hub's links
+        at the one hop left."""
+        read = {**world.scope, "source_uri": world.issue, "links": {"depth": 2}}
+        new = self.call("N", "knowledge.get", read, world.token)
+        old = self.call("N-1", "knowledge.get", read, world.token)
+        walked = {world.issue: 0, world.fix: 1, **dict.fromkeys(world.backports, 2), world.hub: 2}
+        self.check(_hops(new) == walked, "N walks an issue to its fix and its backports")
+        applied = [(a.get("field"), a.get("served")) for a in old.get("applied") or []]
+        if walks:
+            self.check(_hops(old) == walked, "N-1 walks the issue as N does")
+        else:
+            self.check(
+                _hops(old) == {world.issue: 0, world.fix: 1} and ("links.depth", 1) in applied,
+                "N-1 answers a read at depth 2 at depth 1 and names links.depth in applied",
+            )
+        read = {**world.scope, "source_uri": world.fix, "links": {"depth": 2}}
+        graph = self.call("N", "knowledge.get", read, world.token).get("graph") or {}
+        nodes = graph.get("nodes") or []
+        hub: dict[str, Any] = next((n for n in nodes if n.get("address") == world.hub), {})
+        nxt = ((hub.get("cut") or {}).get("next") or {}).get("arguments") or {}
+        self.check(
+            hub.get("hub") is True and nxt.get("fields") == ["source_uri"],
+            "N lists a hub reached at hop 1 with a next that asks for the graph alone",
+        )
+        if not nxt:
+            return
+        for label in self.builds:
+            self.check(
+                _hops(self.call(label, "knowledge.get", nxt, world.token)).get(world.hub) == 0,
+                f"{label} walks on from the hub by its next",
+            )
+
+    def links_items_across(self, world: LinkGateWorld, walks: bool) -> None:
+        """A read of two items with `links`: N answers both and their graph, and a base build
+        that reads at depth 1 both, no `graph` and `links` in `ignored_args`. A read of 45
+        items with `links`: N reads the first `knowledge_fetch_max_items` and defers the
+        rest under a `cap` cut whose `next`, of more than that many items, keeps `links`,
+        which such a base build refuses with a 422 `limit_exceeded` (a base build that
+        walks answers as N does). A read of 30 items with `fields`: the `cap` cut's `next`
+        of the last 10 leaves `links` out, since the first graph walked from them, and
+        either build reads it."""
+        named = [{"source_uri": world.issue}, {"source_uri": world.fix}]
+        two: dict[str, Any] = {**world.scope, "items": named, "links": {}}
+        for label in self.builds:
+            out = self.call(label, "knowledge.get", two, world.token)
+            graphed = label == "N" or walks
+            self.check(
+                [i.get("found") for i in out.get("items") or []] == [True, True]
+                and (
+                    {world.issue, world.fix} <= set(_hops(out))
+                    if graphed
+                    else "graph" not in out and "links" in (out.get("ignored_args") or [])
+                ),
+                f"{label} answers a read of two items with links with both"
+                + (" and their graph" if graphed else ", no graph and links ignored"),
+            )
+        named = [{"source_uri": u} for u in world.leaves[:45]]
+        many: dict[str, Any] = {**world.scope, "items": named, "links": {}}
+        out = self.call("N", "knowledge.get", many, world.token)
+        cut = out.get("cut") or {}
+        nxt = (cut.get("next") or {}).get("arguments") or {}
+        self.check(
+            cut.get("reason") == "cap" and len(nxt.get("items") or []) == 25 and "links" in nxt,
+            "N defers the items past the documents one call reads with a next that keeps links",
+        )
+        status, detail = self.answer("N-1", "knowledge.get", nxt, world.token)
+        refused = status == 422 and detail.get("setting") == "knowledge_fetch_max_items"
+        self.check(
+            status == 200 if walks else refused,
+            f"N-1 {'reads on from' if walks else 'refuses with a 422'} a cap cut's next ({status})",
+        )
+        named = [{"source_uri": u} for u in world.leaves[:30]]
+        few: dict[str, Any] = {**world.scope, "items": named, "links": {}, "fields": ["content"]}
+        cut = self.call("N", "knowledge.get", few, world.token).get("cut") or {}
+        nxt = (cut.get("next") or {}).get("arguments") or {}
+        self.check(
+            len(nxt.get("items") or []) == 10
+            and "links" not in nxt
+            and nxt.get("fields") == ["content"],
+            "N leaves links out of a cap cut's next whose items its graph walked from",
+        )
+        status, _ = self.answer("N-1", "knowledge.get", nxt, world.token)
+        self.check(status == 200, f"N-1 reads a cap cut's next without links ({status})")
 
     def catalog_section_across(self) -> None:
         """`search.query` over the gate's namespace, and `knowledge.get` of the

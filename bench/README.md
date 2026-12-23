@@ -525,6 +525,13 @@ Access patterns where vector-only memory falls down.
 
 Latency, throughput and storage at scale.
 
+- **`link_reads.py`** — `knowledge.get` with `links`: seeds a link graph with
+  hubs of 300 to 5,000 links into an isolated deployment, then times a read at
+  depth 1 (`--arm depth1`, p95 at most 300 ms) or a 3-hop walk to the node cap
+  (`--arm walk`, at most 1 s), open loop at `--rate`, and judges the p95 on its
+  95% interval as the scale harnesses do (`bar_verdict`). It writes its
+  documents and links, so run it only on request against a server and
+  ClickHouse of its own; `--skip-seed` reads a graph an earlier run seeded.
 - **`search_latency.py`** — `memory.search` wall time by namespace size band,
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a

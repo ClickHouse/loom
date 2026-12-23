@@ -1,5 +1,5 @@
-"""`knowledge.get` with `links`: the item's readable links at depth 1, each once, under
-one authority rule, with per-node cuts and cursors that serve every link once."""
+"""`knowledge.get` with `links`: the item's own readable links, each once, under one
+authority rule, with per-node cuts and cursors that serve every link once."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from server.knowledge.domain.item_links import (
     walk_digest,
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import documents
 from server.knowledge.store import item_links as store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
@@ -287,7 +288,7 @@ async def test_invisible_rows_never_fill_a_page(
         world.link(SEED, SEED, t)
     scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
-    got = await node_links(scope, seed, [], authority_terms(scope, "strong"), 2)
+    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 2))[seed]
 
     assert sorted(link.other_address for link in got.links) == sorted(names[30:])
     assert got.degree == 3 and not got.degree_bounded
@@ -401,7 +402,8 @@ async def test_an_end_is_looked_for_by_the_asserters_of_its_own_link(
     scope = await item_links_read.scope_for(ORG, "pub")
 
     async def read() -> list[tuple[str, str]]:
-        got = await node_links(scope, seed_ref(), [], authority_terms(scope, "strong"), 5)
+        seed = seed_ref()
+        got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
         return [(link.relation, link.other_address) for link in got.links]
 
     wide = await read()
@@ -477,7 +479,8 @@ async def test_a_link_across_pages_is_checked_with_every_row(
     world.link("docs/b.md", SEED, "docs/t.md", ns="team", asserter="person:b")
     scope = await item_links_read.scope_for(ORG, "pub")
 
-    got = await node_links(scope, seed_ref(), [], authority_terms(scope, "strong"), 5)
+    seed = seed_ref()
+    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
 
     (link,) = got.links
     assert len(link.asserters) == 13 and len(world.pages) == 2
@@ -825,15 +828,18 @@ async def test_a_page_the_node_cap_stops_is_cut_for_nodes_whatever_its_limit(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a page the node cap stops under a larger `limit` is cut as past its
-    `limit`."""
+    `limit` alone: the graph's cut serves the rest up to the limit, and the node's cut the
+    links past it."""
     monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 100)
     hub = world.hub(SEED, 150)
 
     pages = await world.follow(SEED, limit=120)
 
     first = pages[0]
-    assert first["cut"]["reason"] == "nodes" and "cut" not in first["nodes"][0]
-    assert [len(p["edges"]) for p in pages] == [99, 51]
+    assert first["cut"]["reason"] == "nodes"
+    assert first["nodes"][0]["cut"]["reason"] == "limit"
+    assert first["nodes"][0]["cut"]["remaining"] == 30
+    assert [len(p["edges"]) for p in pages] == [99, 21, 30]
     assert served(pages) == hub[::-1]
 
 
@@ -937,7 +943,7 @@ async def test_node_links_carries_a_link_across_pages(
         world.link(SEED, SEED, f"docs/s{i}.md", relation="mentions")
     scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
-    got = await node_links(scope, seed, [], authority_terms(scope, "strong"), 5)
+    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
 
     assert len(got.links) == 7 and not got.degree_bounded
     long = next(link for link in got.links if link.other_address == "docs/long.md")
@@ -989,7 +995,8 @@ async def test_a_reply_cursor_continues_as_nodes(world: LinkWorld) -> None:
     digest = walk_digest(
         ["pub\n" + SEED], relations=None, authority="strong", direction="both", depth=1, limit=None
     )
-    reply = WalkCursor("reply", 1, node_name(key(ORG, SEED)), after, AT)
+    # A continuation reads at its first page's time, after every link was asserted.
+    reply = WalkCursor("reply", 1, node_name(key(ORG, SEED)), after, AT + timedelta(hours=1))
     cursor = cursors.encode_bound_key(
         ("knowledge.get", ORG, "pub", "ana"), cursor_envelope.pack(reply.fields(), digest)
     )
@@ -999,11 +1006,17 @@ async def test_a_reply_cursor_continues_as_nodes(world: LinkWorld) -> None:
     assert targets(graph) == hub[-2::-1]
 
 
-async def test_depth_past_one_is_served_as_one_and_named_in_applied(fetched: LinkWorld) -> None:
-    out = await handled(links={"depth": 3})
-    assert [a.model_dump(exclude_none=True) for a in out.applied] == [
-        {"field": "links.depth", "requested": 3, "served": 1}
+async def test_depth_past_the_hops_setting_is_named_in_applied(world: LinkWorld) -> None:
+    graph = await world.get(SEED, depth=6)
+    assert graph["_applied"] == [
+        {
+            "field": "links.depth",
+            "requested": 6,
+            "served": 3,
+            "setting": "knowledge_links_traverse_max_hops",
+        }
     ]
+    assert (await world.get(SEED, depth=3))["_applied"] == []
 
 
 async def test_a_request_is_checked_before_the_gate(
@@ -1034,7 +1047,9 @@ async def test_before_every_replica_reads_the_tables_nothing_is_read(
     world.hub(SEED, 3)
     monkeypatch.setattr(item_links_read, "fleet_at_cached", behind)
 
-    assert await world.get(SEED) == {"nodes": [], "edges": [], "truncated": False, "_unread": 0}
+    assert await world.get(SEED) == {
+        "nodes": [], "edges": [], "truncated": False, "_applied": [], "_unread": 0
+    }  # fmt: skip
     assert world.pages == []
 
 
@@ -1043,7 +1058,7 @@ async def test_a_read_of_an_address_no_link_can_name_is_timed(
 ) -> None:
     timed: list[int] = []
 
-    def record(seconds: float, *, depth: int) -> None:
+    def record(seconds: float, *, depth: int, cuts: Any = ()) -> None:
         timed.append(depth)
 
     monkeypatch.setattr(item_links_read.metrics, "record_link_read", record)
@@ -1078,14 +1093,16 @@ async def test_get_names_the_link_options_it_does_not_serve(
     world.skipped = ["far"]
     inp = KnowledgeGetInput(
         org=ORG, namespace="pub", source_uri=SEED,
-        links={"as_of": "2026-01-01T00:00:00Z", "derived": True, "depth": 2},
+        links={"as_of": "2026-01-01T00:00:00Z", "derived": True, "depth": 6},
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    await document_reads._links(inp, world.seed_row(SEED), out)
+    walk = await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    item_links_read.note_walk(out, walk, inp)
+    out.graph = item_links_read.answer_graph(walk, None)
 
     assert out.graph is not None and out.graph.nodes[0].address == SEED
-    assert out.ignored_args == ["links.as_of", "links.derived"]
+    assert out.ignored_args == ["links.derived"]
     assert [a.field for a in out.applied] == ["links.depth"]
     assert out.namespaces_unread_count == 1
 
@@ -1107,26 +1124,28 @@ def test_a_graph_is_measured_as_the_fence_sends_it() -> None:
     copied = Graph(nodes=[*trusted.nodes, node("b", "external", 1)], edges=[])
     plain = units.reply_chars(copied.model_dump(mode="json"))
 
-    assert document_reads._graph_chars(copied, "asserted", fenced=False) == plain
-    fenced = document_reads._graph_chars(copied, "asserted", fenced=True)
+    assert item_links_read.graph_chars(copied, "asserted", fenced=False) == plain
+    fenced = item_links_read.graph_chars(copied, "asserted", fenced=True)
     assert fenced > plain + len(prompt_fence.UNTRUSTED_NOTE)
-    assert document_reads._graph_chars(trusted, "asserted", fenced=True) == units.reply_chars(
+    assert item_links_read.graph_chars(trusted, "asserted", fenced=True) == units.reply_chars(
         trusted.model_dump(mode="json")
     )
 
 
 async def test_a_graph_past_its_room_is_cut_at_the_last_link_that_fits(world: LinkWorld) -> None:
     hub = world.hub(SEED, 40)
-    room = Room(lambda graph: len(graph.edges) <= 15, "reply_budget")
+    room = Room(15, lambda graph: len(graph.edges), "reply_budget")
 
     pages = await world.follow(SEED, room=room, limit=20)
 
-    assert [len(p["edges"]) for p in pages] == [15, 15, 10]
+    # The links up to `limit` in two pages, then the node's own `next` past it in two.
+    assert [len(p["edges"]) for p in pages] == [15, 5, 15, 5]
     assert served(pages) == hub[::-1]
     first = pages[0]
     assert first["cut"]["reason"] == "reply_budget" and first["truncated"] is True
-    assert first["nodes"][0]["truncated"] is True and "cut" not in first["nodes"][0]
-    assert first["cut"]["next"]["arguments"]["links"]["limit"] == 20
+    assert first["nodes"][0]["cut"]["reason"] == "limit"
+    nxt = first["cut"]["next"]["arguments"]
+    assert nxt["links"]["limit"] == 20 and nxt["fields"] == ["source_uri"]
 
 
 async def test_a_graph_past_the_reply_budget_is_cut_and_continued(fetched: LinkWorld) -> None:
@@ -1144,7 +1163,8 @@ async def test_a_graph_past_the_reply_budget_is_cut_and_continued(fetched: LinkW
     assert len(pages) > 1
     assert all(units.reply_chars(p.model_dump(mode="json")) <= budget for p in pages)
     assert [e.to for p in pages if p.graph for e in p.graph.edges] == hub[::-1]
-    assert all(p.content == "text" and p.complete for p in pages)  # the text keeps its page
+    assert pages[0].content == "text" and pages[0].complete  # the text keeps its page
+    assert all(p.content is None for p in pages[1:])  # a continuation reads the graph alone
 
 
 async def test_a_graph_is_fitted_beside_the_fields_the_links_read_adds(world: LinkWorld) -> None:
@@ -1155,7 +1175,7 @@ async def test_a_graph_is_fitted_beside_the_fields_the_links_read_adds(world: Li
     world.skipped = [f"far-{i}" for i in range(12)]
     inp = KnowledgeGetInput(
         org=ORG, namespace="pub", source_uri=SEED,
-        links={"depth": 2, "as_of": "2026-01-01T00:00:00Z", "derived": True},
+        links={"depth": 6, "as_of": "2026-12-02T00:00:00Z", "derived": True},
     )  # fmt: skip
 
     for budget in range(8_000, 8_400, 20):  # across more than one link's share of a reply
@@ -1261,7 +1281,7 @@ async def test_fields_keep_the_graph_and_what_says_how_it_was_read(fetched: Link
     fetched.doc("docs/issue.md")
     fetched.link(SEED, SEED, "docs/issue.md")
 
-    dumped = (await handled(fields=["title"], links={"depth": 2})).model_dump(mode="json")
+    dumped = (await handled(fields=["title"], links={"depth": 6})).model_dump(mode="json")
 
     assert targets(dumped["graph"]) == ["docs/issue.md"]
     assert [a["field"] for a in dumped["applied"]] == ["links.depth"]
@@ -1322,9 +1342,54 @@ async def test_end_rows_one_arm_per_key() -> None:
     assert first.params["per_end"] == 11 and first.params["pairs"] == [("fixes", "out")]
 
 
-async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.knowledge.store import documents
+async def test_alias_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field() -> None:
+    """A hop binds every node it reached, past what one form field carries: each alias
+    read takes them in chunks, one statement each, every key once and in order."""
+    ch = RecordingCH(strict=False)
+    keys = list(range(1 << 63, (1 << 63) + 8_000))
+    uris = [f"kb://docs/{'notes-' * 10}{i:05d}.md" for i in range(3_000)]
+    items = [("pub", uri, [uri]) for uri in uris]
 
+    await store.alias_rows(ORG, keys, ["pub"], ch=ch)
+    await store.owned_alias_addresses(ORG, items, ch=ch)
+
+    for needle, param, sent in (
+        ("FROM loom.address_aliases ", "keys", keys),
+        ("FROM loom.address_alias_owners ", "named", [("pub", uri, uri) for uri in uris]),
+    ):
+        parts = [s.params[param] for s in ch.statements(needle)]
+        assert len(parts) > 1 and all(ch_params.fits(part) for part in parts), needle
+        assert [v for part in parts for v in part] == sent
+
+
+async def test_head_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hop's head reads bind its addresses past what one form field carries: one read
+    per namespace and chunk, every address once and in order."""
+    read: list[tuple[str, list[str]]] = []
+
+    async def head_columns(
+        org: str, ns: str, uris: list[str], columns: Any, *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        assert deleted
+        read.append((ns, list(uris)))
+        return {u: {"namespace": ns, "source_uri": u} for u in uris}
+
+    monkeypatch.setattr(documents, "head_columns", head_columns)
+    uris = [f"kb://docs/{'notes-' * 10}{i:05d}.md" for i in range(3_000)]
+    wanted = {(ns, uri) for ns in ("pub", "team") for uri in uris}
+
+    found = await item_links_read._heads(ORG, wanted)
+
+    assert set(found) == wanted
+    for ns in ("pub", "team"):
+        parts = [part for n, part in read if n == ns]
+        assert len(parts) > 1 and all(ch_params.fits(part) for part in parts), ns
+        assert [u for part in parts for u in part] == uris
+
+
+async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[bool, Any]] = []
 
     async def newest(

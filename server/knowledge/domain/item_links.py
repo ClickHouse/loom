@@ -25,8 +25,9 @@ domain layer only, shares them.
 
 A read takes a link's rows from one end (`EndRow`) and makes one logical link of them
 (`collapse`, then `merge_forms` across the address forms of one item), serves a node's
-links strongest first, then newest (`hub_order`), and continues a cut read from a
-`WalkCursor` (docs/architecture/links.md#reading-links).
+links strongest first, then newest (`hub_order`), walks them hop by hop (`plan_hop`,
+`take_steps`), and continues a cut read from a `WalkCursor`
+(docs/architecture/links.md#reading-links).
 
 Pure: no I/O.
 """
@@ -35,7 +36,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -801,7 +802,7 @@ class Contributor:
 # --- Reading links -----------------------------------------------------------------------
 
 # The wire bounds of a links read (`models_links.LinksRequest`), which a cursor checks too.
-LINKS_DEPTH_WIRE_MAX: Final = 64  # not a setting: a deeper request is served as 1 and named
+LINKS_DEPTH_WIRE_MAX: Final = 64  # not a setting: knowledge_links_traverse_max_hops bounds a read
 LINKS_LIMIT_WIRE_MAX: Final = 20_000  # not a setting: as the node cap's ceiling
 CURSOR_CHARS_MAX: Final = 2_048  # not a setting: the cursor's wire bound
 # A relation as a read names it: its name, inverse name or an upstream spelling.
@@ -1034,6 +1035,106 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
     return sorted(links, key=lambda link: position_of(link, sorted_block=True))
 
 
+# --- A walk over several hops ------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class WalkLimits:
+    """The bounds of one links read, read from the settings once a request so one read
+    never mixes values: the hops it walks, the nodes one answer lists (the items read
+    included) and the visible links past which a node it reaches is a hub."""
+
+    max_hops: int
+    max_nodes: int
+    hub_degree: int
+
+
+# Where a walk stands: the hop, the address key of the node whose links it serves there
+# and the position of one of them. A walk serves its links in this order, so a point
+# names everything served before it.
+WalkPoint = tuple[int, int, LinkPosition]
+# A position before every link of a node: no assertion is this new.
+WALK_START: Final = LinkPosition(0, -(1 << 63), "-", 1, 1)
+
+
+@dataclass(frozen=True, slots=True)
+class FrontierNode:
+    """A node a hop expands: its address key and address, the links it serves there in
+    served order, and the address of the node each one's other end names, by
+    `LogicalLink.link`."""
+
+    key: int
+    address: str
+    links: Sequence[LogicalLink]
+    others: Mapping[tuple[str, int, int], str]
+
+
+@dataclass(frozen=True, slots=True)
+class WalkStep:
+    """One link a walk serves: where, the address of the node it is served at, the link
+    as that node reads it, the address of its other end, and whether the walk reaches
+    that node first here."""
+
+    point: WalkPoint
+    node: str
+    link: LogicalLink
+    other: str
+    reaches: bool
+
+    @property
+    def edge(self) -> tuple[str, str, str]:
+        """The link as the graph holds it once: `(from, to, stored relation)`."""
+        ends = (self.node, self.other) if self.link.direction == "out" else (self.other, self.node)
+        return (*ends, self.link.relation)
+
+
+def plan_hop(
+    hop: int,
+    frontier: Sequence[FrontierNode],
+    reached: Collection[str],
+    seen: Collection[tuple[str, str, str]],
+) -> list[WalkStep]:
+    """The links hop `hop` serves, in walk order: its frontier nodes by address key, each
+    node's links in served order. A link already served, from either end or at an earlier
+    hop (`seen`), is served once; a node reached already (`reached`), or earlier in the
+    hop, is not reached again."""
+    out: list[WalkStep] = []
+    now_reached, now_seen = set(reached), set(seen)
+    for node in sorted(frontier, key=lambda n: n.key):
+        for link in node.links:
+            other = node.others[link.link]
+            step = WalkStep(
+                (hop, node.key, position_of(link, sorted_block=True)),
+                node.address,
+                link,
+                other,
+                other not in now_reached,
+            )
+            if step.edge in now_seen:
+                continue
+            now_seen.add(step.edge)
+            now_reached.add(other)
+            out.append(step)
+    return out
+
+
+def take_steps(
+    steps: Sequence[WalkStep], *, after: WalkPoint | None, room: int
+) -> tuple[list[WalkStep], bool]:
+    """The steps one page serves: those past `after` while they reach `room` new nodes at
+    most, and whether `room` stopped the page."""
+    kept: list[WalkStep] = []
+    for step in steps:
+        if after is not None and step.point <= after:
+            continue
+        if step.reaches:
+            if room == 0:
+                return kept, True
+            room -= 1
+        kept.append(step)
+    return kept, False
+
+
 # --- The cursor of a links read ----------------------------------------------------------
 
 CursorMode = Literal["limit", "nodes", "reply"]
@@ -1137,16 +1238,20 @@ def walk_digest(
     direction: str,
     depth: int,
     limit: int | None,
+    as_of: datetime | None = None,
 ) -> str:
     """The digest a links cursor is bound to: the seeds and every field that selects or
-    bounds the links read, so a cursor continues only the read that issued it."""
-    return filters_digest(
-        {
-            "seeds": list(seeds),
-            "relations": None if relations is None else list(relations),
-            "authority": authority,
-            "direction": direction,
-            "depth": depth,
-            "limit": limit,
-        }
-    )
+    bounds the links read, so a cursor continues only the read that issued it. `as_of`
+    counts only when sent, so a cursor of a read of the present continues on a build that
+    reads the present alone."""
+    fields: dict[str, Any] = {
+        "seeds": list(seeds),
+        "relations": None if relations is None else list(relations),
+        "authority": authority,
+        "direction": direction,
+        "depth": depth,
+        "limit": limit,
+    }
+    if as_of is not None:
+        fields["as_of"] = as_of.astimezone(UTC).isoformat()
+    return filters_digest(fields)

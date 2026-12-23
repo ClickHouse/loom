@@ -3203,7 +3203,7 @@ REPLACES_CEILING: Final = 100
 # The most relations a namespace may ever register: knowledge_relations_max's ceiling.
 RELATIONS_CEILING: Final = 4_096
 # The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
-# field and knowledge_fetch_max_items's ceiling.
+# field and the ceiling of knowledge_fetch_max_items and knowledge_links_traverse_max_seeds.
 FETCH_ITEMS_CEILING: Final = 200
 # The most top hits a search may ever ask to recheck live: the wire bound of
 # `recheck_permissions` and knowledge_search_recheck_max_items's ceiling.
@@ -3289,8 +3289,10 @@ class KnowledgeSettings(BaseModel):
     # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
     # `locator.authors_total` counts them all.
     knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
-    # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
-    # is refused with 422 `limit_exceeded`, which names this setting.
+    # The most documents, 1 to 200, one knowledge.get reads of those it names in `items`.
+    # Without `links` a call naming more is refused with 422 `limit_exceeded`, which names
+    # this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds,
+    # and those past this many are deferred under a `cap` cut whose `next` reads them.
     knowledge_fetch_max_items: Annotated[int, LIVE] = Field(
         default=20, ge=1, le=FETCH_ITEMS_CEILING
     )
@@ -3955,10 +3957,11 @@ class KnowledgeSettings(BaseModel):
     # write keeps its strong links first; the rest are counted in the source's
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
-    # The links one read page takes per address key of an item, past the links a read
-    # wants, 10 to 100,000: a larger page reads a busy item in fewer statements.
+    # The visible links past which a node a links read reaches is a hub, listed and not
+    # walked through (an item read is always walked), and the links one read page takes per
+    # address key past the links a read wants, 10 to 100,000.
     knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
-    # The most nodes one links read answers, the item read included, 100 to 20,000; past
+    # The most nodes one links read answers, the items read included, 100 to 20,000; past
     # it the graph is cut with reason `nodes` and a `next` that reads on.
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
@@ -3966,6 +3969,15 @@ class KnowledgeSettings(BaseModel):
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
+    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
+    # and named in `applied`.
+    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
+    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+    # naming this setting.
+    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;

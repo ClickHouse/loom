@@ -795,18 +795,18 @@ CORE_CODE_CEILING = 8_769
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
-# `loom_op` with the read-surface text. It may reach 3,650 tokens, with `loom_search` at
-# most 1,600, `loom_fetch` 800, `loom_query` 900 and `loom_op` 350. On a connection that
+# `loom_op` with the read-surface text. It may reach 3,550 tokens, with `loom_search` at
+# most 1,600, `loom_fetch` 700, `loom_query` 900 and `loom_op` 350. On a connection that
 # joins it to another roster, `loom_search` carries the union of both schemas, at most
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
 # context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
-# `context` and 1,544 on `core+context`, `loom_fetch` at 774 (139 of them its `links`
-# option: 9 for its description, the rest the names and bounds of its five fields),
-# `loom_query` at 872 and `loom_op` at 230 and 228.
-CONTEXT_CEILING_END = 3_650
+# `context` and 1,544 on `core+context`, `loom_fetch` at 662 (23 of them its `links` option,
+# listed as an object alone with a sentence that names its options, and 4 the items its
+# LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
+CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
-CONTEXT_FETCH_END = 800
+CONTEXT_FETCH_END = 700
 CONTEXT_QUERY_END = 900
 CONTEXT_OP_END = 350
 UNION_SEARCH_END = 1_800
@@ -816,14 +816,14 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # What `loom_fetch` on `context` keeps free under CONTEXT_FETCH_END: room for the clause
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
-CONTEXT_CEILING = 3_140
-CORE_CONTEXT_CEILING = 7_240
-CORE_CODE_CONTEXT_CEILING = 10_710
-CODING_CONTEXT_CEILING = 12_730
+CONTEXT_CEILING = 3_035
+CORE_CONTEXT_CEILING = 7_140
+CORE_CODE_CONTEXT_CEILING = 10_610
+CODING_CONTEXT_CEILING = 12_630
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 8,998 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 9_020
+# in the compact shapes, measured at 8,883 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 8_905
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -1137,6 +1137,7 @@ def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):
     for name in (
         "search_top_k_max",
         "knowledge_fetch_max_items",
+        "knowledge_links_traverse_max_seeds",
         "live_query_max_calls",
         "live_result_max_bytes",
         "live_handle_ttl_s",

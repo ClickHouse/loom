@@ -1,4 +1,5 @@
-"""Checked source metadata, discovery and exact-identity read statements."""
+"""Checked source metadata, discovery and exact-identity read statements, and the
+item link reads."""
 
 from __future__ import annotations
 
@@ -14,8 +15,10 @@ from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
+    item_links,
     slack_removals,
     source_access,
     source_candidates,
@@ -159,8 +162,41 @@ async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         await slack_removals.retention_removed_days(ORG, NS, "eng-slack", after=after, ch=ch)
 
 
+async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # A walk's end read: live now or as of a time, holding then or not, by relation or
+    # direction, from a key's start and past a position, under the downgrade rule.
+    at = _DATED if c["as_of"] else None
+    terms = AuthorityTerms(
+        "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:') AND NOT "
+        "((namespace, asserter) IN {strong:Array(Tuple(String, String))}))",
+        "toString(authority)",
+        {"strong": [(NS, "extractor:a")]},
+    )
+    await item_links.end_rows(
+        ORG,
+        [1, 2],
+        [NS],
+        pairs=[("cites", "out")] if c["pairs"] else [],
+        direction="out",
+        terms=terms,
+        after={2: LinkPosition(0, 0, "cites", 1, 3)},
+        per_end=11,
+        at=at,
+        valid_at=at,
+        ch=ch,
+    )
+    await item_links.alias_rows(ORG, [1], [NS], ch=ch)
+    await item_links.owned_alias_addresses(ORG, [(NS, _PUBLIC_URI)], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "item_link_reads",
+            item_links.__name__,
+            _links,
+            {"as_of": (False, True), "pairs": (False, True)},
+        ),
         Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
         Case(
             "connected_source_history",

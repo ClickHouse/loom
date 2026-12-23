@@ -48,14 +48,14 @@ class LinksRequest(ClosedModel):
     direction: Literal["out", "in", "both"] = "both"
     # strong (default): strong links only; all adds leads, each marked.
     authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
-    # Hops to walk from the item; this server reads 1 and names a deeper value in
-    # `applied`.
+    # Hops to walk from the item; a value past knowledge_links_traverse_max_hops is
+    # walked at that depth and named in `applied`.
     depth: int = Field(default=1, ge=1, le=LINKS_DEPTH_WIRE_MAX)
-    # Links per item at most; unset serves every link up to the node cap
+    # Links per node at most; unset serves every link up to the node cap
     # (knowledge_links_traverse_max_nodes).
     limit: int | None = Field(default=None, ge=1, le=LINKS_LIMIT_WIRE_MAX)
-    # The links as they stood at this time; this server reads the present and names it
-    # in `ignored_args`.
+    # The links as they stood at this time: asserted by then, not retracted by then, and
+    # holding then.
     as_of: AwareDatetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Also links derived from other links; this server names it in `ignored_args`.
     derived: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -114,7 +114,9 @@ class GraphEdge(BaseModel):
 class NodeCut(_Sparse):
     """A node whose links were not all served, and the call that serves the rest."""
 
-    # limit: past the request's `limit`.
+    # limit: past the request's `limit`, or past the links an item read serves sorted;
+    # hub: more links than a walk expands (knowledge_links_hub_degree), so not walked
+    # through.
     reason: Literal["limit", "hub"]
     # Links not yet served; left out when the read stopped before counting them all.
     remaining: int | None = Field(default=None, ge=0)
@@ -126,7 +128,8 @@ class GraphCut(BaseModel):
     """A graph cut short, and the call that serves the rest."""
 
     # nodes: past the node cap (knowledge_links_traverse_max_nodes); reply_budget or
-    # transport_ceiling: past the reply budget, as a text cut names it.
+    # transport_ceiling: past what the reply budget leaves beside the rest of the answer,
+    # as a text cut names it.
     reason: Literal["nodes", "reply_budget", "transport_ceiling"]
     # The call that serves the rest.
     next: NextCall
