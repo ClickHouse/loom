@@ -958,8 +958,9 @@ _UNNOTED_CALLERS = {
         "filters the listings of admin routes, which store no answer"
     ),
     ("server/insights/app/reads.py", "_kept_unadministered"): (
-        "scopes the receipts `audit.reads` lists, a read-only op, and those of an evidence "
-        "pack, whose op keeps no stored answer and whose route is no op"
+        "scopes the receipts of `audit.reads`, a read-only op, which stores no answer, and of "
+        "an evidence pack, whose op (`compliance.export`) keeps no answer (`replays=False`) and "
+        "whose route is no op"
     ),
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"
