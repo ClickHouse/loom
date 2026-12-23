@@ -3073,8 +3073,8 @@ def _resolution_moved(
     the checkout does not, or a link the window changes lies on the way to it; or the
     window adds or deletes a module below such a directory, or below a package a config
     whose suffixes are unknown takes (`unknown`), or below a directory a link in one of
-    those leads to or at the file one leads to (`_linked_below`), walked only where the
-    window adds or deletes a module and none of them is the checkout's root, which holds
+    those leads to or at the file such a link leads to (`_linked_below`), walked only where
+    the window adds or deletes a module and none of them is the checkout's root, which holds
     every module. The rewrite's one target per export (`package_sources`) leaves out the
     others a consumer can take."""
     files: list[Path] = []
@@ -3100,8 +3100,8 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
     outside node_modules and dot-directories: a module the window adds there lies below
     the top as the compiler reads it, and so did one it deletes there at the base, where
     the head holds no directory at the link's target and the walk lists the link, which
-    leads nowhere, among the files. A link to a file names that file, which a module the
-    window adds or deletes there is."""
+    leads nowhere, among the files. A link to a file names that file, so a module the
+    window adds or deletes at it counts too (`_resolution_moved`)."""
     names: set[str] = set()
     seen: set[Path] = set()
     todo = [Path(os.path.realpath(top)) for top in tops]
@@ -3173,10 +3173,12 @@ class _Links:
                         if listed is None
                         else map(leaves.get, leaves.keys() & listed)
                     )
+            # realpath reads a link that loops as it stands, where resolve() raises
+            real = (Path(os.path.realpath(os.path.join(modules, name))) for name in names)
             out = {
                 pkg_dir
-                for name in names
-                if (pkg_dir := self.named[name].get(Path(modules, name).resolve())) is not None
+                for name, at in zip(names, real, strict=True)
+                if (pkg_dir := self.named[name].get(at)) is not None
             }
             found = self.read[directory] = frozenset(out)
         return found

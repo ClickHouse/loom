@@ -5534,6 +5534,33 @@ def test_an_import_through_a_link_takes_a_module_a_link_the_head_leaves_dangling
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("name", [".x", "node_modules"])
+def test_a_looping_link_of_a_name_the_walk_leaves_out_fails_no_window(
+    tmp_path: Path, name: str
+) -> None:
+    """`@x/lib` lies in `packages/lib`, a `node_modules/@x/lib` leads back to it, and
+    `src/use.ts` imports it under `["/x/native", ""]` the check cannot read. The package
+    holds a link named `.x` or `node_modules` that leads to itself, which no stat can
+    follow: the walk of the links below the package lists it among the files and goes
+    on, so the `native.ts` a window adds in the package moves the import, as any module
+    below it does, and the check answers."""
+    _ranged_settings(tmp_path, ["/x/native", ""])
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    config = {"extends": "@x/settings/base", "include": ["src"]}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    (tmp_path / "packages/lib" / name).symlink_to(name)
+    base = _commit(tmp_path, "base")
+    added = "packages/lib/native.ts"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/lib"], paths=False)
+    assert moved == (False, frozenset({"packages/lib"}))
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/lib")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("importer", [False, True], ids=["unlinked", "importer"])
 def test_an_import_of_a_package_under_suffixes_unknown_reads_its_path_as_a_file_by_a_link(
     tmp_path: Path, importer: bool
