@@ -111,7 +111,9 @@ _REFUSALS = (
 # does a move's, unless the row it moved to leads to a live head the store still serves
 # (`_moved_live`): `_DELETES` streams those that name no row, or that a sweep or an apply
 # wrote, and `_NAMED_DELETES` reads the others a page at a time (`_named_deletes`). The
-# tombstone's type, the removed row's, names what was derived from it (`_headless`).
+# tombstone's type, the removed row's, names what was derived from it (`_headless`). A
+# withdrawal's tombstone is none of them: it refuses no text, and `memory.restore` can
+# undo it.
 _DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
@@ -119,7 +121,8 @@ _DELETE_COLUMNS = (
 )
 _DELETE_MATCH = (
     " FROM loom.memory_versions WHERE org = {org:String} "
-    "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
+    "AND tombstoned_at IS NOT NULL AND NOT startsWith(source_trace, {withdrawn:String}) "
+    "AND (startsWith(expire_reason, {sweep:String}) OR "
     "startsWith(source_trace, {carried:String}) OR "
     "(namespace, agent, user_id, session_id, content_sha256) IN (SELECT scope_value, agent, "
     "user_id, session_id, digest FROM loom.memory_refusals WHERE org = {org:String} "
@@ -205,7 +208,7 @@ _PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 # is no delete, as in `_named_deletes`, when it is a move's own tombstone and the row it
 # moved to (`moved_to`) leads to a live head the store still serves (`_moved_live`), and
 # each needs a call as any other (`_proofs`). An apply's tombstone and a sweep's are read
-# by `_DELETES`.
+# by `_DELETES`, and a withdrawal's by neither.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, memory_type, {served} AS served, "
@@ -219,6 +222,7 @@ _UNHASHED = (
     "agent, user_id, session_id, digest FROM loom.memory_refusals WHERE org = {{org:String}} "
     "AND scope_kind = 'identity' AND kind = 'value'))) "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
+    "AND NOT startsWith(source_trace, {{withdrawn:String}}) "
     "AND NOT startsWith(expire_reason, {{sweep:String}}) "
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
     "session_id FROM loom.memory_refusals WHERE org = {{org:String}} "
@@ -1018,7 +1022,7 @@ async def _entries(
     late: list[dict[str, Any]],
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
     for o in await ch.query_all(_ORGS):
@@ -1027,7 +1031,12 @@ async def _entries(
         async for r in stream_rows(ch, _REFUSALS, {"org": org}):
             at = r.pop("created_at")
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
-        marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        marks = {
+            "org": org,
+            "sweep": SWEEP_REASON_PREFIX,
+            "carried": RESTORE_CARRY_TRACE,
+            "withdrawn": WITHDRAW_VERSION_TRACE,
+        }
         for deletes in (stream_rows(ch, _DELETES, marks), _named_deletes(ch, marks)):
             async for entry in _proofs(ch, org, deletes):
                 yield entry
@@ -1728,7 +1737,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     call whose row names it (`named_only`). Neither is one a move wrote to a row that
     leads to a live head in the store (`_moved_live`), which removed nothing."""
     from server.core.repo_base import query_all_sliced
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
     from server.memory.store.sql import SERVED_VALUE
 
@@ -1743,6 +1752,7 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
             "after": after,
             "page": _UNHASHED_PAGE,
             "carried": RESTORE_CARRY_TRACE,
+            "withdrawn": WITHDRAW_VERSION_TRACE,
             "sweep": SWEEP_REASON_PREFIX,
         }
         page = []

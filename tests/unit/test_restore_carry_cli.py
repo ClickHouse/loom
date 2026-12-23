@@ -4734,6 +4734,7 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
     the copy holds no row of the memory."""
     from server.memory.domain.delete_marks import (
         RESTORE_CARRY_TRACE,
+        WITHDRAW_VERSION_TRACE,
         Removed,
         restore_carry_trace,
     )
@@ -4826,6 +4827,7 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
                 )
         # The export's read of the copy's deletes takes the one kept below the head.
         marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        marks["withdrawn"] = WITHDRAW_VERSION_TRACE
         for r in await ch.query_all(restore_carry._DELETES, marks):
             read_back.append(restore_carry._delete_entry("o", dict(r), True))
         return await ch.query_all(read)
@@ -6576,7 +6578,11 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     tombstone whose version, agent and session it names, its own included, and none when
     it wrote none. Any other call whose row names no row proves none."""
     from server.core.hashing import sha256_value
-    from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
+    from server.memory.domain.delete_marks import (
+        DELETE_VERSION_TRACE,
+        RESTORE_CARRY_TRACE,
+        WITHDRAW_VERSION_TRACE,
+    )
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
@@ -6634,6 +6640,10 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         versions.append(_version_row("n", key, next(ids), 2, beta, agent=agent, **in_s1))
     in_s9 = in_s1 | {"session_id": "s9"}
     versions.append(_version_row("n", "V", next(ids), 2, beta, agent="p", **in_s9))
+    # W, which p withdrew in s1, refuses no text: no delete of the record, though beta's
+    # refusal of p's identity matches its value.
+    withdrawn = in_s1 | {"tombstoned_at": removed, "source_trace": f"{WITHDRAW_VERSION_TRACE}2"}
+    versions.append(_version_row("n", "W", next(ids), 2, beta, agent="p", **withdrawn))
     in_y = {"user_id": "x", "tombstoned_at": expired}
     versions.append(_version_row("n", "Y", next(ids), 2, beta, agent="c2", **in_y))
     t = {"user_id": "y", "tombstoned_at": removed}
@@ -6734,6 +6744,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
 
     def unproven() -> list[tuple[str, str]]:
         marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        marks["withdrawn"] = WITHDRAW_VERSION_TRACE
         rows = clickhouse_local.run(setup, restore_carry._DELETES, marks)
 
         async def entries() -> list[dict[str, Any]]:

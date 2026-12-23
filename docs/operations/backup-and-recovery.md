@@ -1413,10 +1413,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   later version, since a write that call did not see was written again above its
   tombstone. A withdrawal (`withdraw_version`) refuses no text and `memory.restore` can
   undo it: the file holds none, and the copy serves a version withdrawn after the backup
-  again. Before stopping the deployment, `audit.list` with `event_type`
-  `memory.delete_version` and `since` the backup's start names each call: withdraw each
-  version whose row sets `withdraw_version` again once the deployment serves. It also
-  names each erasure but a session's that the store completed and whose request is
+  again. List them before stopping the deployment (Lite: before step 1 of [restoring
+  Lite](#restoring-lite)): `audit.list` with `event_type` `memory.delete_version` and
+  `since` the backup's start names each call, and with `event_type` `memory.restore` each
+  restore since. Once the deployment serves, withdraw again each version a row sets
+  `withdraw_version` for that no later restore brought back; one withdrawn after that
+  read is not listed. It also names each erasure but a session's that the store completed and whose request is
   older than the ledger it reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
   before migration 371 wrote it best effort after), or by its ledger row in the day before
@@ -2286,7 +2288,9 @@ A copy holds the state of its time. Restored, it brings back what was deleted, e
 refused or revoked after it was taken, and the connections and crawl sources an owner
 removed since. The restore ends both before any client reaches it:
 
-1. Stop Lite and check that no process holds the directory, as for a backup. Then record
+1. List the withdrawals made since the backup, which the record does not hold
+   ([above](#a-backup-from-before-a-delete)). Stop Lite and check that no process holds
+   the directory, as for a backup. Then record
    on the directory what the restore would lose, with the settings file Lite reads (a
    `LOOM_ENV_FILE` you set in place of `loom.env`), into a file outside the directory:
    the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant
