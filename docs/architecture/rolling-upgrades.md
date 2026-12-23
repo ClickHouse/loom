@@ -17120,7 +17120,7 @@ in ClickHouse as before.
      `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
      gate does not check this rule.
 
-737. **A person erasure reads each scope namespace past the listed documents by every
+736. **A person erasure reads each scope namespace past the listed documents by every
      stored version** (`375_speaker_scope_versions_gate.sql`, no statement;
      `scopes.SCOPE_VERSIONS_MIGRATION`): in each namespace a `speaker` erasure names,
      N's saga reads, past the documents the preview listed and never one the request left

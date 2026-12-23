@@ -1054,7 +1054,7 @@ N-1 completed left there, and the next resume runs that step again. If N-1 then 
 `speaker.purge_versions`, it purges the documents N recorded `erased` and counts them in
 `copies_purged`. A saga a build before 375 completed may have left such versions: once N
 serves alone, `loom erasure-re-verify --completed-since <time> --resume` counts them and
-runs the steps that own them again ([rolling upgrades](rolling-upgrades.md), rule 737).
+runs the steps that own them again ([rolling upgrades](rolling-upgrades.md), rule 736).
 
 `speaker.decisions` judging a decision at the revision it was mined from needs no
 migration, and the items it records keep their shape. A build N-1 judges a decision
