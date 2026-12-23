@@ -890,7 +890,8 @@ _UNDER_POSTGRES = (
     "under the Postgres authority `loom reconcile` runs the removals again after a restore"
 )
 _WITH_JOURNAL = (
-    "with a governance journal store `loom reconcile` runs the removals again after a restore"
+    "with a governance journal store `loom reconcile` makes the journal's removals again "
+    "after a restore and lists the rest to issue again"
 )
 
 
