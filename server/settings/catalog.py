@@ -320,8 +320,9 @@ class AuthSettings(BaseModel):
     # server, on the ops whose transport fills one (every MCP tool call but code.*
     # and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace
     # the dashboard opens by default (provisioned at boot). Ignored when auth is
-    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
-    # and 24 hex digits) are reserved and rejected.
+    # required; `personal-*`, a mirror's or code store's name (`acl-` or `crs-` and
+    # 24 hex digits) and a derived shadow's (one ending in `~derived`) are reserved
+    # and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -343,9 +344,9 @@ class AuthSettings(BaseModel):
         `namespace.register` and the create dialog accept). `personal-*` is
         additionally reserved for per-subject auto-provisioning: reusing it
         collides with that scheme and skews the `NOT LIKE 'personal-%'`
-        analytics split in the dashboard. A mirror's or a code store's name (`acl-` or
-        `crs-` and 24 hex digits) is refused too: the gate refuses every request that
-        names one.
+        analytics split in the dashboard. A mirror's, a code store's or a derived
+        shadow's name (`acl-` or `crs-` and 24 hex digits, or one ending in `~derived`)
+        is refused too: the gate refuses every request that names one.
 
         Auth-ON deployments never read the setting, so a stale value left in
         a shared .env must not crash-loop the server/CLI/migrations for a
@@ -363,9 +364,9 @@ class AuthSettings(BaseModel):
             )
         elif is_reserved_name(v):
             error = (
-                f"LOOM_DEFAULT_NAMESPACE={v!r} has the form 'acl-' or 'crs-' and 24 hex "
-                "digits, which is reserved for mirrors and code stores and refused on every "
-                "request. Pick another name."
+                f"LOOM_DEFAULT_NAMESPACE={v!r} has a reserved form ('acl-' or 'crs-' and 24 "
+                "hex digits, or a name ending in '~derived'), which is reserved for mirrors, "
+                "code stores and derived rows and refused on every request. Pick another name."
             )
         else:
             try:
@@ -1040,6 +1041,9 @@ class AuthSettings(BaseModel):
     # link, which the bot shows the person, at most half of auth_delegation_max_days;
     # 0 sends none.
     auth_delegation_renew_notice_days: Annotated[int, LIVE] = Field(default=7, ge=0, le=30)
+    # Membership checks one caller may make: a burst of this many, then this many a minute, split
+    # across server copies (at least one each); past it 429. An unreadable limiter refuses.
+    identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -3183,6 +3187,9 @@ RELATIONS_CEILING: Final = 4_096
 # The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
 # field and knowledge_fetch_max_items's ceiling.
 FETCH_ITEMS_CEILING: Final = 200
+# The most top hits a search may ever ask to recheck live: the wire bound of
+# `recheck_permissions` and knowledge_search_recheck_max_items's ceiling.
+RECHECK_CEILING: Final = 50
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
@@ -3272,6 +3279,13 @@ class KnowledgeSettings(BaseModel):
     # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
     # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
     knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # How many top per-item hits, 0 to 50, a search may ask to recheck live with
+    # `recheck_permissions`; a larger request is served at this many and `applied` names
+    # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
+    # so a page asks its sources about at most twice this many items. 0 turns rechecks off.
+    knowledge_search_recheck_max_items: Annotated[int, LIVE] = Field(
+        default=10, ge=0, le=RECHECK_CEILING
+    )
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.
@@ -3876,8 +3890,11 @@ class KnowledgeSettings(BaseModel):
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
-    # The channels one Slack follow item reads or waits on; past it the rest are named
-    # (follow_capped) and not read, the copies of one read before kept.
+    # The channels one Slack source's follow and propose items read, wait on or offer
+    # together. The follow item's read channels take their places first, then the ones read
+    # from offers, then the follow item's waiting ones: past it the rest are named
+    # (follow_capped) and not read, the copies of one read before kept. Offers take what
+    # is left: the rest are counted and not offered, and a confirmed one waits for a place.
     knowledge_source_follow_max_channels: Annotated[int, LIVE] = Field(default=500, ge=1, le=5000)
     # Days a followed Slack channel may wait for its notice before ops.incidents names its
     # source and the Slack follow gauge's notice_overdue check rises above 0.
@@ -5687,7 +5704,8 @@ class MemorySearchSettings(BaseModel):
     # roll-ups alone (up to ~70 s behind a write).
     memory_search_bm25_live_tail: Annotated[bool, LIVE] = True
     # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
-    # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+    # or the hits a reply budget cut from a search. A page past it answers `page_expired`,
+    # and so does an `audit.reads` continuation this long after its page was served.
     search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=60, le=86_400)
 
     # Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py).
@@ -8984,6 +9002,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # over the deployed qualification).
     "assistant.ask": 30000,
     "audit.list": 200,
+    # A page of read receipts: the narrow columns of the months its window touches, and
+    # the wide columns of the rows it returns.
+    "audit.reads": 2000,
     "blacklist.add": 50,
     "blacklist.list": 80,
     "blacklist.remove": 80,
@@ -9299,6 +9320,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # pages of 20 of 40 decisions mined from meetings measured p50 115 ms and p99 143 to
     # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
+    # The bot's row, the org's groups, the bot's namespaces and the caller's view, then
+    # under the consent's lease its live rows, the org's count, the row, its journal
+    # record and the audit row.
+    "delegation.admin_consent.set": 1000,
+    # Under the consent's lease its live rows, then per row the revocation, the
+    # restrictive record, the tombstone and the audit row.
+    "delegation.admin_consent.revoke": 1000,
+    # The caller's view, then one page of the org's group consents.
+    "delegation.admin_consent.list": 200,
     # The bot's row and the fleet's state, then a signed link: no write but the audit row.
     "delegation.consent_link": 100,
     # The bot's row, the person's directory rows and view, the link's nonce, then, under
@@ -9378,6 +9408,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and 1,460 ms, at a statement p99 of 40 to 43 ms. Priced as statements times the
     # statement p99: 74 at 42 ms, about 3,100 ms.
     "hypothesis.record": 3100,
+    # The bot's row from its memo, one to three directory statements for the whole list
+    # (the persons' accounts and the verified aliases at their addresses, the admission of
+    # an alias found, then the other verified emails of the handles found), and the
+    # group's members among the persons' spellings, from the org's cached group map (one
+    # read of the group's member rows under Postgres): no write. Priced as statements times
+    # a 40 ms statement p99: five at most, a cold memo and group map included, 200 ms. The
+    # other 100 ms covers a list at its 1,000-person bound, whose directory statements
+    # each match that many keys. Not measured.
+    "identity.members_in": 300,
     "inbox.list": 800,
     "inbox.policy_list": 800,
     "inbox.policy_set": 800,

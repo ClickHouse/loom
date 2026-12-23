@@ -203,9 +203,10 @@ class Operation:
     error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
-    # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per
-    # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
-    # notification: a payload-free op that needs neither rule must not set this.
+    # (`server.core.operation_privacy.PRIVATE_STATUSES`) and the measurements
+    # `server.observability.ledger.PRIVATE_MEASURES` names for the op. Its answer is
+    # fenced per frame, so MCP also refuses it inside a multi-entry batch and drops it
+    # unrun as a notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
     # False: the replay cache keeps no answer of this op for a retry sent with its
     # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that

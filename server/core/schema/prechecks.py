@@ -10,7 +10,14 @@ from typing import TYPE_CHECKING
 
 from server.core.ch_names import SCHEMA, physical
 from server.core.listed_names import quoted_scope
-from server.core.naming import MIRROR_REFUSED, STORE_REFUSED, mirror_name_sql, store_name_sql
+from server.core.naming import (
+    MIRROR_REFUSED,
+    SHADOW_REFUSED,
+    STORE_REFUSED,
+    mirror_name_sql,
+    shadow_name_sql,
+    store_name_sql,
+)
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -29,6 +36,12 @@ _LIVE_ROWS = {
     "conversation_threads": ("tombstoned_at IS NULL", True),
     "conversations": ("tombstoned_at IS NULL", False),
 }
+# With the build before this one, what the operator does with each namespace of a reserved
+# form before migrating again.
+_REMOVE = (
+    "erase what each holds (erasure.request), remove its code repository (code.repo.remove) "
+    "and delete it (namespace.delete)"
+)
 
 
 def no_mirror_names(ch: Client) -> None:
@@ -45,6 +58,15 @@ def no_store_names(ch: Client) -> None:
     _refuse_while_held(ch, store_name_sql(), STORE_REFUSED)
 
 
+def no_shadow_names(ch: Client) -> None:
+    """Once the gate reserves `<namespace>~derived` for derived rows, a namespace already of
+    that form would be cut off from every token, and an erasure of the name before
+    `~derived` would reach it: refuse while one is registered or holds live rows in
+    ClickHouse. Such a name is an ordinary namespace's, so what it holds is moved first."""
+    moved = f"move what each holds to a namespace of another name, then {_REMOVE}"
+    _refuse_while_held(ch, shadow_name_sql(), SHADOW_REFUSED, moved)
+
+
 def _present(ch: Client, tables: list[str]) -> list[str]:
     """Which of `tables` exist: a dry run against a new server has not made them yet,
     and there is nothing to find in a table that does not exist."""
@@ -56,11 +78,12 @@ def _present(ch: Client, tables: list[str]) -> list[str]:
     return [name for (name,) in rows]
 
 
-def _refuse_while_held(ch: Client, name_term: str, refused: str) -> None:
+def _refuse_while_held(ch: Client, name_term: str, refused: str, remedy: str = _REMOVE) -> None:
     """Refuse the run while a namespace whose name `name_term` matches is registered or
-    holds live rows. A scan of the namespace column finds the names; only their rows are
-    read whole, by key, to tell whether any is live. The refusal names each such
-    namespace as one quoted name of its org and namespace (`quoted_scope`)."""
+    holds live rows, saying to do `remedy` with the build before this one. A scan of the
+    namespace column finds the names; only their rows are read whole, by key, to tell
+    whether any is live. The refusal names each such namespace as one quoted name of its
+    org and namespace (`quoted_scope`)."""
     # Each live namespace of the form, under the name the refusal writes for it, with
     # the tables it holds rows in.
     found: dict[str, list[str]] = {}
@@ -80,9 +103,8 @@ def _refuse_while_held(ch: Client, name_term: str, refused: str) -> None:
                 tables.append(table)
     if found:
         raise RuntimeError(
-            f"{refused}, and these exist: {_listed(found)}. With the "
-            "build before this one, erase what each holds (erasure.request), remove its code "
-            "repository (code.repo.remove) and delete it (namespace.delete), then migrate again"
+            f"{refused}, and these exist: {_listed(found)}. With the build before this one, "
+            f"{remedy}, then migrate again"
         )
 
 
@@ -171,4 +193,5 @@ PRECHECKS: dict[str, Callable[[Client], None]] = {
     "access_lists_in_mirrors.sql": no_ordinary_access_lists,
     "store_names_reserved.sql": no_store_names,
     "session_term_backfill.sql": session_backfill_fits,
+    "label_state.sql": no_shadow_names,
 }

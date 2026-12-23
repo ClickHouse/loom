@@ -20,8 +20,10 @@ from typing import Any, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.label_scope import HEAD_COLUMNS
 from server.core.nesting import nests_past
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
@@ -195,6 +197,12 @@ class MemoryRow(BaseModel):
     # "<scoped idempotency key>.<body hash>" on the version a keyed update wrote; the
     # builder never carries it to the next version.
     client_op_id: str = ""
+    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`): carried
+    # from the version a write replaces; this build writes no other value.
+    input_namespaces: list[str] = Field(default_factory=list)
+    label_set_id: int = 0
+    reach_removed: list[str] = Field(default_factory=list)
+    derived_from_run: str = ""
     # Write-time lock. '' = unlocked; a past lock_until means
     # the lock lapsed. Read through
     # server/memory/domain/lock.effective_mode, never the raw column.
@@ -283,6 +291,8 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             # Added after the hashes a delete stores for its recovery: a build without
             # the column hashes the same state.
             "evidence_class",
+            # The row's label, which a build without the columns hashes as the same state.
+            *HEAD_COLUMNS,
         }
     )
     state["value"] = compared_value(row)
@@ -387,6 +397,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     # "<scoped idempotency key>.<body hash>" on the version a keyed memory.update or
     # memory.update_by_id wrote, '' on every other: never carried to a later version.
     "client_op_id",
+    # The row's label, carried to every later version (`label_scope.HEAD_COLUMNS`).
+    *HEAD_COLUMNS,
 )
 
 
@@ -415,6 +427,7 @@ _NON_NULLABLE_STRING_COLS = frozenset(
         "expire_reason",
         "capture_origin",
         "capture_sha256",
+        "derived_from_run",
     }
 )
 
@@ -525,8 +538,18 @@ def build_memory_version_row(
             val = 1 if val else 0
         elif col == "requires_review":
             val = int(bool(val) or getattr(existing, "status", "") in {"proposed"})
-        elif col in ("tags", "entities", "conflict_with", "files", "concepts"):
+        elif col in (
+            "tags",
+            "entities",
+            "conflict_with",
+            "files",
+            "concepts",
+            "input_namespaces",
+            "reach_removed",
+        ):
             val = list(val or [])
+        elif col == "label_set_id":
+            val = int(val or 0)
         elif col == "client_op_id":
             # Only the keyed write's own version names its key, so a resend of that key
             # answers that version and no later one.
@@ -654,6 +677,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "on_expire": "",
     "expire_reason": "",
     "client_op_id": "",
+    **label_scope.head_defaults(),
 }
 
 
@@ -741,6 +765,10 @@ EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     "verified": 0,
     "files": [],
     "concepts": [],
+    # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`), which a
+    # read of this row without its head applies.
+    "label_set_id": 0,
+    "reach_removed": [],
 }
 
 
@@ -844,6 +872,8 @@ def search_document_row(
                 memory_row.get("content_sha256"),
             )
         ),
+        # The memory row's label set and removals, which a read of the document alone applies.
+        **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
     )
 
 
@@ -1133,6 +1163,10 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         on_expire=row.get("on_expire", "") or "",
         expire_reason=row.get("expire_reason", "") or "",
         client_op_id=row.get("client_op_id", "") or "",
+        input_namespaces=[str(x) for x in (row.get("input_namespaces") or [])],
+        label_set_id=int(row.get("label_set_id") or 0),
+        reach_removed=[str(x) for x in (row.get("reach_removed") or [])],
+        derived_from_run=row.get("derived_from_run", "") or "",
     )
 
 

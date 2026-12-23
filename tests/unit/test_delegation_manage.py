@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -14,7 +15,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, consent, fail_closed, org_view
+from server.auth import aliases, authz, consent, fail_closed, machines, org_view, sharing
+from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
 from server.core import admission, ch
@@ -23,7 +25,9 @@ from server.core.ch_params import FIELD_BYTES
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    CursorInvalidError,
     NotFoundError,
+    OverloadedError,
     ValidationError,
 )
 from server.identity.api.models_delegation import DelegationListInput, DelegationRevokeInput
@@ -34,6 +38,8 @@ from tests.unit.principals import acting_as
 CID = "a" * 32
 # The consent store's read, which the `world` fixture replaces.
 LISTING = consent.listing
+# The org-wide view's read, which the `world` fixture replaces.
+ORG_WIDE_VIEW = org_view.org_wide_view
 # A subject, which no rule bounds, of four `FIELD_BYTES` in characters past the BMP (four
 # UTF-8 bytes each).
 LONG_SUBJECT = "\U0001f5dd" * FIELD_BYTES
@@ -83,6 +89,11 @@ class World:
         self.revoked: list[tuple[str, str, str]] = []
         self.directory_fails = False
         self.unverified = 0
+        self.coverage: dict[str, consent.Coverage] = {}
+        self.covering_asked: list[tuple[str, list[str], str]] = []
+        self.groups_fail = False
+        self.opted: list[tuple[str, str, str]] = []
+        self.fleet = True
 
 
 @pytest.fixture
@@ -108,8 +119,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def tied(org: str, subject: str, **_: Any) -> list[str]:
         return ["user:ada"] if subject == "ada@example.com" else []
 
-    async def by_id(org: str, consent_id: str) -> consent.Consent | None:
-        return next((c for c in w.consents if (c.org, c.consent_id) == (org, consent_id)), None)
+    async def by_id(
+        org: str, consent_id: str, *, kinds: tuple[str, ...] = (consent.PERSON,)
+    ) -> consent.Consent | None:
+        return next(
+            (
+                c
+                for c in w.consents
+                if (c.org, c.consent_id) == (org, consent_id) and c.kind in kinds
+            ),
+            None,
+        )
+
+    async def covering(
+        org: str, subject: str, spellings: list[str], *, bot: str = ""
+    ) -> dict[str, consent.Coverage]:
+        w.covering_asked.append((subject, list(spellings), bot))
+        if w.groups_fail:
+            raise BackendUnavailableError("the person's groups cannot be read; retry")
+        return {b: c for b, c in w.coverage.items() if bot in ("", b)}
+
+    async def opt_out(org: str, bot: str, person: str, *, admin_consent_id: str) -> bool:
+        w.opted.append((bot, person, admin_consent_id))
+        return len(w.opted) == 1
 
     async def revoke(org: str, key: consent.ConsentKey, *, by: str, reason: str) -> bool:
         w.revoked.append((key.consent_id, by, reason))
@@ -118,11 +150,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def row_reach(org: str, ns: str, role: Any) -> bool | None:
         return w.reach.get(ns, False)
 
+    async def require_fleet(ch: Any, migration: int) -> None:
+        assert migration == consent.ADMIN_CONSENT_MIGRATION
+        if not w.fleet:
+            raise OverloadedError(
+                machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+            )
+
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(machines, "require_fleet", require_fleet)
     monkeypatch.setattr(consent, "listing", listing)
     monkeypatch.setattr(consent, "last_used", last_used)
     monkeypatch.setattr(consent, "by_id", by_id)
     monkeypatch.setattr(consent, "revoke", revoke)
+    monkeypatch.setattr(consent, "covering", covering)
+    monkeypatch.setattr(consent, "opt_out", opt_out)
     monkeypatch.setattr(org_view, "org_wide_view", view)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", tied)
@@ -132,6 +174,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         fail_closed, "note_answered_unverified", lambda: setattr(w, "unverified", w.unverified + 1)
     )
     return w
+
+
+@pytest.fixture
+def failing_shares(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real org-wide view, hiding nothing by name, over the real sharing read, whose
+    collection tree read fails with no outage; a fail-closed flag of the test's own."""
+
+    async def nothing_hidden(*_: Any) -> list[str]:
+        return []
+
+    async def tree(org: str) -> Any:
+        raise RuntimeError("collection tree unreadable")
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(org_view, "org_wide_view", ORG_WIDE_VIEW)
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", nothing_hidden)
+    monkeypatch.setattr(auth_context, "repositories_hidden", nothing_hidden)
+    monkeypatch.setattr(sharing, "tree", tree)
+
+
+async def _no_shares(auth: AuthInfo, org: str) -> list[str]:
+    """A sharing read that answered: the caller reads no shared collection."""
+    return []
 
 
 async def _list(auth: AuthInfo | None, **kw: Any) -> Any:
@@ -182,10 +247,10 @@ async def test_the_next_page_starts_after_the_last_rows_key(world: World) -> Non
     assert world.listed[0]["limit"] == 1 and out.next_cursor
     await _list(_person(), cursor=out.next_cursor)
     assert world.listed[1]["after"] == ("helpdesk", "ada@example.com", CID)
-    with pytest.raises(ValidationError) as bad:
+    with pytest.raises(CursorInvalidError) as bad:
         await _list(_person(), cursor=base64.urlsafe_b64encode(b'{"a":1}').decode())
     assert bad.value.extra["field"] == "cursor"
-    with pytest.raises(ValidationError):
+    with pytest.raises(CursorInvalidError):
         await _list(_person(), cursor="not base64 at all!")
 
 
@@ -268,6 +333,48 @@ async def test_an_unreadable_directory_or_view_refuses_and_never_lists_less(
     assert world.listed == []
 
 
+@pytest.mark.parametrize("scope", ["own", "org"])
+async def test_a_view_a_failed_sharing_read_cut_refuses_and_never_lists_less(
+    world: World, monkeypatch: pytest.MonkeyPatch, failing_shares: None, scope: str
+) -> None:
+    """Fails when a sharing read that is no outage, which cuts the view to the caller's own
+    collection and notes the failure, is listed as whole: every consent naming only shared
+    collections would drop out, and the person would not see a bot that reads as them. A
+    failure another check noted earlier in the request refuses nothing and stays noted."""
+    world.org_admin = True
+    world.consents = [_consent(roles=(("col-team", "viewer"),))]
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    with monkeypatch.context() as m:  # the shares read, and none found: a whole view
+        m.setattr(sharing, "readable", _no_shares)
+        await _list(_person(), scope=scope)
+    assert len(world.listed) == 1 and fail_closed.unreadable()
+    fail_closed.reset()
+    with pytest.raises(BackendUnavailableError):
+        await _list(_person(), scope=scope)
+    assert len(world.listed) == len(world.used_asked) == 1
+
+
+async def test_a_view_read_that_raises_keeps_a_failure_noted_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an outage the view's read raises, which its caller answers as 503, drops a
+    failure another check noted earlier in the request, or leaves one noted with none
+    before it."""
+
+    async def outage(auth: AuthInfo, org: str, **_: Any) -> OrgWideView | None:
+        raise BackendUnavailableError("the grant store is away")
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(org_view, "org_wide_view", outage)
+    with pytest.raises(BackendUnavailableError):
+        await org_view.org_wide_view_read(_person(), "acme")
+    assert not fail_closed.unreadable()
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    with pytest.raises(BackendUnavailableError):
+        await org_view.org_wide_view_read(_person(), "acme")
+    assert fail_closed.unreadable()
+
+
 # -- the revoke -------------------------------------------------------------------------------
 
 
@@ -324,6 +431,48 @@ async def test_a_check_that_could_not_be_read_refuses_as_missing_and_says_so(
     assert world.unverified == 1 and world.revoked == []
 
 
+async def test_an_unreadable_directory_with_no_other_check_passing_says_so(
+    world: World,
+) -> None:
+    world.directory_fails = True
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("ada@example.com"))
+    assert world.unverified == 1 and world.revoked == []
+
+
+async def test_an_org_admin_whose_view_could_not_be_told_is_refused_and_says_so(
+    world: World,
+) -> None:
+    world.org_admin = True
+    world.view = None
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("admin@example.com"))
+    assert world.unverified == 1 and world.revoked == []
+
+
+async def test_an_org_admin_whose_shared_collections_could_not_be_read_is_refused_and_says_so(
+    world: World, monkeypatch: pytest.MonkeyPatch, failing_shares: None
+) -> None:
+    """Fails when a sharing read that is no outage, which cuts the view to the caller's own
+    collection and notes the failure, is taken as a view that answered: the consent's
+    collection then looks out of reach, and a namespace check that reads confirms nothing
+    about the view, so the refusal must be the server's. A failure another check noted
+    earlier in the request neither marks this refusal nor is forgotten."""
+    world.org_admin = True
+    world.consents = [_consent(roles=(("col-team", "viewer"),))]
+    admin = _person("admin@example.com")
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    with monkeypatch.context() as m:  # the shares read, and none found: a confirmed refusal
+        m.setattr(sharing, "readable", _no_shares)
+        with pytest.raises(NotFoundError):
+            await _revoke(admin)
+    assert world.unverified == 0 and fail_closed.unreadable()
+    fail_closed.reset()
+    with pytest.raises(NotFoundError):
+        await _revoke(admin)
+    assert world.unverified == 1 and world.revoked == []
+
+
 async def test_a_bot_never_revokes_the_consent_it_reads_under(world: World) -> None:
     token = _person(act="sa:helpdesk", reads_as_creator=True, creator="ada@example.com")
     with pytest.raises(AuthInsufficientError):
@@ -331,19 +480,143 @@ async def test_a_bot_never_revokes_the_consent_it_reads_under(world: World) -> N
     assert world.revoked == []
 
 
+# -- group consents --------------------------------------------------------------------------
+
+GROUP_CID = "9" * 32
+
+
+def _covered(*, opted_out: bool = False, **over: Any) -> consent.Coverage:
+    group = _consent(
+        consent_id=GROUP_CID,
+        person="",
+        kind=consent.ADMIN_GROUP,
+        group="support-team",
+        granted_by="lead@example.com",
+        **over,
+    )
+    return consent.Coverage(
+        consent=None if opted_out else group, opted_out=opted_out, covering=(group,)
+    )
+
+
+async def test_a_persons_first_page_lists_the_group_consents_that_hold_them(
+    world: World,
+) -> None:
+    world.coverage = {"helpdesk": _covered()}
+    out = await _list(_person())
+    assert world.covering_asked == [("ada@example.com", ["ada@example.com", "user:ada"], "")]
+    own, group = out.delegations
+    assert own.kind == "person" and own.consent_id == CID
+    assert (group.consent_id, group.kind, group.group, group.opted_out) == (
+        GROUP_CID,
+        "admin_group",
+        "support-team",
+        False,
+    )
+    assert group.person == "ada@example.com" and group.namespaces == ["support"]
+    assert group.renewable is False and group.last_used_at is None
+
+
+async def test_an_opt_out_is_listed_and_a_consent_the_view_hides_is_not(world: World) -> None:
+    world.coverage = {"helpdesk": _covered(opted_out=True)}
+    [_, group] = (await _list(_person())).delegations
+    assert group.opted_out is True
+    world.coverage = {"helpdesk": _covered(roles=(("secret", "viewer"),))}
+    assert [r.kind for r in (await _list(_person())).delegations] == ["person"]
+
+
+async def test_a_later_page_and_an_org_listing_read_no_groups(world: World) -> None:
+    world.more = True
+    out = await _list(_person(), limit=1)
+    await _list(_person(), cursor=out.next_cursor)
+    world.org_admin = True
+    await _list(_person(), scope="org")
+    assert len(world.covering_asked) == 1
+
+
+async def test_groups_that_cannot_be_read_refuse_the_listing(world: World) -> None:
+    world.groups_fail = True
+    with pytest.raises(BackendUnavailableError):
+        await _list(_person())
+
+
+async def test_a_member_revoking_a_group_consent_opts_out_of_its_bot(world: World) -> None:
+    world.consents.append(_covered().covering[0])
+    world.coverage = {"helpdesk": _covered()}
+    out = await _revoke(_person(), GROUP_CID)
+    assert (out.consent_id, out.revoked, out.opted_out) == (GROUP_CID, False, True)
+    assert world.opted == [("helpdesk", "ada@example.com", GROUP_CID)] and world.revoked == []
+    assert world.covering_asked[-1][2] == "helpdesk"
+    # Again: the answer holds, and nothing new is written.
+    assert (await _revoke(_person(), GROUP_CID)).opted_out is True
+    assert h.revoke_audit_subject(
+        DelegationRevokeInput(org="acme", consent_id=GROUP_CID), out.model_dump()
+    ) == {"consent_id": GROUP_CID, "revoked": False, "opted_out": True}
+
+
+async def test_until_every_replica_runs_the_kinds_migration_an_opt_out_answers_503(
+    world: World,
+) -> None:
+    """Fails when an opt-out is written while a replica a release behind still serves:
+    that replica reads the opt-out's row as a person's live consent."""
+    world.fleet = False
+    world.consents.append(_covered().covering[0])
+    world.coverage = {"helpdesk": _covered()}
+    with pytest.raises(OverloadedError) as e:
+        await _revoke(_person(), GROUP_CID)
+    assert e.value.extra["reason"] == "rollout_incomplete" and world.opted == []
+
+
+async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_missing(
+    world: World,
+) -> None:
+    world.consents.append(_covered().covering[0])
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("bob@example.com"), GROUP_CID)
+    world.org_admin = True
+    with pytest.raises(ValidationError) as admin:
+        await _revoke(_person("lead@example.com"), GROUP_CID)
+    assert admin.value.extra["reason"] == "use_admin_consent_revoke"
+    assert world.opted == [] and world.revoked == []
+
+
+async def test_a_group_consent_whose_hold_cannot_be_read_answers_as_missing_and_says_so(
+    world: World,
+) -> None:
+    """Fails when a read that cannot tell whether a group consent holds the caller answers
+    a stranger 503: an unknown id answers 404 with no read, so a stranger could tell a
+    group consent's id apart while the directory or the groups are away."""
+    world.consents.append(_covered().covering[0])
+    stranger = _person("bob@example.com")
+    with pytest.raises(NotFoundError) as missing:
+        await _revoke(stranger, consent_id="b" * 32)
+    for away in ("groups_fail", "directory_fails"):
+        setattr(world, away, True)
+        with pytest.raises(NotFoundError) as theirs:
+            await _revoke(stranger, GROUP_CID)
+        setattr(world, away, False)
+        assert str(theirs.value).replace(GROUP_CID, "") == str(missing.value).replace("b" * 32, "")
+    assert world.unverified == 2
+    # An org admin it may hold retries, and opts out once it reads.
+    world.org_admin = True
+    world.groups_fail = True
+    with pytest.raises(BackendUnavailableError):
+        await _revoke(_person("lead@example.com"), GROUP_CID)
+    assert world.unverified == 2 and world.opted == [] and world.revoked == []
+
+
 def test_a_cursor_is_the_rows_key_and_nothing_else() -> None:
-    c = replace(_consent(), bot="b", person="p")
-    assert json.loads(base64.urlsafe_b64decode(h._cursor(c))) == ["b", "p", CID]
+    assert json.loads(base64.urlsafe_b64decode(h._cursor("b", "p", CID))) == ["b", "p", CID]
 
 
 def test_the_cursor_of_a_subject_of_any_length_is_taken_back() -> None:
     """Fails when a `next_cursor` the op answers is longer than its own input admits: no
     rule bounds a subject, so the cursor of a consent holds one of any length."""
     c = replace(_consent(), bot="b" * 63, person=LONG_SUBJECT)
-    cursor = h._cursor(c)
+    cursor = h._cursor(c.bot, c.person, c.consent_id)
     assert len(cursor) > 4096
     assert DelegationListInput(org="acme", cursor=cursor).cursor == cursor
-    assert h._after(cursor) == (c.bot, c.person, CID)
+    assert h._after(cursor, 3) == (c.bot, c.person, CID)
 
 
 @pytest.mark.parametrize(
@@ -400,7 +673,7 @@ async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts(
     monkeypatch.setattr(ch, "get_client", lambda: _CH())
     world.org_admin = True
     c = replace(_consent(), person=LONG_SUBJECT)
-    out = await _list(_person(), scope="org", cursor=h._cursor(c))
+    out = await _list(_person(), scope="org", cursor=h._cursor(c.bot, c.person, c.consent_id))
     assert out.delegations == []
     params = seen["params"]
     parts = [name for name in params if name.startswith("c1_")]
@@ -409,3 +682,11 @@ async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts(
     assert (params["c0"], params["c2"]) == (c.bot, CID) and "c1" not in params
     terms = ", ".join(f"{{{name}:String}}" for name in parts)
     assert f"> tuple({{c0:String}}, concat({terms}), {{c2:String}})" in seen["sql"]
+
+
+def test_a_cursor_of_the_other_listing_is_refused_as_both_refuse_one() -> None:
+    """Fails when the two listings of consents answer one malformed cursor with two
+    codes: a person's page and an org admin's page refuse alike."""
+    for cursor, width in ((h._cursor("b", CID), 3), (h._cursor("b", "p", CID), 2)):
+        with pytest.raises(CursorInvalidError):
+            h._after(cursor, width)

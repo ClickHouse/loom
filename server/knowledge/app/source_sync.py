@@ -263,6 +263,7 @@ from server.knowledge.domain.sources import (
     owner_only,
     private_slack,
     prompt_not_before,
+    propose_item,
     served,
     slack_mirrored,
     source_key,
@@ -3939,6 +3940,7 @@ async def _write_state(
             )
         current = states.get(src.name) or {}
         unfollowed = follow_item(fresh.items) is None
+        proposing = propose_item(fresh.items) is not None
         if _mirrored(src):
             await _write_mirrored_state(src, read, turn, current, mirror_row, unfollowed=unfollowed)
             return
@@ -3948,7 +3950,9 @@ async def _write_state(
         if (held := _upstream_kept(turn, asked)) is not None:
             detail["dependency_hold"] = held
         if unfollowed:
-            slack_follow.clear_follow_state(detail)
+            slack_follow.clear_follow_state(detail, proposing=proposing)
+        if not proposing:
+            slack_follow.clear_propose_state(detail)
         for key in stale_walk_keys(fresh):
             detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the

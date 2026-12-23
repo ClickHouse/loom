@@ -339,10 +339,10 @@ export class Publication {
     };
   }
 
-  /** `op` with the Agent's identity in the publication's namespace, as `Agent.call` sends it. */
+  /** `op` with the Agent's identity and audience in the publication's namespace, as `Agent.call` sends it. */
   private send(op: string, body: Record<string, unknown>, key: string): Promise<Answer> {
     const input = { ...this.agent.identity(), ...body, namespace: this.namespace } as OpInput<OpName>;
-    const opts = { idempotencyKey: key, retry: this.opts.retry };
+    const opts = this.agent.callOptions({ idempotencyKey: key, retry: this.opts.retry });
     return this.agent.client.callWithResponse(op as OpName, input, opts) as Promise<Answer>;
   }
 

@@ -769,14 +769,28 @@ def test_a_slack_source_prints_its_channels_and_its_window(
             read_from=read_from,
             read_floor="2016-12-15",
         ),
+        # A channel of a source of private channels: its copies the caller may read, its
+        # access list's state and how its members were read close the row.
+        KnowledgeSourceChannel(
+            id="G0123ABCF",
+            name="roadmap-private",
+            read_from=read_from,
+            documents=12,
+            listing_state="fresh",
+            acl_state="ok",
+        ),
+        # Counted with no copy the caller may read: 0, unlike an uncounted channel's null.
+        KnowledgeSourceChannel(id="G0123ABCG", name="roadmap-quiet", documents=0),
     ]
     entry = _plain(kind="slack", channels=channels, backfill_days=3650, read_floor_days=3650)
     lines = _shown(monkeypatch, capsys, entry)
     assert "backfill_days: 3650" in lines and "read_floor_days: 3650" in lines
-    at = lines.index("channels: 2")
-    assert lines[at + 1 : at + 3] == [
+    at = lines.index("channels: 4")
+    assert lines[at + 1 : at + 5] == [
         f"  C0123ABCD\tdesign\tok\t{read_from}\t2016-12-15\t2025-12-13\t25",
         f"  C0123ABCE\t\tchannel_private\t{read_from}\t2016-12-15",
+        f"  G0123ABCF\troadmap-private\tok\t{read_from}\t\t\t\t\t12\tfresh\tok",
+        "  G0123ABCG\troadmap-quiet\tok\t\t\t\t\t\t0",
     ]
     assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
 
@@ -820,6 +834,66 @@ def test_a_slack_source_names_its_waiting_channels_and_the_command_that_confirms
     _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=[read]))
     assert _run(INSPECT) == 0
     assert "waits for its notice" not in capsys.readouterr().err
+
+
+def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shlex
+
+    from server.cli.knowledge_source_inspect import SETTLE_UNOFFERED, SETTLE_UNREAD
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from tests.unit.test_cli_knowledge_source import _command
+
+    since = "2026-12-14T09:00:00+00:00"
+    hint = "add the app to the channel: /invite @loom"
+    channels = [
+        KnowledgeSourceChannel(
+            id="C0000ENG1", name="eng-api", follow="pending_notice", pending_since=since
+        ),
+        KnowledgeSourceChannel(
+            id="C0000ENG2",
+            name="eng-web",
+            follow="proposed",
+            origin="propose",
+            proposed_since=since,
+        ),
+        KnowledgeSourceChannel(
+            id="C0000ENG3",
+            name="eng-ops",
+            follow="awaiting_member",
+            origin="propose",
+            confirmed_at=since,
+            hint=hint,
+        ),
+    ]
+    notice = "Loom now reads the public messages of this channel."
+    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=channels, notice=notice))
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    at = err.index(f"#eng-api (C0000ENG1) waits for its notice since {since}")
+    assert err[at + 1] == f"#eng-web (C0000ENG2) proposed since {since}"
+    said, _, command = err[at + 2].partition("Post the notice in each, then run: ")
+    assert said == "" and _command(shlex.split(command)[1:]).confirm_channel == [
+        "C0000ENG1",
+        "C0000ENG2",
+    ]
+    assert err[at + 3 : at + 6] == [
+        SETTLE_UNREAD,
+        SETTLE_UNOFFERED,
+        f"#eng-ops (C0000ENG3) confirmed; {hint}",
+    ]
+    # Offers alone, one back to its notice among them: no line about removing the app,
+    # which is not in an offered channel.
+    rewaiting = channels[1].model_copy(
+        update={"id": "C0000ENG4", "follow": "pending_notice", "pending_since": since}
+    )
+    offers = [channels[1], rewaiting]
+    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=offers))
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err
+    assert f"#eng-web (C0000ENG4) waits for its notice since {since}" in err
+    assert SETTLE_UNOFFERED in err and SETTLE_UNREAD not in err
 
 
 def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(

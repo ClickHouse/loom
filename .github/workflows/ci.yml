@@ -1345,6 +1345,7 @@ jobs:
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
+          tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_onboard_tenant.py
           tests/integration/test_session_briefs.py
@@ -2336,7 +2337,8 @@ jobs:
       # two concurrent-save cases run here as well. The org limit routes refuse an org admin
       # only under auth, and only this authority counts an org's documents against its limit.
       # A completed answer's turn key marker is a sealed row of this authority's idempotency
-      # table, so the turn key file runs here too.
+      # table, so the turn key file runs here too. A plugin session on the read listing writes
+      # memory with a person's agent token, so its file runs here as well.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2351,6 +2353,7 @@ jobs:
           tests/integration/test_session_brief_concurrent.py::test_two_concurrent_saves_keep_both_histories
           tests/integration/test_session_brief_concurrent.py::test_a_brief_save_reads_its_head_again_under_the_claim
           tests/integration/test_token_mint.py
+          tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_onboard_tenant.py
@@ -2425,6 +2428,8 @@ jobs:
       LOOM_AUTH_REQUIRED: "true"
       LOOM_JWT_SECRET: ci-only-jwt-secret
       LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
+      # The caller the acting-for and ceiling cases send as, as the integration jobs trust it.
+      LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777

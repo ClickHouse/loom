@@ -44,7 +44,7 @@ class AdminRoutes:
         )
 
     async def bots_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/bots.list` (platform_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs and identity labels (`reads_as`)."""
+        """`POST /v1/admin/bots.list` (org_admin). The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/bots.list", json=body or {}
         )

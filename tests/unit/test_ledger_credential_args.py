@@ -180,13 +180,20 @@ def test_the_row_of_a_search_keeps_the_entries_of_the_arguments_its_input_declar
     """Fails when the row of an op that takes no credential, built through its input
     model, loses the entry of an argument the model declares (the digest of a text, an
     identifier, the count of a list), or when its digest leaves an argument out."""
-    sent = {"query": "deploy", "snippet_chars": 200, "format": "table", "fields": ["title", "uri"]}
+    sent = {
+        "query": "deploy",
+        "snippet_chars": 200,
+        "format": "table",
+        "fields": ["title", "uri"],
+        "kinds": ["wiki", "tickets"],
+    }
     row = stored("search.query", {"org": "acme", "namespace": "team", **sent})
     assert {key: row.get(key) for key in sent} == {
         "query": text_digest("deploy"),
         "snippet_chars": "200",
         "format": "table",
-        "fields": "2",
+        "fields": "title,uri",
+        "kinds": "2",
     }
     assert row["_sha256"] == project_args(sent, None)["_sha256"]
 

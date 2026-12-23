@@ -503,7 +503,7 @@ async def test_under_an_audience_the_section_searches_no_connected_source(
         sources.add("logs", _op())
         upstream.rows = {"logs": [_row(0)]}
         result = await _LiveSection().run(_plan())
-    assert result.value is not None and [r.id for r in result.value.rows] == ["e0"]
+    assert result.value is not None and [r.id for r in result.value.op_results] == ["e0"]
     assert (result.leg.state, result.leg.reason) == ("partial", "audience")
     assert [(c.leg, c.state, c.hits) for c in result.legs] == [("live:logs", "searched", 1)]
 

@@ -67,6 +67,18 @@ See [tokens and grants](tokens-and-grants.md) for roles, lifetimes and rotation.
 `LOOM_DPOP=1` that token is bound to a key the process holds, so a copy of it is useless
 alone: see [tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop).
 
+**A chat bot that answers conversations** is registered as a bot with a key, and with the
+groups whose membership it may check before it answers a private conversation under one:
+
+```bash
+loom bot create --name support-chat --org <org> --namespace-role col-support=viewer \
+  --generate-key support-chat.pem --audience-groups group:support
+```
+
+Its own token then calls `identity.members_in` for those groups alone
+([choosing an audience](audience-scoped-retrieval.md#choosing-an-audience)). Changing the
+groups is a replace (`--replace`), which ends the bot's earlier tokens.
+
 ## 2. Check the connection before the first run
 
 ```bash
@@ -454,6 +466,9 @@ Other entry points:
   `loom_offload`, `loom_read_parked`, `loom_note`) as tool definitions with one
   `execute()`.
 - `agent.session(id)` is the unit an agent framework holds: resume, append, flush, close.
+- A bot that answers a conversation names who will read the reply: `agent.with_audience(...)`
+  around the reads, after `agent.audience.check_members(...)` and `choose_audience(...)`
+  ([choosing an audience](audience-scoped-retrieval.md#choosing-an-audience)).
 - A LangGraph graph passes `LoomStore` (`loom.integrations.langgraph`) to
   `compile(store=...)`; a Strands agent uses `LoomMemoryStore` (`loom.integrations.strands`).
 - [`examples/claude_agent_loop.py`](../../examples/claude_agent_loop.py) is a minimal loop
@@ -493,6 +508,15 @@ chat's direct message. A second refusal, or a `DelegationRequired`, goes back to
 person: show `consent_link` to that person alone, never in the channel, since it names
 them. Their approval sends the return URL a `code`,
 which the bot redeems once: `await agent.delegation.redeem(code, person=person)`.
+
+Pass `person` as the address the person signs in with. When an org admin gave the bot a
+group consent ([group consent](tokens-and-grants.md#group-consent-by-an-org-admin)),
+`token_for` serves a member of the group with no approval: with no refresh grant for the
+person, it exchanges a person assertion signed by the bot's key, and keeps no grant. The
+same `DelegationRequired` comes back for anyone the group consent does not cover, a member
+who opted out included; their approval then gives a consent of their own, which
+`token_for` uses first from then on. A login handle that is no address is never exchanged
+this way.
 
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
 process's memory, and the SDK logs a warning: a restart, or another replica, asks every
@@ -552,7 +576,8 @@ reads as nobody by default, so it sees only the copies shared with anyone. Two w
 read more:
 
 - **As a person who consented.** A bot registered with `--delegation consented` reads as
-  each person who approves it, exactly what that person may read
+  each person who approves it, or each member of a group an org admin consented for,
+  exactly what that person may read
   ([bots that read as a person](../architecture/delegation.md)). Use this for a bot that
   works for one person at a time; mapping a person's email below is a poor substitute.
 - **As a service user or a group, through a mapping.** For a bot that serves a team, an

@@ -469,7 +469,8 @@ def pooled_guard(
     """The helper it returns makes a stand-in for pooled Postgres hand each statement to
     the governance guard first, as the pool's query logger does, and answers the stand-in:
     a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
-    `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
+    `fetchval` and `execute` it wraps, with the three that commit in a transaction
+    (`fetchrow_in_transaction` and the like). A stand-in for a dedicated connection takes no
     helper: the guard is not shown that connection's statements. It takes the strict guard
     over the census with it: without the census the guard checks no delete from a Postgres
     content table."""
@@ -487,7 +488,15 @@ def pooled_guard(
     def observed(stand_in: Any) -> Any:
         if inspect.isroutine(stand_in):
             return shown(stand_in)
-        for name in ("fetch", "fetchrow", "fetchval", "execute"):
+        for name in (
+            "fetch",
+            "fetchrow",
+            "fetchval",
+            "execute",
+            "fetchrow_in_transaction",
+            "fetchval_in_transaction",
+            "execute_in_transaction",
+        ):
             if hasattr(stand_in, name):
                 monkeypatch.setattr(stand_in, name, shown(getattr(stand_in, name)))
         return stand_in
@@ -1750,6 +1759,24 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     for name, load in before_loads.items():
         setattr(sharing, name, load)
     grant_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every gate check reads its org's namespace label settings (`namespace_labels`)
+    through the grant cache. Unit fakes answer statements by shape, so no namespace has a
+    label setting, with no read, unless a test is marked `label_state`."""
+    from server.auth import namespace_labels
+
+    before = namespace_labels._load
+    if not request.node.get_closest_marker("label_state"):
+
+        async def _none(org: str) -> namespace_labels._OrgState:
+            return namespace_labels._state_of(())
+
+        namespace_labels._load = _none  # type: ignore[assignment]
+    yield
+    namespace_labels._load = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

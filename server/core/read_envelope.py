@@ -144,9 +144,10 @@ REASON_WORDS: Final = {
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
     "reach_unverified": "access could not be verified",
+    "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",
     "mapping_changed": "its tool changed and needs approval",
-    "owner": "another person's connected account",
+    "owner": "a connected account read only in its owner's own session",
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
 }
@@ -368,13 +369,22 @@ class CoverageNotes:
     rechecked: int | None = None
     # The refs of served hits whose recheck failed, each once.
     recheck_unavailable: list[str] = dataclasses.field(default_factory=list)
+    # The refs of the hits whose access is checked per item, and of those among them whose
+    # item a live recheck admitted the caller to: an answer that leaves hits out after the
+    # read names the unadmitted ones it moves into the rechecked places. The builder reads
+    # neither.
+    per_item_refs: set[str] = dataclasses.field(default_factory=set)
+    admitted_refs: set[str] = dataclasses.field(default_factory=set)
 
     def add(self, other: CoverageNotes) -> None:
-        """Take `other`'s notes after these: its source notes, the larger `rechecked`,
-        and each ref these do not hold yet."""
+        """Take `other`'s notes after these: its source notes, the larger `rechecked` and
+        each ref these do not hold yet."""
         self.sources += other.sources
         self.rechecked = larger(self.rechecked, other.rechecked)
         self.recheck_unavailable = _merged(self.recheck_unavailable, other.recheck_unavailable)
+        # New sets: a slot `served_notes` copied shares these with its original.
+        self.per_item_refs = self.per_item_refs | other.per_item_refs
+        self.admitted_refs = self.admitted_refs | other.admitted_refs
 
     @classmethod
     def joined(cls, *slots: CoverageNotes) -> CoverageNotes:

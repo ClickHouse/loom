@@ -655,17 +655,46 @@ class KnowledgeSourceChannel(BaseModel):
     # the last completed walk counted them: Slack's history stops showing old messages,
     # which is no evidence that they were deleted.
     beyond_api_window: int = 0
-    # A channel the follow item found: pending_notice (nothing read until its notice is
-    # confirmed), reading, stopped (the app left it, or a pattern no longer matches; its
-    # copies retired), follow_capped (past knowledge_source_follow_max_channels: nothing new
-    # read, its copies kept) or overlap (an older source of the workspace reads it); '' for
-    # a channel item.
+    # A channel the follow or propose item found: pending_notice (nothing read until its
+    # notice is confirmed), reading, stopped (the app left it, or a pattern no longer
+    # matches; its copies retired), follow_capped (past
+    # knowledge_source_follow_max_channels: nothing new read, its copies kept), overlap
+    # (an older source of the workspace reads it), proposed (offered by the propose item:
+    # nothing joined or read until an admin confirms it) or awaiting_member (confirmed:
+    # read once a person adds the app and the follow limit leaves it a place; `hint` names
+    # the step left); '' for a channel item.
     follow: str = ""
-    # With `follow`: when the follow item first matched the channel, when it began to wait
-    # for its notice, and the confirmation it is read from, ISO UTC; '' otherwise.
+    # With `follow`: when the follow or propose item first found the channel, when it
+    # began to wait for its notice, and the confirmation it is read from, ISO UTC; ''
+    # otherwise.
     followed_since: str = ""
     pending_since: str = ""
     confirmed_at: str = ""
+    # With `follow`: which item found the channel, follow or propose; '' for a channel
+    # item.
+    origin: str = ""
+    # With origin propose: when the propose item offered the channel, ISO UTC; ''
+    # otherwise.
+    proposed_since: str = ""
+    # An awaiting_member channel's next step: adding the app, its handle named once a sync
+    # pass read it ("add the app to the channel: /invite @<name>"), or, the app in it, the
+    # next sync pass, or a place under knowledge_source_follow_max_channels once a sync
+    # pass found none; '' otherwise.
+    hint: str = ""
+    # On list, inspect and update: the channel's copies the caller may read, as the
+    # catalogue last counted them; null when not counted or shown by name alone, and in
+    # the channels of a probe, an add and a check.
+    documents: int | None = None
+    # On list, inspect and update: a member-access source's access lists, fresh, stale
+    # (its copies admit nobody) or unknown; '' for another source, and in the channels of
+    # a probe, an add and a check.
+    listing_state: str = ""
+    # On list, inspect and update, to a caller shown the channel in full: a member-access
+    # source's read of the channel's members, ok, unread (its copies admit nobody) or
+    # members_over_limit (more than knowledge_source_acl_max_entries; its copies admit
+    # nobody); '' before the first read, for another source, and in the channels of a
+    # probe, an add and a check.
+    acl_state: str = ""
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]
@@ -843,6 +872,37 @@ class KnowledgeSourceFollow(BaseModel):
 _FOLLOW = (
     "Slack only, to a caller shown the items: the follow item's patterns and its last "
     "resolution; null without a follow item."
+)
+
+
+class KnowledgeSourcePropose(BaseModel):
+    """A Slack source's propose item, its last public channel listing and its offers."""
+
+    # The item's channel-name patterns: a public channel is offered when an include
+    # pattern matches its name and no exclude pattern does.
+    include: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    # The last complete listing of the workspace's public channels, ISO UTC; '' before
+    # one. Listed at most hourly, and on a sync pass a person asked for.
+    listed_at: str = ""
+    # How the last try at that listing went, kept until the next try: ok, or failed
+    # (nothing offered or dropped); '' before one.
+    read: str = ""
+    # To an admin of the namespace: the offered channels waiting for a confirmation, those
+    # waiting for their notice again after it changed included; the confirmed ones
+    # waiting for a person to add the app; the confirmed ones the app is in that a sync
+    # pass left waiting for a place under knowledge_source_follow_max_channels; and the
+    # channels the last complete listing left out past that limit. 0 to anyone else. A
+    # confirmed one the app is in that no sync pass took yet is in no count.
+    proposed: int = 0
+    awaiting: int = 0
+    awaiting_place: int = 0
+    skipped_count: int = 0
+
+
+_PROPOSE = (
+    "Slack only, to a caller shown the items: the propose item's patterns, its last "
+    "listing and, to an admin, its offers counted; null without a propose item."
 )
 
 
@@ -1782,10 +1842,12 @@ class KnowledgeSourceEntry(BaseModel):
     # (`knowledge.source.exclude`); 0 for a list that cannot be read, and for a mirrored
     # source, whose list is not shown.
     excluded: int = 0
-    # Slack only, to a caller shown the items: each channel with its name, status, when
-    # reading started, its read floor, the oldest day Slack returned and the copies kept
-    # that Slack no longer returns, then each followed one read; [] otherwise. `follow`
-    # counts the other followed channels, and inspect names them.
+    # Slack only, to a caller shown the items: each channel the caller may see
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`, then each
+    # followed one read; [] otherwise. Each has its name, status, when reading started,
+    # its read floor, the oldest day Slack returned and the copies kept that Slack no
+    # longer returns. `follow` counts the other followed channels, and inspect names them.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a
@@ -1805,6 +1867,7 @@ class KnowledgeSourceEntry(BaseModel):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     follow: KnowledgeSourceFollow | None = Field(default=None, description=_FOLLOW)
+    propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
@@ -1973,7 +2036,11 @@ _ITEMS_DESCRIPTION = (
     f"a-z, 0-9, -, _, * and ? up to {MAX_GLOB_CHARS} characters, which reads every joined "
     f"public channel whose name an include pattern matches (every one without include) "
     f"and no exclude pattern does, each once a person confirms its notice "
-    f"(knowledge.source.update confirm_channels); it counts as one item."
+    f"(knowledge.source.update confirm_channels); it counts as one item; and at most one "
+    f"{{type: propose, include, exclude}} with the same patterns, at least one include, "
+    f"which offers every public channel of the workspace whose name they match for an "
+    f"admin to confirm: nothing is joined or read before a person confirms it and adds the "
+    f"app; it counts as one item."
 )
 _LINKS_DESCRIPTION = (
     "Links to folders, files, documents, slides, pages, databases, projects or Slack "
@@ -2471,18 +2538,24 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source updated.
     name: str
-    # The source's items as now stored.
+    # The source's items as now stored; a Slack source's channel items as its channels are
+    # shown.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
     # The config in the form that names ids per kind, or {} when an item has no place in it.
     config: dict[str, Any] = Field(default_factory=dict)
-    # The items this call added.
+    # The items this call added, a Slack source's channel items as its channels are shown.
     added: list[dict[str, Any]] = Field(default_factory=list)
-    # The items this call removed, as the source held them.
+    # The items this call removed, as the source held them, a Slack source's channel items
+    # as its channels are shown.
     removed: list[dict[str, Any]] = Field(default_factory=list)
-    # Slack only: the channels confirm_channels started reading; [] otherwise.
+    # Slack only: the channels confirm_channels confirmed, each waiting for its notice read
+    # from the next sync pass, and each the propose item offered once a person adds the
+    # app; [] otherwise.
     confirmed: list[str] = Field(default_factory=list)
+    # Slack only: the channels of `confirmed` the propose item offered; [] otherwise.
+    proposed_channels: list[str] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -2502,9 +2575,11 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
     )
-    # Slack only: each channel as now stored, with its name, status, when reading
-    # started, its read floor, the oldest day Slack returned and the copies kept that
-    # Slack no longer returns; [] for other kinds.
+    # Slack only: each channel as now stored, as the caller may see it
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`; [] for
+    # other kinds. Each has its name, status, when reading started, its read floor, the
+    # oldest day Slack returned and the copies kept that Slack no longer returns.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only: how many days before each channel was added its threads are read, as in
     # force after the call; None for other kinds.
@@ -2775,10 +2850,12 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # source, whose list is withheld. Its entries name copies only the readers each copy's
     # access admits may know of.
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
-    # Slack only, to a caller shown the items: each channel with its name, status, when
-    # reading started, its read floor, the oldest day Slack returned and the copies kept
-    # that Slack no longer returns, then each followed one; [] otherwise. A followed
-    # channel's `follow` names its state.
+    # Slack only, to a caller shown the items: each channel the caller may see
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`, then each
+    # followed one; [] otherwise. Each has its name, status, when reading started, its
+    # read floor, the oldest day Slack returned and the copies kept that Slack no longer
+    # returns; a followed channel's `follow` names its state.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a
@@ -2798,6 +2875,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
     follow: KnowledgeSourceFollow | None = Field(default=None, description=_FOLLOW)
+    propose: KnowledgeSourcePropose | None = Field(default=None, description=_PROPOSE)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per

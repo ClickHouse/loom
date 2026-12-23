@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2814,7 +2815,7 @@ def test_phrase_is_checked_as_the_base_build_declares_it(
             return _PHRASE_OFFERED if build == "N" else phrase_answer
         return _FILTERS_SKIP if build == "N" else filters_answer
 
-    async def not_applied(body: dict[str, object], field: str) -> bool:
+    async def not_applied(field: str, _send: object) -> bool:
         return field == "contains"
 
     scenario.call = call  # type: ignore[method-assign]
@@ -2908,7 +2909,7 @@ def test_the_search_filters_are_checked_as_the_base_build_declares_them(
         out = answered(build, op, body)
         return out if isinstance(out, tuple) else (200, {})
 
-    async def not_applied(body: dict[str, object], field: str) -> bool:
+    async def not_applied(field: str, _send: object) -> bool:
         return field == "sources"
 
     scenario.call = call  # type: ignore[method-assign]
@@ -2954,13 +2955,89 @@ def test_a_named_set_is_checked_as_the_base_build_declares_it(
         assert op == "search.query" and body["namespaces"][0] == "mixed"  # type: ignore[index]
         return _NAMED_READ if build == "N" else base_answer
 
-    async def not_applied(body: dict[str, object], field: str) -> bool:
+    async def not_applied(field: str, _send: object) -> bool:
         return field == "namespaces"
 
     scenario.call = call  # type: ignore[method-assign]
     scenario.not_applied = not_applied  # type: ignore[method-assign]
     scenario.named_namespaces_across()
     assert len(scenario.failures) == failures, scenario.failures
+
+
+_RECHECK_IGNORED = {"ignored_args": ["recheck_permissions"]}
+
+
+@pytest.mark.parametrize(
+    ("declared", "old", "sdk_raises", "failures"),
+    [
+        pytest.param("", _RECHECK_IGNORED, True, 0, id="older"),
+        # Silent on both ops, over HTTP and loom_op.
+        pytest.param("", {}, True, 4, id="silent"),
+        pytest.param("", _RECHECK_IGNORED, False, 1, id="sdk-takes-the-answer"),
+        pytest.param("    recheck_permissions: int = 0\n", {}, False, 0, id="base-knows-the-field"),
+    ],
+)
+def test_each_build_applies_a_recheck_or_names_it_in_ignored_args(
+    tmp_path, declared: str, old: dict[str, object], sdk_raises: bool, failures: int
+) -> None:
+    """Fails when a base build that serves `recheck_permissions` unread on either search
+    op, over HTTP or MCP's `loom_op`, without naming it passes the gate, or when the
+    Python SDK takes such an answer as a recheck."""
+    models = tmp_path / "server" / "memory" / "api" / "models_loom_search.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(declared)
+    sent: list[tuple[str, str, dict[str, object]]] = []
+
+    def answer(build: str) -> dict[str, object]:
+        return {"results": [], **(old if build == "N-1" else {})}
+
+    def replica(build: str) -> SimpleNamespace:
+        def mcp(_token: str, method: str, params: dict) -> dict[str, object]:
+            assert (method, params["name"]) == ("tools/call", "loom_op")
+            sent.append((build, params["arguments"]["op"], params["arguments"]["arguments"]))
+            return {"isError": False, "structuredContent": answer(build)}
+
+        return SimpleNamespace(tree=tmp_path, mcp=mcp)
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent.append((build, op, body))
+        return answer(build)
+
+    # Each op the Python SDK is asked for, with the recheck it sends.
+    sdk: list[tuple[str, object]] = []
+
+    async def record(op: str, recheck: object) -> None:
+        sdk.append((op, recheck))
+
+    agent = SimpleNamespace(
+        client=SimpleNamespace(
+            search=SimpleNamespace(
+                query=lambda body: record("search.query", body["recheck_permissions"])
+            )
+        ),
+        knowledge=SimpleNamespace(
+            search=lambda _query, **kw: record("knowledge.search", kw["recheck_permissions"])
+        ),
+    )
+
+    async def not_applied(field: str, send: Callable[[Any], Awaitable[object]]) -> bool:
+        assert field == "recheck_permissions"
+        await send(agent)
+        return sdk_raises
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": replica("N-1"), "N": replica("N")}  # type: ignore[dict-item]
+    scenario.org, scenario.token, scenario.failures = "org", "token", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.recheck_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert sorted({op for _, op, _ in sent}) == ["knowledge.search", "search.query"]
+    assert len(sent) == 8 and all(body["recheck_permissions"] == 3 for *_, body in sent)
+    # The SDK is asked for both ops, the second only once the first raised.
+    asked = [] if declared else ["search.query", "knowledge.search"][: 2 if sdk_raises else 1]
+    assert sdk == [(op, 3) for op in asked]
 
 
 _ADD_WITH_OUTCOME = "    outcome: Outcome | None = None\n"
@@ -3229,3 +3306,128 @@ def test_a_consent_revoked_on_n_ends_its_tokens_on_n_1_within_the_refresh(
     assert sent["json"] == {"org": "org", "consent_id": row["consent_id"]}
     assert sent["headers"] == {"Authorization": "Bearer session"}
     assert clock.t <= 30 + mixed_version.REVOCATION_WAIT_S + 2
+
+
+class _GroupConsentWorld:
+    """N and N-1 as `group_consent_across` reaches them: N's set and exchange while N-1
+    serves and once it stops, and the revoke after. `served` makes N set the consent while
+    N-1 still serves."""
+
+    def __init__(self, *, issued: dict[str, object], served: bool = False) -> None:
+        self.issued, self.served = issued, served
+        self.base_live, self.adopted, self.steps = True, False, []
+        self.exchanges: list[dict[str, str]] = []
+        self.rows: list[str] = []
+
+    def post(self, url: str, **kw: object) -> SimpleNamespace:
+        import jwt
+
+        headers: dict[str, str] = {}
+        status: int
+        body: dict[str, object]
+        if url == "http://n/v1/delegation.admin_consent.set":
+            self.steps.append("set")
+            if not self.adopted:
+                self.adopted = True  # the override lands after the first answer
+                status, body = 403, {"detail": {"reason": "delegation_disabled"}}
+            elif self.base_live and not self.served:
+                refusal = {"reason": "rollout_incomplete", "retry_after_s": 30}
+                status, body = 503, {"detail": refusal}
+            else:
+                status, body = 200, {"consent": {"consent_id": "c" * 32}, "created": True}
+        elif url == "http://n/oauth/token":
+            self.exchanges.append(kw["data"])  # type: ignore[arg-type]
+            if self.base_live:
+                status, body = 503, {"error": "temporarily_unavailable"}
+                headers["Retry-After"] = "30"
+            else:
+                token = jwt.encode(self.issued, "k" * 32, algorithm="HS256")
+                status, body = 200, {"access_token": token}
+        elif url.endswith("/admin/bots.create"):
+            status, body = 200, {"private_key_pem": "pem"}
+        elif url == "http://n/v1/delegation.admin_consent.revoke":
+            self.steps.append("revoke")
+            status, body = 200, {"revoked": True}
+        else:
+            raise AssertionError(url)
+        return SimpleNamespace(status_code=status, json=lambda: body, headers=headers)
+
+
+@pytest.mark.parametrize(
+    ("carried", "issued", "served", "failures"),
+    [
+        pytest.param((), {"delegation_group": "gate-team"}, False, 0, id="across"),
+        pytest.param((), {"delegation_group": "gate-team"}, True, 1, id="set-beside-n-1"),
+        pytest.param((), {"sub": "bea@example.com"}, False, 1, id="no-group-claim"),
+        pytest.param(("351_group_consents.sql",), {}, False, 0, id="base-carries-it"),
+    ],
+)
+def test_a_group_consent_and_its_exchange_wait_for_the_fleet(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    issued: dict[str, object],
+    served: bool,
+    failures: int,
+) -> None:
+    """Fails when N sets a group consent or serves a person-assertion exchange beside N-1,
+    which reads a group consent's row as a person's own, or when N issues no token naming
+    the group once N-1 stops. Delegation is turned on only for the check, the consent is
+    revoked and N-1 starts again before the override is cleared, and nothing is asked
+    beside a base build that carries the group consents migration."""
+    import sys
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    world = _GroupConsentWorld(issued=issued, served=served)
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *a, **kw: f"{a[3] if len(a) > 3 else ''}")
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, query: world.rows.append(query) or "")
+    monkeypatch.setattr(mixed_version.httpx, "post", world.post)
+
+    class Login:
+        def __init__(self, *_a: object, **_kw: object) -> None:
+            pass
+
+        def client_assertion(self) -> str:
+            return "client"
+
+        def person_assertion(self, email: str) -> str:
+            return f"person:{email}"
+
+    monkeypatch.setitem(sys.modules, "loom.machine", SimpleNamespace(MachineLogin=Login))
+
+    def stop() -> None:
+        world.base_live = False
+        world.steps.append("stop")
+
+    def call(_build: str, op: str, body: dict[str, object], _token: str) -> dict[str, object]:
+        assert op == "admin/settings.set" and body["name"] == "auth_delegation_enabled"
+        world.steps.append("clear" if body.get("clear") else "override")
+        return {}
+
+    n = SimpleNamespace(url="http://n")
+    base = SimpleNamespace(
+        url="http://n-1", tree=tmp_path, stop=stop, start=lambda: world.steps.append("start")
+    )
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base, "N": n}  # type: ignore[dict-item]
+    scenario.new = n  # type: ignore[assignment]
+    scenario.ch_port, scenario.failures = 0, []
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.group_consent_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert world.steps == [] and world.rows == []
+        return
+    assert world.steps[0] == "override" and world.steps[-3:] == ["revoke", "start", "clear"]
+    assert world.steps.index("stop") < world.steps.index("revoke")
+    assert [form["subject_token"] for form in world.exchanges] == ["person:bea@example.com"] * 2
+    assert {form["subject_token_type"] for form in world.exchanges} == {
+        "urn:ietf:params:oauth:token-type:jwt"
+    }
+    tables = [row.split(" FORMAT")[0] for row in world.rows]
+    assert tables == ["INSERT INTO loom.namespaces", "INSERT INTO loom.principal_groups"]

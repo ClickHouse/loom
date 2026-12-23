@@ -18,6 +18,7 @@ module ClickHouse
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars include_per_item].freeze, %w[org namespace question].freeze, false),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since limit cursor fields document document_source document_day].freeze, %w[org].freeze),
+        "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
         "blacklist.remove" => OpSpec.new("blacklist.remove", "blacklist", "remove", true, false, "admin", "experimental", %w[org pattern_id removed_by reason].freeze, %w[org pattern_id].freeze),
@@ -146,6 +147,9 @@ module ClickHouse
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes include_per_item].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
         "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[org namespace memory_id action if_match_sha256 fields reason note].freeze, %w[org namespace memory_id action].freeze),
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
+        "delegation.admin_consent.list" => OpSpec.new("delegation.admin_consent.list", "delegation", "admin_consent_list", true, false, "org_admin", "experimental", %w[org bot limit cursor].freeze, %w[org].freeze),
+        "delegation.admin_consent.revoke" => OpSpec.new("delegation.admin_consent.revoke", "delegation", "admin_consent_revoke", true, false, "org_admin", "experimental", %w[org bot group].freeze, %w[org bot group].freeze),
+        "delegation.admin_consent.set" => OpSpec.new("delegation.admin_consent.set", "delegation", "admin_consent_set", true, false, "org_admin", "experimental", %w[org bot group expires_at].freeze, %w[org bot group expires_at].freeze),
         "delegation.consent_link" => OpSpec.new("delegation.consent_link", "delegation", "consent_link", true, false, "viewer", "experimental", %w[org platform_user_hint return_url client_state code_challenge].freeze, %w[platform_user_hint return_url code_challenge].freeze, false),
         "delegation.grant" => OpSpec.new("delegation.grant", "delegation", "grant", false, false, "viewer", "experimental", %w[state].freeze, %w[state].freeze, false),
         "delegation.list" => OpSpec.new("delegation.list", "delegation", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org scope bot person limit cursor].freeze, %w[org].freeze),
@@ -182,6 +186,7 @@ module ClickHouse
         "help.get" => OpSpec.new("help.get", "help", "get", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org path section anchor offset].freeze, %w[path].freeze),
         "help.search" => OpSpec.new("help.search", "help", "search", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org query limit].freeze, %w[query].freeze),
         "hypothesis.record" => OpSpec.new("hypothesis.record", "hypothesis", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id memory_key name depends_on tags sensitivity claim refutation_criterion rationale status include_per_item].freeze, %w[org namespace agent name claim].freeze),
+        "identity.members_in" => OpSpec.new("identity.members_in", "identity_", "members_in", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org group persons].freeze, %w[group persons].freeze),
         "inbox.list" => OpSpec.new("inbox.list", "inbox", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent mine_everywhere limit include_per_item].freeze, %w[org namespace].freeze),
         "inbox.policy_list" => OpSpec.new("inbox.policy_list", "inbox", "policy_list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent inbox].freeze, %w[org namespace inbox].freeze),
         "inbox.policy_set" => OpSpec.new("inbox.policy_set", "inbox", "policy_set", true, false, "admin", "experimental", %w[org namespace agent inbox poster kind mode require_evidence remove].freeze, %w[org namespace inbox poster mode].freeze),
@@ -251,7 +256,7 @@ module ClickHouse
         "knowledge.schema_checks.list" => OpSpec.new("knowledge.schema_checks.list", "knowledge", "schema_checks_list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace state].freeze, %w[org namespace].freeze),
         "knowledge.schema_checks.run" => OpSpec.new("knowledge.schema_checks.run", "knowledge", "schema_checks_run", false, false, "writer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind target_key].freeze),
         "knowledge.schema_checks.set" => OpSpec.new("knowledge.schema_checks.set", "knowledge", "schema_checks_set", true, false, "admin", "experimental", %w[org namespace target_kind target_key agent if_match_sha256 source objects].freeze, %w[org namespace target_kind target_key objects].freeze),
-        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[audience reply_chars org namespace query tags tags_every exclude_tags since_seconds since until date sources kinds top_k namespace_scope namespaces search_mode order cursor page match contains contains_whole literal lexical_weight narrow_spans include_turns collapse_sections collapse_documents dedupe exclude prefer rewrite uri_prefix session_ids source_classes formats block_types rerank brute_force known_as_of glossary glossary_namespaces live_sources coverage snippet_chars fields format lifecycle machine_authored include_hidden include_per_item].freeze, %w[org namespace query].freeze),
+        "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[audience reply_chars org namespace query tags tags_every exclude_tags since_seconds since until date sources kinds top_k namespace_scope namespaces search_mode order cursor page match contains contains_whole literal lexical_weight narrow_spans include_turns collapse_sections collapse_documents dedupe exclude prefer rewrite uri_prefix session_ids source_classes formats block_types rerank brute_force known_as_of glossary glossary_namespaces live_sources coverage snippet_chars recheck_permissions fields format lifecycle machine_authored include_hidden include_per_item].freeze, %w[org namespace query].freeze),
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[audience org namespace name kind items links config include credential_mode crawl_options credential mine_decisions repo kind_options members_notified backfill_days retention rules recording_links description tags item_descriptions item_tags authority archived_on preferred_sources rate_budget discover_org_wide dry_run include_per_item].freeze, %w[org namespace name kind].freeze),
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[audience org namespace name include_per_item].freeze, %w[org namespace name].freeze),
         "knowledge.source.exclude" => OpSpec.new("knowledge.source.exclude", "knowledge", "source_exclude", false, false, "writer", "experimental", %w[org namespace name add remove mode reason requester].freeze, %w[org namespace name].freeze),
@@ -305,7 +310,7 @@ module ClickHouse
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
         "live.query" => OpSpec.new("live.query", "live", "query", true, true, "viewer", "experimental", %w[audience reply_chars org calls handle offset limit format reduce handle_ttl_s deadline_ms max_age_s include_per_item].freeze, %w[org].freeze),
-        "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql include_per_item].freeze, %w[org namespace name].freeze),
+        "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql promql include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.approve" => OpSpec.new("live.source.approve", "live", "source_approve", false, false, "admin", "experimental", %w[audience org namespace name digest include_per_item].freeze, %w[org namespace name digest].freeze),
         "live.source.check" => OpSpec.new("live.source.check", "live", "source_check", false, false, "admin", "experimental", %w[audience org namespace name include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.list" => OpSpec.new("live.source.list", "live", "source_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set fields org namespace limit include_per_item].freeze, %w[org namespace].freeze),
@@ -523,7 +528,7 @@ module ClickHouse
         "run.reliance" => OpSpec.new("run.reliance", "run", "reliance", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace run_id request_id namespaces include_content keys include_per_item].freeze, %w[org namespace].freeze),
         "run.retract_credit" => OpSpec.new("run.retract_credit", "run", "retract_credit", true, false, "writer", "experimental", %w[org namespace run_id since until dry_run].freeze, %w[org namespace].freeze),
         "run.revision_runs" => OpSpec.new("run.revision_runs", "run", "revision_runs", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace kind key report_id since until limit run_namespaces].freeze, %w[org namespace].freeze),
-        "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent query contains contains_whole match uri_prefix literal min_similarity top_k tags tags_every exclude_tags kinds_first namespace_scope namespaces known_as_of as_of since until date sources kinds order recipe bodies body_budget_tokens explain live live_deadline_ms reviewed_only include_scoped page include_turns sections coverage snippet_chars fields format lifecycle exclude dedupe collapse_documents prefer rewrite search_mode lexical_weight narrow_spans collapse_sections session_ids source_classes formats block_types brute_force rerank include_per_item].freeze, %w[org namespace query].freeze),
+        "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent query contains contains_whole match uri_prefix literal min_similarity top_k tags tags_every exclude_tags kinds_first namespace_scope namespaces known_as_of as_of since until date sources kinds order recipe bodies body_budget_tokens explain live live_deadline_ms reviewed_only include_scoped page include_turns sections coverage snippet_chars recheck_permissions fields format lifecycle exclude dedupe collapse_documents prefer rewrite search_mode lexical_weight narrow_spans collapse_sections session_ids source_classes formats block_types brute_force rerank include_per_item].freeze, %w[org namespace query].freeze),
         "session.brief_close" => OpSpec.new("session.brief_close", "session", "brief_close", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key state].freeze, %w[org namespace agent brief_key state].freeze),
         "session.brief_delete" => OpSpec.new("session.brief_delete", "session", "brief_delete", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key].freeze, %w[org namespace agent brief_key].freeze),
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full include_per_item].freeze, %w[org namespace agent].freeze),
@@ -658,7 +663,7 @@ module ClickHouse
         "knowledge.list" => { "cause" => "", "deleted_only" => "", "delimiter" => "", "exclude_replaced" => "", "has_open_draft" => "", "hidden_not_checked" => "", "holds_hidden_text" => "", "mine" => "", "my_drafts" => "", "property_equals" => "", "protected" => "", "repo" => "", "rests_on" => "", "stale" => "", "audience" => "audience" }.freeze,
         "knowledge.ingest" => { "recheck_hidden" => "", "transcription" => "" }.freeze,
         "knowledge.outline" => { "include_hidden" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
-        "knowledge.search" => { "collapse_documents" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "include_hidden" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "machine_authored" => "", "page" => "", "reply_chars" => "", "sources" => "", "audience" => "audience" }.freeze,
+        "knowledge.search" => { "collapse_documents" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "include_hidden" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "machine_authored" => "", "page" => "", "recheck_permissions" => "", "reply_chars" => "", "sources" => "", "audience" => "audience" }.freeze,
         "knowledge.source.worker_assign" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "", "modes" => "contract", "lag_bounds" => "contract", "terms" => "contract", "deletion_lag_action" => "contract", "audience" => "audience" }.freeze,
         "knowledge.source.worker_assign_preview" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "", "modes" => "", "lag_bounds" => "", "terms" => "", "deletion_lag_action" => "" }.freeze,
         "knowledge.synthesize" => { "include_hidden" => "", "include_turns" => "", "audience" => "audience" }.freeze,
@@ -675,7 +680,7 @@ module ClickHouse
         "ops.capabilities" => { "cursor" => "" }.freeze,
         "procedure.match" => { "page" => "", "audience" => "audience" }.freeze,
         "run.active" => { "my_repos" => "", "pr_number" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
-        "search.query" => { "block_types" => "", "collapse_documents" => "", "contains" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "formats" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "live_deadline_ms" => "", "match" => "", "namespaces" => "", "order" => "", "reply_chars" => "", "session_ids" => "", "since" => "", "source_classes" => "", "sources" => "", "tags_every" => "", "until" => "", "uri_prefix" => "", "audience" => "audience" }.freeze,
+        "search.query" => { "block_types" => "", "collapse_documents" => "", "contains" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "formats" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "live_deadline_ms" => "", "match" => "", "namespaces" => "", "order" => "", "recheck_permissions" => "", "reply_chars" => "", "session_ids" => "", "since" => "", "source_classes" => "", "sources" => "", "tags_every" => "", "until" => "", "uri_prefix" => "", "audience" => "audience" }.freeze,
         "session.brief_list" => { "branch" => "", "key_prefixes" => "", "repo" => "", "saved_within_days" => "", "state" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "skill.decide" => { "dry_run" => "dry_run", "audience" => "audience" }.freeze,
         "task.counts" => { "question_namespaces" => "", "reply_offset" => "" }.freeze,
@@ -775,6 +780,7 @@ module ClickHouse
         "help.get" => { "reply_offset" => "" }.freeze,
         "help.search" => { "reply_offset" => "" }.freeze,
         "hypothesis.record" => { "audience" => "audience" }.freeze,
+        "identity.members_in" => { "reply_offset" => "" }.freeze,
         "inbox.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "inbox.policy_list" => { "reply_offset" => "" }.freeze,
         "inbox.register" => { "audience" => "audience" }.freeze,
@@ -1071,6 +1077,13 @@ module ClickHouse
         # Required: org.
         def list(body = nil, request_options: nil, **fields)
           call_op("audit.list", body, fields, request_options)
+        end
+
+        # `audit.reads` (viewer, read-only, experimental).
+        # List the read receipts of the namespaces the caller administers, a page at a time.
+        # Required: org.
+        def reads(body = nil, request_options: nil, **fields)
+          call_op("audit.reads", body, fields, request_options)
         end
       end
 
@@ -1926,6 +1939,27 @@ module ClickHouse
 
       # The `delegation.*` operations.
       class DelegationOps < OpGroup
+        # `delegation.admin_consent.list` (org_admin, Idempotency-Key, experimental).
+        # List the org's live group consents, each cut to your view of the org.
+        # Required: org.
+        def admin_consent_list(body = nil, request_options: nil, **fields)
+          call_op("delegation.admin_consent.list", body, fields, request_options)
+        end
+
+        # `delegation.admin_consent.revoke` (org_admin, Idempotency-Key, experimental).
+        # End a bot's group consent for every member of the group.
+        # Required: org, bot, group.
+        def admin_consent_revoke(body = nil, request_options: nil, **fields)
+          call_op("delegation.admin_consent.revoke", body, fields, request_options)
+        end
+
+        # `delegation.admin_consent.set` (org_admin, Idempotency-Key, experimental).
+        # Let a consented bot read as any member of one group, with no approval of theirs,
+        # Required: org, bot, group, expires_at.
+        def admin_consent_set(body = nil, request_options: nil, **fields)
+          call_op("delegation.admin_consent.set", body, fields, request_options)
+        end
+
         # `delegation.consent_link` (viewer, Idempotency-Key, no replay, experimental).
         # Ask for a link a person opens to approve this bot reading as them. Called by the bot
         # Required: platform_user_hint, return_url, code_challenge.
@@ -1948,7 +1982,7 @@ module ClickHouse
         end
 
         # `delegation.revoke` (viewer, Idempotency-Key, experimental).
-        # End a consent: the bot no longer reads as the person under it.
+        # End a consent: the bot no longer reads as the person under it. On a group consent
         # Required: org, consent_id.
         def revoke(body = nil, request_options: nil, **fields)
           call_op("delegation.revoke", body, fields, request_options)
@@ -2183,6 +2217,16 @@ module ClickHouse
         # Required: org, namespace, agent, name, claim.
         def record(body = nil, request_options: nil, **fields)
           call_op("hypothesis.record", body, fields, request_options)
+        end
+      end
+
+      # The `identity.*` operations.
+      class IdentityOps < OpGroup
+        # `identity.members_in` (viewer, read-only, experimental).
+        # Whether every person in a list is a member of `group`, one of this bot's audience groups.
+        # Required: group, persons.
+        def members_in(body = nil, request_options: nil, **fields)
+          call_op("identity.members_in", body, fields, request_options)
         end
       end
 
@@ -3049,7 +3093,7 @@ module ClickHouse
         end
 
         # `live.source.add` (admin, experimental).
-        # Register a ClickHouse or Postgres database for live reads, or re-add one to change
+        # Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for
         # Required: org, namespace, name.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("live.source.add", body, fields, request_options)
@@ -5064,6 +5108,7 @@ module ClickHouse
         "grants" => GrantsOps,
         "help" => HelpOps,
         "hypothesis" => HypothesisOps,
+        "identity_" => IdentityOps,
         "inbox" => InboxOps,
         "insights" => InsightsOps,
         "instance" => InstanceOps,
@@ -5201,6 +5246,10 @@ module ClickHouse
 
         def hypothesis
           op_group("hypothesis")
+        end
+
+        def identity_
+          op_group("identity_")
         end
 
         def inbox

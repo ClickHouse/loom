@@ -1,6 +1,8 @@
 {"choices": [], "id": "<run_id>", "object": "loom.step", "steps": [{"duration_ms": 0, "label": "Searching memories", "ok": true, "op": "memory.search", "origin": "host_context", "phase": "searching"}]}
-{"choices": [], "duration_ms": 0, "id": "<run_id>", "object": "loom.context", "operation": "memory.search", "origin": "host_context"}
+{"choices": [], "duration_ms": 0, "id": "<run_id>", "object": "loom.context", "operation": "memory.search", "origin": "host_context", "outcome": "ok"}
 {"choices": [], "id": "<run_id>", "object": "loom.step", "steps": [{"duration_ms": 0, "label": "Searching memories", "ok": true, "op": "memory.search", "origin": "host_context", "phase": "searching"}, {"duration_ms": 0, "label": "Searching documents", "ok": true, "op": "knowledge.search", "origin": "host_context", "phase": "searching"}]}
-{"choices": [], "duration_ms": 0, "id": "<run_id>", "object": "loom.context", "operation": "knowledge.search", "origin": "host_context"}
+{"choices": [], "duration_ms": 0, "id": "<run_id>", "object": "loom.context", "operation": "knowledge.search", "origin": "host_context", "outcome": "ok"}
+{"choices": [], "id": "<run_id>", "object": "loom.step", "steps": [{"duration_ms": 0, "label": "Searching memories", "ok": true, "op": "memory.search", "origin": "host_context", "phase": "searching"}, {"duration_ms": 0, "label": "Searching documents", "ok": true, "op": "knowledge.search", "origin": "host_context", "phase": "searching"}, {"duration_ms": 0, "label": "Wrapping up", "ok": true, "op": "", "origin": "host", "phase": "wrapping_up"}]}
+{"choices": [], "id": "<run_id>", "object": "loom.wrap_up", "trigger": "steps"}
 {"attempts": 1, "choices": [], "duration_ms": 0, "id": "<run_id>", "object": "loom.model", "reasoning_tokens": null, "turn": 1, "usage_status": "reported"}
 {"error": {"category": "input", "code": "ASSISTANT_UPSTREAM_FAILED", "message": "the answer exhausted its model step budget", "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.", "outcome": "too_broad", "reason": "step_budget", "retryable": false, "status": 503}}

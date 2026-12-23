@@ -375,7 +375,7 @@ module ClickHouse
       CODE = "CURSOR_FILTERS_CHANGED"
     end
 
-    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again…
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read cannot be read as one this op issued, such as a `next_cursor` of another op: start again without a cursor.
     class CursorInvalid < Error
       CODE = "CURSOR_INVALID"
     end
@@ -1080,7 +1080,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the Postgres authority…
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or cost.summary reads by…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end

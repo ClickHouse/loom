@@ -91,6 +91,12 @@ class AuditOps:
         """`audit.list`."""
         return cast("_ops.AuditListOutput", await self._agent.call("audit.list", body, **options))
 
+    async def reads(
+        self, body: _ops.AuditReadsBody | None = None, /, **options: Any
+    ) -> _ops.AuditReadsOutput:
+        """`audit.reads`."""
+        return cast("_ops.AuditReadsOutput", await self._agent.call("audit.reads", body, **options))
+
 
 class BlacklistOps:
     """The `blacklist.*` operations."""
@@ -1302,6 +1308,33 @@ class DelegationOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def admin_consent_list(
+        self, body: _ops.DelegationAdminConsentListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentListOutput:
+        """`delegation.admin_consent.list`."""
+        return cast(
+            "_ops.DelegationAdminConsentListOutput",
+            await self._agent.call("delegation.admin_consent.list", body, **options),
+        )
+
+    async def admin_consent_revoke(
+        self, body: _ops.DelegationAdminConsentRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentRevokeOutput:
+        """`delegation.admin_consent.revoke`."""
+        return cast(
+            "_ops.DelegationAdminConsentRevokeOutput",
+            await self._agent.call("delegation.admin_consent.revoke", body, **options),
+        )
+
+    async def admin_consent_set(
+        self, body: _ops.DelegationAdminConsentSetBody | None = None, /, **options: Any
+    ) -> _ops.DelegationAdminConsentSetOutput:
+        """`delegation.admin_consent.set`."""
+        return cast(
+            "_ops.DelegationAdminConsentSetOutput",
+            await self._agent.call("delegation.admin_consent.set", body, **options),
+        )
+
     async def consent_link(
         self, body: _ops.DelegationConsentLinkBody | None = None, /, **options: Any
     ) -> _ops.DelegationConsentLinkOutput:
@@ -1676,6 +1709,25 @@ class HypothesisOps:
         return cast(
             "_ops.HypothesisRecordOutput",
             await self._agent.call("hypothesis.record", body, **options),
+        )
+
+
+class IdentityOps:
+    """The `identity.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def members_in(
+        self, body: _ops.IdentityMembersInBody | None = None, /, **options: Any
+    ) -> _ops.IdentityMembersInOutput:
+        """`identity.members_in`."""
+        return cast(
+            "_ops.IdentityMembersInOutput",
+            await self._agent.call("identity.members_in", body, **options),
         )
 
 
@@ -5440,6 +5492,7 @@ _GROUPS: dict[str, Any] = {
     "grants": GrantsOps,
     "help": HelpOps,
     "hypothesis": HypothesisOps,
+    "identity": IdentityOps,
     "inbox": InboxOps,
     "insights": InsightsOps,
     "instance": InstanceOps,
@@ -5503,6 +5556,7 @@ class OpsClient:
     grants: GrantsOps
     help: HelpOps
     hypothesis: HypothesisOps
+    identity: IdentityOps
     inbox: InboxOps
     insights: InsightsOps
     instance: InstanceOps

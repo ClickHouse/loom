@@ -63,7 +63,7 @@ class HybridSearchQuery:
     tags_every: bool = False
     # No chunk carrying any one of these tags; empty leaves none out.
     exclude_tags: list[str] = field(default_factory=list)
-    # Only chunks written in the last this many seconds (`ingested_at`).
+    # Only chunks whose text was written in the last this many seconds (`ingested_at`).
     since_seconds: int | None = None
     # Only chunks of documents dated inside the range (`dated_at`); None = any date.
     dated: DateRange | None = None

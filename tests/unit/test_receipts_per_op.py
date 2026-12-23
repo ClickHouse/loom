@@ -21,6 +21,7 @@ import pytest
 from server.auth import aliases, machines, reach, unmapped_person
 from server.auth.jwt import AuthInfo
 from server.core import request_work
+from server.identity.domain.read_scope import pinned_user
 from server.live.domain import digests
 from server.live.domain.model import LegResult
 from server.memory.app import after_write
@@ -167,7 +168,9 @@ def _serve(
 
     async def _go() -> ledger.TurnIdentity:
         unmapped_person.bind(auth, unmapped)
-        bound = await reach.resolve(auth, "o", field=audience, header=None, content=True)
+        bound = await reach.resolve(
+            auth, "o", field=audience, header=None, content=True, pinned=bool(pinned_user(auth))
+        )
         work = request_work.bind(request_work.begin()) if mirrored else contextlib.nullcontext()
         with work, reach.bound(bound):
             assert await handler(case.input) is case.answer

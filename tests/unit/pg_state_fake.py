@@ -65,6 +65,8 @@ class FakePg:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg, "fetch", self.fetch)
         monkeypatch.setattr(pg, "execute", self.execute)
+        # The method's write commits in a transaction of its own: one statement here.
+        monkeypatch.setattr(pg, "execute_in_transaction", self.execute)
         return self
 
     def statements(self, *sqls: str) -> list[str]:
