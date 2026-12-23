@@ -1489,7 +1489,6 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # nothing.
     explain: Literal["facets"] | None = None
 
-
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
         # It names what a `reply_offset` counts: without one there is no page to count.

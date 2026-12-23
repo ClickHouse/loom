@@ -105,11 +105,11 @@ def test_older_build_ignores_unknown_classes() -> None:
 
 
 def test_a_later_builds_lap_is_neither_walked_nor_ended_by_an_earlier_build() -> None:
-    """A lap a build that applies `facets` started targets a `facets` part: a build
-    without `facets` gives it no page work and changes nothing of it, so it never passes
-    over the items behind on `facets` alone nor ends the lap at that target. A later
-    apply starts a lap of this build's own, so a lap left by a rollback never stays."""
-    later = {**LINKS, "facets": "f1"}
+    """A lap a build that applies a `later` class started targets a `later` part: a build
+    without it gives it no page work and changes nothing of it, so it never passes over
+    the items behind on `later` alone nor ends the lap at that target. A later apply
+    starts a lap of this build's own, so a lap left by a rollback never stays."""
+    later = {**LINKS, "later": "f1"}
     caught_up = due(_idle(), None, 1, later, NOW).state
     backfill = due(_idle(), None, 2, later, NOW).state
     for lap in (caught_up, backfill):
