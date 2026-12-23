@@ -73,10 +73,11 @@ class Forms:
         return self.fwd == self.bwd
 
     def read_by(self, anchor: Anchor) -> Forms:
-        """The forms a read anchored by `anchor` reads: a symmetric verb with no side anchor
-        reads its forms as stated only, since read the other way too each fact would be
-        served twice."""
-        if self.symmetric and anchor != "side":
+        """The forms a read anchored by `anchor` reads: a symmetric verb read by `entity` or
+        by no name reads its forms as stated only, since read the other way too each fact
+        would be served twice, once from each end. A read that binds `subject` or `object`
+        keeps both: it serves each fact from the end asked, however it is stored."""
+        if self.symmetric and anchor in ("entity", "none"):
             return replace(self, bwd=frozenset())
         return self
 

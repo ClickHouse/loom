@@ -184,9 +184,10 @@ export function fromClosure(res: TraverseResponse, relation: string, direction: 
 }
 
 /** The arrow of a closure's fact: "-r->", or "-r (read from s)->" for a fact read from the
- *  relation's inverse s, as a fact list marks it. */
+ *  relation's inverse s. Both names print as registered, as `loom ontology closure` prints
+ *  them, so one arrow never mixes `depends_on` with "needed by". */
 function arrow(relation: string, fact: Pick<PathEdge, "via_inverse" | "read_from"> | undefined): string {
-  const read = fact?.via_inverse && fact.read_from ? ` (${readFromText(fact.read_from)})` : "";
+  const read = fact?.via_inverse && fact.read_from ? ` (read from ${fact.read_from})` : "";
   return ` -${relation}${read}-> `;
 }
 

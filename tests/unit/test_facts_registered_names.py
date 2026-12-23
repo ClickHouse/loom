@@ -272,6 +272,52 @@ async def test_an_unsided_symmetric_read_lists_each_rows_own_sources(
     assert read_tags == ["facts.oriented"]
 
 
+MARRIED = relation_map.build([RelationDef("married_to", inverse="married_to")])
+
+
+@pytest.mark.asyncio
+async def test_a_pair_read_of_a_symmetric_verb_reads_both_halves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a read of a verb that is its own inverse by both ends reads its facts as
+    # stated only: `subject=ann object=bob` would miss `bob married_to ann`, which
+    # `subject=ann` lists.
+    _registered(monkeypatch, MARRIED)
+    rows = [_oriented_row("ann", "bob", via=1, stored=["marri_to"], relation="married_to")]
+    out, ch = await _list(monkeypatch, rows, relation="married_to", subject="ann", object="bob")
+    ((sql, params),) = ch.triple_reads()
+    assert params["fwd"] == params["bwd"] == ["marri_to"]
+    assert "object IN {subj:Array(String)}" in sql and "subject IN {obj:Array(String)}" in sql
+    assert _served(out) == [("ann", "married_to", "bob", 1, True, "married_to")]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_triple_both_halves_match_carries_its_keys_to_the_forward_row() -> None:
+    # Fails when the sources of a symmetric verb's stored triple are keyed in both
+    # orientations. With `ann` and `ann smith` one entity, `subject=ann` serves each of
+    # `ann married_to ann smith` and `ann smith married_to ann` from its own stored row, as
+    # stated (`_oriented_halves`), so each carries its own row's memory alone.
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app import facts as facts_handlers
+
+    wed = MARRIED.forms("marri_to")
+    assert wed is not None
+    page = [
+        _oriented_row("ann", "ann smith", via=0, stored=["marri_to"], relation="married_to"),
+        _oriented_row("ann smith", "ann", via=0, stored=["marri_to"], relation="married_to"),
+    ]
+    sources = [
+        {"subject": "ann", "relation": "marri_to", "object": "ann smith", "source_keys": ["k-1"]},
+        {"subject": "ann smith", "relation": "marri_to", "object": "ann", "source_keys": ["k-2"]},
+    ]
+    ask = FactsListInput(org="o", namespace="n", subject="ann", relation="married_to")
+    keys = await facts_handlers._oriented_source_keys(SourcedCH([], sources), ask, page, wed)
+    assert keys == {
+        ("ann", "married_to", "ann smith"): ["k-1"],
+        ("ann smith", "married_to", "ann"): ["k-2"],
+    }
+
+
 @pytest.mark.asyncio
 async def test_an_oriented_read_is_tagged_and_counted(monkeypatch: pytest.MonkeyPatch) -> None:
     # Fails when the statements of a read over a relation's halves cannot be told apart in

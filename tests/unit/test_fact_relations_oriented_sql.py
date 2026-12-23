@@ -88,6 +88,10 @@ def test_the_backward_half_binds_each_end_on_the_other_side(anchor: str) -> None
         assert f"{swapped} AS swapped" in half
         # An unanchored read binds no end: each half reads its forms alone.
         assert ("IN {subj" in half or "IN {obj" in half or "IN {ent" in half) is bool(tests)
+    # A row the forward half reads is left out of the backward one: the forms of a verb
+    # that is its own inverse are in both, and `cy married_to cy` would count twice.
+    reads_forward = " AND ".join(["relation IN {fwd:Array(String)}", *expected[0]])
+    assert f"NOT ({reads_forward})" in backward and "NOT (" not in forward
 
 
 def test_a_relation_with_no_inverse_reads_one_half() -> None:

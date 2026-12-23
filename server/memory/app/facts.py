@@ -499,7 +499,8 @@ async def _oriented_source_keys(
 ) -> dict[tuple[str, str, str], list[str]]:
     """`_source_keys_for` of an oriented page: the keys of its stored triples, each served
     row's pair under its stored forms in the orientations `asked` reads, by the row they
-    are served in."""
+    are served in: a stored triple both orientations match is the forward half's, as the
+    page reads it (`fact_relations._oriented_halves`)."""
     pairs = {(str(r["subject"]), str(r["object"])) for r in page}
     ends = sorted({end for pair in pairs for end in pair})
     with query_step_tag(ORIENTED_TAG):
@@ -521,6 +522,7 @@ async def _oriented_source_keys(
                 out.setdefault((pair[0], asked.shown, pair[1]), []).extend(
                     str(k) for k in src.get("source_keys") or []
                 )
+                break
     return {key: list(dict.fromkeys(keys))[:SOURCE_KEYS] for key, keys in out.items()}
 
 

@@ -6,6 +6,7 @@ import { IconButton } from "../../components/IconButton";
 import { DirectionIcon, edgeText } from "./Direction";
 import {
   edgeSource,
+  readFromText,
   relationLabel,
   shorten,
   viaText,
@@ -252,6 +253,7 @@ export function Outline({
                         <>
                           <DirectionIcon direction={n.via_direction} />
                           {relationLabel(n.via_relation)}
+                          {n.via_inverse && n.read_from && ` (${readFromText(n.read_from)})`}
                         </>
                       ) : (
                         relation

@@ -193,11 +193,19 @@ def _oriented_halves(
 ) -> str:
     """The stored rows of an oriented page: the forms `{fwd:Array(String)}` with the ends
     `ends` names as stated, and with `backward` the forms `{bwd:Array(String)}` with those
-    ends swapped, marked `swapped`. Each half is `list_sql`'s candidates."""
+    ends swapped, marked `swapped`, but for the rows the first half reads. Each half is
+    `list_sql`'s candidates."""
+
+    def reads(forms: str, swapped: int) -> list[str]:
+        """The tests, beyond `where`, of the rows the half over `forms` reads."""
+        return [f"relation IN {{{forms}:Array(String)}}", *(_HALF_ENDS[e][swapped] for e in ends)]
 
     def half(forms: str, swapped: int) -> str:
-        tests = [*where, f"relation IN {{{forms}:Array(String)}}"]
-        tests += [_HALF_ENDS[name][swapped] for name in ends]
+        tests = [*where, *reads(forms, swapped)]
+        if swapped:
+            # A verb that is its own inverse has its forms in both halves: a row both read
+            # (`cy married_to cy` from `cy`) is one stored row, served once, as stated.
+            tests.append(f"NOT ({' AND '.join(reads('fwd', 0))})")
         return f"""
             SELECT subject, relation, object,
                    sum(co_occur) AS co_occur,

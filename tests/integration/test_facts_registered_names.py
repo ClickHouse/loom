@@ -152,6 +152,10 @@ async def test_a_fact_stored_both_ways_is_one_fact_under_its_name(org: str, supp
     ]
     assert await _list(org, relation="owns", object="acme") == one
     assert await _list(org, relation="owns") == one
+    # `min_co_occur` tests the merged count of a list asked for a relation, and each stored
+    # row's count of one that is not.
+    assert await _list(org, relation="owns", min_co_occur=2) == one
+    assert await _list(org, min_co_occur=2) == []
 
     from server.memory.api.models_facts import FactsListInput, FactsRelatedInput
     from server.memory.app.facts import handle_facts_list, handle_facts_related
@@ -226,3 +230,24 @@ async def test_an_alias_reads_as_its_name(org: str, support: bool) -> None:
             await handle_facts_list(FactsListInput(org=org, namespace=NS, subject="bob"))
         ).model_dump()["rows"][0]
     )
+
+
+async def test_a_verb_that_is_its_own_inverse_reads_from_the_end_asked(
+    org: str, support: bool
+) -> None:
+    # Fails when a pair read of a verb that is its own inverse reads its facts as stated
+    # only, and so misses `bob married_to ann`, which `subject=ann` lists, or when a fact
+    # both halves read (one entity at both ends) is counted once from each.
+    await _relation(org, "married_to", inverse="married_to")
+    await _states(org, "people/bob", ("bob", "married_to", "ann"))
+    await _states(org, "people/cy", ("cy", "married_to", "cy"))
+
+    from_ann = [("ann", "married_to", "bob", 1, True, "married_to")]
+    assert await _list(org, relation="married_to", subject="ann") == from_ann
+    assert await _list(org, relation="married_to", subject="ann", object="bob") == from_ann
+    assert await _list(org, relation="married_to", subject="bob", object="ann") == [
+        ("bob", "married_to", "ann", 1, False, None)
+    ]
+    one = [("cy", "married_to", "cy", 1, False, None)]
+    assert await _list(org, relation="married_to", subject="cy") == one
+    assert await _list(org, relation="married_to", subject="cy", object="cy") == one

@@ -140,8 +140,8 @@ class FactRow(BaseModel):
     # The verb as stored, when it is not the stored form of `relation`: an alias's, or the
     # inverse's on a via_inverse row.
     relation_stored: Annotated[str | None, CONTENT] = _unless_set()
-    # The stored forms behind the row, sorted: the declared cardinality of a single-valued
-    # relation is read by stored form. Never served.
+    # The stored forms behind the row: the declared cardinality of a single-valued relation
+    # is read by stored form. Never served.
     _stored: tuple[str, ...] = PrivateAttr(default=())
 
 

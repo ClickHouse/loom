@@ -547,6 +547,6 @@ describe("Inspector of a closure node", () => {
       within(list)
         .getAllByRole("listitem")
         .map((li) => li.textContent),
-    ).toEqual(["cart -depends_on-> checkout", "pricing -depends_on (read from needed by)-> cart"]);
+    ).toEqual(["cart -depends_on-> checkout", "pricing -depends_on (read from needed_by)-> cart"]);
   });
 });

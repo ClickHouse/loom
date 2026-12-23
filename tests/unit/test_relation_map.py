@@ -238,7 +238,7 @@ def test_forms_reads_the_spelling_asked_in_its_own_orientation() -> None:
     assert rmap.forms(stored_form("rents")) is None
 
 
-def test_a_read_is_trivial_with_one_form_and_no_inverse_or_a_symmetric_one_unsided() -> None:
+def test_a_read_is_trivial_with_one_form_and_no_inverse_or_a_symmetric_one_and_no_end() -> None:
     lone = relation_map.build([RelationDef("rents")]).forms("rent")
     assert lone is not None and all(lone.trivial(a) for a in ("pair", "side", "entity", "none"))
     owns = relation_map.build([OWNS]).forms("own")
@@ -246,7 +246,7 @@ def test_a_read_is_trivial_with_one_form_and_no_inverse_or_a_symmetric_one_unsid
     married = relation_map.build([MARRIED]).forms("marri_to")
     assert married is not None and married.symmetric
     assert [married.trivial(a) for a in ("pair", "side", "entity", "none")] == [
-        True,
+        False,
         False,
         True,
         True,
@@ -255,16 +255,18 @@ def test_a_read_is_trivial_with_one_form_and_no_inverse_or_a_symmetric_one_unsid
     assert aliased is not None and not aliased.trivial("pair")
 
 
-def test_a_symmetric_verb_reads_the_other_way_only_from_one_side() -> None:
-    # Fails when an unsided read of a symmetric verb keeps its backward forms: a consumer
-    # of the forms would then read, or attribute, each fact in both orientations.
+def test_a_symmetric_verb_reads_the_other_way_only_from_an_end_asked() -> None:
+    # Fails when a read of a symmetric verb by `entity` or no name keeps its backward
+    # forms: a consumer of the forms would then read, or attribute, each fact in both
+    # orientations. Fails too when a read by a pair drops them: `subject=ann object=bob`
+    # would miss `bob married_to ann`, which `subject=ann` lists.
     rmap = relation_map.build(
         [RelationDef("married_to", inverse="married_to", aliases=("wed_to",))]
     )
     wed = rmap.forms("marri_to")
     assert wed is not None and wed.symmetric
-    assert wed.read_by("side") is wed
-    for anchor in ("pair", "entity", "none"):
+    assert wed.read_by("side") is wed and wed.read_by("pair") is wed
+    for anchor in ("entity", "none"):
         read = wed.read_by(anchor)
         assert (read.fwd, read.bwd, read.shown) == (wed.fwd, frozenset(), wed.shown)
     owns = relation_map.build([OWNS]).forms("own")

@@ -405,9 +405,9 @@ alias is served under the verb's name, and a fact stored under the verb's invers
 | `facts.traverse` and `facts.path` with `relations`                  | The spelling's name                 | The spelling's name, `via_direction` or `direction` flipped, `via_inverse` and `read_from`        |
 | `facts.traverse` and `facts.path` with `labeled`                    | The name                            | The name, the direction flipped, `via_inverse` and `read_from`                                    |
 
-- **A pair.** `subject` and `object` together read the facts stored with `subject` first: a fact stored the other way
-  under the inverse is read by the pair asked the other way round, and served under the name with `via_inverse`. The
-  dashboard's Inspector reads an edge's pair both ways and merges the rows.
+- **A pair.** With no `relation`, `subject` and `object` together read the facts stored with `subject` first: a fact
+  stored the other way under the inverse is read by the pair asked the other way round, and served under the name with
+  `via_inverse`. The dashboard's Inspector reads an edge's pair both ways and merges the rows.
 - **One row a fact.** Rows that then state one fact are merged: `co_occur` summed, the latest `last_seen` and the
   strongest tier, the sources of both, `stale` only when both are and `current` only when both are. A merged page may
   hold fewer than `limit` rows with `truncated: true`: raise `limit`. Walked edges of one pair and relation merge the
@@ -417,9 +417,14 @@ alias is served under the verb's name, and a fact stored under the verb's invers
   the name asked: `relation=owned_by` lists `acme owned_by bob` for `bob owns acme`. A list's statements carry
   `facts.oriented` after the request's tag in `system.query_log.log_comment`, and each such list is counted in
   `loom.ontology.oriented_reads` ([telemetry](observability/telemetry.md#retrieval-quality)).
-- **`min_co_occur`.** A list asked for a `relation` tests the count of the merged row. A walk or a path tests each
-  stored spelling's count before its edges merge, so an edge whose count is split between an alias and the inverse can
-  pass the list and not the walk.
+- **A relation that is its own inverse.** A list asked for it with `subject`, `object` or both reads its facts from both
+  ends: `subject=ann` and `subject=ann object=bob` list a stored `bob married_to ann` as `ann married_to bob`, with
+  `via_inverse` and `read_from`. A fact both ends would read, such as `cy married_to cy` from `cy`, is read once, as
+  stated. With `entity` or no name, the list reads the facts as stated, so each is listed once.
+- **`min_co_occur`.** A list asked for a `relation` tests the count of the merged row. A list with no `relation`, a walk
+  and a path test the count of each stored spelling before the rows of one fact merge, so a fact whose count is split
+  between an alias and the inverse can pass a list asked for its `relation` and not the others: `bob owns acme` and
+  `acme owned_by bob`, each seen once, pass `min_co_occur=2` with `relation=owns` only.
 - **`relation_stored`.** A row, node or edge carries the verb as stored when it is not the stored form of the name
   served (an alias's, or the inverse's). The command line and the dashboard print `read_from` and never the stored
   verb; `--json` and the API carry it.

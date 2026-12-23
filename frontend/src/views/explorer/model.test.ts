@@ -196,10 +196,10 @@ describe("facts read from a relation's inverse", () => {
       chain: [edge("checkout", "cart"), edge("cart", "pricing", { via_inverse: true, read_from: "needed_by" })],
     };
     expect(viaText(n, { relation: "depends_on", direction: "out" })).toBe(
-      "checkout -depends_on-> cart -depends_on (read from needed by)-> pricing",
+      "checkout -depends_on-> cart -depends_on (read from needed_by)-> pricing",
     );
     expect(viaText(n, { relation: "depends_on", direction: "in" })).toBe(
-      "pricing -depends_on (read from needed by)-> cart -depends_on-> checkout",
+      "pricing -depends_on (read from needed_by)-> cart -depends_on-> checkout",
     );
   });
 
