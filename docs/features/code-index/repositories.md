@@ -375,7 +375,7 @@ The answer names each branch's namespace. Branches it could not add come back in
   index's checkout), is refused (`BAD_DIRECTORY`).
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
-  entry itself.
+  entry itself. Entries that share a mirror with different globs each fetch their own.
 - `git_fetch_pr_heads` (default true) says whether the mirror carries the heads of the
   open pull requests that the pull-request overlay reads.
 - `trunk` marks the entry its repository's trunk, as an entry on `main` or `master` is

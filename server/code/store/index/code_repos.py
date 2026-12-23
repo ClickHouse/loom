@@ -228,17 +228,31 @@ class CodeReposMixin(CodeRepoBase):
         org, ns, seen = str(row["org"]), str(row["namespace"]), int(row["version"])
         if pg.enabled():
             return await pg_code_repos.change_fields(org, ns, changes, version=seen)
-        # Above the version read, so the new version wins even when this clock trails the
-        # writer of `row`.
-        now = max(time.time_ns(), seen + 1)
-        params: dict[str, Any] = {"org": org, "ns": ns, "seen": seen, "v": now, **changes}
-        replaced = ", ".join(f"{{{c}:{_param_type(c)}}} AS {c}" for c in changes)
-        # The insert copies the stored row only while it is the version read, as the
-        # Postgres UPDATE's `version = $3` decides, and answers the rows it wrote. Filtered
-        # in a subquery: a REPLACE alias is visible to the WHERE of its own SELECT. No
-        # deduplication token: a retry selects again.
+
+        # The version of the namespace's active row; 0 when it has none.
+        version = """
+            SELECT max(version) AS v FROM loom.code_repos FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND active AND row_kind != 'access'
+        """
+        key = {"org": org, "ns": ns}
         with decision_reads():
-            written = await self._ch.execute(
+            # Read, write, read back, under the claim: the version stored before decides
+            # whether the row is still the one read, and after, whether the write landed
+            # (chDB's driver reports no written rows).
+            before = await self._ch.query_one(version, key)
+            if int((before or {}).get("v") or 0) != seen:
+                return False
+            # Above the version read, so the new version wins even when this clock trails
+            # the writer of `row`.
+            now = max(time.time_ns(), seen + 1)
+            params: dict[str, Any] = {"org": org, "ns": ns, "seen": seen, "v": now, **changes}
+            replaced = ", ".join(f"{{{c}:{_param_type(c)}}} AS {c}" for c in changes)
+            # The insert copies the stored row only while it is the version read, as the
+            # Postgres UPDATE's `version = $3` decides. Filtered in a subquery: a REPLACE
+            # alias is visible to the WHERE of its own SELECT. No deduplication token: a
+            # retry selects again.
+            await self._ch.execute(
                 f"""
                 INSERT INTO loom.code_repos
                 SELECT * REPLACE ({replaced}, now() AS updated_at,
@@ -252,7 +266,8 @@ class CodeReposMixin(CodeRepoBase):
                 params,
                 dedup=False,
             )
-        return written > 0
+            after = await self._ch.query_one(version, key)
+            return int((after or {}).get("v") or 0) == now
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
         """The active row → a new version with `active = false`, every column but the

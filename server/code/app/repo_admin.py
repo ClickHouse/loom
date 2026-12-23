@@ -30,6 +30,7 @@ from server.auth.grant_claims import (
     NotClaimed,
     account_change,
     admins_change,
+    code_directories_change,
     to_its_end_within_claims,
 )
 from server.auth.jwt import AuthInfo
@@ -425,8 +426,15 @@ async def _named_directories(
                 raise ValidationError(str(e), code="BAD_DIRECTORY") from None
     if out:
         await reg.refresh_db_repos(force=True)
+        _require_directories_free(repo, git_remote, out)
+    return out
+
+
+def _require_directories_free(repo: str, git_remote: str, named: Mapping[str, str]) -> None:
+    """BAD_DIRECTORY for a directory of `named` (`_named_directories`) another listed
+    entry holds, among the entries as the registry snapshot reads them."""
     want = repo_key(repo, git_remote)
-    for field, path in out.items():
+    for field, path in named.items():
         keys = set(code_repos._clone_keys(path))
         for c in code_repos.configured_repos():
             held = c.git_dir if field == "git_dir" else c.scip_checkout_dir
@@ -436,7 +444,24 @@ async def _named_directories(
                 raise ValidationError(
                     f"{field}: another index here uses that directory", code="BAD_DIRECTORY"
                 )
-    return out
+
+
+@asynccontextmanager
+async def _directories_held(
+    repo: str, git_remote: str, named: Mapping[str, str]
+) -> AsyncIterator[None]:
+    """Hold the directories an add names (`code_directories_change`), with each found free
+    under the claim (`_require_directories_free`): two adds checked apart can each find
+    one free before either registers. Nothing is held when it names none."""
+    if not named:
+        yield
+        return
+    async with code_directories_change():
+        # A failed refresh keeps the old snapshot, which can miss a competing add.
+        if not await reg.read_registry():
+            raise GrantBusyError("the self-service registry cannot be read; retry shortly")
+        _require_directories_free(repo, git_remote, named)
+        yield
 
 
 async def _reuse_from(org: str, namespace: str) -> str:
@@ -540,6 +565,7 @@ async def _register(
     inherits_trunk_access: int = inheritance.UNDECIDED,
     columns: Mapping[str, Any] | None = None,
     by_path: bool = False,
+    directories: Mapping[str, str] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index import erasing
@@ -549,7 +575,10 @@ async def _register(
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
-    async with _branch_claimed(org, repo, git_remote, branch, by_path):
+    async with (
+        _branch_claimed(org, repo, git_remote, branch, by_path),
+        _directories_held(repo, git_remote, directories or {}),
+    ):
         # Checked again under the account claim sign-up and register hold: the probe took time.
         async with account_change(org, namespace):
             if await _namespace_taken(org, namespace):
@@ -1169,6 +1198,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         columns=_indexing_columns(input) | directories | {"trunk": int(input.trunk)},
         name_stem=input.name,
         by_path=by_path,
+        directories=directories,
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -2090,6 +2120,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         name_stem=stem,
         inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),
         by_path=by_path,
+        directories=directories,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

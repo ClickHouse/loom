@@ -1295,3 +1295,44 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
         for table in _CENSUS_TABLES:
             client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
         client.close()
+
+
+class _LiteWrites(_LiteReads):
+    """`_LiteReads` whose `execute` answers the rows written as the serving client's does
+    (`ch._written_rows` of the statement's summary)."""
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> int:
+        return ch._written_rows(self.client.command(sql, parameters=params or {}))
+
+
+@_REAL_ENGINE
+async def test_a_registry_field_change_on_the_engine_answers_whether_it_landed(
+    engine: Path,
+) -> None:
+    """The reviewer's repro: a registry row at version 11 changed through the engine.
+    chDB's driver reports no written rows, so a change that landed was answered as a
+    conflict. A change over the row as read lands and answers True, and one over the
+    version it replaced writes nothing and answers False."""
+    from server.code.store.index import CodeRepo
+
+    schema = (Path(__file__).parents[2] / "schemas" / "schema.sql").read_text()
+    start = schema.index("CREATE TABLE IF NOT EXISTS loom.code_repos\n")
+    client = _LiteWrites(chdb.sync_client())
+    client.client.command("CREATE DATABASE IF NOT EXISTS loom")
+    await client.execute(schema[start : schema.index(";", start)])
+    try:
+        await client.execute(
+            "INSERT INTO loom.code_repos (org, namespace, repo, git_remote, git_branch, version) "
+            "VALUES ('o', 'code-api', 'acme/api', 'https://git.example/acme/api.git', 'main', 11)"
+        )
+        store = CodeRepo(ch=client)  # type: ignore[arg-type]
+        read = {"org": "o", "namespace": "code-api", "version": 11}
+        assert await store._change_fields(read, {"forge": "git"})
+        assert not await store._change_fields(read, {"forge": "gitlab"})
+        row = await client.query_one(
+            "SELECT forge, version FROM loom.code_repos FINAL WHERE namespace = 'code-api'"
+        )
+        assert row["forge"] == "git" and int(row["version"]) > 11
+    finally:
+        client.client.command("DROP TABLE IF EXISTS loom.code_repos SYNC")
+        client.client.close()

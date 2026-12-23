@@ -209,6 +209,38 @@ def test_extra_fetch_runs_once_per_mirror_per_pass_and_never_fails_the_pass(monk
     assert res.errors == ["extra branches fetch: remote down"]
 
 
+def test_entries_of_one_mirror_with_different_globs_each_fetch_their_own(monkeypatch) -> None:
+    """The reviewer's repro: acme/api on `main` with `release/*` and on `dev` with
+    `hotfix/*`, one mirror. Fails where the pass fetches only the first entry's branches."""
+    fetched: list[str] = []
+
+    async def _remote(git_dir, remote, *, token="", proxy_identity="", by_path=False):
+        return gitrepo.parse_ls_remote_heads(
+            f"{SHA_A}\trefs/heads/main\n{SHA_B}\trefs/heads/release/1\n"
+            + "1" * 40
+            + "\trefs/heads/hotfix/2\n"
+        )
+
+    async def _local(git_dir):
+        return {"main": SHA_A}
+
+    async def _fetch(git_dir, remote, branches, *, token="", proxy_identity="", by_path=False):
+        fetched.extend(branches)
+        return len(branches)
+
+    monkeypatch.setattr(gitrepo, "remote_branches", _remote)
+    monkeypatch.setattr(gitrepo, "local_branch_shas", _local)
+    monkeypatch.setattr(gitrepo, "fetch_branches", _fetch)
+    monkeypatch.setattr(settings, "code_ingest_interval_seconds", 120)
+    ingest_fetch._EXTRA_FETCHED_AT.clear()
+    res = ingest_budget.CodeIngestResult()
+    main = _cfg(namespace="code-api", git_branch="main", git_extra_branches="release/*")
+    dev = _cfg(namespace="code-api-dev", git_branch="dev", git_extra_branches="hotfix/*")
+    for cfg in (main, dev):
+        asyncio.run(ingest_fetch.fetch_extra_branches(cfg, "/m.git", res))
+    assert fetched == ["release/1", "hotfix/2"] and res.errors == []
+
+
 def test_missing_merge_sweep_walks_the_ledger_and_wraps(monkeypatch) -> None:
     state: dict[str, str] = {}
     pages = {0: [(300, SHA_A), (200, SHA_B)], 200: []}

@@ -362,6 +362,49 @@ async def test_a_named_checkout_is_never_the_one_a_branch_of_the_same_add_derive
     assert _registered(plane) == []
 
 
+async def test_two_adds_at_once_never_both_take_one_named_checkout(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's repro: acme/first and acme/second on `main` with the Go tier name one
+    checkout, and the add of acme/second ends during the first add's remote probe. Fails
+    where both register, so one working tree serves two repositories."""
+    from tests.unit.principals import acting_as
+
+    checkout = f"{ROOT}/checkout-shared"
+    probe = reg.remote_has_branch
+    raced: list[str] = []
+
+    async def _second_meanwhile(repo: str, branch: str, token: str, **kw: Any) -> str:
+        if repo == "acme/first" and not raced:
+            raced.append(repo)
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(
+                    org=ORG,
+                    repo="acme/second",
+                    branch="main",
+                    scip_producer="go",
+                    scip_checkout_dir=checkout,
+                )
+            )
+        return await probe(repo, branch, token, **kw)
+
+    monkeypatch.setattr(reg, "remote_has_branch", _second_meanwhile)
+    with acting_as(_platform_admin()):
+        with pytest.raises(ValidationError) as refused:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(
+                    org=ORG,
+                    repo="acme/first",
+                    branch="main",
+                    scip_producer="go",
+                    scip_checkout_dir=checkout,
+                )
+            )
+    assert refused.value.to_detail()["code"] == "BAD_DIRECTORY"
+    assert [r["namespace"] for r in _registered(plane)] == ["code-second"]
+
+
 async def test_only_a_platform_admin_names_a_directory(plane: Any) -> None:  # noqa: F811
     from tests.unit.principals import acting_as
 

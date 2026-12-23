@@ -125,8 +125,8 @@ class RepoConfig:
     depends_on: tuple[str, ...] = ()
     ignore_file: str = ".loomignore"
     # Globs of the remote branches the shared mirror carries besides `git_branch`
-    # (settings.code_git_extra_branches); fetched once per mirror per ingest pass, never
-    # pruned. '' = the configured branch only.
+    # (settings.code_git_extra_branches); fetched once per mirror and glob list per
+    # ingest pass, never pruned. '' = the configured branch only.
     git_extra_branches: str = ""
     # The shared mirror carries `refs/pull/N/head` for the PRs code_gh_items holds open
     # (settings.code_git_fetch_pr_heads); per entry `git_fetch_pr_heads` overrides. One

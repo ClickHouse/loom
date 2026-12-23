@@ -921,9 +921,27 @@ async def test_turning_it_off_retires_the_legs_documents(world: World) -> None:
     world.option()
     await world.run()
     assert len(world.docs) == 3
-    world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
+    world.members = [dataclasses.replace(world.cfg, namespace="code-handbook-main"), world.cfg]
     await world.run()
     assert not world.docs and world.brought.head == ""
+
+
+async def test_a_branch_from_another_remote_leaves_the_repositorys_documents(
+    world: World,
+) -> None:
+    """The reviewer's repro: acme/handbook on `main` with its documents, then a branch
+    `main` from another remote named `fork`, whose namespace sorts first. Fails where the
+    next unchanged pass takes the fork for the trunk and retires the documents."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    assert len(world.docs) == 3
+    fork = dataclasses.replace(
+        world.cfg, namespace="code-fork", git_remote="https://git.example/fork/handbook.git"
+    )
+    world.members = [fork, world.cfg]
+    await world.run()
+    assert len(world.docs) == 3 and world.retired == []
 
 
 _FILES = sorted(p for p in _TREE if p.endswith(".md"))
@@ -1291,7 +1309,7 @@ async def test_turning_it_off_after_a_changed_remote_retires_the_documents_under
     await world.run()
     assert sorted(world.docs) == current
     former = [world.leg_document(FORMER_RID, p) for p in _FILES]
-    world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
+    world.members = [dataclasses.replace(world.cfg, namespace="code-handbook-main"), world.cfg]
     await world.run()
     assert not world.docs and sorted(world.retired) == sorted([*current, *former])
     assert world.calls["ls_tree_blobs"] == 0 and world.brought.head == ""
