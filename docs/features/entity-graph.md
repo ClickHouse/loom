@@ -95,10 +95,12 @@ edges of the entities its writer declared, never its text.
    triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. Each of those forms
    holds one value on its own: a value stated under the alias does not close one stated under the name. Its inverse is
    not covered, since one value holds per stored subject. An entry of a seed relation's name that sets no relation
-   field takes the seed's aliases and inverse, so `references` declared `one` covers `related_to` as well. Two verbs
-   whose spellings store as one form declare nothing for that form until one of them is retired, and the server logs a
-   `relation_lemma_collision` warning naming the form once per snapshot build of the namespace's ontology (about once
-   per `namespace_ontology_cardinality_ttl_s` per process). An entry this server cannot read (a later build's format)
+   field takes the seed's aliases and inverse, so `references` declared `one` covers `related_to` as well. A form two
+   verbs claim, or one verb claims both as stated and from the other end (`owns` with the inverse `owned_by` and the
+   alias `own_by`), declares nothing until the claim is removed: a retire, the removal of an alias or another inverse
+   ([closure refusals](#following-one-transitive-relation)). The server logs a `relation_lemma_collision` warning
+   naming the form once per snapshot build of the namespace's ontology (about once per
+   `namespace_ontology_cardinality_ttl_s` per process). An entry this server cannot read (a later build's format)
    declares nothing.
    - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
      that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
@@ -528,7 +530,9 @@ one verb, what takes the verb off all but one of them: the retire of a relation 
 removal of an alias. An inverse stored so, or a name stored as its own inverse, takes another inverse through
 `namespace.register_ontology`, which `loom ontology set` does not send, and a name stored as no verb has no command.
 An alias or the inverse of a relation is refused in that relation's name, a seed relation's with no entry too: `causes`
-is refused as `caused_by`, with the command that marks it.
+is refused as `caused_by`, with the command that marks it. A relation whose own name is the spelling comes first: a
+pending `fixed_by` of the namespace is refused as `fixed_by`, with the command that accepts it, not as the seed `fixes`
+whose inverse it spells.
 
 A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity

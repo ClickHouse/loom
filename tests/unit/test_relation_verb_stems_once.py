@@ -494,6 +494,13 @@ async def test_an_accepted_name_is_read_as_a_stated_verb() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_form_two_accepted_verbs_claim_draws_no_warning() -> None:
+    # Fails when the warnings read the map's forward forms, which leave a collision out:
+    # both names are in the vocabulary, and the snapshot logs the collision instead.
+    assert await _warnings(["find_by", "found_by"], "found by") == []
+
+
+@pytest.mark.asyncio
 async def test_a_verb_stated_by_its_inverse_warns() -> None:
     # No declaration of `depends_on` reads a fact stored under `need_by`.
     assert await _warnings([RelationDef("depends_on", inverse="needed_by")], "needed by") == [

@@ -27,8 +27,8 @@ from server.memory.domain.graph_quality import CARDINALITY_MANY, CARDINALITY_ONE
 def stored_form(spelling: str) -> str:
     """A registry spelling as the triple writer stores it (`lemma_relation`). Memoised:
     every snapshot build stems the same few names again. The cache keeps each argument,
-    so it takes only spellings a register bounded (`relations.NAME_RE`); a spelling a
-    caller sends is stemmed with `lemma_relation`."""
+    so it takes only spellings a register stored (at most 200 characters, `NAME_RE` for a
+    relation with fields); a spelling a caller sends is stemmed with `lemma_relation`."""
     return lemma_relation(spelling)
 
 

@@ -303,15 +303,18 @@ def not_transitive_text(
 ) -> tuple[str, str]:
     """(the refusal's words, the relation they name) for `rel`, a stored form no accepted
     transitive verb of the namespace has, refused in the name of the relation that spells
-    it by its name, an alias or its inverse: an accepted relation not marked transitive (a
-    seed relation with no entry of the namespace, asked as `causes` for `caused_by`), a
-    pending one, a retired one, or none."""
+    it by its name, else by an alias or its inverse: an accepted relation not marked
+    transitive (a seed relation with no entry of the namespace, asked as `causes` for
+    `caused_by`), a pending one, a retired one, or none."""
     same = [
         d for d in index.relations.values() if any(stored_form(s) == rel for s, _ in d.spellings())
     ]
-    accepted = next((d for d in same if d.status == "accepted"), None)
-    pending = next((d for d in same if d.status == "pending"), None)
-    retired = next((d for d in same if d.status == "tombstoned"), None)
+    # A verb's own name first: a namespace's pending `fixed_by` is what a closure over
+    # `fixed_by` walks once accepted, not the seed `fixes` whose inverse it spells.
+    named = [d for d in same if stored_form(d.name) == rel] or same
+    accepted = next((d for d in named if d.status == "accepted"), None)
+    pending = next((d for d in named if d.status == "pending"), None)
+    retired = next((d for d in named if d.status == "tombstoned"), None)
     ns = shlex.quote(namespace)
     if accepted is not None:
         return _unmarked_text(accepted.name, namespace), accepted.name

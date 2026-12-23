@@ -246,6 +246,26 @@ def _unmarked(name: str) -> str:
             "--transitive --namespace n --apply` "
             "(namespace.register_ontology status=accepted transitive=true)",
         ),
+        # A namespace's own verb named as a seed relation's inverse is refused in its own
+        # name: the seed's command would register `fixes` and leave `fix_by` unwalked.
+        (
+            (RelationDef("fixed_by", status="pending"),),
+            "fixed_by",
+            "fixed_by",
+            "relation fixed_by is pending in namespace n; an admin accepts and marks it "
+            "with `loom ontology set fixed_by --kind relation_verb --status accepted "
+            "--transitive --namespace n --apply` "
+            "(namespace.register_ontology status=accepted transitive=true)",
+        ),
+        (
+            (RelationDef("causes", status="tombstoned"),),
+            "causes",
+            "causes",
+            "relation causes is retired in namespace n; an admin restores it with "
+            "`loom ontology restore causes --kind relation_verb --namespace n --apply`, "
+            "then marks it with "
+            "`loom ontology set causes --kind relation_verb --transitive --namespace n --apply`",
+        ),
     ],
 )
 async def test_an_inverse_or_alias_outside_the_map_is_refused_in_its_relations_name(

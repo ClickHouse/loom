@@ -58,7 +58,8 @@ accepted.
 
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
-the chain of facts behind it.
+the chain of facts behind it. An alias of the relation walks as its name does, and its
+inverse walks the relation's facts the other way.
 
 `--json` prints the operation's answer: the term as listed for `show`, for a run without
 --apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
@@ -340,7 +341,12 @@ def _nodes_max(text: str) -> int:
 
 
 def _closure_arguments(p: argparse.ArgumentParser) -> None:
-    p.add_argument("relation", metavar="RELATION", help="a relation marked transitive")
+    p.add_argument(
+        "relation",
+        metavar="RELATION",
+        help="a relation marked transitive, an alias of it, or its inverse, which walks the "
+        "other way",
+    )
     p.add_argument(
         "--from", dest="seed", metavar="ENTITY", required=True, help="the entity to start at"
     )
