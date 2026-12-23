@@ -70968,6 +70968,536 @@
       }
      ]
     },
+    "restore-drill": {
+     "prog": "loom restore-drill",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "drill_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "drill_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "COMMAND",
+       "subcommands": {
+        "run": {
+         "prog": "loom restore-drill run",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.restore_drill:_cmd_run"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "capacity_class",
+            "sources",
+            "report"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--capacity-class"
+           ],
+           "dest": "capacity_class",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "10m",
+            "100m"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the capacity class the deployment is sized for, whose recovery time the drill must meet: 10m (4 hours) or 100m (24 hours)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "sources",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "a group and the path loom backup run printed for it; once for each group",
+           "metavar": "GROUP=PATH"
+          },
+          {
+           "option_strings": [
+            "--report"
+           ],
+           "dest": "report",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "a new file",
+           "metavar": "FILE"
+          }
+         ]
+        },
+        "record": {
+         "prog": "loom restore-drill record",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.restore_drill:_cmd_record"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "report"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--report"
+           ],
+           "dest": "report",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the drill's report",
+           "metavar": "FILE"
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "run": "loom restore-drill run",
+        "record": "loom restore-drill record"
+       },
+       "choices_help": [
+        {
+         "dest": "run",
+         "help": "On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only, build every reset vector index again, load the graphs, check the ivf centroids and run the residue census, each timed; write the report FILE (owner-only) and FILE.reconcile.json. Exits 0 when the drill passed, 1 when it failed, 2 when refused.",
+         "metavar": "run"
+        },
+        {
+         "dest": "record",
+         "help": "On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read.",
+         "metavar": "record"
+        }
+       ]
+      }
+     ]
+    },
+    "upgrade": {
+     "prog": "loom upgrade",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "upgrade_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "upgrade_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "COMMAND",
+       "subcommands": {
+        "soak-record": {
+         "prog": "loom upgrade soak-record",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.upgrade_check:_cmd_soak_record"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "record"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--record"
+           ],
+           "dest": "record",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the soak record",
+           "metavar": "FILE"
+          }
+         ]
+        },
+        "check": {
+         "prog": "loom upgrade check",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.upgrade_check:_cmd_check"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "target",
+            "soak_record",
+            "soak_days"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--target"
+           ],
+           "dest": "target",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the release to run",
+           "metavar": "VERSION"
+          },
+          {
+           "option_strings": [
+            "--soak-record"
+           ],
+           "dest": "soak_record",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the soak record staging wrote",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--soak-days"
+           ],
+           "dest": "soak_days",
+           "action": "_StoreAction",
+           "default": 7,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.upgrade_check:_soak_days",
+           "required": false,
+           "help": "the soak period in days (default 7)",
+           "metavar": "N"
+          }
+         ]
+        },
+        "window": {
+         "prog": "loom upgrade window",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.upgrade_check:_cmd_window"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "rolled_from"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "rolled_from",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the release the replicas ran before the roll, as check printed it: without it, a pin at the running line cannot be told from a pin lifted after a roll across lines",
+           "metavar": "VERSION"
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "soak-record": "loom upgrade soak-record",
+        "check": "loom upgrade check",
+        "window": "loom upgrade window"
+       },
+       "choices_help": [
+        {
+         "dest": "soak-record",
+         "help": "On staging, hourly: append each replica's release and uptime to the soak record FILE (owner-only, replicas named by a hash), then print the span the release every replica runs has soaked.",
+         "metavar": "soak-record"
+        },
+        {
+         "dest": "check",
+         "help": "On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak of the target at least the soak period long. Exits 0 when every line is ok, 1 when one failed, 2 on a bad argument or record.",
+         "metavar": "check"
+        },
+        {
+         "dest": "window",
+         "help": "During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started) and when to lift it. Exits 0 when the pin is as it should be, 1 when it was lifted early or is missing, 2 on a bad argument.",
+         "metavar": "window"
+        }
+       ]
+      }
+     ]
+    },
     "authority": {
      "prog": "loom authority",
      "usage": null,
@@ -77834,6 +78364,8 @@
     "restore-cleanup": "loom restore-cleanup",
     "governance-journal": "loom governance-journal",
     "backup": "loom backup",
+    "restore-drill": "loom restore-drill",
+    "upgrade": "loom upgrade",
     "authority": "loom authority",
     "org-usage": "loom org-usage",
     "router": "loom router",
@@ -78350,6 +78882,16 @@
      "dest": "backup",
      "help": "Take native ClickHouse backups of Loom's table groups to backup_destination, record each one in loom.backup_points, and restore them into a fresh database.",
      "metavar": "backup"
+    },
+    {
+     "dest": "restore-drill",
+     "help": "Time a restore of production's native backups on a drill deployment against the recovery time of its capacity class, and record the result on production.",
+     "metavar": "restore-drill"
+    },
+    {
+     "dest": "upgrade",
+     "help": "Check an upgrade of a self-hosted ClickHouse: record a staging soak, refuse the upgrade without a recent backup and that soak, and keep the compatibility window.",
+     "metavar": "upgrade"
     },
     {
      "dest": "authority",

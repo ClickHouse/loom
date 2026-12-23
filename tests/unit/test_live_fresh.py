@@ -1152,7 +1152,8 @@ async def test_an_owner_refused_at_the_recheck_around_the_call_reads_unavailable
 ) -> None:
     """The owner passed `_refusal`, then lost standing before the last recheck: the leg
     ran, `read_once` answers the refusal `credential`, and the fresh read answers
-    `unavailable`."""
+    `unavailable`. Fails when the refusal leaves the leg as an upstream failure, which
+    answers `unavailable` too but counts a lost standing against the source's breaker."""
 
     async def resolve(org: str, namespace: str, name: str, **kw: Any) -> Account:
         if not after_call:
@@ -1160,10 +1161,16 @@ async def test_an_owner_refused_at_the_recheck_around_the_call_reads_unavailable
         return _RefusedAfterTheCall(connected)
 
     monkeypatch.setattr(connected_accounts, "resolve", resolve)
-    assert await _read_connected("alice@example.com") == FreshUnavailable(reason="unavailable")
-    assert upstream.calls == int(after_call)
-    [row] = rows
-    assert row["event"] == "live.leg" and row["subject"]["private"]
+    reads = settings.live_breaker_failures + 1
+    for _ in range(reads):
+        got = await _read_connected("alice@example.com")
+        assert got == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == reads * int(after_call)
+    assert len(rows) == reads
+    assert all(row["event"] == "live.leg" and row["subject"]["private"] for row in rows)
+    # A refused account is the source's alone, never its upstream's health.
+    breaker = broker._BREAKERS.get(("acme", SOURCE_ID))
+    assert breaker is not None and breaker.state == "CLOSED"
 
 
 async def test_a_private_read_outside_a_request_reads_unavailable(
