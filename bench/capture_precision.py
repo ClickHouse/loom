@@ -296,10 +296,11 @@ MSG_UNPRICED_LOCAL_NAME = (
     "instead of {model}, restart the server, then run again."
 )
 MSG_HOSTED_MODELS = (
-    "capture-precision: {url} runs its model on a free local server, but these models a "
-    "capture may call do not run there: {models}. A reply counts their tokens under the local "
-    "model, at $0, so --max-usd cannot cap the run. Set those settings to local models or to "
-    "empty, restart the server, then run again."
+    "capture-precision: {url} runs its model on a free local server, but these models the "
+    "run's writes may call do not run there: {models}. Their tokens count under the local "
+    "model, at $0, or not at all, so --max-usd cannot cap the run. Set those settings to "
+    "local models (a verifier or fallback model may be empty), restart the server, then run "
+    "again."
 )
 
 Post = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -1878,25 +1879,26 @@ def require_priced(model: str, health: Mapping[str, Any], settings: Mapping[str,
     billed = billed_as(model, health, settings)
     if is_priced_for(billed, embedding=False):
         return
-    if billed != model:
+    if model == LOCAL_MODEL_PRICE:
         raise SetupError(MSG_UNPRICED_LOCAL_NAME.format(model=model, billed=billed))
     raise SetupError(MSG_UNPRICED.format(model=model))
 
 
 def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
-    """The models a capture may call that a local run cannot price, each with its setting:
-    the extraction verifiers and LOOM_LLM_FALLBACK_MODEL not billed as LOCAL_MODEL_PRICE. A
-    capture's reply adds the verifiers' tokens, and those of any of its calls that falls
-    back, to the extraction's under a local model's name (`server/memory/app/pipeline.py`),
-    so on a free local server they would count at $0. Empty when the server's own model is
-    not billed as local."""
+    """The models the run's writes may call that a local run cannot price, each with its
+    setting: the extraction verifiers, LOOM_LLM_FALLBACK_MODEL and the conflict resolver's
+    model not billed as LOCAL_MODEL_PRICE. A capture's reply adds the verifiers' tokens, and
+    those of any of its calls that falls back, to the extraction's under a local model's
+    name (`server/memory/app/pipeline.py`), so on a free local server they would count at
+    $0; the resolver judges the writes in a worker, which no reply counts. Empty when the
+    server's own model is not billed as local."""
     if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
         return []
     hosted = []
-    for key in ("memory_extract_verify_models", "llm_fallback_model"):
-        # The snapshot's `(off)` resolves to the local provider, as any unprefixed name does.
+    for key in ("memory_extract_verify_models", "llm_fallback_model", "conflict_resolver_model"):
         for model in (m.strip() for m in str(settings.get(key) or "").split(",")):
-            if model and billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
+            off = model in ("", "(off)")  # the snapshot's value for an empty setting
+            if not off and billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
                 hosted.append(f"{model} ({env_var(key)})")
     return hosted
 

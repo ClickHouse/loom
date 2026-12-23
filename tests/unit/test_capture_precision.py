@@ -1615,7 +1615,12 @@ async def test_preflight_unpriced_extraction_model_exits_2(
 
 
 def _local_run(
-    model: str, *, free: bool, verifiers: str = "(off)", fallback: str = "(off)"
+    model: str,
+    *,
+    free: bool,
+    verifiers: str = "(off)",
+    fallback: str = "(off)",
+    resolver: str = "",
 ) -> tuple[StubServer, dict[str, Any]]:
     """A server on the `local` provider whose replies name `model`, and its settings."""
     server = StubServer(llm_provider="local", llm_model=model)
@@ -1628,6 +1633,7 @@ def _local_run(
         "llm_model": model,
         "memory_extract_verify_models": verifiers,
         "llm_fallback_model": fallback,
+        "conflict_resolver_model": resolver or model,
         "local_llm_free": free,
     }
     return server, settings
@@ -1674,22 +1680,20 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
 
 
 @pytest.mark.parametrize(
-    ("model", "free", "verifiers", "fallback", "expected"),
+    ("model", "free", "named", "expected"),
     [
-        ("qwen-local:3b", False, "(off)", "(off)", cp.MSG_UNPRICED.format(model="qwen-local:3b")),
+        ("qwen-local:3b", False, {}, cp.MSG_UNPRICED.format(model="qwen-local:3b")),
         # On a metered server a model named `local` bills as `local:local`, unpriced.
         (
             "local",
             False,
-            "(off)",
-            "(off)",
+            {},
             cp.MSG_UNPRICED_LOCAL_NAME.format(model="local", billed="local:local"),
         ),
         (
             "qwen-local:3b",
             True,
-            "claude-opus-5-5, qwen-local:3b",
-            "gpt-6-sol",
+            {"verifiers": "claude-opus-5-5, qwen-local:3b", "fallback": "gpt-6-sol"},
             cp.MSG_HOSTED_MODELS.format(
                 url=URL,
                 models="claude-opus-5-5 (LOOM_MEMORY_EXTRACT_VERIFY_MODELS), "
@@ -1699,12 +1703,19 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
         (
             "qwen-local:3b",
             True,
-            "(off)",
-            "gpt-6-sol",
+            {"fallback": "gpt-6-sol"},
             cp.MSG_HOSTED_MODELS.format(url=URL, models="gpt-6-sol (LOOM_LLM_FALLBACK_MODEL)"),
         ),
+        (
+            "qwen-local:3b",
+            True,
+            {"resolver": "gpt-6.1-sol"},
+            cp.MSG_HOSTED_MODELS.format(
+                url=URL, models="gpt-6.1-sol (LOOM_CONFLICT_RESOLVER_MODEL)"
+            ),
+        ),
     ],
-    ids=["metered", "metered-local", "hosted-verifier", "hosted-fallback"],
+    ids=["metered", "metered-local", "hosted-verifier", "hosted-fallback", "hosted-resolver"],
 )
 async def test_a_local_run_it_cannot_price_refuses_before_a_write(
     tmp_path: Path,
@@ -1712,16 +1723,15 @@ async def test_a_local_run_it_cannot_price_refuses_before_a_write(
     capsys: pytest.CaptureFixture[str],
     model: str,
     free: bool,
-    verifiers: str,
-    fallback: str,
+    named: dict[str, str],
     expected: str,
 ) -> None:
     """On a metered server a local model has no price under the name the server bills it
     by, and on a free one a hosted verifier or fallback model, whose tokens a reply counts
-    under the local model, cannot be priced: each refuses before a write, naming what to
-    change. Fails when the check prices a metered model, a hosted verifier or a hosted
-    fallback at $0."""
-    server, settings = _local_run(model, free=free, verifiers=verifiers, fallback=fallback)
+    under the local model, or a hosted conflict resolver model, whose calls no reply counts,
+    cannot be priced: each refuses before a write, naming what to change. Fails when the
+    check prices a metered model or any of those hosted models at $0."""
+    server, settings = _local_run(model, free=free, **named)
     code = await run_live(tmp_path, server, settings=settings)
     assert (code, capsys.readouterr().out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
 
