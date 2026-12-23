@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -26,24 +27,25 @@ async def evidence_for(
     ch: _CHClient | None = None,
 ) -> Evidence:
     """Current content_sha256 of every live (namespace, memory_key) in
-    `idents`. A pair with no live row is absent from the result, which the
-    validity check reads as a changed window."""
+    `idents` the request may read. A pair with no such row is absent from the result,
+    which the validity check reads as a changed window."""
     if not idents:
         return Evidence({})
     ch = ch or _default_client()
     namespaces = sorted({ns for ns, _k in idents})
-    keys = sorted({k for _ns, k in idents})
+    params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in idents})}
+    names = await label_scope.where(params, org=org, targets=namespaces)
     rows = await ch.query_all(
-        """
+        f"""
         SELECT namespace, memory_key, content_sha256
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace IN {nss:Array(String)}
-          AND memory_key IN {keys:Array(String)}
+        WHERE org = {{org:String}}
+          AND {names}
+          AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
           AND redacted_at IS NULL
         """,
-        params={"org": org, "nss": namespaces, "keys": keys},
+        params=params,
     )
     wanted = set(idents)
     out: dict[tuple[str, str], str] = {}

@@ -17,8 +17,14 @@ takes `ReplyResume`: a server a release behind serves a continuation from the st
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
-    # each were about the document; it names the fields in `ignored_args`.
-    "audit.list": {"document": "", "document_day": "", "document_source": ""},
+    # each were about the document or the term; it names the fields in `ignored_args`.
+    "audit.list": {
+        "document": "",
+        "document_day": "",
+        "document_source": "",
+        "term_kind": "",
+        "term_name": "",
+    },
     # A server a release behind refuses a `page` call, which names no symbol, path, issue,
     # fix or text, as it refuses any such bisect: it runs none.
     "code.bisect_candidates": {"page": ""},

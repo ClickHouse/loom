@@ -45,7 +45,8 @@ SDK_COMMANDS = {
     "kind's rows (`loom worklist --help`).",
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
-    "audit": "Check whether and why one document was deleted (`loom audit --help`).",
+    "audit": "Check whether and why one document was deleted, and print a team vocabulary "
+    "term's history (`loom audit --help`).",
     "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
     "--help); the operator's loom compliance verify-chain checks the audit chain with "
     "database access.",
