@@ -6,6 +6,11 @@ revision the row landed as. Every other write of a discussion row (a move's copy
 same-text rewrite, an uploaded transcript's ingest) records its map after the row with
 `record_turn_map` or `record_turn_maps`. A map write that fails never fails the stored
 document: it is counted `deferred`, and the document reads `section`.
+
+Only a write with its source in hand stamps its participants' person identities
+(`stamp`): `write_item` and the turn backfill. A move's copy, a carried rewrite and an
+upload record the keys their map already holds, so a moved copy never links through its
+new namespace's identity streams.
 """
 
 from __future__ import annotations
@@ -15,8 +20,9 @@ import contextlib
 import logging
 from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from itertools import batched
 from typing import Any
 
 from server.core.ch import own_write_reads
@@ -40,6 +46,13 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import discussion_turns
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
+from server.memory.app import person_identity
+from server.memory.domain.person_identity import (
+    IDENTITIES_MAX,
+    IdentityScope,
+    ParticipantRef,
+    PersonIdentity,
+)
 from server.observability.metrics import record_turn_map_write
 
 log = logging.getLogger(__name__)
@@ -152,6 +165,28 @@ async def _turn_held(src: KnowledgeSource) -> HeldSet:
         return turn.held
 
 
+async def stamp(src: KnowledgeSource, maps: Sequence[TurnMap]) -> list[TurnMap]:
+    """`maps`, one out per map in and in order, with each participant's person identity
+    (`person_identity.identify`): the key of its verified email and the keys of the person
+    record its own upstream id names in `src`'s identity stream, which writes into the
+    registration's namespace, a mirrored source's too. A participant's name is never
+    read."""
+    refs = [
+        ParticipantRef(p.name, p.email, p.email_verified, p.store_id, p.store_kind)
+        for tm in maps
+        for p in tm.participants
+    ]
+    scope = IdentityScope(src.namespace, src.name)
+    found: list[PersonIdentity] = []
+    for part in batched(refs, IDENTITIES_MAX):
+        found += await person_identity.identify(src.org, part, scope=scope)
+    keys = iter(i.keys for i in found)
+    return [
+        replace(tm, participants=tuple(replace(p, person_keys=next(keys)) for p in tm.participants))
+        for tm in maps
+    ]
+
+
 class TurnMapDeferred(Exception):
     """A document row is in and the turn map written beside it is not (`record_turn_map`
     answered False): its writer writes the map again later."""
@@ -181,7 +216,8 @@ async def write_item(
     (else the meeting's start) and `author` are stamped with the item's type, the author only
     while their turns survive the speaker suppression. A meeting map then reads each person
     on the namespace's attribution opt-out list as `Participant` (`turn_optout`): after the
-    suppression, so an erased person's words go rather than being relabelled. `description`,
+    suppression, so an erased person's words go rather than being relabelled. The
+    participants left are stamped with their person identities (`stamp`). `description`,
     when given, is stored instead of one taken from the text. False, writing nothing, as
     `write_document` answers; its exceptions go on, HoldsUnreadable as `_turn_held` and
     OptOutUnreadable as `turn_optout`."""
@@ -204,6 +240,7 @@ async def write_item(
     item = result.item
     if item.turn_map.kind == "meeting":
         item, _ = relabel(item, await turn_optout(src))
+    item = replace(item, turn_map=(await stamp(src, [item.turn_map]))[0])
     when, starts = modified_at or item.meta.item_time, item.meta.starts_at
     stamped = {
         "name": item.title,

@@ -26,6 +26,7 @@ from server.memory.domain.entity_kinds import (
     EntityRecord,
     RecordInput,
     RecordRef,
+    record_key,
 )
 
 TABLE: Final = "loom.entity_records"
@@ -118,6 +119,14 @@ _HOLDERS_BY_MATCH_KEY: Final = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
     "AND hasAny(match_keys, {mks:Array(String)}) "
     f"AND {LIVE_WINDOW} ORDER BY mk, key LIMIT {{pool:UInt32}} BY mk LIMIT {{limit:UInt32}}"
+)
+# The records one origin keyed by upstream account ids: (namespace, kind, key) completes
+# the sort key, so these are point reads and FINAL serves at most one row per kind and key.
+_BY_STORE_IDS: Final = (
+    f"SELECT kind, key, person_keys FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind IN {kinds:Array(String)} "
+    "AND key IN {keys:Array(String)} AND origin = {origin:String} "
+    f"AND {LIVE_WINDOW} LIMIT {{limit:UInt32}}"
 )
 NAME_QUERIES_MAX: Final = 200  # not a setting: the names one blocking read scores
 HOLDER_KEYS_MAX: Final = 1_000  # not a setting: the match keys one holders read binds
@@ -303,6 +312,49 @@ async def by_keys(
         )
         out += (_record(r) for r in rows)
     return out
+
+
+async def store_id_records(
+    org: str,
+    namespace: str,
+    kinds: Sequence[str],
+    store_ids: Sequence[str],
+    *,
+    origin: str,
+    history_days: int,
+    ch: _CHClient | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Store id -> the person keys of the served records of `kinds` in the namespace that
+    `origin` keyed by it, the union over the kinds, sorted. An id whose records hold no
+    person key is absent: a record with names only links nothing. Point reads on the sort
+    key, one per chunk of keys."""
+    wanted: dict[tuple[str, str], list[str]] = {}
+    for kind in kinds:
+        for store_id in dict.fromkeys(store_ids):
+            key = record_key(kind, store_id)
+            if key is not None:
+                wanted.setdefault((kind, key), []).append(store_id)
+    if not wanted:
+        return {}
+    client = ch or _default_client()
+    bound = sorted({kind for kind, _ in wanted})
+    params = {"org": org, "ns": namespace, "kinds": bound, "origin": origin}
+    found: dict[str, set[str]] = {}
+    for part in ch_params.chunks(sorted({key for _, key in wanted})):
+        rows = await client.query_all(
+            _BY_STORE_IDS,
+            params={
+                **params,
+                "keys": part,
+                "history_days": history_days,
+                "limit": len(bound) * len(part),
+            },
+        )
+        for r in rows:
+            if r["person_keys"]:
+                for store_id in wanted.get((str(r["kind"]), str(r["key"])), ()):
+                    found.setdefault(store_id, set()).update(r["person_keys"])
+    return {store_id: tuple(sorted(keys)) for store_id, keys in found.items()}
 
 
 async def by_match_keys(

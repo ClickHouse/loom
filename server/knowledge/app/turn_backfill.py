@@ -9,7 +9,8 @@ stored text. One the store no longer has, or that renders other text now, reads
 `section`; so does one whose read failed on MAX_ATTEMPTS passes. A Meet export is
 mapped from its stored text: its time markers, or `section` when the text is not one
 Loom recognizes. A map never names a person a speaker erasure kept out of the namespace
-(`_suppressed_maps`).
+(`_suppressed_maps`), and its participants are stamped with their person identities
+before the insert (`discussion_writes.stamp`).
 
 Each source is handled under its sync turn's lease, so the sync and the backfill never
 write one source at once, and its maps go in one insert. Its state (a cursor, the failed
@@ -40,7 +41,14 @@ from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import legal_holds, mirrors, private_sync, source_draw, suppression
+from server.knowledge.app import (
+    discussion_writes,
+    legal_holds,
+    mirrors,
+    private_sync,
+    source_draw,
+    suppression,
+)
 from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
@@ -302,7 +310,8 @@ async def _backfill_source(src: KnowledgeSource, result: BackfillResult, *, figu
     pass_context.check_stop()
     if walk.maps:
         kept = await _suppressed_maps(src, namespace, walk.maps)
-        walk.maps = kept.maps
+        stamped = await discussion_writes.stamp(src, [tm for _, tm in kept.maps])
+        walk.maps = list(zip([row for row, _ in kept.maps], stamped, strict=True))
         # Under the turn lease, which the sync and the saga's wait for running turns take
         # too: an erasure registered since the read writes nothing this pass.
         if await suppression.entry_ids(src.org, src.namespace) != kept.applied:

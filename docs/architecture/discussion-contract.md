@@ -56,12 +56,13 @@ holds:
   format gives none, as Zoom's and Meet's do.
 
 Per revision the map also holds the item's time, its participants (name, email, store
-id, `non_human` for a bot, app, integration or webhook account, and `person_keys`, the
-person keys of its own verified identifiers), the meeting's topic, the recording start
-and a passcode-free recording link. The map is the one home of these fields: the
-document's metadata carries none of them. `non_human` and `person_keys` are identity
-data: no read serves them, and neither is a speaker key. The row's `person_keys` column
-holds the union of its participants' keys, which a speaker preview reads
+id, `non_human` for a bot, app, integration or webhook account, `email_verified` when the
+store attests the email, and `person_keys`, the person keys of its own verified
+identifiers), the meeting's topic, the recording start and a passcode-free recording
+link. The map is the one home of these fields: the document's metadata carries none of
+them. `non_human`, `email_verified` and `person_keys` are identity data: no read serves
+them, and none is a speaker key. The row's `person_keys` column holds the union of its
+participants' keys, which a speaker preview reads
 ([person identities](entity-identity.md#person-identities)).
 
 How precisely a turn is placed in time is the map's `time_precision`:
@@ -264,9 +265,10 @@ costs a second Keeper round trip after the row read's, so the request is priced 
 author kind. A row whose array is not as long as `turn_speaker`, such as the default `[]`
 of a row a build without the column wrote, reads `''` for every turn, and a kind the
 reading build does not know reads `''`; the document's next write fills the array. The
-`participants` JSON holds `non_human: true` only for such a participant, and
-`person_keys` only for a participant that has keys, so a map without either is written
-byte for byte as a map without the key.
+`participants` JSON holds `non_human: true` only for such a participant,
+`email_verified: true` only for a verified email, and `person_keys` only for a
+participant that has keys, so a map without them is written byte for byte as a map
+without the keys.
 
 ## Writes
 
@@ -278,7 +280,10 @@ write that stored the row:
   meeting copy is created at the meeting's start (`source_created_at`) and modified when
   its last transcript file completed (`source_modified_at`, the start when no file says);
   its revision stays the start, so a copy is rewritten only when it changes. A Meet
-  export's source date is its last change.
+  export's source date is its last change. Before the document write, after the speaker
+  suppression and the attribution opt-out, it stamps each participant's person identity
+  from the participant's verified email and the record its upstream id names in the
+  source's identity stream ([person identities](entity-identity.md#person-identities)).
 - `writes.commit_text` writes the map once the row is in, under the source's claim. A
   commit that answers `PUBLICATION_PENDING`, or a row in whose older versions were not
   retired, has its row in: the map is written from the same row before the error goes
@@ -347,6 +352,8 @@ at once.
   source date.
 - A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
   `marker` when Loom recognizes the export, `section` otherwise.
+- The maps are stamped with their participants' person identities after the speaker
+  suppression and before the insert, as a sync write stamps them.
 - The pending transcripts are read with sequential consistency, so a map the sync just
   wrote does not read as missing and get a second map at its key; a source's maps go in
   one insert. Its state (a cursor, the tries of each revision, and the documents'
@@ -493,8 +500,8 @@ which reads as unknown, and ignores a participant's `non_human`; it also renders
 message's text alone, so while it runs Slack turns beside a newer build, a channel-day
 whose attachments or blocks add a line is written again by each in turn
 ([rule 511](rolling-upgrades.md#the-rules)). A build that predates person identities
-ignores a participant's `person_keys` and writes the column's default `[]`, so no writer
-stamps a participant's keys until every live replica runs migration 395
+ignores a participant's `email_verified` and `person_keys` and writes the column's default
+`[]`, so no writer stamps a participant's keys until every live replica runs migration 395
 ([rule 779](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
 `email_thread` item types before any source writes one, so a build that predates them
 never meets an issue or email thread's map.

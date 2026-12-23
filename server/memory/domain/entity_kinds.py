@@ -251,6 +251,15 @@ def address_of(kind: str, key: str) -> str:
     return entity_address(kind, key)
 
 
+def record_key(kind: str, key: str) -> str | None:
+    """`key` as a record of `kind` stores it, its address's own form (a person's
+    case-folded); None for one no record can hold."""
+    try:
+        return address_of(kind, key).removeprefix(f"{ENTITY_SCHEME}{kind}/")
+    except ValueError:
+        return None
+
+
 def parse_address(address: str) -> EntityRef | None:
     """The kind and key of an entity address in its canonical form; None for any other
     address, or one no entity address can be."""

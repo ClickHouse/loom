@@ -18519,19 +18519,21 @@ in ClickHouse as before.
      person's keys (S10: a Slack map's member ids and the code-host, tracker and wiki user
      ids) and records each as a `preview_identified` row of its record, and N's
      confirmation adds the recorded ids to the stored scope's member ids and upstream ids;
-     N-1 does neither. So a writer of a participant's keys waits until `machines.fleet_at`
-     says every live replica runs migration 395, and N itself writes none: while N-1
-     serves, S10 finds nothing, no row is recorded, and a confirmation N-1 answers for a
-     preview N took loses no id. N-1 inserts the column's default, ignores a participant's
-     `person_keys` key and reads a scope N stored, whose added ids are hashes as the
-     request's are. The index is metadata N-1 never reads, and no row holds a key before
-     the gate opens, so no older part needs it materialized. Once the gate opens, a writer
-     stamps keys linked through an upstream id only on a participant S10 reads by that id,
-     and another participant's keys only from its own email, which it also stores and an
-     erasure by that email matches: a participant holding keys and no id or email an
-     erasure path finds would outlive the person's erasure.
-     `tests/unit/test_schema_baseline.py` ties the mark to the file; the mixed-version gate
-     does not check this rule.
+     N-1 does neither. So N's sync writes and turn backfill stamp a participant's keys
+     only once `machines.fleet_at` says every live replica runs migration 395
+     (`person_identity.identities_open`): while N-1 serves, S10 finds nothing, no row is
+     recorded, and a confirmation N-1 answers for a preview N took loses no id. N-1
+     inserts the column's default, ignores a participant's `person_keys` and
+     `email_verified` keys and reads a scope N stored, whose added ids are hashes as the
+     request's are. A map N-1 writes again loses its keys, which the item's next write by
+     N stamps again; nothing is exposed meanwhile. The index is metadata N-1 never reads,
+     and no row holds a key before the gate opens, so no older part needs it materialized.
+     Once the gate opens, a writer stamps keys linked through an upstream id only on a
+     participant S10 reads by that id, and another participant's keys only from its own
+     email, which it also stores and an erasure by that email matches: a participant
+     holding keys and no id or email an erasure path finds would outlive the person's
+     erasure. `tests/unit/test_schema_baseline.py` ties the mark to the file; the
+     mixed-version gate does not check this rule.
 
 780. **Identity turns and the per-reader group cap** (no migration; `kinds` on
      `knowledge.source.worker.claim` and `turn_kind` in its answer; the op

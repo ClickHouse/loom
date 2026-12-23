@@ -82,6 +82,10 @@ class Participant:
     # The participant's person identity: the sorted person keys (`keyed_hash.person_key`)
     # of its own verified identifiers; () when none is known.
     person_keys: tuple[str, ...] = ()
+    # The composer's word that the upstream attests `email` (a workspace's member
+    # directory, an account the store authenticated), never what a file or header claims:
+    # only such an email keys the participant.
+    email_verified: bool = False
 
     @property
     def upstream_id(self) -> str:

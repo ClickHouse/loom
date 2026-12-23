@@ -707,6 +707,45 @@ def test_a_map_carries_the_participants_and_their_keyed_names(world: _World) -> 
     assert "email:ana@example.com" in keys
 
 
+def test_a_maps_participants_are_stamped_after_the_suppression_and_before_the_insert(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backfill holds its source, so it stamps each participant's person identity in
+    the registration's scope, from the participant's verified email alone."""
+    from server.memory.app import person_identity
+    from server.memory.domain.person_identity import IdentityScope, PersonIdentity
+
+    order: list[str] = []
+    suppressed = bf._suppressed_maps
+
+    async def suppress(*args: Any) -> Any:
+        order.append("suppressed")
+        return await suppressed(*args)
+
+    async def identify(org: str, refs: Any, *, scope: IdentityScope | None) -> Any:
+        order.append(f"identify {scope} after {len(world.inserts)} inserts")
+        return [PersonIdentity(("key-1",)) if r.email_verified else PersonIdentity() for r in refs]
+
+    monkeypatch.setattr(bf, "_suppressed_maps", suppress)
+    monkeypatch.setattr(person_identity, "identify", identify)
+    world.sources = [_zoom_src()]
+    world.zoom.scopes["zoom.us"] = f"{ZOOM_SCOPES} {PARTICIPANTS_SCOPE}"
+    doc = world.zoom_doc("r000")
+    world.zoom.participants["r000"] = [
+        [
+            {"id": "u1", "name": "Ana Lima", "user_email": "ana@example.com"},
+            {"id": "", "name": "Guest", "user_email": "guest@example.org"},
+        ]
+    ]
+    _run()
+    assert order == ["suppressed", f"identify {IdentityScope(NS, 'calls')} after 0 inserts"]
+    tm = world.maps[(NS, doc.source_uri, 1)]
+    assert [(p.email, p.email_verified, p.person_keys) for p in tm.participants] == [
+        ("ana@example.com", True, ("key-1",)),
+        ("guest@example.org", False, ()),
+    ]
+
+
 def test_failing_transcripts_ahead_of_a_good_one_do_not_hold_it_back(world: _World) -> None:
     src = _zoom_src()
     world.sources = [src]

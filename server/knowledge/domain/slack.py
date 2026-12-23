@@ -1197,6 +1197,8 @@ def render(
                     who.store_id,
                     non_human=who.non_human,
                     store_kind="slack" if who.store_id else "",
+                    # The workspace's member directory gives the email (`people`).
+                    email_verified=bool(who.email),
                 )
             )
         parts = _parts(m, people)

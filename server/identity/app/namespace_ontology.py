@@ -335,6 +335,7 @@ async def _guarded_write(
     _forget(org, ns)
     if input.kind == "entity_type":
         _kind_namespaces.pop((org, input.name), None)
+        _person_kinds.pop(org, None)
     return _Write(stored, row, refs, live, written=True)
 
 
@@ -1961,6 +1962,37 @@ async def kind_namespace_pages(
         if len(page) < KIND_NAMESPACES_MAX:
             return
         after = page[-1]
+
+
+# org -> ((namespace, kind) of each person kind, capped); a register of a kind drops it.
+_person_kinds: TtlCache[str, tuple[tuple[tuple[str, str], ...], bool]] = TtlCache(
+    lambda: settings.namespace_ontology_cardinality_ttl_s,
+    name="identity.person_kinds",
+    maxsize=10_000,
+)
+
+
+async def person_kinds(org: str) -> tuple[tuple[str, str], ...]:
+    """(namespace, kind) of each accepted entity kind of the org whose records are people
+    (`EntitySpec.person`), by namespace and kind: where a person's records can live.
+    Cached per process for `namespace_ontology_cardinality_ttl_s`; past
+    KIND_NAMESPACES_MAX the first ones, noted `entity_namespaces_capped`. A failed read
+    raises and is not cached."""
+    hit = _person_kinds.get(org)
+    if hit is None:
+        started, generation = time.monotonic(), _person_kinds.generation
+        with sequential_reads():
+            rows = await store.person_kind_specs(org, limit=KIND_NAMESPACES_MAX + 1)
+        found = tuple(
+            (ns, kind)
+            for ns, kind, raw in rows[:KIND_NAMESPACES_MAX]
+            if (spec := stored_spec(raw)) is not None and spec.person
+        )
+        hit = (found, len(rows) > KIND_NAMESPACES_MAX)
+        _person_kinds.put(org, hit, started=started, generation=generation)
+    if hit[1]:
+        degradations.partial("identity", "entity_namespaces_capped")
+    return hit[0]
 
 
 async def next_entity_namespace(

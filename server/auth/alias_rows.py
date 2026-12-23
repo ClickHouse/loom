@@ -170,13 +170,14 @@ async def own(org: str, persons: Collection[str], *, ch: Any = None) -> list[Ali
 
 
 async def admitted(
-    org: str, pairs: Collection[tuple[str, str]], ch: Any
+    org: str, pairs: Collection[tuple[str, str]], ch: Any, *, include_inactive: bool = False
 ) -> dict[tuple[str, str], str]:
     """The (person, address) pairs of verified aliases, of `pairs`, that tie their person,
     each with the person's login handle as the account stores it: those whose person has an
-    active account with a verified email, and whose address no other account holds
-    (`_holders`). One decision statement on the store `own` reads, on `ch` under
-    ClickHouse-only, none for no pairs; raises when it cannot be read."""
+    active account (any account with `include_inactive`) with a verified email, and whose
+    address no other account holds (`_holders`). One decision statement on the store `own`
+    reads, on `ch` under ClickHouse-only, none for no pairs; raises when it cannot be
+    read."""
     if not pairs:
         return {}
     addresses = sorted({address for _, address in pairs})
@@ -189,7 +190,7 @@ async def admitted(
     active = {
         str(a["owner_email"]).lower(): str(a["owner_email"])
         for a in accounts
-        if a["active"] and a["verified"]
+        if (a["active"] or include_inactive) and a["verified"]
     }
     holders = _holders(accounts, addresses)
     return {
