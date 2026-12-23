@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -25,6 +26,7 @@ from server.clients import slack as slack_client
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, org_quota
+from server.core.errors import OverloadedError
 from server.knowledge.app import (
     archive_leg,
     screening,
@@ -38,6 +40,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader
+from server.knowledge.domain import screen
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.archive_jobs import JobRow, new_job_id
 from server.knowledge.domain.slack import Person
@@ -143,12 +146,13 @@ def leg(world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> Iterator
 
     real = archive_leg._run_job
 
-    async def run_job(turn: Any, view: Any) -> None:
+    async def run_job(turn: Any, view: Any) -> bool:
         before, gate = len(world.slack.requests), source_gate.current()
         recorded = _recorded(gate)
-        await real(turn, view)
+        more = await real(turn, view)
         state.during.append([r.url.path for r in world.slack.requests[before:]])
         state.gate_moved.append(_recorded(gate) != recorded)
+        return more
 
     monkeypatch.setattr(slack_tests, "_pass", make_pass)
     monkeypatch.setattr(archive_leg, "leg_open", leg_open)
@@ -237,6 +241,50 @@ def test_a_leg_cut_short_by_its_pass_s_leg_time_asks_for_the_next_turn(
     leg.leg_s[0] = 300.0
     result = _turn(world, src, monkeypatch)
     assert leg.row(job).state == "previewed" and not result.continues
+
+
+def test_a_request_the_sources_lease_refuses_at_a_stop_fails_no_turn_of_the_job(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    leg.leg_s[0] = 1e-9
+
+    async def busy(src: KnowledgeSource) -> None:
+        raise OverloadedError("another change to the document sources is running; retry")
+
+    monkeypatch.setattr(source_push, "ask_sync", busy)
+    with caplog.at_level(logging.WARNING, logger=archive_leg.__name__):
+        result = _turn(world, src, monkeypatch)
+
+    # The turn still leaves its work to the next one, and the job keeps its stop.
+    row = leg.row(job)
+    assert result.continues
+    assert row.state == "previewing" and json.loads(row.checkpoint)["failures"] == 0
+    assert json.loads(row.checkpoint)["channel"] == DESIGN
+    assert any("next turn not asked: OverloadedError" in r.getMessage() for r in caplog.records)
+
+
+def test_a_leg_reached_after_its_pass_s_end_reads_nothing_and_asks_for_a_turn(
+    world: _World, docs: _Docs, leg: Leg
+) -> None:
+    src = _added(world, links=LINKS)
+    job = leg.job(world, src)
+    now = time.monotonic()
+    run = source_sync.Pass(budget=PassBudget(now - 60.0, now - 1.0), left=40, leg_s=300.0)
+    result = source_sync.TurnResult()
+    side = source_sync_slack._ArchiveSide(
+        cast(Any, SimpleNamespace(run=run, result=result)), src, TEAM
+    )
+    asyncio.run(archive_leg.run_leg(side))
+
+    assert result.continues and [s.name for s in leg.asked] == [src.name]
+    assert leg.row(job) == job and leg.uploads.reads == [] and run.leg_s == 300.0
 
 
 def test_a_pass_that_gives_no_leg_time_asks_for_a_turn_and_reads_no_export(
@@ -443,11 +491,44 @@ def test_the_source_s_secret_policy_judges_an_old_day_holding_a_credential(
     world.set_controls(src)
     world.controls[src.name]["secret_policy"] = policy
     world.slack.messages[DESIGN] = [_msg(OLD, f"the key is {CLOUD}")]
-    with screening.sync_turn(screening.policy_for(world.controls_of(src), source_name=src.name)):
-        row, counts = _preview(world, leg, src, monkeypatch)
+    row, counts = _preview(world, leg, src, monkeypatch)
 
     assert row.state == "previewed"
     assert (counts.skipped, counts.documents, counts.messages) == (skipped, documents, 1)
+
+
+def test_a_detector_failure_leaves_an_old_day_planned_under_the_refuse_policy(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A write's screen holds a text its detector fails on, and refuses none: so does the
+    # preview, which plans the day and ends previewed.
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name]["secret_policy"] = "refuse"
+    world.slack.messages[DESIGN] = [_msg(OLD, f"the key is {CLOUD}")]
+
+    def broken(text: str) -> Any:
+        raise ValueError("the detector failed")
+
+    monkeypatch.setattr(screen, "detect", broken)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed"
+    assert (counts.skipped, counts.documents, counts.messages) == ({}, 1, 1)
+
+
+def test_a_judge_outside_a_sync_turn_s_screen_plans_nothing(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every sync turn binds the policy its writes screen under; with none bound the judge
+    # fails the job's turn rather than plan an item no screen judged.
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD, "kickoff")]
+    monkeypatch.setattr(screening, "turn_policy", lambda: None)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewing" and json.loads(row.checkpoint)["failures"] == 1
+    assert counts.documents == 0
 
 
 def test_retention_cuts_an_old_thread_to_its_recent_messages_and_keeps_out_an_old_day(
@@ -641,7 +722,13 @@ def test_a_request_worker_pass_bounds_its_legs_and_serves_every_marker(
         served.append((src.name, run))
         read = dict(world.store.states.get(src.name) or {})
         end = source_sync._pass_end(run)
-        with source_gate.bound(_gate(world, src)), source_draw.sync_scope(src, deadline=end):
+        gate = _gate(world, src)
+        policy = screening.policy_for(gate.controls, source_name=src.name)
+        with (
+            source_gate.bound(gate),
+            screening.sync_turn(policy),
+            source_draw.sync_scope(src, deadline=end),
+        ):
             result = await source_sync_slack.turn(src, read, run)
         await source_sync._write_state(src, read, result)
 

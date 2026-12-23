@@ -9,7 +9,8 @@ The pass gives `leg_s` of leg time, and `stop_after` spends it at that many memb
 boundaries of each leg; `lost` raises from every boundary, as a turn's own error does. The
 judge keeps every message unless `verdicts` answers the item's address, and `pause` makes
 it raise `ArchivePaused`. It records the items judged, the users seeded, the turns asked
-for and whether the turn left work for the next one.
+for (`refused` makes each request raise, as a busy sources lease does) and whether the
+turn left work for the next one.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ class ArchiveTurnFake:
     judged: list[ArchiveItem] = field(default_factory=list)
     seeded: dict[str, ArchiveUser] = field(default_factory=dict)
     asked: int = 0
+    refused: Exception | None = None
     continues: bool = False
     legs: int = 0  # legs started
     ended: int = 0  # legs that charged the pass
@@ -100,6 +102,8 @@ class ArchiveTurnFake:
 
     async def request_turn(self) -> None:
         self.asked += 1
+        if self.refused is not None:
+            raise self.refused
 
     def progressed(self) -> None:
         self.continues = True

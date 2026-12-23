@@ -3857,8 +3857,7 @@ class _ArchiveSide:
     team_id: str
     copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
     # The org's documents room, read when the leg first asks for room; None: no limit.
-    org_room: int | None = None
-    org_read: bool = False
+    org_room: int | None | sync._Unread = sync._Unread.UNREAD
     budget: PassBudget = field(init=False)  # set by start_leg, under the leg slot
 
     def admission(self, channel_id: str) -> SkipReason | None:
@@ -3896,19 +3895,20 @@ class _ArchiveSide:
         room = self.t.result.room
         if not isinstance(room, int) or room - planned <= 0:
             return False
-        if not self.org_read:
+        if self.org_room is sync._Unread.UNREAD:
             # Read whether or not this process saw the org at its limit: a preview writes
             # nothing, so no refused write would tell it. Once a leg, after the live legs.
             self.org_room = await org_quota.room(self.src.org, org_quota.DOCUMENTS, read=True)
-            self.org_read = True
         return self.org_room is None or self.org_room - planned > 0
 
     def start_leg(self) -> bool:
+        """The leg's clock, from the pass's leg time left and its own end: False, with
+        nothing read, when either is spent."""
         left = self.t.run.leg_s  # what the pass's earlier legs left: read under the slot
-        if left <= 0:
+        now, end = time.monotonic(), self.t.run.budget.stop_after
+        if left <= 0 or now >= end:
             return False
-        now = time.monotonic()
-        self.budget = PassBudget(now, min(now + left, self.t.run.budget.stop_after))
+        self.budget = PassBudget(now, min(now + left, end))
         return True
 
     def end_leg(self) -> None:
@@ -4012,11 +4012,12 @@ class _ArchiveSide:
     async def _refused(
         self, cid: str, item: ArchiveItem, kept: tuple[Mapping[str, Any], ...]
     ) -> bool:
-        """Whether the policy this turn's writes screen under refuses the render, rendered
-        and scanned off the event loop as a write's screen is."""
-        policy = screening.turn_policy() or screening.policy_for(
-            self.t.gate.controls, source_name=self.src.name
-        )
+        """Whether the policy this turn's writes screen under (`_kind_turn` binds it)
+        refuses the render, rendered and scanned off the event loop as a write's screen
+        is. Outside a bound turn no item is judged, as no write is screened there."""
+        policy = screening.turn_policy()
+        if policy is None:
+            raise RuntimeError("the archive judge runs outside a sync turn's screen")
         if policy.policy != "refuse":
             return False  # a masked or held value is still written
         return await asyncio.to_thread(self._render_refused, policy, cid, item, kept)
@@ -4030,7 +4031,8 @@ class _ArchiveSide:
     ) -> bool:
         """Whether `policy` refuses the render of `kept`, in a worker thread. Members are
         shown by id: no name holds a credential, so the verdict is the one the write
-        reaches."""
+        reaches. A detector failure holds a write's text (`screening`), never refuses
+        it, so the item stays planned."""
         rendered = slack_domain.render(
             kept,
             item_type="slack_thread" if item.kind == "thread" else "slack_channel_day",
@@ -4043,13 +4045,20 @@ class _ArchiveSide:
         )
         if rendered is None:
             return False
-        found = screen.scan(
-            rendered.text,
-            policy=policy.policy,
-            allow=policy.allow,
-            hidden_reasons=False,
-            hold_key=None,
-        )
+        try:
+            found = screen.scan(
+                rendered.text,
+                policy=policy.policy,
+                allow=policy.allow,
+                hidden_reasons=False,
+                hold_key=None,
+            )
+        except Exception as e:  # noqa: BLE001 — a detector failure holds the text, as a write's screen does
+            log.warning(
+                "archive import: the detector failed (%s); the text would be held",
+                type(e).__name__,
+            )
+            return False
         return bool(found.refused)
 
     async def request_turn(self) -> None:

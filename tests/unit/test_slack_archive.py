@@ -6,6 +6,7 @@ hash."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import zipfile
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.clients import slack
 from server.knowledge.domain.archive_jobs import JobRow
 from server.knowledge.domain.slack import ts_of
 from server.knowledge.domain.slack_archive import (
@@ -26,10 +28,14 @@ from server.knowledge.domain.slack_archive import (
     ThreadSpan,
     add_day,
     archive_team,
+    channel_day,
+    channel_days,
     cross_day,
     day_in_window,
     days_done,
+    flat_by_day,
     flat_messages,
+    index_after,
     index_from_json,
     index_to_json,
     layout,
@@ -42,6 +48,8 @@ from server.knowledge.domain.slack_archive import (
     preview_digest,
     replies_by_thread,
     roots_of,
+    spread_from_json,
+    spread_to_json,
     thread_index,
     thread_messages,
 )
@@ -243,9 +251,21 @@ def test_parse_users_names_and_workspace_fall_back_in_order() -> None:
             {
                 "id": "U0000000A",
                 "name": "a",
-                "profile": {"real_name": "Profile Name", "team": "T0PROFILE"},
+                "real_name": "Top A",
+                "profile": {
+                    "display_name_normalized": "Norm A",
+                    "display_name": "Disp A",
+                    "team": "T0PROFILE",
+                },
             },
-            {"id": "U0000000B", "name": "b", "real_name": "Top Name", "team_id": "T0TOP0000"},
+            {
+                "id": "U0000000B",
+                "name": "b",
+                "real_name": "Top Name",
+                "team_id": "T0TOP0000",
+                # A blank display name and a profile's real name are no lookup's name.
+                "profile": {"display_name": " ", "real_name": "Profile Name"},
+            },
             {"id": "U0000000C", "name": "c", "profile": "not an object"},
             {"id": "U0000000D", "is_bot": True, "team_id": TEAM},
             {"id": "USLACKBOT", "name": "bot", "is_bot": False, "team_id": TEAM},
@@ -258,12 +278,37 @@ def test_parse_users_names_and_workspace_fall_back_in_order() -> None:
     users = parse_users(raw)
 
     assert users == {
-        "U0000000A": ArchiveUser("U0000000A", "a", "Profile Name", "T0PROFILE", is_bot=False),
+        "U0000000A": ArchiveUser("U0000000A", "a", "Norm A", "T0PROFILE", is_bot=False),
         "U0000000B": ArchiveUser("U0000000B", "b", "Top Name", "T0TOP0000", is_bot=False),
         "U0000000C": ArchiveUser("U0000000C", "c", "c", "", is_bot=False),
         "U0000000D": ArchiveUser("U0000000D", "", "", TEAM, is_bot=True),
         "USLACKBOT": ArchiveUser("USLACKBOT", "bot", "bot", TEAM, is_bot=True),
     }
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        {"display_name_normalized": "Ana L", "display_name": "Ána  L"},
+        {"display_name_normalized": " ", "display_name": "ana\n lima"},
+        {"display_name": "", "real_name": "Profile Name"},
+        "not an object",
+    ],
+    ids=["normalized", "display", "real_name", "no_profile"],
+)
+def test_an_export_s_name_is_the_one_a_member_lookup_shows(
+    profile: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = {"id": ANA, "name": "ana", "real_name": "Ana Lima", "profile": profile}
+
+    async def call(token: str, method: str, params: dict[str, Any]) -> tuple[Any, None]:
+        return {"user": entry}, None
+
+    monkeypatch.setattr(slack, "_call", call)
+    looked_up = asyncio.run(slack.user_info("xoxb-test", ANA)).name
+    user = parse_users(json.dumps([entry]).encode())[ANA]
+
+    assert slack.member_name(user.display_name, user.name) == looked_up
 
 
 def test_parse_users_refuses_anything_but_a_list() -> None:
@@ -598,6 +643,18 @@ def test_days_done_counts_the_day_files_a_walk_is_past() -> None:
     assert days_done(lay, {"channel": QUIET, "phase": "items"}) == 48
 
 
+def test_index_after_is_the_position_past_a_member() -> None:
+    days = [(DAY1, "design/a.json"), (DAY2, "design/b.json"), (DAY3, "design/c.json")]
+
+    assert [index_after(days, m) for m in ("", None, "design/a.json", "design/c.json")] == [
+        0,
+        0,
+        1,
+        3,
+    ]
+    assert index_after(days, "random/a.json") == 0
+
+
 def test_add_day_keeps_each_root_s_earliest_day_and_every_reply_day() -> None:
     root = _msg(_at(DAY1, 10), thread_ts=ts_of(_at(DAY1, 10)))
     ts = root["ts"]
@@ -666,6 +723,60 @@ def test_flat_messages_are_a_day_s_readable_messages_outside_any_thread() -> Non
     ]
 
     assert [m["text"] for m in flat_messages(day)] == ["nine", "noon"]
+
+
+def test_flat_by_day_groups_a_day_file_s_messages_by_their_utc_day() -> None:
+    ts = ts_of(_at(DAY1, 10))
+    day = [
+        _msg(_at(DAY2, 1), "after midnight"),
+        _msg(_at(DAY1, 10), "root", thread_ts=ts),
+        _msg(_at(DAY1, 9), "nine"),
+        _msg(_at(DAY1, 23), "late"),
+    ]
+
+    found = flat_by_day(day)
+    assert {d: [m["text"] for m in ms] for d, ms in found.items()} == {
+        DAY1: ["nine", "late"],
+        DAY2: ["after midnight"],
+    }
+    assert flat_by_day([]) == {}
+
+
+def test_channel_days_plan_each_utc_day_once_at_the_first_file_holding_it() -> None:
+    day4 = date(2026, 3, 4)
+    # Files cut at UTC midnight: each plans its own day alone.
+    assert channel_days([DAY1, DAY3], {}) == {DAY1: [(DAY1, (DAY1,))], DAY3: [(DAY3, (DAY3,))]}
+    # Files cut at another midnight: day 1's file holds part of day 2, which day 2's file
+    # holds too, and day 3's part of day 4, which has no file of its own.
+    planned = channel_days([DAY1, DAY2, DAY3], {DAY1: (DAY2,), DAY3: (day4,)})
+    assert planned == {
+        DAY1: [(DAY1, (DAY1,)), (DAY2, (DAY1, DAY2))],
+        DAY3: [(DAY3, (DAY3,)), (day4, (DAY3,))],
+    }
+    # A file holding part of the day before plans that day when it comes first.
+    assert channel_days([DAY2, DAY3], {DAY3: (DAY2,)}) == {
+        DAY2: [(DAY2, (DAY2, DAY3))],
+        DAY3: [(DAY3, (DAY3,))],
+    }
+
+
+def test_channel_day_merges_its_parts_oldest_first() -> None:
+    early, late = _msg(_at(DAY2, 1), "early"), _msg(_at(DAY2, 9), "late")
+
+    assert channel_day([[late], [early]]) == [early, late]
+    assert channel_day([]) == []
+
+
+def test_a_spread_round_trips_and_a_malformed_entry_is_left_out() -> None:
+    spread = {DAY1: (DAY2,), DAY3: (DAY2, date(2026, 3, 4))}
+    stored = json.loads(json.dumps(spread_to_json(spread)))
+
+    assert stored == {str(DAY1): [str(DAY2)], str(DAY3): [str(DAY2), "2026-03-04"]}
+    assert spread_from_json(stored) == spread
+    assert spread_from_json({"bad": [str(DAY1)], str(DAY1): "x", str(DAY2): [7, str(DAY3)]}) == {
+        DAY2: (DAY3,)
+    }
+    assert spread_from_json(None) == {}
 
 
 def test_an_index_round_trips_and_a_malformed_entry_is_left_out() -> None:

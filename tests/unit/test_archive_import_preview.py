@@ -22,6 +22,7 @@ import pytest
 
 from server.auth import machines
 from server.core import leases
+from server.core.errors import OverloadedError
 from server.knowledge.app import archive_leg, screening
 from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader, MemberTooLarge
 from server.knowledge.domain.archive_jobs import (
@@ -405,6 +406,83 @@ async def test_a_message_of_a_later_utc_day_than_its_file_counts_under_its_own_v
     assert [m["text"] for i in w.turn.judged for m in i.messages] == ["kickoff"]
 
 
+DAY4 = DAY3 + timedelta(days=1)
+D2 = f"design/{DAY2}.json"
+
+
+def _cut_export() -> bytes:
+    """`design`'s day files cut at another midnight than UTC's: day 1's file holds the
+    first hours of UTC day 2, whose own file holds the rest, and day 3's the first hours of
+    day 4, which has no file."""
+    files = {
+        D1: [_msg(_at(DAY1, 9), "a"), _msg(_at(DAY2, 1), "b")],
+        D2: [_msg(_at(DAY2, 9), "c")],
+        D3: [_msg(_at(DAY3, 9), "d"), _msg(_at(DAY4, 2), "e")],
+    }
+    return _zip({"channels.json": _channels(), "users.json": _users(TEAM), **files})
+
+
+async def test_a_channel_day_cut_across_day_files_is_one_document_at_its_utc_day(
+    w: World,
+) -> None:
+    job = w.job(_cut_export())
+    await _leg(w)
+
+    # Each UTC day is one channel-day at the address live sync writes, its messages
+    # gathered from every file holding them, each file read once.
+    planned = {i.uri: [m["text"] for m in i.messages] for i in w.turn.judged}
+    assert planned == {
+        DESIGN_DAY1: ["a"],
+        day_address(TEAM, DESIGN, DAY2): ["b", "c"],
+        DESIGN_DAY3: ["d"],
+        day_address(TEAM, DESIGN, DAY4): ["e"],
+    }
+    assert [i.day for i in w.turn.judged] == [DAY1, DAY2, DAY3, DAY4]  # each its UTC day
+    counts = w.counts(job)
+    assert (counts.messages, counts.documents, counts.days_read) == (5, 4, 3)
+    assert w.read == ["users.json", "channels.json", D1, D2, D3]
+
+
+async def test_a_floor_day_file_cut_east_of_utc_leaves_the_day_before_to_the_import(
+    w: World,
+) -> None:
+    # The floor's day file holds the last hours of the UTC day before it: those are the
+    # import's, in that day's channel-day; the floor's UTC day is live sync's.
+    files = {
+        D1: [_msg(_at(DAY1, 9), "a")],
+        D2: [_msg(_at(DAY1, 22), "late"), _msg(_at(DAY2, 9), "live")],
+    }
+    job = w.job(_zip({"channels.json": _channels(), "users.json": _users(TEAM), **files}))
+    w.turn.floors[DESIGN] = _at(DAY2, 8)
+    await _leg(w)
+
+    counts = w.counts(job)
+    assert counts.skipped == {"live_window": 1} and counts.documents == 1
+    assert {i.uri: [m["text"] for m in i.messages] for i in w.turn.judged} == {
+        DESIGN_DAY1: ["a", "late"]
+    }
+
+
+async def test_a_cut_export_stopped_at_every_day_file_ends_as_one_unstopped_run(
+    w: World,
+) -> None:
+    whole = w.job(_cut_export())
+    await _leg(w)
+    unstopped = {i.uri: i.messages for i in w.turn.judged}
+    job = w.job(_cut_export())
+    w.turn.judged.clear()
+    w.turn.stop_after = 1
+    await _leg(w)
+
+    # The index row keeps the files that hold another UTC day, so the item pass of a
+    # later turn plans each channel-day once.
+    key = (ORG, NS, NAME, job.job_id)
+    assert w.jobs.indexes[key]["days"] == {str(DAY1): [str(DAY2)]}
+    await _until_previewed(w, job)
+    assert {i.uri: i.messages for i in w.turn.judged} == unstopped
+    assert w.counts(job).to_json() == w.counts(whole).to_json()
+
+
 async def test_a_reply_whose_root_the_export_lacks_is_counted_alone(w: World) -> None:
     fake = _fake()
     gone = ts_of(_at(DAY1, 23))
@@ -547,6 +625,7 @@ async def test_an_index_stop_keeps_every_thread_seen_and_the_progress(w: World) 
         "channel": DESIGN,
         "member": D1,
         "index": {ROOT_TS: [str(DAY1), [str(DAY1)]]},
+        "days": {},
     }
     # The next leg reads day 3 alone for the index, and keeps going from there.
     w.read.clear()
@@ -559,6 +638,7 @@ async def test_an_index_stop_keeps_every_thread_seen_and_the_progress(w: World) 
         "channel": DESIGN,
         "member": "",
         "index": {ROOT_TS: [str(DAY1), [str(DAY1), str(DAY3)]]},
+        "days": {},
     }
     assert json.loads(w.row(job).checkpoint)["phase"] == "items"
 
@@ -958,6 +1038,33 @@ async def test_a_pass_with_no_leg_time_left_asks_for_a_turn_and_reads_nothing(w:
 
     assert w.row(job) == job and w.read == []
     assert (w.turn.asked, w.turn.continues, w.turn.ended) == (1, True, 0)
+
+
+@pytest.mark.parametrize("stop", ["at_a_day_file", "no_leg_time"])
+async def test_a_refused_request_for_the_next_turn_fails_no_turn_of_the_job(
+    w: World, stop: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The turn still leaves its work to the next one, and the job keeps the position its
+    # stop saved, no failure counted on it: the sync pass takes it up.
+    job = w.job()
+    w.turn.refused = OverloadedError("the namespace's sources are busy; retry")
+    if stop == "no_leg_time":
+        w.turn.leg_s = 0
+    else:
+        w.turn.stop_after = 1
+    with caplog.at_level(logging.WARNING, logger=archive_leg.__name__):
+        await _leg(w)
+
+    row = w.row(job)
+    assert (w.turn.asked, w.turn.continues) == (1, True)
+    assert _warnings(caplog) == ["next turn not asked: OverloadedError"]
+    if stop == "no_leg_time":
+        assert row == job and w.read == []
+    else:
+        assert (row.state, json.loads(row.checkpoint)) == (
+            "previewing",
+            {"channel": DESIGN, "member": D1, "phase": "index", "failures": 0},
+        )
 
 
 async def test_a_source_with_no_job_to_preview_asks_for_nothing(w: World) -> None:

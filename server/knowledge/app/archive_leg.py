@@ -9,12 +9,15 @@ The leg reads the export from its upload parts (`archive_parts`): the member lis
 counted from the member list as day files never read, and a direct, group or
 multi-person conversation always is. An admitted channel is read twice: an index pass
 over its day files, in day order, records each thread's root day and reply days, keeping
-at the channel's end only the threads that cross days; an item pass then plans each
-thread whole at its root's day, gathering replies from other days through the index
-(each other day file read once for all the threads of a day), and each day's messages
-outside any thread as its channel-day. Every planned document goes through the floor
-rule (the floor's whole UTC day is live sync's), the held-address rule (any stored copy
-wins) and the turn's judge, which applies live sync's rules with no side effect.
+at the channel's end only the threads that cross days, and the day files holding
+messages of another UTC day than their own; an item pass then plans each thread whole at
+its root's day, gathering replies from other days through the index (each other day
+file read once for all the threads of a day), and each UTC day's messages outside any
+thread as its channel-day, gathered from every day file holding them, so an export cut
+at another midnight than UTC's gives the channel-days live sync writes. Every planned
+document goes through the floor rule (the floor's whole UTC day is live sync's), the
+held-address rule (any stored copy wins) and the turn's judge, which applies live sync's
+rules with no side effect.
 
 The walk checkpoints on the job row: its counts and position at most every
 `CHECKPOINT_S` and at every stop, and the channel's index on the job's index row at each
@@ -30,7 +33,9 @@ One leg runs in a process at a time (`ARCHIVE_LEGS_PER_PROCESS`), whichever sync
 or request worker turns ask, so the process holds one leg's memory at most: two upload
 parts, one member and its parse tree, the channel's thread index and `REPLY_CACHE_BYTES`
 of parsed day files. A leg that finds the slot held, or its pass's leg time spent
-(`Pass.leg_s`), does no work and asks for a turn.
+(`Pass.leg_s`), does no work and asks for a turn; so does one that stops with work left,
+once it has left the slot. A request the namespace's sources lease refuses is logged and
+leaves the job to the next sync pass.
 """
 
 from __future__ import annotations
@@ -75,10 +80,12 @@ from server.knowledge.domain.slack_archive import (
     ThreadSpan,
     add_day,
     archive_team,
+    channel_day,
+    channel_days,
     cross_day,
-    day_in_window,
     days_done,
-    flat_messages,
+    flat_by_day,
+    index_after,
     index_from_json,
     index_to_json,
     layout,
@@ -91,6 +98,8 @@ from server.knowledge.domain.slack_archive import (
     preview_digest,
     replies_by_thread,
     roots_of,
+    spread_from_json,
+    spread_to_json,
     thread_messages,
 )
 from server.knowledge.domain.source_controls import utc_instant
@@ -222,14 +231,34 @@ async def _leg(turn: ArchiveTurn) -> None:
     # No await between the check and the take, so a second lane never waits on the slot.
     if _LEG_SLOT.locked() or not turn.start_leg():
         # A later turn with the slot free and leg time left takes the job on.
-        await turn.request_turn()
-        turn.progressed()
+        await _ask_turn(turn)
         return
     async with _LEG_SLOT:
         try:
-            await _run_job(turn, view)
+            more = await _run_job(turn, view)
         finally:
             turn.end_leg()
+    if more:
+        await _ask_turn(turn)
+
+
+async def _ask_turn(turn: ArchiveTurn) -> None:
+    """Marks the turn as leaving work, then asks for the next turn, out of the slot and
+    the leg's time. A request the namespace's sources lease refuses leaves the job, its
+    position saved, to the next sync pass."""
+    turn.progressed()
+    try:
+        await turn.request_turn()
+    except _TURNS:
+        raise
+    except Exception as e:  # noqa: BLE001 — a refused request must not fail the job's turn; the sync pass takes the job up
+        src = turn.src
+        log.warning(
+            "archive import %s/%s: next turn not asked: %s",
+            src.namespace,
+            src.name,
+            type(e).__name__,
+        )
 
 
 def _actionable(views: Sequence[JobView], now: datetime) -> JobView | None:
@@ -295,26 +324,25 @@ async def _restore(job: _Job, how: str) -> None:
     )
 
 
-async def _run_job(turn: ArchiveTurn, view: JobView) -> None:
+async def _run_job(turn: ArchiveTurn, view: JobView) -> bool:
+    """The job's walk in this turn; whether a later turn goes on with it."""
     job = _Job(view)
     # The screen's fleet latch: no document is judged by a screen the fleet does not run.
     if not await screening.screen_open():
         await job.pause("screen_unavailable")
-        return
+        return False
     walk: _Walk | None = None
+    more = False
     try:
         _settled_or_pause(turn, job)
         walk = await _open(turn, job)
-        if walk is not None:
-            await walk.run()
+        more = walk is not None and await walk.run()
     except _TURNS:
         raise
     except ArchivePaused as e:
-        if await job.pause(e.reason):
-            # A new pause asks for one turn, so an error that passes costs a request gap;
-            # one that stays waits for the sync passes, and reads stalled after a week.
-            await turn.request_turn()
-            turn.progressed()
+        # A new pause asks for one turn, so an error that passes costs a request gap; one
+        # that stays waits for the sync passes, and reads stalled after a week.
+        more = await job.pause(e.reason)
     except _Cancelled as e:
         await job.end("cancelled", counts=e.counts)
     except ArchiveUnreadable as e:
@@ -334,6 +362,7 @@ async def _run_job(turn: ArchiveTurn, view: JobView) -> None:
         walk.members if walk else 0,
         walk.counts.documents if walk else 0,
     )
+    return more
 
 
 def _settled_or_pause(turn: ArchiveTurn, job: _Job) -> None:
@@ -469,11 +498,19 @@ class _Job:
 
 @dataclass(frozen=True, slots=True)
 class _DayFile:
-    """A day file's messages, and its replies by the thread ts each answers, grouped once
-    as the file is parsed."""
+    """A day file's messages, its replies by the thread ts each answers and its messages
+    outside a thread by their UTC day, grouped once as the file is parsed."""
 
     messages: list[dict[str, Any]]
     replies: dict[str, list[Mapping[str, Any]]]
+    flat: dict[date, list[Mapping[str, Any]]]
+
+
+def _decoded(
+    stored: Mapping[str, Any],
+) -> tuple[dict[str, ThreadSpan], dict[date, tuple[date, ...]]]:
+    """An index row's thread index and spread."""
+    return index_from_json(stored.get("index")), spread_from_json(stored.get("days"))
 
 
 class _Parsed:
@@ -518,6 +555,10 @@ class _Walk:
     # The channel's thread index, and the channel whose final index the index row holds.
     index: dict[str, ThreadSpan] = field(default_factory=dict)
     index_saved: str = ""
+    # The channel's day files holding messages of other UTC days (on the index row too),
+    # and the UTC channel-days each day file plans (`channel_days`).
+    spread: dict[date, tuple[date, ...]] = field(default_factory=dict)
+    planned: dict[date, list[tuple[date, tuple[date, ...]]]] = field(default_factory=dict)
     by_day: dict[date, str] = field(default_factory=dict)  # the channel's day -> member
     parsed: _Parsed = field(default_factory=_Parsed)
     requested: frozenset[str] = frozenset()
@@ -546,15 +587,16 @@ class _Walk:
             self.counts.not_read_days("", "conversation_not_read", lay.conversations_skipped)
         self.cp = {"failures": failures}
 
-    async def run(self) -> None:
+    async def run(self) -> bool:
+        """The walk from its checkpoint; whether it stopped with work left."""
         try:
-            await self._walk()
+            return await self._walk()
         except _Restart:
             log.info("archive import: job %s starts its preview over", self.job.row.job_id)
             self._fresh()
-            await self._walk()
+            return await self._walk()
 
-    async def _walk(self) -> None:
+    async def _walk(self) -> bool:
         channels = self.lay.channels
         at = str(self.cp.get("channel") or "")
         start = next((i for i, c in enumerate(channels) if c.channel_id == at), 0)
@@ -569,10 +611,9 @@ class _Walk:
                 self._skip(channel, reason)
             elif not await self._channel(channel, resumed=resumed):
                 await self.save(force=True)
-                await self.turn.request_turn()
-                self.turn.progressed()
-                return
+                return True
         await self._finish()
+        return False
 
     def _reason(self, channel_id: str) -> SkipReason | None:
         """Why the channel is not read: the turn's answer first, even for a channel the
@@ -600,38 +641,37 @@ class _Walk:
         days = self.lay.days[cid]
         self.by_day = dict(days)
         if resumed and self.cp.get("phase") == "items":
-            stored = await self._stored_index(cid)
-            if stored is None:
+            if await self._stored_index(cid) is None:
                 raise _Restart  # the item pass needs the channel's whole index
-            self.index, self.index_saved = stored[0], cid
+            self.index_saved = cid
             return await self._items(cid, days, str(self.cp.get("member") or ""))
         if not await self._index_pass(cid, days, resumed=resumed):
             return False
         return await self._items(cid, days, "")
 
-    async def _stored_index(self, cid: str) -> tuple[dict[str, ThreadSpan], str] | None:
-        """The job's index row when it is the channel's: its index and the member it
-        reached. The index is decoded in a worker thread, as a day file is parsed: at an
-        index stop it holds every thread seen."""
+    async def _stored_index(self, cid: str) -> str | None:
+        """Takes the job's index row when it is the channel's, its thread index and spread,
+        and answers the member it reached; None for another channel's row or none. The row
+        is decoded in a worker thread, as a day file is parsed: at an index stop it holds
+        every thread seen."""
         row = self.job.row
         stored = await archive_imports.index_of(row.org, row.namespace, row.source_name, row.job_id)
         if stored is None or stored.get("channel") != cid:
             return None
-        index = await asyncio.to_thread(index_from_json, stored.get("index"))
-        return index, str(stored.get("member") or "")
+        self.index, self.spread = await asyncio.to_thread(_decoded, stored)
+        return str(stored.get("member") or "")
 
     async def _index_pass(self, cid: str, days: _Days, *, resumed: bool) -> bool:
-        """Each day file of the channel read once for its thread index, from where the
-        index row left it; at a stop the row keeps every thread seen, so a reply on a later
-        day still finds its root's day. False at a stop."""
-        self.index, self.index_saved, after = {}, "", ""
-        if resumed and (stored := await self._stored_index(cid)) is not None:
-            self.index, after = stored
-        names = [name for _, name in days]
-        start = names.index(after) + 1 if after in names else 0
-        for day, name in days[start:]:
+        """Each day file of the channel read once for its thread index and its spread, from
+        where the index row left them; at a stop the row keeps every thread seen, so a
+        reply on a later day still finds its root's day. False at a stop."""
+        self.index, self.spread, self.index_saved = {}, {}, ""
+        after = (await self._stored_index(cid) if resumed else None) or ""
+        for day, name in days[index_after(days, after) :]:
             if (parsed := await self._day(name)) is not None:
                 add_day(self.index, day, parsed.messages)
+                if others := tuple(d for d in parsed.flat if d != day):
+                    self.spread[day] = others
             self.cp = {"channel": cid, "member": name, "phase": "index", "failures": 0}
             if await self._stopping():
                 await self._save_index(cid, name)
@@ -643,34 +683,39 @@ class _Walk:
 
     async def _save_index(self, cid: str, member: str) -> None:
         index = await asyncio.to_thread(index_to_json, self.index)  # off the loop, as decoded
-        body = {"channel": cid, "member": member, "index": index}
+        body = {
+            "channel": cid,
+            "member": member,
+            "index": index,
+            "days": spread_to_json(self.spread),
+        }
         await archive_imports.insert_index(self.job.row, body, at=_now())
         self.index_saved = cid if self.cp.get("phase") == "items" else ""
 
     async def _items(self, cid: str, days: _Days, after: str) -> bool:
-        """Each day file after `after` planned; False at a stop."""
-        names = [name for _, name in days]
-        start = names.index(after) + 1 if after in names else 0
-        for day, name in days[start:]:
+        """Each day file after `after` planned: the threads rooted on it, then the UTC
+        channel-days it plans, which take what other day files hold of them even when
+        this one is past the reader's bounds. False at a stop."""
+        self.planned = channel_days(self.by_day, self.spread)
+        for day, name in days[index_after(days, after) :]:
             parsed = await self._day(name)
             if parsed is None:
                 self.counts.not_read_days(cid, "member_too_large", 1)
             else:
-                await self._member(cid, day, parsed)
+                await self._threads(cid, day, parsed)
+            await self._channel_days(cid, day, parsed)
             self.cp = {"channel": cid, "member": name, "phase": "items", "failures": 0}
             if await self._stopping():
                 return False
             await self.save()
         return True
 
-    async def _member(self, cid: str, day: date, parsed: _DayFile) -> None:
-        """One day file planned: each thread rooted on it, whole; each reply whose root the
-        export lacks, counted alone; then its messages outside any thread as its
-        channel-day, unless the day is live sync's."""
+    async def _threads(self, cid: str, day: date, parsed: _DayFile) -> None:
+        """Each thread rooted in a day file, whole; then each reply of the file whose root
+        the export lacks, counted alone."""
         floor = self.turn.floor(cid)
         since, until = self.job.row.since, self.job.row.until
-        messages = parsed.messages
-        roots = roots_of(messages)
+        roots = roots_of(parsed.messages)
         elsewhere = await self._replies_elsewhere(roots, day)
         for root in roots:
             ts = str(root["ts"])
@@ -682,19 +727,30 @@ class _Walk:
             reason = plan_message(root, floor=floor, since=since, until=until)
             uri = thread_address(self.team, cid, ts)
             await self._item(cid, ArchiveItem(uri, "thread", day, ts, thread), reason)
-        self._add(cid, "root_not_in_archive", len(orphans_of(messages, self.index)))
-        flat = flat_messages(messages)
-        if day_in_window(day, floor):
-            self._add(cid, "live_window", len(flat))
-            return
-        # Each message left out under its own verdict: one whose UTC day is later than its
-        # file's can be live sync's.
-        verdicts = [(m, plan_message(m, floor=floor, since=since, until=until)) for m in flat]
-        for why, n in Counter(why for _, why in verdicts if why).items():
-            self._add(cid, why, n)
-        if keep := tuple(m for m, why in verdicts if why is None):
-            uri = day_address(self.team, cid, day)
-            await self._item(cid, ArchiveItem(uri, "day", day, "", keep), None)
+        self._add(cid, "root_not_in_archive", len(orphans_of(parsed.messages, self.index)))
+
+    async def _channel_days(self, cid: str, day: date, parsed: _DayFile | None) -> None:
+        """The UTC channel-days a day file plans, each gathered from every day file holding
+        its messages outside a thread, at the address live sync writes it; each message
+        left out under its own verdict (the floor's UTC day and later are live sync's)."""
+        floor = self.turn.floor(cid)
+        since, until = self.job.row.since, self.job.row.until
+        for utc, files in self.planned.get(day, ()):
+            parts = [await self._file(f, day, parsed) for f in files]
+            flat = channel_day(p.flat.get(utc, ()) for p in parts if p is not None)
+            verdicts = [(m, plan_message(m, floor=floor, since=since, until=until)) for m in flat]
+            for why, n in Counter(why for _, why in verdicts if why).items():
+                self._add(cid, why, n)
+            if keep := tuple(m for m, why in verdicts if why is None):
+                uri = day_address(self.team, cid, utc)
+                await self._item(cid, ArchiveItem(uri, "day", utc, "", keep), None)
+
+    async def _file(self, file_day: date, day: date, parsed: _DayFile | None) -> _DayFile | None:
+        """The day file of `file_day`: `parsed` for the one being planned, else read."""
+        if file_day == day:
+            return parsed
+        name = self.by_day.get(file_day)
+        return await self._day(name) if name else None
 
     async def _replies_elsewhere(
         self, roots: Sequence[Mapping[str, Any]], day: date
@@ -763,7 +819,7 @@ class _Walk:
         except MemberTooLarge:
             return None
         self.members += 1
-        parsed = _DayFile(messages, replies_by_thread(messages))
+        parsed = _DayFile(messages, replies_by_thread(messages), flat_by_day(messages))
         self.parsed.put(name, parsed, member.size)
         return parsed
 

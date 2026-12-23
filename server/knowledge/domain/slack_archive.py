@@ -18,8 +18,10 @@ The import leg (`server/knowledge/app/archive_leg.py`) plans its documents with 
 each thread whole at its root's day, gathering replies from other days through the
 channel's thread index, which keeps only the threads that cross days once a channel's
 members are all read (`cross_day`); a reply whose root the export lacks is an orphan
-(`orphans_of`). A walk's progress in day files comes from its position (`days_done`), and
-a finished preview's hash from the request and its counts (`preview_digest`).
+(`orphans_of`). Messages outside a thread are planned by their UTC day, as live sync's
+channel-days hold them, whatever midnight the export cut its files at (`channel_days`).
+A walk's progress in day files comes from its position (`days_done`), and a finished
+preview's hash from the request and its counts (`preview_digest`).
 """
 
 from __future__ import annotations
@@ -155,7 +157,10 @@ class ArchiveChannel:
 
 @dataclass(frozen=True, slots=True)
 class ArchiveUser:
-    """A workspace member as `users.json` lists it, without the profile or its email."""
+    """A workspace member as `users.json` lists it, without the profile or its email.
+    `display_name` is the name a member lookup shows (`slack.user_info`): the first not
+    blank of the normalized display name, the display name, the real name and the
+    handle."""
 
     user_id: str
     name: str
@@ -178,6 +183,9 @@ class ThreadSpan:
 
 
 ThreadIndex = Mapping[str, ThreadSpan]  # thread ts (the root's ts) -> its span
+# A channel's day files whose messages outside a thread fall on UTC days other than the
+# file's own (an export cut at another midnight than UTC's): file day -> those days.
+DaySpread = Mapping[date, tuple[date, ...]]
 
 
 # The fields `ChannelCount.from_dict` reads as ints.
@@ -381,6 +389,12 @@ def _day(text: str) -> date | None:
         return None
 
 
+def _named(*values: Any) -> str:
+    """The first of `values` that is text and not blank, as a member lookup picks a name;
+    '' when none is."""
+    return next((v for v in map(_text, values) if v.strip()), "")
+
+
 def _json_list(raw: bytes) -> list[Any] | None:
     """`raw` as a JSON list, or None for anything else (bad UTF-8 and runaway nesting
     included)."""
@@ -436,11 +450,11 @@ def parse_users(raw: bytes) -> dict[str, ArchiveUser]:
         profile = entry.get("profile")
         profile = profile if isinstance(profile, dict) else {}
         name = _text(entry.get("name"))
-        display = (
-            _text(profile.get("display_name"))
-            or _text(profile.get("real_name"))
-            or _text(entry.get("real_name"))
-            or name
+        display = _named(
+            profile.get("display_name_normalized"),
+            profile.get("display_name"),
+            entry.get("real_name"),
+            name,
         )
         out[uid] = ArchiveUser(
             user_id=uid,
@@ -581,7 +595,7 @@ class ArchiveItem:
 
     uri: str
     kind: Literal["thread", "day"]
-    day: date  # the root's UTC day, or the channel-day's
+    day: date  # the root's day file, or the channel-day's UTC day
     thread_ts: str  # '' for a channel-day
     messages: tuple[Mapping[str, Any], ...]
 
@@ -650,6 +664,41 @@ def flat_messages(day: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return _oldest_first(m for m in day if not m.get("thread_ts") and readable(m))
 
 
+def flat_by_day(day: Sequence[Mapping[str, Any]]) -> dict[date, list[Mapping[str, Any]]]:
+    """A day file's readable messages outside any thread by their UTC day, oldest first:
+    one UTC day, unless the export cuts its files at another midnight."""
+    found: dict[date, list[Mapping[str, Any]]] = {}
+    for m in flat_messages(day):
+        if (at := parse_ts(_text(m.get("ts")))) is not None:
+            found.setdefault(utc_day(at), []).append(m)
+    return found
+
+
+def channel_days(
+    days: Iterable[date], spread: DaySpread
+) -> dict[date, list[tuple[date, tuple[date, ...]]]]:
+    """For each day file of a channel, the UTC channel-days it plans, each with the day
+    files holding its messages outside a thread. A channel-day is planned once, at the
+    first file holding it, so an export cut at another midnight than UTC's still gives one
+    per UTC day, at the address live sync writes; with files cut at UTC midnight each file
+    plans its own day alone."""
+    holders: dict[date, set[date]] = {d: {d} for d in days}
+    for file_day, others in spread.items():
+        for d in others:
+            holders.setdefault(d, set()).add(file_day)
+    planned: dict[date, list[tuple[date, tuple[date, ...]]]] = {}
+    for d in sorted(holders):
+        files = tuple(sorted(holders[d]))
+        planned.setdefault(files[0], []).append((d, files))
+    return planned
+
+
+def channel_day(parts: Iterable[Sequence[Mapping[str, Any]]]) -> list[Mapping[str, Any]]:
+    """One UTC day's messages outside a thread, from each day file holding some, oldest
+    first."""
+    return _oldest_first(m for part in parts for m in part)
+
+
 def add_day(index: dict[str, ThreadSpan], day: date, messages: Sequence[Mapping[str, Any]]) -> None:
     """Adds one day file's threads to `index`, in place: a root's earliest day, and every
     day a reply was seen on."""
@@ -677,7 +726,8 @@ def cross_day(index: ThreadIndex) -> dict[str, ThreadSpan]:
 
 def orphans_of(day: Sequence[Mapping[str, Any]], index: ThreadIndex) -> list[Mapping[str, Any]]:
     """A day's readable replies whose root is neither a message of the day nor recorded
-    with its day in `index`: no item of the import holds them."""
+    with its day in `index`: no item of the import holds them. A root in a day file past
+    the reader's bounds is never recorded, so its replies on other days are orphans too."""
     roots = {m.get("ts") for m in roots_of(day)}
     out = []
     for m in day:
@@ -697,6 +747,24 @@ def index_to_json(index: ThreadIndex) -> dict[str, list[Any]]:
         ts: [s.root_day.isoformat() if s.root_day else "", [d.isoformat() for d in s.reply_days]]
         for ts, s in index.items()
     }
+
+
+def spread_to_json(spread: DaySpread) -> dict[str, list[str]]:
+    """`spread` as an import's index row holds it, days in ISO form."""
+    return {d.isoformat(): [o.isoformat() for o in others] for d, others in spread.items()}
+
+
+def spread_from_json(raw: Any) -> dict[date, tuple[date, ...]]:
+    """An index row's spread as `spread_to_json` wrote it; an entry of another shape is
+    left out, which leaves its messages uncounted, never in a wrong channel-day."""
+    out: dict[date, tuple[date, ...]] = {}
+    for key, entry in (raw if isinstance(raw, dict) else {}).items():
+        file_day = _day(key) if isinstance(key, str) else None
+        if file_day is None or not isinstance(entry, list):
+            continue
+        others = [_day(d) for d in entry if isinstance(d, str)]
+        out[file_day] = tuple(sorted(d for d in others if d is not None))
+    return out
 
 
 def index_from_json(raw: Any) -> dict[str, ThreadSpan]:
@@ -725,9 +793,14 @@ def days_done(lay: ArchiveLayout, cp: Mapping[str, Any]) -> int:
     days = lay.days[ids[i]]
     if cp.get("phase") == "items":
         return done + len(days)
+    return done + index_after(days, cp.get("member"))
+
+
+def index_after(days: Sequence[tuple[date, str]], member: Any) -> int:
+    """The position just past `member` among a channel's day files (day, member name):
+    where a walk that reached it goes on. 0 when it is none of them."""
     names = [name for _, name in days]
-    member = cp.get("member")
-    return done + (names.index(member) + 1 if member in names else 0)
+    return names.index(member) + 1 if member in names else 0
 
 
 def preview_digest(job: JobRow, counts: ArchiveCounts, as_of: datetime) -> str:

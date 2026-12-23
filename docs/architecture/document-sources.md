@@ -4139,9 +4139,12 @@ member list and never read.
 
 An admitted channel's day files are read twice. The first pass builds its thread index:
 each thread's root day apart from its reply days, keeping only the threads that cross
-days. The second plans its documents: each thread whole at its root's day, and each day's
-messages outside any thread as the channel-day. A day's threads take their replies from
-other days through the index, each other day file read once for all of them.
+days, and the day files holding messages of another UTC day than their own. The second
+plans its documents: each thread whole at its root's day, and each UTC day's messages
+outside any thread as the channel-day. A day's threads take their replies from other days
+through the index, each other day file read once for all of them. A channel-day takes its
+messages from every day file holding them, so an export cut at another midnight than
+UTC's still gives the channel-days live sync writes, at their addresses.
 
 Each planned document meets, in order:
 
@@ -4152,12 +4155,14 @@ Each planned document meets, in order:
   one item's messages (`too_large`), the opt-out reaction (`opted_out`, a thread whole or
   a day's message), retention (`retention`, by the message for a thread) and the source's
   rules (`rule`);
-- the source's refuse policy on its render (`secret_refused`);
+- the source's refuse policy on its render (`secret_refused`); a detector failure holds
+  the text, as a write's screen does, so the item stays planned;
 - the room the source's document bound and the org's documents limit leave
   (`source_full`), the org's count read once a leg.
 
-A reply whose root the export lacks is `root_not_in_archive`. A name a rule compares that
-cannot be looked up pauses the job (`participants_unreadable`). Messages count as live
+A reply whose root the export lacks is `root_not_in_archive`, and so is a reply on
+another day than a root in a day file past the reader's bounds. A name a rule compares
+that cannot be looked up pauses the job (`participants_unreadable`). Messages count as live
 sync writes them, so the figures add up: `messages` is the messages skipped plus those
 planned, and `not_read` the day files never read.
 
@@ -4180,16 +4185,18 @@ tree, the channel's thread index and 64 MiB of parsed day files kept to gather r
 sync pass gives its turns 300 seconds of leg time in all
 (`source_sync.ARCHIVE_LEG_MAX_S`), and a request worker pass 30
 (`ARCHIVE_PROMPT_LEG_MAX_S`), so a sync request's turn still starts within a minute behind
-an import; the pass's own end stops a leg too. A leg that finds the process's slot taken
-or its pass's leg time spent does no work and asks for a later turn. A leg that stops with
-work left asks for the next turn, and a request that turn settles leaves no idle hold
-(`TurnResult.continues`), so the request worker starts it after the request gap.
+an import; the pass's own end stops a leg too. A leg that finds the process's slot taken,
+its pass's leg time spent or the pass ended does no work and asks for a later turn. A leg
+that stops with work left asks for the next turn once it leaves the slot, and a request
+that turn settles leaves no idle hold (`TurnResult.continues`), so the request worker
+starts it after the request gap. A request the namespace's sources lease refuses is
+logged and leaves the job, its position saved, to the next sync pass.
 
 **Jobs.** `loom.knowledge_source_archive_imports`
 (`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
 decision a person makes on it (`preview`, `confirm`, `cancel`, `undo_preview`, `undo`),
-and an `index` row with the thread index of the channel the import reads, which no job
-read returns. Each row key has one writer, so a progress write never replaces a decision.
+and an `index` row with the thread index of the channel the import reads and its day
+files holding another UTC day, which no job read returns. Each row key has one writer, so a progress write never replaces a decision.
 One rule reads a job's state from these rows (`archive_jobs.effective_state`): it folds in
 the decisions the worker has not acted on (a confirm on a preview reads `queued`, a cancel
 of a run `cancelling`, an undo `undo_queued`), expires an unconfirmed preview 24 hours
