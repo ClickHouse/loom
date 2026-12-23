@@ -2,20 +2,21 @@
 
 `LinkWorld` stands in for the stores a links read calls: the rows of `item_link_ends`
 (one per end of each link, as its view writes them, the newest version of each key
-alone, as FINAL reads), the aliases, the document heads, the reader's reach, the
-mirrored sources it is admitted to and the source kinds. `install` patches them in.
-`end_rows` keeps each key's order and its position as the statement does (with
-`last_first`, it sends each page's rows last first, an order a `UNION ALL` may send
-them in), and records every page it answers; `head_columns` records the addresses of
-each read, and `source_kinds` the names and ids of each. The plan admits a copy for as
-long as it is in `admitted`, so a proof checked after it leaves fails.
+alone, as FINAL reads, a retracted one with the time it was retracted), the aliases, the
+document heads, the reader's reach, the mirrored sources it is admitted to and the source
+kinds. `install` patches them in. `end_rows` keeps each key's order, its position and
+its `as_of` terms as the statement does (with `last_first`, it sends each page's rows
+last first, an order a `UNION ALL` may send them in), and records every page it answers;
+`head_columns` records the addresses of each read, and `source_kinds` the names and ids
+of each. The plan admits a copy for as long as it is in `admitted`, so a proof checked
+after it leaves fails.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,6 +42,7 @@ from server.knowledge.store.documents import DocumentRow
 
 ORG = "acme"
 AT = datetime(2026, 12, 1, 12, 0)
+FOLLOW_MAX = 200  # the pages `LinkWorld.follow` reads before it fails as never ending
 
 
 @dataclass
@@ -77,12 +79,14 @@ class Head:
 
 @dataclass
 class Page:
-    """One `end_rows` call: the keys it read, the position each read past and the rows."""
+    """One `end_rows` call: the keys it read, the position each read past, the rows and
+    the time it read at."""
 
     keys: list[int]
     after: dict[int, LinkPosition | RowPosition]
     per_end: int
     rows: int
+    at: datetime | None = None
 
 
 @dataclass
@@ -96,6 +100,8 @@ class LinkWorld:
     skipped: list[str] = field(default_factory=list)
     heads: dict[tuple[str, str], Head] = field(default_factory=dict)
     ends: dict[tuple[Any, ...], EndRow] = field(default_factory=dict)
+    # the retraction time of each retracted row, the row kept as FINAL keeps it
+    removed: dict[tuple[Any, ...], datetime] = field(default_factory=dict)
     aliases: list[dict[str, Any]] = field(default_factory=list)
     mirror_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     admitted: set[tuple[str, str]] = field(default_factory=set)
@@ -130,10 +136,13 @@ class LinkWorld:
         at: datetime = AT,
         attributes: Mapping[str, str] | None = None,
         removed: bool = False,
+        valid_from: datetime = EPOCH,
+        valid_to: datetime = EPOCH,
     ) -> None:
-        """`owner` in `ns` asserts `source -relation-> target`: its `out` row at the
-        source's key and its `in` row at the target's, the newest assertion of the key
-        replacing an older one."""
+        """`owner` in `ns` asserts `source -relation-> target` at `at`: its `out` row at
+        the source's key and its `in` row at the target's, the newest assertion of the key
+        replacing an older one. `removed` retracts it at `at` instead, the row keeping
+        the time it was asserted."""
         a, b = canonical(source), canonical(target)
         ka, kb = key(ORG, a), key(ORG, b)
         for end, other, end_address, other_address, direction in (
@@ -142,13 +151,15 @@ class LinkWorld:
         ):
             row = EndRow(
                 end, relation, direction, ns, owner, asserter, other, end_address, other_address,
-                basis, authority, "", dict(attributes or {}), EPOCH, EPOCH, at,
+                basis, authority, "", dict(attributes or {}), valid_from, valid_to, at,
             )  # fmt: skip
             k = (end, relation, DIRECTION_CODE[direction], other, ns, owner, asserter)
             if removed:
-                self.ends.pop(k, None)
+                if k in self.ends:
+                    self.removed[k] = at
             else:
                 self.ends[k] = row
+                self.removed.pop(k, None)
 
     def alias(
         self,
@@ -203,13 +214,22 @@ class LinkWorld:
         terms: AuthorityTerms,
         after: Mapping[int, LinkPosition | RowPosition],
         per_end: int,
+        at: datetime | None = None,
+        valid_at: datetime | None = None,
         ch: Any = None,
     ) -> list[EndRow]:
         assert org == ORG and terms.served == "if(0, 'lead', toString(authority))"
         out: list[EndRow] = []
         for k in keys:
             rows = sorted(
-                (r for r in self.ends.values() if r.end_key == k and r.namespace in owners),
+                (
+                    r
+                    for rk, r in self.ends.items()
+                    if r.end_key == k
+                    and r.namespace in owners
+                    and self._live(rk, r, at)
+                    and _holds(r, valid_at)
+                ),
                 key=_row_key,
             )
             if pairs:
@@ -218,14 +238,23 @@ class LinkWorld:
                 rows = [r for r in rows if r.direction == direction]
             if terms.where:  # the strong rule with nothing downgraded
                 rows = [r for r in rows if r.authority == "strong"]
-            at = after.get(k)
-            if isinstance(at, LinkPosition):
-                rows = [r for r in rows if r.link > at.link]
-            elif at is not None:
-                rows = [r for r in rows if _row_key(r) > _row_key(at)]
+            past = after.get(k)
+            if isinstance(past, LinkPosition):
+                rows = [r for r in rows if r.link > past.link]
+            elif past is not None:
+                rows = [r for r in rows if _row_key(r) > _row_key(past)]
             out += rows[:per_end]
-        self.pages.append(Page(list(keys), dict(after), per_end, len(out)))
+        self.pages.append(Page(list(keys), dict(after), per_end, len(out), at))
         return out[::-1] if self.last_first else out
+
+    def _live(self, k: tuple[Any, ...], r: EndRow, at: datetime | None) -> bool:
+        """Whether the row is live now (`at` None) or was at `at`: asserted by then and
+        not retracted by then, its newest assertion tested."""
+        gone = self.removed.get(k)
+        if at is None:
+            return gone is None
+        when = _naive(at)
+        return r.asserted_at <= when and (gone is None or gone > when)
 
     async def alias_rows(
         self, org: str, keys: Sequence[int], owners: Sequence[str], **_: Any
@@ -338,24 +367,71 @@ class LinkWorld:
         """The graph `knowledge.get` answers for `uri` with `links`, cut to `room`, dumped
         as on the wire, with the unread count beside it."""
         inp = KnowledgeGetInput(org=ORG, namespace=ns, source_uri=uri, links=links)
-        row = self.seed_row(uri, ns=ns)
-        graph, unread = await item_links_read.read_links(inp, row, lambda _: room, call={})
-        dumped = graph.model_dump(mode="json")
-        dumped["_unread"] = unread
-        return dumped
+        walk = await item_links_read.read_links(inp, self.seed_row(uri, ns=ns), call={})
+        return _dumped(walk, room)
+
+    async def get_many(
+        self,
+        items: Sequence[str | tuple[str, str]],
+        *,
+        ns: str = "pub",
+        room: Any = None,
+        **links: Any,
+    ) -> dict[str, Any]:
+        """The graph `knowledge.get` answers for `items` (an address, or a namespace and
+        an address) with `links`, as `get` does."""
+        named = [(ns, i) if isinstance(i, str) else i for i in items]
+        inp = KnowledgeGetInput(
+            org=ORG,
+            namespace=ns,
+            items=[{"namespace": n, "source_uri": u} for n, u in named],
+            links=links,
+        )
+        readable = [(n, u) for n, u in named if n == ns or n in self.reach]
+        return _dumped(await item_links_read.read_item_links(inp, readable, call={}), room)
+
+    async def call(self, arguments: Mapping[str, Any], *, room: Any = None) -> dict[str, Any]:
+        """The graph a `next` call answers."""
+        links = arguments["links"]
+        if "items" in arguments:
+            items = [(i["namespace"], i["source_uri"]) for i in arguments["items"]]
+            return await self.get_many(items, ns=arguments["namespace"], room=room, **links)
+        return await self.get(
+            arguments["source_uri"], ns=arguments["namespace"], room=room, **links
+        )
 
     async def follow(
         self, uri: str, *, ns: str = "pub", room: Any = None, **links: Any
     ) -> list[dict[str, Any]]:
-        """Every page of a links read: the first, then each `next` until none."""
+        """Every page of a links read: the first, then each `next` until none. Fails once
+        the pages pass `FOLLOW_MAX` instead of looping."""
         pages = [await self.get(uri, ns=ns, room=room, **links)]
         while (nxt := next_call(pages[-1])) is not None:
-            args = nxt["arguments"]
-            more = await self.get(
-                args["source_uri"], ns=args["namespace"], room=room, **args["links"]
-            )
-            pages.append(more)
+            assert len(pages) < FOLLOW_MAX, "the pages of a links read never end"
+            pages.append(await self.call(nxt["arguments"], room=room))
         return pages
+
+
+def _dumped(walk: item_links_read.LinkWalk, room: Any = None) -> dict[str, Any]:
+    dumped = item_links_read.answer_graph(walk, room).model_dump(mode="json")
+    dumped["_applied"] = [a.model_dump(exclude_none=True) for a in walk.applied]
+    dumped["_unread"] = walk.skipped
+    return dumped
+
+
+def _naive(at: datetime) -> datetime:
+    """`at` as the rows hold a time: naive, in UTC."""
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _holds(r: EndRow, at: datetime | None) -> bool:
+    """Whether the link holds at `at` (None: at any time); the epoch is an open end."""
+    if at is None:
+        return True
+    when = _naive(at)
+    return (r.valid_from == EPOCH or r.valid_from <= when) and (
+        r.valid_to == EPOCH or r.valid_to > when
+    )
 
 
 def next_call(graph: Mapping[str, Any]) -> dict[str, Any] | None:

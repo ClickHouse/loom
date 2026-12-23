@@ -27,6 +27,11 @@
 // switches as recall, not its modes: a prompt whose recall is spent still gets
 // its terms.
 //
+// While the session's recall is paused (lib/recall-gate.mjs) nothing is sent: a
+// first prompt's recall is not spent, and terms matched on this machine still
+// come. A prompt that was due a recall and got no record is noted there with its
+// reason, for the status command.
+//
 //   LOOM_PROMPT_RECALL=first           (default) one attempt, on the first qualifying prompt;
 //                                      a later prompt with a history cue asks for turns alone
 //   LOOM_PROMPT_RECALL=on|off          every qualifying prompt | never
@@ -64,7 +69,7 @@ import {
   scheduleExit,
   vocabularyMode,
 } from "../lib/loom-client.mjs";
-import { holdPromptRecords, runLabelHeaders } from "../lib/file-context.mjs";
+import { checkoutRepoIds, holdPromptRecords } from "../lib/file-context.mjs";
 import {
   codeLookup,
   historyCue,
@@ -87,7 +92,7 @@ import {
   renderRecall,
   sentQuery,
 } from "../lib/prompt-recall.mjs";
-import { mayRecall } from "../lib/recall-gate.mjs";
+import { answeredCall, mayRecall, noteAdded, noteCall, noteSilent, recallHeaders } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { stripSwitch } from "../lib/session-switches.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
@@ -205,12 +210,15 @@ function sectionsFor(historyPass, firstDone) {
   return historyPass ? RECALL_SECTIONS : MEMORY_SECTIONS;
 }
 
-/** The prompt's recall, or null where its gates keep it from running. {res, refused,
- *  cites, whole, text}: the pack's answer (null when none came), whether the server refused
- *  its token for good (refusedToken), the citations of the records it adds and of those it
- *  gives whole (renderRecall's), and the text to print. `vocabulary`: the session holds a
+/** The prompt's recall, or null where its gates or the session's pause (`paused`) keep it
+ *  from running. {res, refused, cites, whole, text, silent}: the pack's answer (null when
+ *  none came), whether the server refused its token for good (refusedToken), the citations
+ *  of the records it adds and of those it gives whole (renderRecall's), the text to print,
+ *  and with no text the reason (noteSilent). `vocabulary`: the session holds a
  *  match file, so the pack is asked for the server's vocabulary decision less `seen`. */
-async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen }) {
+async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, paused }) {
+  const session = payload.session_id;
+  const firstDone = MODE === "first" && firstPromptDone(session);
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
@@ -224,22 +232,30 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
       searchQuery(prompt),
     );
   const namedCodeOnly = lookup?.name && !asksMemory;
-  if (!shouldRecall(prompt, asksMemory) || namedCodeOnly) return null;
+  if (!shouldRecall(prompt, asksMemory) || namedCodeOnly) {
+    // Under `first` no recall is due after the first one: nothing to explain.
+    if (!firstDone) noteSilent(session, "no_task");
+    return null;
+  }
   // A prompt with a history cue asks for past-session turns, on at most
   // HISTORY_PASSES prompts a session, searched without the cue phrases, which say
   // when, not what. A prompt without a cue never does, nor one of cue phrases alone
   // (cueQuery ""), which leaves no word to search the turns for.
   const cueQuery = historyCue(prompt) ? historyQuery(prompt) : "";
-  const historyPass = cueQuery !== "" && historyPassesLeft(payload.session_id) > 0;
-  const firstDone = MODE === "first" && firstPromptDone(payload.session_id);
+  const historyPass = cueQuery !== "" && historyPassesLeft(session) > 0;
   if (firstDone && !historyPass) return null;
+  if (paused) {
+    noteSilent(session, "paused");
+    return null;
+  }
   const sections = sectionsFor(historyPass, firstDone);
-  if (MODE === "first" && !firstDone) markFirstPromptDone(payload.session_id);
-  if (historyPass) markHistoryPass(payload.session_id);
+  const firstPrompt = MODE === "first" && !firstDone;
+  if (firstPrompt) markFirstPromptDone(session);
+  if (historyPass) markHistoryPass(session);
 
   const query = historyPass ? cueQuery : prompt;
   const scope = scopeOf();
-  const excludeKeys = await rowsInOwnLines(payload.session_id, prompt, token, cwd, scope);
+  const excludeKeys = await rowsInOwnLines(session, prompt, token, cwd, scope);
   const sent = await postBoundedResult(
     "context.pack",
     recallBody(scope, payload, prompt, {
@@ -259,20 +275,29 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
       token,
       serverUrl: resolveServerUrl(),
       timeoutMs: bound,
-      // The server leaves out what the checkout's instruction file already says, and
-      // files what it shows under the session's run.
-      headers: { ...repoHeader(scope), ...runLabelHeaders(payload.session_id) },
+      // The server leaves out what the checkout's instruction file already says and
+      // another repository's memories, and files what it shows under the session's run.
+      headers: {
+        ...repoHeader(scope),
+        ...recallHeaders(payload, {
+          trigger: firstPrompt ? "first_prompt" : "prompt",
+          repoIds: checkoutRepoIds(scope, cwd),
+        }),
+      },
     },
   );
+  noteCall(session, { kind: "prompt", answered: answeredCall(sent) });
   const res = okBody(sent);
   const refused = refusedToken(sent);
   const accepted = acceptedSections(res, MIN_CONF);
-  if (!accepted.size) return { res, refused, cites: [], whole: [], text: "" };
+  if (!accepted.size) {
+    return { res, refused, cites: [], whole: [], text: "", silent: res ? "not_confident" : "no_answer" };
+  }
 
   // The commits the pack lists that HEAD has, asked of git together and beside
   // the event's other scripts: the prompt waits a second for them at most.
   const held = await heldCommits(res, cwd);
-  const before = shown(payload.session_id, payload.agent_id);
+  const before = shown(session, payload.agent_id);
   const {
     text,
     seen: after,
@@ -283,7 +308,8 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     defer: fileHookDefers(res, prompt, cwd, scope, asksMemory),
     accepted,
   });
-  return { res, refused, cites: after.filter((cite) => !before.includes(cite)), whole, text };
+  const cites = after.filter((cite) => !before.includes(cite));
+  return { res, refused, cites, whole, text, silent: text ? "" : "nothing_new" };
 }
 
 /** The prompt's context. `wait`: the launcher's signal (loom-record), aborted once it no
@@ -293,8 +319,10 @@ async function answer(wait) {
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
+  const may = mayRecall({ payload, kind: "prompt" });
+  const paused = may.why === "paused";
   // No request, no vocabulary, and a first prompt's recall is not spent.
-  if (!mayRecall({ payload, kind: "prompt" }).ok) return undefined;
+  if (!may.ok && !paused) return undefined;
   // Under Codex and the generic wiring the payload still holds the switch line.
   const prompt = stripSwitch(String(payload.prompt || ""));
   const session = payload.session_id;
@@ -308,7 +336,7 @@ async function answer(wait) {
   const scopeOf = () => (scope ??= resolveScope(cwd));
   const bound = recallBoundMs();
   const ran = ENABLED
-    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen })
+    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen, paused })
     : null;
   const vocab = match
     ? await promptVocabulary({
@@ -320,15 +348,20 @@ async function answer(wait) {
         held: ran ? new Set([...readHeld(session, agentKey), ...ran.whole]) : undefined,
         isStub: () => match.stub === true,
         // A recall the server did not answer spent the prompt's bound: no second request.
-        ask: ran && !ran.res ? null : () => askVocabulary(scopeOf(), sentQuery(prompt), seen, token, bound),
+        ask: paused || (ran && !ran.res) ? null : () => askVocabulary(scopeOf(), sentQuery(prompt), seen, token, bound),
       })
     : null;
   if (vocab?.forget) forgetVocabulary(session);
   // An answer the launcher no longer waits for is never printed: its records are not shown,
   // nor its terms told. Checked after the last await: either request can outlast the wait.
-  if (wait?.aborted) return undefined;
+  if (wait?.aborted) {
+    if (ran) noteSilent(session, "no_answer");
+    return undefined;
+  }
   if (ran) {
     addShown(session, payload.agent_id, ran.cites);
+    noteAdded(session, { kind: "prompt", notes: ran.cites.length });
+    noteSilent(session, ran.silent);
     // A record given whole here is not printed again at a read of its file.
     if (FILE_HOOK) holdPromptRecords(session, ran.whole);
   }

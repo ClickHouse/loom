@@ -456,8 +456,9 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
                 assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
-            assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
-            assert authz.UNWIELDED_NOTE not in unknown["error"]
+            code = "abstain_code" if op.read_only else "code"
+            assert unknown[code].upper() == "UNKNOWN_NAMESPACE", unknown
+            assert authz.UNWIELDED_NOTE not in json.dumps(unknown)
 
 
 async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(

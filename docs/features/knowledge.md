@@ -6175,13 +6175,13 @@ namespace, and reads them there. See [search and ask](./memory/search-and-ask.md
 ### Reading an item's links
 
 `knowledge.get` with `links` also answers the document's links in `graph`: the document
-as its first node (`hop` 0), each item linked to it as a node (`hop` 1), once however
-many of its addresses the links name, and each link once as an edge, however many rows
-assert it.
+as its first node (`hop` 0), each item the walk reaches as a node with the hop it was
+first reached at, once however many of its addresses the links name, and each link once
+as an edge, however many rows assert it and from whichever end the walk read it.
 
 ```bash
 loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out
-loom call knowledge.get source_uri=<uri> links.limit:=50
+loom call knowledge.get source_uri=<uri> links.depth:=2 links.limit:=50
 ```
 
 `links` takes:
@@ -6189,58 +6189,114 @@ loom call knowledge.get source_uri=<uri> links.limit:=50
 - `relations`: 1 to 16 relation names, inverse names or upstream spellings the
   namespace registers; unset follows every relation. A name the namespace does not
   register answers 422 `relation_unknown`, naming the ones it does.
-- `direction`: `out` (links from the document), `in` (links to it) or `both`, the
-  default.
+- `direction`: `out` (links from each node), `in` (links to it) or `both`, the default.
 - `authority`: `strong`, the default, serves the links a trusted rule states; `all` adds
   the leads, each marked `lead`.
-- `limit`: links at most, 1 to 20,000. Unset serves every link up to the node cap,
-  `knowledge_links_traverse_max_nodes` nodes with the document's own.
-- `depth`: this server reads 1 hop. A deeper value is served as 1 and named in
-  `applied`.
+- `depth`: the hops to walk, 1 by default. A depth past
+  `knowledge_links_traverse_max_hops` (3 unless an admin changed it) is walked at that
+  depth and named in `applied`.
+- `limit`: links per node at most, 1 to 20,000. Unset serves every link up to the node
+  cap.
+- `as_of`: the links as they stood at that time (below).
 - `cursor`: the cursor of a cut's `next`; send the other fields as you first did.
 
-Each edge names `from` and `to` by node address, the `relation` as the document reads it
-(its inverse name for a link to the document), `direction`, `authority`, `basis`
-(`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
-authority, the link's `attributes` and its `validity`. Each node names its `address`
-(read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind of source
-that wrote it, `document`, or an entity's kind), `namespace`, `source_class` (where its
-text came from, as a document read names it; left out for an entity) and `state`: `live`;
-`revised` when a link that found it names an older revision of it; `gone` when it is
-deleted; or `unresolved` for an entity no item stands for. A node whose item moved names
-the address the link holds in `moved_from`. An address is one node: when the links to one
-address find items in different namespaces, all of them name the first live item a link
-finds in key order (below), else the first deleted one.
+Each edge names `from` and `to` by node address, the `relation` as the node it was read
+at reads it (its inverse name for a link to that node), `direction`, `authority`,
+`basis` (`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
+authority, the link's `attributes`, its `validity` and the `hop` it was served at. Each
+node names its `address` (read it with `knowledge.get` in its `namespace`), `title`,
+`kind` (the kind of source that wrote it, `document`, or an entity's kind), `namespace`,
+`source_class` (where its text came from, as a document read names it; left out for an
+entity) and `state`: `live`; `revised` when a link that found it names an older revision
+of it; `gone` when it is deleted; or `unresolved` for an entity no item stands for. A
+node whose item moved names the address the link holds in `moved_from`. An address is
+one node: when the links to one address find items in different namespaces, all of them
+name the first live item a link finds in key order (below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
-end. A link you cannot read is left out before anything is counted: the document's
-`degree`, a cut's `remaining` and every cursor count only the links you read. A source's
-copy the graph shows, or whose link it serves, is checked again before the answer is
-sent, and the answer is refused if your access to it has ended. The links come strong
-first, then newest first, over the document's first 20,001 links you read; any later
-ones follow in a fixed key order (relation, direction, then the address key of the
-other end, a hash rather than the address text), and a page past the first 20,001
-names no `degree`, since it counts from where it starts. The links are read in
-the namespaces a [knowledge search](#searching) reads for you;
-`namespaces_unread_count` counts those past its namespace cap, whose links were not
-read.
+end, and the walk goes on only through items you read: nothing is reached through an
+item you cannot read. A link you cannot read is left out before anything is counted: a
+node's `degree`, a cut's `remaining` and every cursor count only the links you read. A
+source's copy the graph shows, or whose link it serves, is checked again before the
+answer is sent, and the answer is refused if your access to it has ended. A node's links
+come strong first, then newest first; the document's are sorted over its first 20,001
+links you read, and any later ones follow in a fixed key order (relation, direction,
+then the address key of the other end, a hash rather than the address text), a page of
+them naming no `degree`, since it counts from where it starts. The links are read in the
+namespaces a [knowledge search](#searching) reads for you; `namespaces_unread_count`
+counts those past its namespace cap, whose links were not read. An entity node and a
+`gone` one are listed and not walked through.
 
-When `limit` leaves links over, the document's node carries `truncated` and a `cut` with
-reason `limit`, the links not yet served in `remaining` and the `next` call that serves
-the rest. With more nodes than the cap, whatever the `limit`, the graph carries `cut`
-with reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting
-before its links ended, and its cut has no `remaining`. A graph past the reply budget is
-cut at the last link that fits, leaving the text at least its smallest page: the graph's
-`cut` names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text
-does, and its `next` serves the links past it. Every `next` repeats the call's own
-`reply_chars`, `chars`, `lines`, `include_superseded`, `include_hidden`,
-`machine_authored`, `fields` and audience, so the links that follow are read under the
-same budget beside the same span of the text.
+The walk keeps each read bounded:
 
-A read with `known_as_of` or `revision`, a catalogue card and a call with `items` read no
-links and name `links` in `ignored_args`; a call with `items` still serves its items.
-`links.as_of` and `links.derived` are named there too. A server a release behind names
-`links` in `ignored_args`, and the SDKs raise their not-applied error. A deleted document
+- **Hubs.** A node reached before the last hop with more links you read than
+  `knowledge_links_hub_degree` (200) is listed with `hub: true`, its `degree` counted up
+  to that bound (`degree_bounded`), and not walked through. Its `cut` (reason `hub`)
+  names the `next` that walks on from it: a read of that item alone with the hops left,
+  asking for the graph alone. The document you read is always walked, whatever its
+  degree.
+- **Per-node limit.** When `limit` leaves links of a node over, the node carries
+  `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
+  and the `next` call that serves the rest of that node's links. The document's links
+  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
+  counting before its links ended, and its cut has no `remaining`.
+- **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
+  (2,500), the documents read included, and one node reached at least past them, so a
+  read of more documents than the cap still walks on. Past it the graph carries `cut`
+  with reason `nodes` and a `next` that walks on from where the answer stopped, so each
+  node and each link is served once across the pages.
+- **Reply budget.** A graph longer than what the reply budget leaves beside the rest of
+  the answer, the text keeping at least its smallest page, keeps the documents read and
+  the links that fit, and carries `cut` with the budget's reason, `reply_budget` or
+  `transport_ceiling` as a cut text does. Its `next` asks for the graph alone,
+  `fields: ["source_uri"]`, and reads on from there. When an answer that already asks
+  for the graph alone fits no link, the call is refused as too small for its reply
+  budget.
+
+Every `next` repeats the call's own `reply_chars`, `include_superseded`,
+`include_hidden`, `machine_authored`, `fields` and audience, and, unless it reads another
+node alone, its `chars` and `lines`, so the links that follow are read under the same
+budget beside the same span of the text; a `next` that asks for the graph alone names
+`fields: ["source_uri"]` instead of the call's `fields`.
+
+`as_of` reads the links asserted by that time and not retracted by it, and only those
+that held then by their `validity`. Two limits follow from reading the newest version of
+each assertion: a link retracted after `as_of` and asserted again later reads from its
+new assertion, so it is absent at `as_of`; and a link's attributes are served at their
+newest values. `as_of` selects the links that held then, while each node and each end is
+resolved as it is now: an item deleted since reads `gone` and is not walked through, and
+a moved one shows its current address. A read without `as_of` reads every page at the
+time its first page started, so a link asserted or retracted between pages changes no
+page.
+
+With `items`, one graph walks from every item at once: each item you may read is a node
+at `hop` 0, and a link between two of them is one edge at `hop` 1. A call with `links`
+may name up to `knowledge_links_traverse_max_seeds` items (50); more is refused with 422
+`limit_exceeded` naming the setting, before anything is read. The documents past
+`knowledge_fetch_max_items` are deferred, with a `cut` of reason `cap`, and still seed
+the graph. The `cut.next` that reads the deferred documents, whether deferred past
+`knowledge_fetch_max_items` or past the reply budget, is the same call with them as its
+`items`. The first answer's graph already walked from them, so that `next` leaves
+`links` out, unless it names more than `knowledge_fetch_max_items` items: then it keeps
+them, so the call is accepted, defers its own rest the same way and walks their links
+again. An item that is missing or that you cannot read answers `found: false` in `items`
+and is absent from the graph alike. A call that asks for the graph alone reads no
+document and answers no `items`.
+
+The graph is kept whatever `fields` names, as are `applied`, `ignored_args` and
+`namespaces_unread_count`. A read with `links` whose `fields` name `source_uri` alone,
+as a cut graph's `next` does, asks for the graph alone: a read of one live document then
+reads no text either, and answers `found`, its address, namespace and source class and
+the graph, with no field that describes the text and no draft. Any other `fields` read
+the document whole, with every field they name and every answer keeps. So does any
+other address, or a read that asks for a draft or reads its source with `fresh`, so its
+answer still says what it is: `found: false`, `replaced_by` for a renamed address,
+`your_draft` for a document held as a draft. The `cut.next` of a page of the
+text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
+no links and name `links` in `ignored_args`; `links.derived` is named there too. A
+server a release behind that reads no links, or that reads links at depth 1 alone and is
+sent `items`, names `links` in `ignored_args`, and the SDKs raise their not-applied
+error ([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document
 answers no `graph`.
 
 ### Expanding hits with links
@@ -8084,7 +8140,8 @@ command names the `--server`, `--profile` and `--org` the listing was run with. 
 each was retired, so the passages a namespace served at a record time can be read
 again. The retired versions of an imported document are kept for a window
 ([how long](#how-long-a-replaced-version-is-kept)). Documents have one clock, the
-record time: `knowledge.get` and `knowledge.search` take `known_as_of` and no `as_of`.
+record time: `knowledge.get` and `knowledge.search` read a document at `known_as_of`, and
+take no `as_of` for it; `links.as_of` dates the links a read serves, not the document.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \

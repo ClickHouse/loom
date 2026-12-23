@@ -2361,6 +2361,13 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
+Before rolling back to a build whose Python tier indexes every delta over the whole
+tree, stop every process of the newer build and delete from each Python tier checkout a
+`scip-pyrightconfig.json` whose first line is
+`// written by run_python_delta.sh for one window and removed when the pass ends`: a
+pass killed by its timeout leaves one, and the older build reads it and indexes only
+that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rule 715).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set
@@ -2756,6 +2763,30 @@ loom call delegation.revoke org=<org> consent_id=<consent_id>
 
 Then turn the setting on again, or keep it off while that build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
+
+Before rolling back to a build older than the release that takes `withdraw_version` on
+`memory.delete_version`, pause the callers that send it and let the checks of their
+withdrawals finish. That build closes a withdrawal's check that is still owed without
+retiring the search document of the withdrawn version, and writes a tombstone the check
+still owes as a deletion's, which refuses the text. The `delete_version_check` worker
+finishes an owed check within `LOOM_DELETE_VERSION_CHECK_GRACE_SECONDS` plus one pass.
+Start no older process until the count of owed withdrawals is 0. Under the ClickHouse
+authority:
+
+```sql
+SELECT count() FROM loom.delete_version_checks FINAL WHERE done = 0 AND refuse_value = 0
+```
+
+Under the Postgres authority:
+
+```sql
+SELECT count(*) FROM loom.jobs AS j, jsonb_each(j.payload -> 'users') AS u
+WHERE j.kind = 'delete_version_check' AND j.state IN ('ready', 'running')
+  AND u.value ->> 'refuse_value' = 'false'
+```
+
+The newer build refuses a withdrawal within 30 seconds of the first older process
+starting ([rolling upgrades](../architecture/rolling-upgrades.md), rule 716).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

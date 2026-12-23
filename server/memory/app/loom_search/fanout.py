@@ -25,7 +25,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from server.auth import reach
 from server.core import cut_deadline, request_tail, request_work, scan_slots
@@ -887,6 +887,16 @@ async def _knowledge_at(plan: SearchPlan, asked: KnowledgeSearchInput) -> Sectio
     return result
 
 
+class ProfileSection(TypedDict, total=False):
+    """The `profile` section of a search answer: the profile sections that match the
+    question (`_ProfileSection`), or none with why (`skipped`, `error`, `cut_off`)."""
+
+    results: list[dict[str, Any]]
+    skipped: str
+    error: str
+    cut_off: str
+
+
 class _ProfileSection:
     """Profile sections of the fan-out's namespaces; its leg names those the fan-out's
     limit left unread."""
@@ -911,7 +921,8 @@ class _ProfileSection:
             lexical=profile_hit_matches,
             scope=request_scope(),
         )
-        return _searched(self.name, {"results": list(rows)}, plan.namespaces_skipped)
+        section: ProfileSection = {"results": list(rows)}
+        return _searched(self.name, section, plan.namespaces_skipped)
 
 
 class _ConversationsSection:

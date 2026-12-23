@@ -4285,7 +4285,7 @@
           "maximum": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more is refused with 422 `limit_exceeded`, which names this setting."
+          "description": "The most documents, 1 to 200, one knowledge.get reads of those it names in `items`. Without `links` a call naming more is refused with 422 `limit_exceeded`, which names this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds, and those past this many are deferred under a `cap` cut whose `next` reads them."
         },
         "knowledge_gaps_enabled": {
           "default": false,
@@ -4410,7 +4410,7 @@
           "maximum": 100000,
           "minimum": 10,
           "type": "integer",
-          "description": "The links one read page takes per address key of an item, past the links a read wants, 10 to 100,000: a larger page reads a busy item in fewer statements."
+          "description": "The visible links past which a node a links read reaches is a hub, listed and not walked through (an item read is always walked), and the links one read page takes per address key past the links a read wants, 10 to 100,000."
         },
         "knowledge_links_per_item_max": {
           "default": 2000,
@@ -4419,12 +4419,26 @@
           "type": "integer",
           "description": "The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored."
         },
+        "knowledge_links_traverse_max_hops": {
+          "default": 3,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`."
+        },
         "knowledge_links_traverse_max_nodes": {
           "default": 2500,
           "maximum": 20000,
           "minimum": 100,
           "type": "integer",
-          "description": "The most nodes one links read answers, the item read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on."
+          "description": "The most nodes one links read answers, the items read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on."
+        },
+        "knowledge_links_traverse_max_seeds": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting."
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,

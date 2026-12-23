@@ -79,3 +79,12 @@ than changing one a test pins.
 by `test_dedicated_commands.py`: `credential.txt`, a value that is no credential, for `--credential-file`, and
 `spec.json`, a spec with one operation, for `--spec-file`. The scripted server never reads either; edit them only with
 those rows.
+
+## The headless run streams
+
+`headless/` holds what `claude --bare -p --output-format stream-json` printed, read by `test_headless_guide.py`, which
+runs the headless guide's checks on it. A scripted model and a scripted Loom server on loopback answered the client;
+each row keeps the fields named in the client's documentation, without ids and paths of the run. In `connected.jsonl`
+three calls answer something, in `quiet.jsonl` one call fails and two find nothing, in `failed.jsonl` the server
+refused the connection with 401, and in `pending.jsonl` it was still connecting when the run started. Record a file
+again when the client changes the rows the checks read.

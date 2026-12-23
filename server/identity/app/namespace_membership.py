@@ -23,6 +23,7 @@ from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
 from server.core.principals import is_public
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
@@ -154,6 +155,60 @@ async def holds_live_row(org: str, namespace: str, subject: str) -> bool:
 
     spellings = await verified_spellings(org, subject)
     return bool(await grants_repo.stored_spellings(org, namespace, spellings))
+
+
+async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
+    """Whether a configured `namespace` of `org` that the gate refused to the caller is
+    answered as a name that does not exist, as `code.repos` and the join answer it: a
+    restricted one is when it has no active directory row, or, unless it is a repository
+    whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
+    (a delegated token, neither its creator nor itself) holds no grant or request there
+    (`holds_live_row`); a closed one is when the caller holds none
+    there either and the token's claim does not name it (`authz.names_namespace`: such a
+    token knows the name, and the gate's refusal, which names it too, tells it nothing
+    new); any other is not. Beside it, whether a read it needed failed, which keeps the
+    name from the caller too. A namespace the cached classification and the repository
+    entries call standard, and that the snapshot holds as not closed (`may_be_closed`),
+    reads nothing."""
+    from server.auth.authz import may_be_restricted, names_namespace
+    from server.identity.app.namespace_classification import is_restricted_cached, may_be_closed
+    from server.identity.app.registration import namespace_row
+
+    if not await may_be_restricted(org, namespace) and not may_be_closed(org, namespace):
+        return False, False
+    try:
+        row = await namespace_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread rule keeps the name, as the listing does
+        logging.getLogger(__name__).warning(
+            "directory row of %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
+    # `may_be_restricted` is True while the classification cannot be read, and
+    # `may_be_closed` while the snapshot holds nothing: the repository entry, the last
+    # snapshot and the row just read decide then.
+    row = row or {}
+    restricted = is_restricted_cached(org, namespace) or row.get("classification") == RESTRICTED
+    active = bool(row.get("active"))
+    policy = _jp.effective_join_policy(row)
+    if not (restricted or (active and policy == _jp.CLOSED)):
+        return False, False
+    if not active:
+        return True, False  # the join takes nothing there, and `code.repos` lists nothing
+    if restricted and _jp.listed_when_restricted(str(row.get("kind") or "memory"), policy):
+        return False, False
+    if not restricted and names_namespace(auth, org, namespace):
+        return False, False
+    subjects = [str(getattr(auth, k, "") or "") for k in ("creator", "subject")]
+    try:
+        for subject in dict.fromkeys(filter(None, subjects)):
+            if await holds_live_row(org, namespace, subject):
+                return False, False
+        return True, False
+    except Exception as e:  # noqa: BLE001 — an unread standing keeps the name, as the listing does
+        logging.getLogger(__name__).warning(
+            "standing on %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
 
 
 def _asked(row: GrantState) -> GrantRole | None:

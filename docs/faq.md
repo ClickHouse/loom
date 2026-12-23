@@ -215,7 +215,7 @@ it. See [memory](concepts/memory.md#what-goes-where) and [knowledge documents](f
 
 ### How do I make Loom forget something?
 
-`memory.delete` tombstones one memory (restorable for a grace window);
+`memory.delete` tombstones one memory and refuses its text from then on;
 `erasure.request` removes everything a user or namespace owns, across every table, and
 verifies nothing is left. Loom deletes nothing on its own schedule unless an operator sets a
 retention window. See [retention and erasure](features/memory/retention-and-erasure.md).

@@ -308,6 +308,8 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._seeds",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
         "knowledge.app.link_targets._not_withheld",
@@ -439,8 +441,15 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
     # and lose every link, explicit ones too
     "knowledge.app.item_links_write._caught_up": "writer",
-    # the heads a links read resolves an end or an owner to, each then checked by `visible`
-    "knowledge.app.item_links_read._heads": ("inner", "knowledge.app.item_links_read.resolve"),
+    # the heads a links read finds the items it starts from at, or resolves an end or an
+    # owner to, and those a search's expansion places each hit's item by, each then
+    # checked by `visible`
+    "knowledge.app.item_links_read._heads": (
+        "inner",
+        "knowledge.app.item_links_read._placed",
+        "knowledge.app.item_links_read._seeds",
+        "knowledge.app.item_links_read.resolve",
+    ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
