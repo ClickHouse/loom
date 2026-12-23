@@ -121,7 +121,8 @@ SETTLES = {
         " server package or image); without it, confirm in the dashboard: Document sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
-        " exclude pattern",
+        " exclude pattern; a channel waiting for the mining notice also leaves it when the"
+        " source's mining is turned off",
     ),
     "channel_proposed": (
         "knowledge source update --namespace team --name SOURCE --confirm-channel REF",

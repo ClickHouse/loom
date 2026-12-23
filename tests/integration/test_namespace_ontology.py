@@ -1,7 +1,7 @@
 """namespace.register_ontology and namespace.list_ontology over HTTP against the real
 table: a relation's fields are stored and listed beside the seed vocabulary, each
-registration is audited before and after, a retired seed relation stays listed, and the
-role and spelling checks refuse."""
+registration is audited before and after, `audit.list` reads one term's history, a
+retired seed relation stays listed, and the role and spelling checks refuse."""
 
 from __future__ import annotations
 
@@ -95,6 +95,68 @@ def test_a_registered_relation_is_listed_beside_the_seed_and_audited(
     assert subject["after"]["aliases"] == ["closes"]
     assert subject["after"]["description_chars"] == len("A change resolves an issue.")
     assert "created_by" not in subject["after"] and "A change" not in json.dumps(subject)
+
+
+def test_audit_list_reads_one_terms_history(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when the term filter keeps another term's rows, the same name of another
+    kind or a dry run, or reads a name sent without its kind or beside a document field;
+    or when a row's verdict reads a retire after an acceptance as a rejection."""
+    space = _Namespace(control_plane_url, mint_test_token, "term-history")
+    for kind, name, status in [
+        ("entity_type", "customer", "accepted"),
+        ("entity_type", "customer", "tombstoned"),
+        ("entity_type", "vendor", "accepted"),
+        ("attribute", "customer", "pending"),
+        ("attribute", "customer", "tombstoned"),
+    ]:
+        space.ok("namespace.register_ontology", kind=kind, name=name, status=status)
+    preview = {"kind": "entity_type", "name": "customer", "dry_run": True}
+    ch_client.insert(
+        "loom.audit_log",
+        [["namespace.register_ontology", space.org, space.ns, "itest", json.dumps(preview), "dry"]],
+        column_names=["event_type", "org", "namespace", "actor", "subject", "request_id"],
+    )
+
+    def history(**filters: str) -> list[tuple[str, str, str, bool | None]]:
+        rows = space.ok("audit.list", limit=50, **filters)["rows"]
+        subjects = [json.loads(r["subject"]) for r in rows]
+        return [
+            (
+                s["kind"],
+                s["name"],
+                s.get("after", {}).get("status", ""),
+                s.get("after", {}).get("rejected"),
+            )
+            for s in subjects
+        ]
+
+    # Each register's row lands with a later async insert flush: every row, the dry run's
+    # too, is read before any filter is checked.
+    wait_until(
+        lambda: len(history(event_type="namespace.register_ontology")) == 6,
+        description="the five registers' audit rows and the dry run's",
+    )
+    assert history(term_kind="entity_type", term_name="customer") == [
+        ("entity_type", "customer", "tombstoned", False),
+        ("entity_type", "customer", "accepted", False),
+    ]
+    assert sorted(n for _, n, _, _ in history(term_kind="entity_type")) == [
+        "customer",
+        "customer",
+        "vendor",
+    ]
+    assert history(term_kind="attribute", term_name="customer") == [
+        ("attribute", "customer", "tombstoned", True),
+        ("attribute", "customer", "pending", False),
+    ]
+    r = space.ask("audit.list", term_name="customer")
+    assert r.status_code == 422, r.text[:300]
+    assert r.json()["detail"]["reason"] == "term_kind_missing", r.text[:300]
+    r = space.ask("audit.list", term_kind="entity_type", document="drive://doc-1")
+    assert r.status_code == 422, r.text[:300]
+    assert r.json()["detail"]["reason"] == "term_beside_document", r.text[:300]
 
 
 def test_a_retired_seed_relation_stays_listed_as_the_namespaces(

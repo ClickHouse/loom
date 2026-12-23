@@ -2612,9 +2612,10 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   confirmation still folds, and replaces the user in `verified_by` of every memory of any
   writer, on every version, with `human:<erased>` (`process:<erased>` for a service
   account's check), keeping `verified_at` and `verified_sha256`: the attestation the
-  scrubbed records project (`verified_by.scrub`, under the Postgres authority after
-  `pg_verified_by.scrub`). A purged decision's records go with it
-  (`decision_purge.purge_decisions`).
+  scrubbed records project (`memory_principals.scrub`, under the Postgres authority after
+  `pg_memory_principals.scrub`, which rewrite the user as a lock holder, in a conflict's
+  marker and as the writer of a memory not their own too). A purged decision's records go
+  with it (`decision_purge.purge_decisions`).
 
 The extractor reads the records of its own rows on a document once per run: it leaves a
 row a person marked wrong, keeps the text of a row a person corrected, does not mine a

@@ -329,9 +329,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # retirement, with its retirement queue and exclusion lists, push setup delete and
     # mirror forget, each on its own table; the knowledge reports' and the corrections'
     # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
-    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's verifier
-    # rewrite of the memory heads and journal rows naming the user (`_VERIFIER_HEADS`,
-    # loom.memory_current; `_VERIFIER_JOURNAL`, loom.memory_journal).
+    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's principal
+    # rewrite of the memory heads and journal rows naming the user (`_MEMORY_HEADS`,
+    # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,

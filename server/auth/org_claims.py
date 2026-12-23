@@ -609,7 +609,11 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     """Spend the claim and make `subject`, the SSO account the IdP-vouched email signs in
     to, an org admin. The account exists and is the person's, so nothing else is written,
     and nothing is revoked when the grant fails: a reissued claim binds it again. A grant
-    that may be in force says so on the page (`_may_be_in_force`)."""
+    that may be in force says so on the page (`_may_be_in_force`), and
+    `auth.org_owner_grant_unconfirmed` names the org and the account, so a row that
+    landed has an audit event."""
+    from server.observability import audit
+
     org = found.org
     refused = await _spend(found, claim, email)
     if refused is not None:
@@ -619,6 +623,15 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
         if _may_be_in_force(e):
             log.error("org claim of %r: spent, and %r may be an org admin: %s", org, subject, e)
+            # Names alone, never the error's text. `emit` logs a write that fails and
+            # answers, so the page below is served either way.
+            await audit.emit(
+                "auth.org_owner_grant_unconfirmed",
+                org=org,
+                namespace=subject,
+                actor=subject,
+                subject={"org": org, "namespace": subject},
+            )
             return _page(
                 "<h2>The claim is spent, and you may be the org's admin</h2>"
                 '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider to see. '

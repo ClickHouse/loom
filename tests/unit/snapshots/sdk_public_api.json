@@ -213,12 +213,15 @@
           "event_type",
           "actor",
           "since",
+          "until",
           "limit",
           "cursor",
           "fields",
           "document",
           "document_source",
-          "document_day"
+          "document_day",
+          "term_kind",
+          "term_name"
         ],
         "reads": [
           "since",
@@ -718,6 +721,15 @@
               "options"
             ],
             "settings_set": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "compliance": {
+          "class": "ComplianceOps",
+          "methods": {
+            "export": [
               "body",
               "options"
             ]
@@ -3244,6 +3256,27 @@
           "at_commit",
           "limit_prs",
           "namespace"
+        ]
+      }
+    },
+    "compliance": {
+      "class": "ComplianceClient",
+      "methods": {
+        "export": [
+          "path",
+          "plan",
+          "org",
+          "since",
+          "until",
+          "sections",
+          "read_rows"
+        ],
+        "plan": [
+          "org",
+          "since",
+          "until",
+          "sections",
+          "read_rows"
         ]
       }
     },

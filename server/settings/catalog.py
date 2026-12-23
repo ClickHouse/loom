@@ -5949,7 +5949,8 @@ class ModelSettings(BaseModel):
     # --- defaults ---------------------------------------------------------------
     # The deployment's LLM: memory extraction, rerank and every job whose own model
     # setting (the other *_model settings) is left "". Empty takes the resolved
-    # provider's default model (gpt-6-luna / claude-sonnet-5-5 / qwen2.5:3b / fake-echo-1).
+    # provider's default model (gpt-6-luna / claude-sonnet-5-5 /
+    # qwen3:4b-instruct-2507-q4_K_M / fake-echo-1).
     llm_model: str = ""
     # The assistant's model, required for real providers. The fake route defaults to fake-echo-1.
     assistant_model: Annotated[str, LIVE] = ""
@@ -6276,6 +6277,14 @@ class ObservabilitySettings(BaseModel):
     # Seconds between audit verifier passes while closed windows wait to be verified
     # (a catch-up), instead of `audit_verifier_interval_seconds`.
     audit_verifier_behind_interval_seconds: int = Field(default=60, ge=1)
+    # Most days one evidence pack (`compliance.export`) covers; a wider window is refused
+    # with its size and this one, 1 to 1096.
+    compliance_export_max_window_days: Annotated[int, LIVE] = Field(default=366, ge=1, le=1096)
+    # Most bytes one evidence pack holds, estimated before it starts and counted while it
+    # streams; a larger pack is refused or cut short, 64 MiB to 20 GiB.
+    compliance_export_max_bytes: Annotated[int, LIVE] = Field(
+        default=2_147_483_648, ge=67_108_864, le=21_474_836_480
+    )
 
     # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
     # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -7485,13 +7494,20 @@ class ProviderSettings(ModelSettings):
     # does not take it refuses it once and is not sent it again.
     llm_anthropic_effort: str = ""
     # Most output tokens a call adds over the caller's cap for a model's hidden
-    # reasoning. The reserve per model is learned from the reasoning tokens its
-    # replies report (twice the most it has spent) and capped here.
+    # reasoning, and what a cut reply's re-send adds over that cap. A model's reserve is
+    # learned in each process: twice the most reasoning its replies report, or 2,048 after
+    # a cut reply that showed reasoning and reported no count, or after a 400 that says the
+    # cap ran out (not on Vertex AI, which learns only a reported count), at most this. The
+    # native Bedrock client adds no reserve and re-sends no cut reply. 0 adds no reserve
+    # and re-sends no cut reply.
     llm_hidden_reasoning_reserve_max: int = Field(16384, ge=0)
     # Seconds an LLM call waits for its reply. Generous for hosted models, where only a
     # hung connection reaches it; a model server on a CPU can need longer (the local
-    # preset sets 900). It bounds each attempt, which llm_retry_total_s never cuts. Calls
-    # that must be fast set their own, shorter deadline (HyDE, search budgets).
+    # preset sets 1800). On Bedrock and Vertex AI it bounds the whole call, its re-send
+    # included; on the other providers it bounds each request, so an attempt that
+    # re-sends (a refusal, a cut reply) waits up to it for each. llm_retry_total_s never
+    # cuts an attempt. Calls that must be fast set their own, shorter deadline (HyDE,
+    # search budgets).
     llm_request_timeout_s: float = Field(300.0, gt=0)
     # Seconds an LLM call and its retries may take before it fails PROVIDER_UNAVAILABLE,
     # the fallback model included; an attempt in flight keeps llm_request_timeout_s.
@@ -8434,8 +8450,8 @@ class StorageSettings(BaseModel):
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
     # commit queued behind a migration's ALTER waits. A memory with more revisions is a
     # page of its own, and a user page also scans the consolidated heads of those
-    # namespaces. It also bounds a page of a user erasure's verifier rewrite
-    # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
+    # namespaces. It also bounds a page of a user erasure's principal rewrite
+    # (`pg_memory_principals.scrub`): the heads of any writer, and as many commits, that one
     # transaction rewrites while holding those heads' locks, so a commit of one of them
     # waits for that page, and each page is followed by a wait for the publishers that
     # may still send a row it rewrote.
@@ -9251,6 +9267,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # account lock, the row read and one insert. Not measured.
     "collection.settings_set": 800,
     "collection.move": 80,
+    # An evidence pack's plan: a count over each section's window, up to 1096 days.
+    "compliance.export": 2000,
     "conflicts.allowlist_list": 80,
     "conflicts.allowlist_remove": 80,
     "conflicts.list": 80,

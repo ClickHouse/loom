@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
+from urllib.parse import quote
 
 from clickhouse_connect.driver.binding import format_bind_value
 
@@ -28,6 +29,10 @@ from server.core.hashing import valid_unicode
 # Half the server's default field limit: room for the driver's quoting and for a
 # server configured lower.
 FIELD_BYTES = 64 * 1024  # not a setting: follows ClickHouse's default field limit
+# The bytes one statement's parameters may take in its URL, percent-encoded: half of
+# ClickHouse's `http_max_uri_size` (1 MiB), which leaves room for the statement's text, its
+# other parameters and a server configured lower.
+URL_PARAM_BYTES = 512 * 1024  # not a setting: follows ClickHouse's default URI limit
 
 
 def _utf8_len(text: str) -> int:
@@ -43,6 +48,14 @@ def rendered_width(value: object) -> int:
     that separates it from its neighbour. Bytes, as the field is measured: a CJK
     character is three of them."""
     return _utf8_len(format_bind_value(value, top_level=False)) + 2
+
+
+def url_width(value: object) -> int:
+    """The bytes `value` adds to a bound list parameter that rides a URL: its rendering and
+    the `, ` that separates it from its neighbour, every byte but an unreserved one
+    percent-encoded, as no client encodes more."""
+    text = format_bind_value(value, top_level=False) + ", "
+    return len(quote(text.encode("utf-8", "surrogatepass"), safe=""))
 
 
 def chunks_multi[T](
@@ -155,6 +168,16 @@ def one_of[T](
     empty parameter, which keeps no row."""
     terms, params = _terms(values, name, of, f"{column} IN ")
     return _joined(terms, "OR"), params
+
+
+def one_of_by_statement[T](
+    column: str, values: Sequence[T], name: str, *, of: str = "String"
+) -> Iterator[tuple[str, dict[str, list[T]]]]:
+    """`one_of` over `values` cut into as few statements as carry them in their URL
+    (`URL_PARAM_BYTES`), for a statement whose parameters ride it, such as a mutation: the
+    SQL and the parameters of each, in order. No values yield none."""
+    for part in chunks_multi(values, widths=lambda v: (url_width(v),), limit=URL_PARAM_BYTES):
+        yield one_of(column, part, name, of=of)
 
 
 def has_one_of[T](

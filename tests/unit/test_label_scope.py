@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -151,6 +152,51 @@ def test_a_readable_shadow_renders_its_label_sets_and_key_sql_names_it() -> None
     assert keys == {"lk_n": ["t", "t~derived"]}
     assert label_scope.admits({"namespace": "t~derived", "label_set_id": 9}, scope)
     assert not label_scope.admits({"namespace": "t~derived", "label_set_id": 4}, scope)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        LabelScope(targets=("t",)),
+        LabelScope(targets=("t",), unheld={"t": ("r#0:public",)}),
+        LabelScope(targets=("t",), summary_unread=True),
+        LabelScope(targets=("t",), shadows={"t~derived": (5,)}),
+        LabelScope(targets=("t",), shadows={"u~derived": (5,)}),
+        LabelScope(targets=None, shadows={"t~derived": (5,)}),
+        LabelScope(targets=None, unheld={"t": ("r#0:public",)}),
+    ],
+)
+def test_a_scope_reads_labels_exactly_when_its_condition_holds_a_label_column(
+    scope: LabelScope,
+) -> None:
+    """Fails when `reads_labels` disagrees with the condition: a read that skips `FINAL`
+    while its condition reads a label column applies it to an older version of a key."""
+    sql = label_scope.namespaces_sql(scope, {})
+    assert scope.reads_labels == ("reach_removed" in sql or "label_set_id" in sql)
+
+
+def _rendered(scope: LabelScope) -> str:
+    params: dict[str, Any] = {}
+    return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))
+
+
+def test_two_scopes_share_a_cache_key_only_when_they_render_one_condition() -> None:
+    """Fails when the order a loader built a scope's mappings in moves its cache key, or
+    when a field that changes the condition does not."""
+    one = LabelScope(targets=("a", "b"), unheld={"a": ("x#0:public",), "b": ("y#0:public",)})
+    same = LabelScope(targets=("a", "b"), unheld={"b": ("y#0:public",), "a": ("x#0:public",)})
+    assert one.cache_key == same.cache_key and hash(one.cache_key) == hash(same.cache_key)
+    assert _rendered(one) == _rendered(same)
+    unread = LabelScope(targets=("a", "b"), unheld=one.unheld, summary_unread=True)
+    others = [
+        LabelScope(targets=("a",), unheld=one.unheld),
+        LabelScope(targets=("a", "b"), unheld={"a": ("x#0:public",)}),
+        unread,
+        LabelScope(targets=("a", "b"), unheld=one.unheld, shadows={"a~derived": (5,)}),
+        replace(unread, allowed=frozenset({"x#0"})),
+    ]
+    scopes = [one, *others]
+    assert len({_rendered(s) for s in scopes}) == len({s.cache_key for s in scopes}) == len(scopes)
 
 
 def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> None:

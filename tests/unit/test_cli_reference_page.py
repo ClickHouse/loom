@@ -17,7 +17,7 @@ from loom import cli_docs, cli_docs_files
 from scripts.codegen import docs_reference as gen
 from server.cli import login
 from server.cli._client import SERVER_PLACEHOLDER
-from server.cli.login import SDK_COMMANDS
+from server.cli.login import SDK_COMMANDS, SHARED_FAMILIES
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit._docs_tables import table
 from tests.unit.markdown_links import FENCE, HEADING, anchors
@@ -80,14 +80,16 @@ def test_every_row_has_three_cells() -> None:
 def test_the_sdk_commands_follow_compliance_at_the_top() -> None:
     """The page says the SDK's commands follow `loom compliance` at the top, from
     `loom login`, as `loom --help` lists them: the server's `compliance` parser is
-    registered first so an SDK command of that name never replaces it."""
+    registered first so the SDK's family of that name (`SHARED_FAMILIES`) never replaces
+    it, and is listed once."""
     top_level = next(
         list(argument["subcommands"])
         for argument in TREE["arguments"]
         if argument.get("subcommands")
     )
+    sdk_only = [name for name in SDK_COMMANDS if name not in SHARED_FAMILIES]
     assert top_level[0] == "compliance"
-    assert top_level[1 : 1 + len(SDK_COMMANDS)] == list(SDK_COMMANDS)
+    assert top_level[1 : 1 + len(sdk_only)] == sdk_only
     assert top_level[1] == "login"
 
 

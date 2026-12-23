@@ -482,9 +482,11 @@ def _mock_mining(monkeypatch: pytest.MonkeyPatch, w: _World) -> None:
         read_deadline: float,
         may_write: Any,
         writes: Any,
+        notice_checked: bool,
     ) -> Any:
         assert (org, ns, dry_run) == (ORG, NS, False) and read_deadline > 0
-        assert may_write()
+        # The leg left out the Slack documents a channel's notice holds back.
+        assert may_write() and notice_checked
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         cost_accumulator.report_llm("m", 10, 5)
         answer = w.mine_answer
@@ -5060,6 +5062,9 @@ def test_a_slack_document_is_mined_once_its_last_message_is_six_hours_old() -> N
     ripe = source_sync._ripe_of(slack_src, now)
     assert [d["source_uri"] for d in source_sync._unmined([young, old], {}, ripe=ripe)] == ["u2"]
     assert len(source_sync._unmined([young, old], {})) == 2
+    # A document its channel's notice holds back is not mined, however quiet.
+    held = source_sync._ripe_of(slack_src, now, {"u2"})
+    assert source_sync._unmined([young, old], {}, ripe=held) == []
     gdrive = KnowledgeSource(ORG, NS, "docs", "gdrive", "id-docs")
     assert source_sync._ripe_of(gdrive, now) is None
 
@@ -5158,7 +5163,7 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
     now = datetime.now(UTC)
 
     def _thread(ts: str, last: datetime) -> str:
-        uri = f"slack://T1/C1/{ts}"
+        uri = f"slack://T0ACME01/C1/{ts}"
         world.docs[uri] = {
             "actor": SYNC_WORKER_ACTOR,
             "tags": [source_tag("chat")],
@@ -5172,6 +5177,10 @@ def test_a_slack_source_s_documents_are_mined_once_quiet_and_another_kind_s_at_o
 
     settled = _thread("1765700000.000100", now - timedelta(hours=7))
     going = _thread("1765710000.000100", now - timedelta(hours=1))
+    # Its channel's members were told that a model reads it.
+    entry = {"read_from": "2026-12-01T00:00:00+00:00", "status": "ok", "mining_notice": "named"}
+    detail = {"slack_channels": {"C1": entry}}
+    world.states["chat"] = {"state_value": "", "detail": json.dumps(detail)}
     asyncio.run(source_sync.run_sync())
     mined = [uri for uri, _, _ in world.mined]
     assert settled in mined and DOC1 in mined and going not in mined
