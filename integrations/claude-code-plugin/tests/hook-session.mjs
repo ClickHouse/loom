@@ -30,6 +30,35 @@ function contextOf(event, { script, code, stdout, stderr }) {
   }
 }
 
+/** What `run` resolves to, once `clean` has run after it. When both fail, the fault is `run`'s,
+ *  where a `finally` would throw `clean`'s. */
+export async function cleanedUp(run, clean) {
+  const [ran] = await Promise.allSettled([run()]);
+  const [cleaned] = await Promise.allSettled([clean()]);
+  for (const { status, reason } of [ran, cleaned]) if (status === "rejected") throw reason;
+  return ran.value;
+}
+
+/** The directory of a plugin whose hooks at each event of `hooks` run the given scripts, until
+ *  the test ends. */
+export function scriptedPlugin(t, hooks) {
+  const plugin = fs.mkdtempSync(path.join(os.tmpdir(), "loom-hook-session-"));
+  t.after(() => fs.rmSync(plugin, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(plugin, "hooks"));
+  const wired = {};
+  for (const [event, scripts] of Object.entries(hooks)) {
+    const names = scripts.map((code, i) => {
+      const name = `${event}-${i}.mjs`;
+      fs.writeFileSync(path.join(plugin, "hooks", name), code);
+      return name;
+    });
+    const args = names.map((name) => [`\${CLAUDE_PLUGIN_ROOT}/hooks/${name}`]);
+    wired[event] = [{ hooks: args.map((argv) => ({ type: "command", command: "node", args: argv })) }];
+  }
+  fs.writeFileSync(path.join(plugin, "hooks", "hooks.json"), JSON.stringify({ hooks: wired }));
+  return plugin;
+}
+
 /** A session of the plugin in the directory `plugin`, in the checkout `cwd` (a new empty
  *  directory by default). `env` is added to its home, temp directory and PATH, so it names
  *  the server and the token. `requests`: how many requests the server has had. `origin`: the
@@ -68,14 +97,11 @@ export async function openSession({ plugin, cwd, env = {}, sessionId, origin = "
     },
     /** The detached processes the hooks left are done, and the server hears nothing more. */
     settled: () => settled(tmp, requests),
-    async close() {
-      try {
-        await session.settled();
-      } finally {
-        // A process that never settled may still be writing.
-        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-      }
-    },
+    // A process that never settled may still be writing.
+    close: () =>
+      cleanedUp(session.settled, () =>
+        fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
+      ),
   };
   return session;
 }

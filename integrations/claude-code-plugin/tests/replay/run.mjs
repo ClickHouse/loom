@@ -1,17 +1,19 @@
 // Replays recall through the plugin's shipped hooks: two scripted sessions by mode, and the
 // labelled failed commands of ../fixtures/error-recall.json, each a session of its own. The
 // measures are the packs asked for, the characters and records added, and whether a failure
-// brought its stored fix. recall-replay.test.mjs asserts the GATES over the stub server.
+// brought its stored fix. Over the stub server, ../recall-replay.test.mjs asserts SESSION_GATES
+// and failures.test.mjs FAILURE_GATES.
 //
 //   node tests/replay/run.mjs
 //   LOOM_API_KEY=<token> node tests/replay/run.mjs --server <url> [--seed]
 //
 // With `--server` that server answers each recall: the stub ranks by shared words, so its
 // numbers show the hooks' own gates alone. `--seed` first saves the notes in two new
-// namespaces, whose names it prints; without it LOOM_NAMESPACE names the first of an earlier
-// run. Prints one JSON object on stdout and a table on stderr. Exits 0 when every gate holds,
-// 1 when one does not, and 2, with no numbers, when the run is not valid: a hook failed, or
-// the server refused a recall, answered it in part or answered too late.
+// namespaces, whose names it prints and which it leaves on the server; without it
+// LOOM_NAMESPACE names the first of an earlier run. Prints one JSON object on stdout and a
+// table on stderr. Exits 0 when every gate holds, 1 when one does not, and 2, with no numbers,
+// when the run is not valid: a hook failed, or the server refused a recall, answered it in
+// part or answered too late.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,7 +24,7 @@ import { errorAsk } from "../../lib/error-signature.mjs";
 import { decodeTokenClaims, okBody, postBoundedResult } from "../../lib/loom-client.mjs";
 import { recallCounts } from "../../lib/recall-gate.mjs";
 import { readLog } from "../../lib/session-log.mjs";
-import { openSession } from "../hook-session.mjs";
+import { cleanedUp, openSession } from "../hook-session.mjs";
 import { withTmpdir } from "../host-env.mjs";
 import { recalledKeys } from "../recalled-block.mjs";
 import { score } from "../topic-score.mjs";
@@ -47,8 +49,15 @@ const ERROR_ON = { LOOM_ERROR_RECALL: "on" };
 /** The sessions that run at once: a hook that waits for a processor misses its deadline. */
 const AT_ONCE = Math.min(8, os.cpus().length);
 
-/** The triggers a prompt's request names; an error's is `error`, a subagent's start's `subagent`. */
-const PROMPT_TRIGGERS = ["first_prompt", "prompt", "topic", "compaction"];
+/** What the trigger of a request for memory counts as. */
+const COUNTED_AS = {
+  first_prompt: "packs",
+  prompt: "packs",
+  topic: "packs",
+  compaction: "packs",
+  error: "errorRecalls",
+  subagent: "subagentRecalls",
+};
 // A recall in a hook's context: its first line, its block, and the line that closes pointers.
 const RECALL =
   /^Loom recall for this (prompt|error):[^]*?^<\/loom-recalled-data[^\n]*(?:\nRead one in full with [^\n]*)?/gm;
@@ -86,8 +95,10 @@ async function play(script, { session, sessionId, stub }) {
       compactions += 1;
     }
     const agent = fields.agent_id ?? "";
-    const kind = event === "SubagentStart" && { kind: "subagent" };
-    shown.push(...recallsIn(context).map((recall) => ({ turn, compactions, agent, ...recall, ...kind })));
+    for (const recall of recallsIn(context)) {
+      const kind = event === "SubagentStart" ? "subagent" : recall.kind;
+      shown.push({ turn, compactions, agent, ...recall, kind });
+    }
   }
   const packs = stub.requests.filter(({ op }) => op === "context.pack");
   const [silent, calls] = withTmpdir(session.tmp, () => [
@@ -96,54 +107,51 @@ async function play(script, { session, sessionId, stub }) {
   ]);
   // A recall that was cut short adds nothing, which says nothing about the hook's own rule.
   if (calls.some(({ a }) => !a)) throw new Error("the server answered a recall too late");
-  for (const { status, answer } of packs) {
+  const asked = { packs: 0, errorRecalls: 0, subagentRecalls: 0 };
+  for (const { status, answer, headers } of packs) {
     if (status !== 200) throw new Error(`the server answered a recall with ${status}: ${JSON.stringify(answer)}`);
     // Past its own deadline, or with a search that failed, the server answers with what it has.
     if (answer.coverage?.complete === false)
       throw new Error(`the server answered a recall in part: ${answer.coverage.summary}`);
+    const trigger = headers["x-loom-recall-trigger"];
+    // Left out of the counts, it would pass for a hook that asked nothing.
+    if (!COUNTED_AS[trigger]) throw new Error(`a recall names the trigger ${trigger}, which no count holds`);
+    asked[COUNTED_AS[trigger]] += 1;
   }
-  const startedBy = (...triggers) =>
-    packs.filter(({ headers }) => triggers.includes(headers["x-loom-recall-trigger"])).length;
   const chars = { prompt: 0, error: 0, subagent: 0 };
   for (const recall of shown) chars[recall.kind] += recall.chars;
-  return {
-    packs: startedBy(...PROMPT_TRIGGERS),
-    errorRecalls: startedBy("error"),
-    subagentRecalls: startedBy("subagent"),
-    chars,
-    shown,
-    silent,
-  };
+  return { ...asked, chars, shown, silent };
 }
 
-/** Play `script` as one session of its own. `own`, `confident` and `server` are startStub's
- *  `own`, `confident` and {upstream, env}. Resolves to the requests for memory by what
- *  started them (`packs`, `errorRecalls`, `subagentRecalls`), the characters added by kind,
- *  what each recall `shown` added, at which turn and after how many compactions, and the
- *  prompts that got nothing (`silent`), by reason. */
-export async function replay({ script, own, confident, env, server = {} }) {
+/** Play `script` as one session of its own, of the plugin in the directory `plugin`. `own`,
+ *  `confident` and `server` are startStub's `own`, `confident` and {upstream, env}. Resolves
+ *  to the requests for memory by what started them (`packs`, `errorRecalls`,
+ *  `subagentRecalls`), the characters added by kind, what each recall `shown` added, at which
+ *  turn and after how many compactions, and the prompts that got nothing (`silent`), by
+ *  reason. */
+export async function replay({ script, own, confident, env, server = {}, plugin = PLUGIN }) {
   const stub = await startStub({ notes: NOTES, own, confident, upstream: server.upstream });
-  const sessionId = randomUUID();
-  const session = await openSession({
-    plugin: PLUGIN,
-    env: {
-      LOOM_API_KEY: "test-token",
-      LOOM_NAMESPACE: "acme",
-      // A script that threw, or that its launcher no longer waited for, says so on stderr.
-      LOOM_HOOK_DEBUG: "on",
-      ...server.env,
-      ...env,
-      LOOM_BASE_URL: stub.url,
-    },
-    sessionId,
-    requests: () => stub.requests.length,
-  });
-  // The first fault is the one thrown, and the stub closes after any: open, it holds the process.
-  const [played] = await Promise.allSettled([play(script, { session, sessionId, stub })]);
-  const [closed] = await Promise.allSettled([session.close()]);
-  await stub.close();
-  for (const { status, reason } of [played, closed]) if (status === "rejected") throw reason;
-  return played.value;
+  try {
+    const sessionId = randomUUID();
+    const session = await openSession({
+      plugin,
+      env: {
+        LOOM_API_KEY: "test-token",
+        LOOM_NAMESPACE: "acme",
+        // A script that threw, or that its launcher no longer waited for, says so on stderr.
+        LOOM_HOOK_DEBUG: "on",
+        ...server.env,
+        ...env,
+        LOOM_BASE_URL: stub.url,
+      },
+      sessionId,
+      requests: () => stub.requests.length,
+    });
+    return await cleanedUp(() => play(script, { session, sessionId, stub }), session.close);
+  } finally {
+    // Open, the stub holds the process.
+    await stub.close();
+  }
 }
 
 /** `run` over `items`, `atOnce` of them at a time, in their order. After a fault no other starts. */
@@ -175,8 +183,9 @@ const failureStep = ({ command, output, is_interrupt }, fields = {}) => ({
 const noteOf = ({ note, fix }, i) => note && { key: fix ?? `wrong/${i}`, text: note, by: "dana", date: "2026-11-20" };
 /** The stored notes by key. */
 const TEXTS = new Map([...NOTES, ...FAILURES.map(noteOf)].filter(Boolean).map(({ key, text }) => [key, text]));
-/** Whether the note of a failure is close to it: it names the command that failed, or the
- *  port, package or variable of the error. Never for an interrupted command, which asks nothing. */
+/** Whether the note of a failure is close to it: it holds the name of the command that failed,
+ *  or the number or word of the error's port, package or variable, whatever it says of it.
+ *  Never for an interrupted command, which asks nothing. */
 export function hasCloseNote({ command, output, is_interrupt, note = "" }) {
   const payload = { tool_name: "Bash", tool_input: { command }, error: output, is_interrupt };
   const { cause, tokens } = errorAsk(payload) ?? { tokens: [] };
@@ -185,7 +194,7 @@ export function hasCloseNote({ command, output, is_interrupt, note = "" }) {
 }
 
 /** Every labelled failure with how often it `asked` memory and the `key` it was shown. */
-const replayFailures = (server) =>
+const replayEach = (server) =>
   inTurns(
     FAILURES,
     async (row, i) => {
@@ -203,8 +212,9 @@ const replayFailures = (server) =>
 
 /** The first of `rows`, failures that brought their fix, twice in a session: in the main
  *  thread (`twice`), in a subagent and then in the main thread (`subagent`), and on both sides
- *  of a compaction (`compacted`); and six of them in one session (`six`), the first with a
- *  note longer than a record may be. */
+ *  of a compaction (`compacted`); and up to six of them in one session (`six`, with how many
+ *  `failed`). The stub gives the first of the six a note longer than a record may be, which a
+ *  real server does not hold. */
 async function replayRepeats(rows, server) {
   const own = noteOf(rows[0]);
   const steps = rows.slice(0, 6).map((row) => failureStep(row));
@@ -221,13 +231,14 @@ async function replayRepeats(rows, server) {
     (session) => replay({ ...session, confident: true, env: ERROR_ON, server: server.fixes }),
     server,
   );
-  return Object.fromEntries(Object.keys(cases).map((name, i) => [name, results[i]]));
+  const repeats = Object.fromEntries(Object.keys(cases).map((name, i) => [name, results[i]]));
+  return { ...repeats, six: { ...repeats.six, failed: steps.length } };
 }
 
-/** Every replay, for the GATES. `server`: what answers the failures without a fix and the
- *  sessions (`notes`), and those with one (`fixes`), and how many sessions it takes `atOnce`;
- *  the stub by default. */
-export async function measure(server = {}) {
+/** The scripted sessions, for SESSION_GATES. `server`: what answers them and the failures
+ *  without a fix (`notes`), and the failures with one (`fixes`), and how many sessions it takes
+ *  `atOnce`; the stub by default. */
+export async function replaySessions(server = {}) {
   const cases = Object.keys(MODES).flatMap((mode) => ["off", "on"].map((error) => ({ mode, error, script: SESSION })));
   cases.push({ mode: "topic", error: "off", script: NINE_TOPICS });
   const first = SESSION.find(({ event }) => event === "UserPromptSubmit");
@@ -243,10 +254,15 @@ export async function measure(server = {}) {
   const [nineTopics, resumed] = results.slice(-2);
   const sessions = results.slice(0, -2);
   if (!sessions.some(({ packs }) => packs)) throw new Error("no prompt asked for a recall");
-  const failures = await replayFailures(server);
+  return { sessions, nineTopics, resumed };
+}
+
+/** The labelled failures, for FAILURE_GATES. `server` is replaySessions's. */
+export async function replayFailures(server = {}) {
+  const failures = await replayEach(server);
   const fixed = failures.filter(({ fix, key }) => fix && key === fix);
   if (!fixed.length) throw new Error("no failure brought its fix");
-  return { sessions, nineTopics, resumed, failures, repeats: await replayRepeats(fixed, server) };
+  return { failures, repeats: await replayRepeats(fixed, server) };
 }
 
 /** What the failures brought: those without a fix, those of them with a close and wrong note
@@ -280,14 +296,21 @@ function givenAgain({ shown }) {
   return again;
 }
 
-/** Whether a recall of a session in `mode` adds more than its kind may. */
-const tooLong = (mode, { kind, chars, recordChars }) =>
-  kind === "error" ? recordChars > 800 : chars > 1600 || (mode === "pointers" && recordChars > 700);
+/** The recalls of a session that add more than their kind may. */
+const tooLong = (session) =>
+  session.shown
+    .filter(({ kind, chars, recordChars }) =>
+      kind === "error" ? recordChars > 800 : chars > 1600 || (session.mode === "pointers" && recordChars > 700),
+    )
+    .map(
+      ({ kind, chars, recordChars }) => `${nameOf(session)}: ${kind}, ${chars} characters, ${recordChars} of records`,
+    );
 
 const lookups = ({ errorRecalls, shown }) => `${errorRecalls} lookups, ${shown.length} records`;
 
-/** What the replays hold, by name: each gate gives the faults it finds in measure's result. */
-export const GATES = {
+/** What the scripted sessions hold, by name: each gate gives the faults it finds in the result
+ *  of replaySessions. */
+export const SESSION_GATES = {
   "topic adds at most four packs to first, and one for each compaction": ({ sessions }) => {
     const packsOf = (mode) => sessions.find((s) => s.mode === mode && s.error === "off").packs;
     const compactions = SESSION.filter(({ event }) => event === "PreCompact").length;
@@ -296,17 +319,8 @@ export const GATES = {
   },
   "past four topics more, a session is silent": ({ nineTopics: { packs, silent } }) =>
     packs === 5 && silent.limit === 4 ? [] : [`${packs} packs, silent ${JSON.stringify(silent)}`],
-  "a pack is at most 1,600 characters, pointers 700, an error's record 800": ({ sessions, repeats: { six } }) =>
-    [...sessions, { mode: "six failures", error: "on", ...six }].flatMap((session) =>
-      session.shown
-        .filter((recall) => tooLong(session.mode, recall))
-        .map(
-          ({ kind, chars, recordChars }) =>
-            `${nameOf(session)}: ${kind}, ${chars} characters, ${recordChars} of records`,
-        ),
-    ),
-  "an agent looks up five failures of a session at most": ({ repeats: { six } }) =>
-    six.errorRecalls === 5 ? [] : [`${six.errorRecalls} lookups`],
+  "a pack is at most 1,600 characters, pointers 700, an error's record 800": ({ sessions }) =>
+    sessions.flatMap(tooLong),
   "no record is given twice between two compactions, except once by an error": ({ sessions }) =>
     sessions.flatMap((session) => givenAgain(session).map((key) => `${nameOf(session)}: ${key}`)),
   "after a compaction a record may come again": ({ sessions }) => {
@@ -331,6 +345,10 @@ export const GATES = {
       ? []
       : [`${subagentRecalls} starts asked`, ...shown.map(({ kind, keys }) => `${kind}: ${keys}`)];
   },
+};
+
+/** What the labelled failures hold, as SESSION_GATES, over the result of replayFailures. */
+export const FAILURE_GATES = {
   "the plain assertion failures send nothing, nor does an interrupted command": ({ failures }) =>
     failures
       .filter((row) => row.asked && (row.class === "assertion" || row.is_interrupt))
@@ -345,6 +363,10 @@ export const GATES = {
     const missed = failures.filter((row) => row.fix && row.key !== row.fix);
     return fix.n >= fix.of * 0.7 ? [] : missed.map(({ command, key }) => `${command}: ${key || "nothing"}`);
   },
+  "failures in a row bring records of at most 800 characters": ({ repeats: { six } }) =>
+    tooLong({ mode: "six failures", error: "on", ...six }),
+  "an agent looks up five failures of a session at most": ({ repeats: { six } }) =>
+    six.errorRecalls === Math.min(5, six.failed) ? [] : [`${six.errorRecalls} lookups of ${six.failed} failures`],
   "a failure is looked up once": ({ repeats: { twice } }) =>
     twice.errorRecalls === 1 && twice.shown.length === 1 ? [] : [lookups(twice)],
   "a subagent's lookup leaves the main thread its own": ({ repeats: { subagent } }) =>
@@ -353,9 +375,9 @@ export const GATES = {
     compacted.errorRecalls === 2 && compacted.shown.length === 2 ? [] : [lookups(compacted)],
 };
 
-/** The gates measure's result does not hold, each with its faults. */
+/** The gates that what was `measured` does not hold, each with its faults. */
 const broken = (measured) =>
-  Object.entries(GATES)
+  Object.entries({ ...SESSION_GATES, ...FAILURE_GATES })
     .map(([gate, faultsIn]) => ({ gate, faults: faultsIn(measured) }))
     .filter(({ faults }) => faults.length);
 
@@ -366,39 +388,34 @@ function topicGate() {
   return measured;
 }
 
-/** What a run prints as JSON: the shown records by number, and every gate that broke. */
-export function report(measured) {
-  const { noFix, closeNote, fix, wrong } = rates(measured.failures);
+/** What a run prints as JSON of the sessions: the shown records by number. */
+export const sessionNumbers = ({ sessions }) =>
+  sessions.map(({ mode, error, packs, errorRecalls, subagentRecalls, chars, shown, silent }) => ({
+    mode,
+    error_recall: error,
+    packs,
+    error_recalls: errorRecalls,
+    subagent_recalls: subagentRecalls,
+    records: shown.reduce((sum, { keys }) => sum + keys.length, 0),
+    chars,
+    silent,
+  }));
+
+/** What a run prints as JSON of the failures. */
+export function failureNumbers({ failures }) {
+  const { noFix, closeNote, fix, wrong } = rates(failures);
   return {
-    topic_gate: topicGate(),
-    sessions: measured.sessions.map(({ mode, error, packs, errorRecalls, subagentRecalls, chars, shown, silent }) => ({
-      mode,
-      error_recall: error,
-      packs,
-      error_recalls: errorRecalls,
-      subagent_recalls: subagentRecalls,
-      records: shown.reduce((sum, { keys }) => sum + keys.length, 0),
-      chars,
-      silent,
-    })),
-    failures: {
-      no_fix: noFix,
-      close_note: closeNote,
-      fix,
-      wrong: wrong.map(({ command, fix, key }) => ({ command, fix, key })),
-    },
-    broken: broken(measured),
+    no_fix: noFix,
+    close_note: closeNote,
+    fix,
+    wrong: wrong.map(({ command, fix, key }) => ({ command, fix, key })),
   };
 }
 
-/** `report`'s numbers as a table. */
-export function table({ topic_gate: gate, sessions, failures, broken }) {
+/** The numbers of sessionNumbers as a table. */
+export function sessionTable(sessions) {
   const row = (cells) => cells.map((cell, i) => (i ? String(cell).padStart(9) : String(cell).padEnd(24))).join("");
-  const percent = ({ n, of }) => `${n} of ${of} (${((100 * n) / of).toFixed(1)}%)`;
-  const two = (x) => x.toFixed(2);
   return [
-    `topic gate, held-out prompts: precision ${two(gate.precision)}, recall ${two(gate.recall)}, quiet ${two(gate.quiet)}`,
-    "",
     row(["20 turns", "packs", "errors", "starts", "records", "chars"]),
     ...sessions.map((s) =>
       row([
@@ -410,11 +427,29 @@ export function table({ topic_gate: gate, sessions, failures, broken }) {
         s.chars.prompt + s.chars.error + s.chars.subagent,
       ]),
     ),
+  ].join("\n");
+}
+
+/** The numbers of failureNumbers as lines. */
+export function failureTable({ no_fix: noFix, close_note: closeNote, fix, wrong }) {
+  const percent = ({ n, of }) => `${n} of ${of} (${((100 * n) / of).toFixed(1)}%)`;
+  return [
+    `failures without a fix that brought a note: ${percent(noFix)}`,
+    `  those with a close and wrong note:        ${percent(closeNote)}`,
+    `failures with a fix that brought it:        ${percent(fix)}`,
+    ...wrong.map(({ command, fix, key }) => `  wrong: ${command}: ${key}, not ${fix}`),
+  ].join("\n");
+}
+
+/** What a run printed as JSON, as a table. */
+function table({ topic_gate: { precision, recall, quiet }, sessions, failures, broken }) {
+  const [p, r, q] = [precision, recall, quiet].map((x) => x.toFixed(2));
+  return [
+    `topic gate, held-out prompts: precision ${p}, recall ${r}, quiet ${q}`,
     "",
-    `failures without a fix that brought a note: ${percent(failures.no_fix)}`,
-    `  those with a close and wrong note:        ${percent(failures.close_note)}`,
-    `failures with a fix that brought it:        ${percent(failures.fix)}`,
-    ...failures.wrong.map(({ command, fix, key }) => `  wrong: ${command}: ${key}, not ${fix}`),
+    sessionTable(sessions),
+    "",
+    failureTable(failures),
     ...broken.map(({ gate, faults }) => `BROKEN ${gate}:\n  ${faults.join("\n  ")}`),
   ].join("\n");
 }
@@ -446,7 +481,7 @@ async function realServer(url, seed) {
   // Its answers have a deadline too: one session asks it at a time.
   const server = { notes: at(name), fixes: at(`${name}-fixes`), atOnce: 1 };
   if (seed) {
-    console.error(`the notes are in the namespaces ${name} and ${name}-fixes`);
+    console.error(`the notes are in the namespaces ${name} and ${name}-fixes, which this run leaves on the server`);
     // The note of an interrupted command would fix it, and so another row's failure too.
     const asked = FAILURES.map((row, i) => [row, i]).filter(([row]) => row.note && !row.is_interrupt);
     const notesOf = (fixes) => asked.filter(([{ fix }]) => Boolean(fix) === fixes).map(([row, i]) => noteOf(row, i));
@@ -456,12 +491,20 @@ async function realServer(url, seed) {
   return server;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// Node resolves a symlink in import.meta.url and leaves it in argv.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { values } = parseArgs({ options: { server: { type: "string" }, seed: { type: "boolean" } } });
     if (values.seed && !values.server) throw new Error("--seed needs --server <url>");
     const url = values.server?.replace(/\/+$/, "");
-    const printed = report(await measure(url === undefined ? {} : await realServer(url, values.seed)));
+    const server = url === undefined ? {} : await realServer(url, values.seed);
+    const measured = { ...(await replaySessions(server)), ...(await replayFailures(server)) };
+    const printed = {
+      topic_gate: topicGate(),
+      sessions: sessionNumbers(measured),
+      failures: failureNumbers(measured),
+      broken: broken(measured),
+    };
     console.log(JSON.stringify(printed));
     console.error(table(printed));
     process.exitCode = printed.broken.length ? 1 : 0;

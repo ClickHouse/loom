@@ -688,7 +688,7 @@
     "fix": null
   },
   {
-    "class": "variable",
+    "class": "disk",
     "command": "cp .env.example .env && docker compose up",
     "output": "cp: cannot stat '.env.example': No such file or directory",
     "note": "docker compose up starts six containers.",
@@ -696,7 +696,7 @@
     "fix": null
   },
   {
-    "class": "variable",
+    "class": "disk",
     "command": "cat config/dev.json | python -m json.tool && make seed",
     "output": "cat: config/dev.json: No such file or directory\nExpecting value: line 1 column 1 (char 0)",
     "note": "make seed needs an empty database.",

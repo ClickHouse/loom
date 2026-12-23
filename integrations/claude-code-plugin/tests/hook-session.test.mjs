@@ -9,29 +9,16 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { SWITCHES_NOTICE } from "../lib/session-switches.mjs";
-import { openSession } from "./hook-session.mjs";
+import { openSession, scriptedPlugin } from "./hook-session.mjs";
 import { withEnv } from "./host-env.mjs";
 import { startStub } from "./replay/stub.mjs";
 
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
 const json = (text) => JSON.stringify({ hookSpecificOutput: { additionalContext: text } });
 
-/** A session of a plugin whose hooks at each event of `hooks` run the given scripts. */
+/** A session of the scriptedPlugin of `hooks`. */
 async function session(t, hooks) {
-  const plugin = fs.mkdtempSync(path.join(os.tmpdir(), "loom-hook-session-"));
-  t.after(() => fs.rmSync(plugin, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(plugin, "hooks"));
-  const wired = {};
-  for (const [event, scripts] of Object.entries(hooks)) {
-    const names = scripts.map((code, i) => {
-      const name = `${event}-${i}.mjs`;
-      fs.writeFileSync(path.join(plugin, "hooks", name), code);
-      return name;
-    });
-    const args = names.map((name) => [`\${CLAUDE_PLUGIN_ROOT}/hooks/${name}`]);
-    wired[event] = [{ hooks: args.map((argv) => ({ type: "command", command: "node", args: argv })) }];
-  }
-  fs.writeFileSync(path.join(plugin, "hooks", "hooks.json"), JSON.stringify({ hooks: wired }));
+  const plugin = scriptedPlugin(t, hooks);
   const opened = await withEnv({ LOOM_ORG: "mine" }, () =>
     openSession({ plugin, sessionId: "s1", env: { LOOM_API_KEY: "k" } }),
   );
@@ -106,13 +93,27 @@ test("a session has settled once its detached jobs are done", async (t) => {
   await waited;
 });
 
-test("a session that does not settle says what is left, and leaves no directory", async (t) => {
+/** The directory and `close` of a session with a job that never ends. */
+async function unsettled(t) {
   const { tmp, close } = await openSession({ plugin: PLUGIN, sessionId: "s1" });
   fs.writeFileSync(path.join(tmp, "loom-record-Stop-1-2.json"), "{}");
   let now = Date.now();
   t.mock.method(Date, "now", () => (now += 60_000));
-  await assert.rejects(close(), /did not settle: \["loom-record-Stop-1-2\.json"\]/);
-  assert.equal(fs.existsSync(path.dirname(tmp)), false);
+  return { dir: path.dirname(tmp), close };
+}
+const LEFT = /did not settle: \["loom-record-Stop-1-2\.json"\]/;
+
+test("a session that does not settle says what is left, and leaves no directory", async (t) => {
+  const { dir, close } = await unsettled(t);
+  await assert.rejects(close(), LEFT);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test("a session that does not settle says what is left also when its directory is in use", async (t) => {
+  const { dir, close } = await unsettled(t);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.mock.method(fs.promises, "rm", () => Promise.reject(new Error("EBUSY")));
+  await assert.rejects(close(), LEFT);
 });
 
 test("the plugin's own start prints no one-time notice in a checkout whose remote is given", async (t) => {
