@@ -12,21 +12,24 @@ import pytest
 
 from server.memory.app.entity_resolution import _MIN_FUZZY_SCORE, entity_similarity
 from server.memory.domain.entity_blocking import (
-    MAX_CLEN,
+    MAX_FILED_CHARS,
     matched,
     name_keys,
     prefix_range,
     query_keys,
     token_keys,
 )
-from server.memory.domain.graph_quality import canonical_entity_text, identifier_kind
+from server.memory.domain.graph_quality import (
+    MAX_ENTITY_CHARS,
+    canonical_entity_text,
+    identifier_kind,
+)
 from server.memory.store import entity_identity as entity_store
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.insert_encoding import encode_insert
 
-# A map name longer than any write allows: base64, whose `/` make it a file identifier.
-_BLOB = base64.b64encode(random.Random(7).randbytes(52_500)).decode()
+_ALNUM = string.ascii_lowercase + string.digits
 
 
 def _found(new: str, stored: str) -> bool:
@@ -129,17 +132,41 @@ def test_a_new_name_finds_another_spelling_of_itself(new: str, stored: str) -> N
     assert _found(canonical_entity_text(new), canonical_entity_text(stored))
 
 
-def test_a_name_longer_than_the_length_column_is_filed_under_no_key() -> None:
-    assert len(_BLOB) > MAX_CLEN and identifier_kind(_BLOB) == "file"
-    assert name_keys(_BLOB) == []
-    assert entity_store.key_rows("acme", "home", [_BLOB]) == []
+def test_the_longest_filed_name_is_found_by_the_longest_new_name() -> None:
+    stored = "".join(random.Random(7).choices(string.ascii_lowercase, k=MAX_FILED_CHARS))
+    new = stored[:MAX_ENTITY_CHARS]
+    assert canonical_entity_text(new) == new
+    assert _found(new, stored)
 
 
-def test_the_key_rows_of_a_name_at_the_top_of_the_length_column_encode() -> None:
-    top = "".join(random.Random(7).choices(string.ascii_lowercase + string.digits, k=MAX_CLEN))
-    rows = entity_store.key_rows("acme", "home", [top])
+# Map names longer than any write allows. Base64 is a file identifier by its `/`.
+_RNG = random.Random(7)
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        pytest.param("".join(_RNG.choices(_ALNUM, k=MAX_FILED_CHARS + 1)), "", id="one-over"),
+        pytest.param(base64.b64encode(_RNG.randbytes(1_500)).decode(), "file", id="base64"),
+        pytest.param("/".join(_RNG.choices(_ALNUM, k=MAX_FILED_CHARS)), "file", id="path"),
+        pytest.param(base64.b64encode(_RNG.randbytes(30_000)).decode(), "file", id="40000"),
+    ],
+)
+def test_a_name_longer_than_any_new_name_reads_is_filed_under_no_key(name: str, kind: str) -> None:
+    assert len(name) > MAX_FILED_CHARS and identifier_kind(name) == kind
+    assert name_keys(name) == []
+    assert entity_store.key_rows("acme", "home", [name]) == []
+
+
+def test_the_key_rows_of_the_longest_filed_name_stay_small() -> None:
+    # A path of one-character segments: about as many `x` and `t` rows as a name this long
+    # can have, each holding the name. Such a path of 40,000 characters has 1.2 GB of them.
+    name = "/".join(random.Random(7).choices(_ALNUM, k=MAX_FILED_CHARS // 2)) + "x"
+    assert len(name) == MAX_FILED_CHARS and identifier_kind(name) == "file"
+    rows = entity_store.key_rows("acme", "home", [name])
     encode_insert(entity_store.KEYS, rows)
-    assert {r["clen"] for r in rows} == {MAX_CLEN}
+    assert len(rows) > 100
+    assert sum(len(r["key"]) + len(r["name"]) for r in rows) < 64 * 1024
 
 
 def test_a_cut_file_name_reads_the_longer_files_by_range() -> None:

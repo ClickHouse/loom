@@ -33,6 +33,7 @@ import re
 from typing import Final, Literal, NamedTuple
 
 from server.memory.domain.graph_quality import (
+    MAX_ENTITY_CHARS,
     compact_canonical,
     error_key,
     has_file_extension,
@@ -53,14 +54,16 @@ WINDOW_MIN_LEN: Final = 10
 WINDOW_SPAN: Final = 2
 # Hyphen first: the same text is a character class in Python and in ClickHouse's RE2.
 TOKEN_SPLIT: Final = re.compile(r"[-/._ ]+")
-# A longer stored name is filed under no key, so no new name joins it. Writes bound a
-# name (MAX_ENTITY_CHARS), but a map row can predate the bound, and the keys of such a
-# name can run to gigabytes: every `x` and `t` row of a file copies the whole name, so
-# its keys grow with the square of its length.
-# not a setting: the largest value of the UInt16 `clen` column
-MAX_CLEN: Final = 65535
-# The lengths a key that is no window matches.
-ANY_LENGTH: Final = (0, MAX_CLEN)
+# A longer stored name is filed under no key. A new name is at most MAX_ENTITY_CHARS long,
+# its window keys read lengths at most WINDOW_SPAN past its own, and the gate takes no
+# candidate longer than MAX_ENTITY_CHARS: such a name loses its place in a prefix listing
+# and the join of a new spelling of it with fewer separators. A map row can predate the
+# write bound, and every `x` and `t` row copies the whole name, so a longer name's keys grow
+# as its length squared.
+# not a setting: the longest new name and the lengths past it a window key reads
+MAX_FILED_CHARS: Final = MAX_ENTITY_CHARS + WINDOW_SPAN
+# The lengths a key that is no window matches: every value of the UInt16 `clen` column.
+ANY_LENGTH: Final = (0, 65535)
 
 
 class NameKey(NamedTuple):
@@ -87,9 +90,9 @@ class QueryKey(NamedTuple):
 
 def name_keys(name: str) -> list[NameKey]:
     """The keys the stored name `name` (a canonical entity name) is filed under: none
-    when it is longer than `MAX_CLEN`."""
+    when it is longer than `MAX_FILED_CHARS`."""
     n = len(name)
-    if n > MAX_CLEN:
+    if n > MAX_FILED_CHARS:
         return []
     compact = compact_canonical(name)
     keys = [NameKey("c", compact, n)] if compact else []
