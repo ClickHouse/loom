@@ -124,9 +124,14 @@ async def ledger_cost(
                min(at) AS first_at, max(at) AS last_at
         FROM ({inner})
         GROUP BY ns, part
-        LIMIT {3 * NAMESPACES_MAX}
+        LIMIT {{lim:UInt32}}
         """,
-        params={**rows.params(), "conns": list(connections), "shared": list(shared)},
+        params={
+            **rows.params(),
+            "conns": list(connections),
+            "shared": list(shared),
+            "lim": 3 * len(rows.namespaces),  # a row each part of each namespace
+        },
     )
     return [
         LedgerSum(
@@ -150,20 +155,20 @@ async def turn_cost(rows: SessionRows, *, ch: _CHClient | None = None) -> list[T
     """What the client's own model cost in the session, by namespace, from the turns its
     plugin posted."""
     found = await (ch or _default_client()).query_all(
-        f"""
+        """
         SELECT namespace AS ns, countIf(NOT priced) AS unpriced, sum(cost_usd) AS usd_sum,
                sum(toUInt64(input_tokens) + cache_read_tokens + cache_creation_5m_tokens
                    + cache_creation_1h_tokens) AS in_sum,
                sum(toUInt64(output_tokens)) AS out_sum, argMax(consumer, turn_at) AS client,
                min(turn_at) AS first_at, max(turn_at) AS last_at
         FROM loom.agent_turn_usage FINAL
-        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
-          AND session_id = {{sid:String}}
-          AND turn_at >= {{since:DateTime}} AND turn_at < {{until:DateTime}}
+        WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+          AND session_id = {sid:String}
+          AND turn_at >= {since:DateTime} AND turn_at < {until:DateTime}
         GROUP BY ns
-        LIMIT {NAMESPACES_MAX}
+        LIMIT {lim:UInt32}
         """,
-        params=rows.params(),
+        params={**rows.params(), "lim": len(rows.namespaces)},
     )
     return [
         TurnSum(

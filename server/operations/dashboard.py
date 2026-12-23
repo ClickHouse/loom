@@ -402,8 +402,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     {
         "session.receipt": f"{NOT_YET_IN_DASHBOARD}: the session timeline of the Code page",
         "session.list": (
-            "the list a person picks a session from in a terminal; the dashboard opens a session "
-            "from its run or from the Code page's list (code.agent_sessions)"
+            f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
+            "list (code.agent_sessions)"
         ),
     },
 )

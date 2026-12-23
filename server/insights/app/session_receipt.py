@@ -9,14 +9,14 @@ nothing of answers as one that does not exist, never with a 403 that confirms it
 
 The cost and the reads are read side by side, each inside what is left of the op's latency
 budget, and one that fails or is late leaves the other. The whole receipt is cached for 30 s
-per caller, reach, session and window: a later page checks the reach again and is cut from
-it."""
+per caller, reach, label scope, session and window: a later page checks the reach again and
+is cut from it."""
 
 from __future__ import annotations
 
 import math
 import time
-from collections.abc import Awaitable, Iterable, Sequence
+from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -24,9 +24,9 @@ from typing import Any
 
 from server.auth.authz import readable_among, row_in_scope, row_reach
 from server.code.app.agent_use import names_digest
-from server.code.app.call_identity import own_principals
-from server.code.app.spans import set_code_span_attributes
+from server.code.app.call_identity import OwnPrincipals, own_principals
 from server.code.domain.agent_use_cursor import Offset, decode_offset, encode_offset
+from server.core import label_scope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.datetimes import utc_now
@@ -48,6 +48,7 @@ from server.memory.app.provenance import label_actor
 from server.memory.domain.session_memory import Serving
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
+from server.observability.otel import set_session_attributes
 from server.operations.base import Role
 from server.settings import settings
 from server.tasks.app.coding_sessions import runs_of_session, states_of_runs
@@ -93,6 +94,16 @@ async def session_reach(org: str, names: Iterable[str]) -> SessionReach:
     return SessionReach(readable=tuple(readable), admin=admin)
 
 
+async def session_principals(org: str) -> OwnPrincipals:
+    """Whose sessions are the caller's own. With sign-in off no caller has a principal and
+    every row holds the same placeholder: they are the one user's. With sign-in on, a row
+    that names no principal is nobody's."""
+    own = await own_principals(org)
+    if own.actors or settings.auth_actually_required():
+        return own
+    return OwnPrincipals(subjects=[""], actors=[label_actor()])
+
+
 @dataclass(frozen=True, slots=True)
 class _Reads:
     served: list[Serving]
@@ -104,6 +115,16 @@ class _Reads:
 class _Cost:
     ledger: list[receipt.LedgerSum]
     turns: list[receipt.TurnSum]
+
+
+@dataclass(frozen=True, slots=True)
+class _Halves:
+    """What was read side by side; a half that failed is None."""
+
+    cost: _Cost | None
+    reads: _Reads | None
+    states: Sequence[Mapping[str, Any]]  # of the session's runs; none when unread
+    failed: Exception | None  # the error of the half that is None
 
 
 async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOutput:
@@ -129,10 +150,8 @@ async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOu
     end = offset + input.limit
     reads = whole.reads or []
     more = end < len(reads)
-    set_code_span_attributes(
-        kind="session_receipt",
-        results=len(reads),
-        truncated=whole.coverage is not None and whole.coverage.truncated,
+    set_session_attributes(
+        results=len(reads), truncated=whole.coverage is not None and whole.coverage.truncated
     )
     return whole.model_copy(
         update={
@@ -169,7 +188,10 @@ async def _whole(
         label_actor(),
         names_digest(reach.readable),
         names_digest(reach.admin),
+        (await label_scope.scope(org, reach.readable)).cache_key,
         sid,
+        # A session the caller sees nothing of is named only as the request named it.
+        input.session_id,
         since,
         until,
         *sorted(set(input.include)),
@@ -217,7 +239,7 @@ def _found(
     return (
         store.ledger_namespaces(org, sid, runs, since=since, until=until),
         session_memory.served_namespaces(org, sid, runs, since=since, until=until),
-        own_principals(org),
+        session_principals(org),
     )
 
 
@@ -240,16 +262,19 @@ async def _receipt(
     widened: bool,
     cut: bool,
 ) -> SessionReceiptOutput:
-    cost, reads = await _halves(rows, connections, steps="reads" in input.include)
+    halves = await _halves(rows, runs, connections, steps="reads" in input.include)
+    cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
     served = reads.served if reads else []
     requests = [s for s in ledger if s.part == "request"]
     shown = {*rows.admin, *(s.namespace for s in requests), *(s.namespace for s in served)}
     if not shown:
+        # The half that failed may hold rows of the caller's own.
+        if halves.failed is not None:
+            raise halves.failed
         return _nothing(input)
     ledger = [s for s in ledger if s.namespace in shown]
     turns = [t for t in turns if t.namespace in shown]
-    states = await states_of_runs(rows.org, runs)
     runs = [run for run in runs if run.namespace in shown]
 
     times = [s.served_at for s in served]
@@ -266,7 +291,7 @@ async def _receipt(
     # A label is anyone's to send: only the caller's own run, or one it administers, says
     # which repository and branch the session was in.
     latest = max(
-        (s for s in states if s["namespace"] in rows.admin or s["actor"] in own_actors),
+        (s for s in halves.states if s["namespace"] in rows.admin or s["actor"] in own_actors),
         key=lambda s: s["last_activity_at"],
         default=None,
     )
@@ -299,30 +324,35 @@ async def _receipt(
 
 
 async def _halves(
-    rows: SessionRows, connections: Sequence[str], *, steps: bool
-) -> tuple[_Cost | None, _Reads | None]:
-    """The cost and the reads. One that fails or runs out of time is None and noted; the
-    error of the first is raised when neither came. Both are read whichever was asked for,
-    since each tells where the caller has rows of its own."""
+    rows: SessionRows, runs: Sequence[SessionRun], connections: Sequence[str], *, steps: bool
+) -> _Halves:
+    """The cost and the reads, and the live state of `runs`. One that fails or runs out of
+    time is noted and left out; the first half's error is raised when neither half came. Both
+    halves are read whichever was asked for, since each tells where the caller has rows of
+    its own."""
     left_s = request_time_left_s(OP)
     bound = nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_HALF_S, left_s))
     with bound, stops_when_cut():
-        cost, reads = await gather_or_cancel(
+        cost, reads, states = await gather_or_cancel(
             _tried(_cost(rows, connections), "cost_unread"),
             _tried(_reads(rows, steps=steps), "reads_unread"),
+            _tried(states_of_runs(rows.org, runs), "runs_unread"),
         )
-    if isinstance(cost, Exception) and isinstance(reads, Exception):
-        raise cost
-    return (
-        cost if isinstance(cost, _Cost) else None,
-        reads if isinstance(reads, _Reads) else None,
+    failed = [half for half in (cost, reads) if isinstance(half, Exception)]
+    if len(failed) == 2:
+        raise failed[0]
+    return _Halves(
+        cost=cost if isinstance(cost, _Cost) else None,
+        reads=reads if isinstance(reads, _Reads) else None,
+        states=states if isinstance(states, list) else [],
+        failed=failed[0] if failed else None,
     )
 
 
-async def _tried[T](half: Awaitable[T], effect: str) -> T | Exception:
+async def _tried[T](read: Awaitable[T], effect: str) -> T | Exception:
     try:
-        return await half
-    except Exception as e:  # noqa: BLE001 — the other half still answers
+        return await read
+    except Exception as e:  # noqa: BLE001 — the other reads still answer
         degradations.partial("session", effect, e)
         return e
 

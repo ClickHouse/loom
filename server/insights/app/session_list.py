@@ -7,14 +7,12 @@ from __future__ import annotations
 from collections import Counter
 from datetime import timedelta
 
-from server.code.app.call_identity import own_principals
-from server.code.app.spans import set_code_span_attributes
 from server.code.domain.agent_use_cursor import Keyset, decode_keyset, encode_keyset
 from server.core.datetimes import utc_now
 from server.insights.api.models_session import SessionListInput, SessionListOutput, SessionListRow
-from server.insights.app.session_receipt import SessionReach, session_reach
+from server.insights.app.session_receipt import SessionReach, session_principals, session_reach
 from server.memory.app import session_memory
-from server.memory.app.provenance import label_actor
+from server.observability.otel import set_session_attributes
 from server.tasks.app import coding_sessions
 from server.tasks.app.coding_sessions import RecentSession
 
@@ -33,14 +31,11 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
     }
     after = decode_keyset(input.cursor, filters) if input.cursor else None
     until = after.until if after else utc_now()
-    own = await own_principals(org)
-    # With sign-in off no caller has a principal, and every run is stamped with the same
-    # placeholder: they are the one user's.
-    actors = own.actors or [label_actor()]
+    own = await session_principals(org)
     names = (
         [input.namespace]
         if input.namespace
-        else await coding_sessions.own_run_namespaces(org, actors)
+        else await coding_sessions.own_run_namespaces(org, own.actors)
     )
     reach = await session_reach(org, names)
     if not reach.readable:
@@ -50,7 +45,7 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
         reach.readable,
         # Without a namespace the list is the caller's own, an admin's too.
         admin=reach.admin if input.namespace else (),
-        own_actors=actors,
+        own_actors=own.actors,
         since=until - _LISTED_FOR,
         repo=input.repo,
         branch=input.branch,
@@ -59,7 +54,7 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
     )
     page = found[: input.limit]
     served = await _served(org, page, reach, own.subjects)
-    set_code_span_attributes(kind="session_list", results=len(page))
+    set_session_attributes(results=len(page))
     next_cursor = ""
     if len(found) > input.limit:
         last = page[-1]
@@ -69,7 +64,7 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
             SessionListRow(
                 session_id=s.session_id,
                 client=s.client,
-                own=s.actor in actors,
+                own=s.actor in own.actors,
                 first_ts=s.first_ts,
                 last_ts=s.last_ts,
                 repo=s.repo,

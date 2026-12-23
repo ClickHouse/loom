@@ -82,7 +82,11 @@ async def recent_sessions(
 ) -> list[RecentSession]:
     """The sessions with a run in `namespaces`, latest activity first: everyone's in
     `admin`, those of `own_actors` elsewhere. `repo` is any reference `run.begin` takes; one
-    that names no repository matches none."""
+    that names no repository matches none, as a `branch` that names none does."""
+    # Cleaned as a run's report stores it, so the two compare.
+    named = clean(branch, BRANCH_CHARS)
+    if branch and not named:
+        return []
     ref = await repo_ref.resolve(org, repo)
     if repo and not (ref.repo_id or ref.name):
         return []
@@ -95,8 +99,7 @@ async def recent_sessions(
         since=since,
         repo_ids=[ref.repo_id] if ref.repo_id else (),
         repo_name="" if ref.repo_id else ref.name,
-        # Cleaned as a run's report stores it, so the two compare.
-        branch=clean(branch, BRANCH_CHARS),
+        branch=named,
         before=before,
         limit=limit,
     )

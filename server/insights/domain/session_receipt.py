@@ -46,7 +46,10 @@ class CostLine(BaseModel):
     output_tokens: int = Field(description="Tokens a model wrote.")
     embedding_tokens: int = Field(description="Tokens embedded.")
     estimated: bool = Field(
-        description="Some of it is a share of a batch, split by each row's tokens."
+        description=(
+            "Some of it is estimated: a share of a batch split by tokens, or a call whose "
+            "provider reported no usage."
+        )
     )
     unpriced_calls: int = Field(description="Model calls with no known price, counted as 0.")
 

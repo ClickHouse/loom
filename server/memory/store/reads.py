@@ -1466,6 +1466,9 @@ async def rows_at_keys(
     return rows
 
 
+# The heads read for one slice of keys: every session can write one at a shared key. More
+# than these raise, since a head left out would read as a deleted memory.
+_HEADS_MAX = 20_000  # not a setting: a scale bound
 # Each writer's newest row at some keys, whatever its status, in one namespace or more.
 _HEADS_AT_KEYS_SQL = f"""
         SELECT namespace, memory_key,
@@ -1482,7 +1485,7 @@ _HEADS_AT_KEYS_SQL = f"""
         WHERE org = {{org:String}} AND /*key*/ AND memory_key IN {{keys:Array(String)}}
         GROUP BY namespace, memory_key, agent, user_id, session_id
         HAVING /*label*/
-        LIMIT 20000
+        LIMIT {{lim:UInt32}}
         """
 
 
@@ -1491,11 +1494,12 @@ async def heads_at_keys(
 ) -> dict[tuple[str, str], list[Head]]:
     """{(namespace, key): every writer's head} of `keys` in `namespaces`. ClickHouse's rows
     under either authority: under the Postgres authority the caller reads inside
-    `pg_validation.published_reads`."""
+    `pg_validation.published_reads`. Raises past `_HEADS_MAX`."""
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     sql = await label_scope.filled(_HEADS_AT_KEYS_SQL, params, org=org, targets=namespaces)
     heads: dict[tuple[str, str], list[Head]] = {}
-    for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "keys", ceiling=_HEADS_MAX)
+    for r in rows:
         heads.setdefault((str(r["namespace"]), str(r["memory_key"])), []).append(
             Head(
                 memory_id=str(r["mid"]),

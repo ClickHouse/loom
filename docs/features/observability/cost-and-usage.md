@@ -624,15 +624,19 @@ loom call session.receipt run_id=<run>          # the session that run began in
 A receipt reads the last `since_hours` (720 by default, at most 4,320), and from an hour
 before the session's first run when that is earlier. `limit` and `cursor` page the reads;
 the cost and `totals` cover every page. `include` takes `cost` or `reads` for one half. When
-one half cannot be read, it is null, `degraded` says so and the other half answers.
+one half cannot be read, it is null, `degraded` says so and the other half answers; when that
+one shows nothing of yours, the call fails instead of answering that no such session exists.
 
 **The cost** has three lines and, when the client reported its turns, their sum:
 
-| Line              | What it holds                                                                                                                                                      |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `agent_model`     | the client's own model turns, as `cost.record_turns` stored them; null when it reported none                                                                       |
-| `loom_requests`   | what Loom spent on the session's calls                                                                                                                             |
-| `loom_background` | what Loom spent afterwards on what the session saved: its embeddings and extraction. `estimated` says that some of it is a row's share of a batch, split by tokens |
+| Line              | What it holds                                                                                |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `agent_model`     | the client's own model turns, as `cost.record_turns` stored them; null when it reported none |
+| `loom_requests`   | what Loom spent on the session's calls                                                       |
+| `loom_background` | what Loom spent afterwards on what the session saved: its embeddings and extraction          |
+
+On either Loom line `estimated` says that some of it is estimated: a row's share of a batch,
+split by tokens, or a call whose provider reported no usage.
 
 `partial` lists why the numbers may leave something out:
 
@@ -862,6 +866,14 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
   after spending upstream, by operation; their cost and error code are still on the
   ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).
+
+## Where to use it
+
+- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)):
+  `loom call session.receipt`, and the SDKs. Not served over MCP: a person reads what a
+  session cost outside the chat.
+- `session.list` ([reference](../../reference/operations/session.md#sessionlist)):
+  `loom call session.list`, and the SDKs. Not served over MCP, as the receipt.
 
 ## Related
 

@@ -589,6 +589,11 @@ async def usage_slice_totals(
     )
 
 
+# The reports read for one slice of ids. More than these raise, since one left out would
+# read as a memory nothing was reported of.
+_SIGNALS_MAX = 20_000  # not a setting: a scale bound
+
+
 async def session_signals(
     org: str,
     namespaces: Sequence[str],
@@ -598,7 +603,8 @@ async def session_signals(
     ch: _CHClient | None = None,
 ) -> list[Signal]:
     """What `runs` reported of `memory_ids` that still counts, each with its newest time.
-    From the events, not from the runs' rows, which never name a private note."""
+    From the events, not from the runs' rows, which never name a private note. Raises past
+    `_SIGNALS_MAX`."""
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -610,7 +616,7 @@ async def session_signals(
           AND event_type IN {{outcomes:Array(String)}} AND {USAGE_WINDOW}
         GROUP BY ns, mid, outcome
         HAVING sum(event_count) > 0
-        LIMIT 20000
+        LIMIT {{lim:UInt32}}
         """,
         {
             "org": org,
@@ -621,6 +627,7 @@ async def session_signals(
             **usage_window_params(),
         },
         "mids",
+        ceiling=_SIGNALS_MAX,
     )
     return [
         Signal(str(r["ns"]), str(r["mid"]), str(r["outcome"]), as_aware_utc(r["at"])) for r in rows

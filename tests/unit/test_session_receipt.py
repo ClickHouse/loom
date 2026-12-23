@@ -1,5 +1,5 @@
-"""`session.receipt` over a recorded ClickHouse: whose rows it counts, what one failed half
-leaves, and what a later page checks again."""
+"""`session.receipt` and `session.list` over a recorded ClickHouse: whose rows they count, what
+one failed read leaves, and what a later page checks again."""
 
 from __future__ import annotations
 
@@ -9,14 +9,26 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from server.code.app.call_identity import OwnPrincipals
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.errors import BackendTimeoutError, ValidationError
-from server.insights.api.models_session import SessionReceiptInput, SessionReceiptOutput
+from server.core.label_scope import LabelScope
+from server.insights.api.models_session import (
+    SessionListInput,
+    SessionListOutput,
+    SessionReceiptInput,
+    SessionReceiptOutput,
+)
+from server.insights.app import session_list
 from server.insights.app import session_receipt as app
+from server.memory.store import reads, usage
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit import ch_fake
 
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
@@ -75,7 +87,23 @@ class Session:
         self.ledger: list[dict[str, Any]] = []
         self.turns: list[dict[str, Any]] = []
         self.served: list[dict[str, Any]] = []
+        self.runs: list[dict[str, Any]] = []
+        self.own = OWN
         self.reach_asked = 0
+
+    def answers(self, needle: str, answer: Any) -> Any:
+        """Gives the read `needle` another answer; the one it had."""
+        route = next(r for r in self.ch._routes if r.needle == needle)
+        had, route.answer = route.answer, answer
+        return had
+
+    def fails(self, needle: str) -> Any:
+        """Makes the read `needle` time out; the answer it had."""
+
+        def late(*_: Any) -> list[dict[str, Any]]:
+            raise BackendTimeoutError("late")
+
+        return self.answers(needle, late)
 
 
 @pytest.fixture
@@ -86,7 +114,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     def namespaces(rows: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
         return [{"ns": ns, **kw} for ns in sorted({r["ns"] for r in rows})]
 
-    ch.on("FROM loom.agent_runs", [])
+    ch.on("FROM loom.agent_runs", lambda *_: s.runs)
     ch.on(LEDGER_NAMES, lambda *_: namespaces(s.ledger, conn_of=[(CONN, "ana")]))
     ch.on(LEDGER_COST, lambda *_: s.ledger)
     ch.on(SHARED, [])
@@ -111,7 +139,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
         return frozenset(s.places.intersection(asked))
 
     async def own_principals(org: str) -> OwnPrincipals:
-        return OWN
+        return s.own
 
     monkeypatch.setattr(app, "readable_among", readable_among)
     monkeypatch.setattr(app, "row_reach", row_reach)
@@ -164,6 +192,21 @@ def test_nothing_visible_reads_as_no_such_session(session: Session) -> None:
     assert hidden() == missing.model_dump()
 
 
+def test_a_run_names_no_session_the_caller_sees_nothing_of(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer kept for the session's id echoes it; the one for a run of it does not."""
+
+    async def session_of(org: str, run_id: str) -> str:
+        return "s"
+
+    monkeypatch.setattr(app, "_session_of", session_of)
+    session.ledger = [ledger_row("team", "worker", "1")]
+    by_id, by_run = ask()[0], ask(session_id="", run_id="R")[0]
+    assert (by_id.session_id, by_run.session_id) == ("s", "")
+    assert by_id.empty_reason == by_run.empty_reason == "no_such_session"
+
+
 def test_worker_spend_needs_a_row_of_ones_own(session: Session) -> None:
     session.readable = {"team", "other"}
     session.ledger = [
@@ -197,27 +240,159 @@ def test_one_half_failing_leaves_the_other(
 ) -> None:
     session.ledger = [ledger_row("team", "request", "0.01")]
     session.served = [served_row("team", "k", 1)]
-
-    def late(*_: Any) -> list[dict[str, Any]]:
-        raise BackendTimeoutError("late")
-
-    routes = session.ch._routes
-    kept = next(r for r in routes if r.needle == fails)
-    answer, kept.answer = kept.answer, late
+    answer = session.fails(fails)
     out, noted = ask()
     assert [name for name in ("cost", "reads") if getattr(out, name) is not None] == [left]
     assert any(effect in note for note in noted)
     # Not kept: the next read asks again.
-    kept.answer = answer
+    session.answers(fails, answer)
     out, noted = ask()
     assert out.cost is not None and out.reads is not None and not noted
     # Neither half: the error, not an empty receipt.
-    for route in routes:
-        if route.needle in (LEDGER_COST, SERVINGS):
-            route.answer = late
+    for half in (LEDGER_COST, SERVINGS):
+        session.fails(half)
     app._RECEIPTS.clear()
     with pytest.raises(BackendTimeoutError):
         ask()
+
+
+@pytest.mark.parametrize("fails", [LEDGER_COST, SERVINGS])
+def test_a_failed_half_is_no_missing_session(session: Session, fails: str) -> None:
+    """The caller's only rows are in the half that failed: the read says it failed, not that
+    the session does not exist."""
+    if fails == LEDGER_COST:
+        session.ledger = [ledger_row("team", "request", "0.01")]
+    else:
+        session.served = [served_row("team", "k", 1)]
+    session.fails(fails)
+    with pytest.raises(BackendTimeoutError):
+        ask()
+
+
+def test_unread_run_states_leave_the_receipt(session: Session) -> None:
+    begun = {"namespace": "team", "run_id": "R", "started_at": NOW - timedelta(hours=1)}
+    session.runs = [{**begun, "completed_at": None, "metadata": "{}"}]
+    session.ledger = [ledger_row("team", "request", "0.01")]
+    session.served = [served_row("team", "k", 1)]
+    state = {"namespace": "team", "run_id": "R", "actor": "human:ana", "last_activity_at": NOW}
+    state |= {"client": "codex", "repo_name": "acme/app", "branch": "main"}
+    session.answers(STATES, [state])
+    out, noted = ask()
+    assert (out.client, out.repo, out.branch, noted) == ("codex", "acme/app", "main", [])
+    app._RECEIPTS.clear()
+    session.fails(STATES)
+    out, noted = ask()
+    assert (out.client, out.repo, out.branch) == ("", "", "")
+    assert out.cost is not None and out.reads is not None
+    assert any("runs_unread" in note for note in noted)
+
+
+@pytest.mark.parametrize(
+    ("module", "most", "needle"),
+    [(reads, "_HEADS_MAX", HEADS), (usage, "_SIGNALS_MAX", SIGNALS)],
+)
+def test_a_cut_read_of_what_became_of_a_memory_fails(
+    session: Session, monkeypatch: pytest.MonkeyPatch, module: Any, most: str, needle: str
+) -> None:
+    """A head or a report left out would read as a deleted memory or as one of no use."""
+    head = {"namespace": "team", "memory_key": "k", "mid": "m", "head_version": 1, "gone": 0}
+    head |= {"head_status": "active", "head_sha": SHA, "head_pinned": 0, "head_verified": 0}
+    rows = {HEADS: head, SIGNALS: {"ns": "team", "mid": "m", "outcome": "used", "at": NOW}}
+    for route, row in rows.items():
+        session.answers(route, [row])
+    session.ledger = [ledger_row("team", "request", "0.01")]
+    session.served = [served_row("team", "k", 1)]
+    monkeypatch.setattr(module, most, 1)
+    out, _ = ask()
+    assert out.reads is not None
+    (item,) = out.reads[0].items
+    assert (item.since, item.used) == ("current", True)
+    app._RECEIPTS.clear()
+    session.answers(needle, [rows[needle]] * 2)
+    out, noted = ask()
+    assert out.reads is None and out.cost is not None
+    assert any("reads_unread" in note for note in noted)
+
+
+def list_sessions(**kw: Any) -> SessionListOutput:
+    async def one() -> SessionListOutput:
+        degradations.begin()
+        return await session_list.handle_session_list(SessionListInput(org="o", **kw))
+
+    return asyncio.run(one())
+
+
+def test_without_sign_in_both_ops_call_a_session_ones_own(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No caller has a principal then, and each row holds the placeholder its table stores
+    for none. With sign-in on such a row is nobody's."""
+
+    def ledger(_: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [ledger_row("team", "request", "1", own_n=int("" in params["own_subjects"]))]
+
+    def states(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "-" not in params["own_actors"]:
+            return []
+        if "SELECT DISTINCT namespace" in sql:
+            return [{"namespace": "team"}]
+        row = {"sid": "s", "client_v": "codex", "actor_v": "-", "repo_v": "", "branch_v": ""}
+        return [{**row, "first_at": NOW, "last_at": NOW}]
+
+    session.own, session.admin = OwnPrincipals([], []), {"team"}
+    session.ledger = [ledger_row("team", "request", "1")]
+    session.answers(LEDGER_COST, ledger)
+    session.answers(STATES, states)
+    session.ch.on("AS served", [])
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    assert ask()[0].own is True
+    assert [s.own for s in list_sessions().sessions] == [True]
+    app._RECEIPTS.clear()
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    assert ask()[0].own is False
+    assert list_sessions().sessions == []
+
+
+def test_a_branch_that_names_none_lists_no_session(session: Session) -> None:
+    """One of control characters alone is cleaned to nothing, which the statement would read
+    as no branch asked for."""
+    assert list_sessions(namespace="team", branch="\x07").sessions == []
+    assert session.ch.statements(STATES) == []
+    assert list_sessions(namespace="team", branch="main").sessions == []
+    (statement,) = session.ch.statements(STATES)
+    assert statement.params["branch"] == "main"
+
+
+def test_a_moved_label_scope_reads_again(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lapsed label hides a memory's heads and leaves the reach as it was."""
+    unheld: dict[str, tuple[str, ...]] = {}
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(set(targets))), unheld=dict(unheld))
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    session.served = [served_row("team", "k", 1)]
+    ask()
+    ask()
+    assert len(session.ch.statements(HEADS)) == 1
+    unheld["team"] = ("group:eng",)
+    ask()
+    assert len(session.ch.statements(HEADS)) == 2
+
+
+def test_the_span_holds_the_counts_alone(session: Session) -> None:
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    session.served = [served_row("team", f"k{n}", n) for n in range(3)]
+    with provider.get_tracer(__name__).start_as_current_span("receipt"):
+        ask(limit=1)
+    with provider.get_tracer(__name__).start_as_current_span("list"):
+        list_sessions(namespace="team")
+    assert [dict(span.attributes or {}) for span in exporter.get_finished_spans()] == [
+        {"loom.session.results": 3, "loom.session.truncated": False},
+        {"loom.session.results": 0, "loom.session.truncated": False},
+    ]
+    provider.shutdown()
 
 
 def test_page_two_reruns_the_gate(session: Session) -> None:
@@ -259,3 +434,6 @@ def test_each_statement_binds_its_tables_spelling(session: Session) -> None:
     # The unnamed work of the caller's own connection is looked for by its run.
     (cost,) = session.ch.statements(LEDGER_COST)
     assert cost.params["conns"] == [CONN] and "{conns:Array(String)}" in cost.sql
+    # A row for each part of each namespace read, however many there are.
+    (turns,) = session.ch.statements(TURNS)
+    assert (cost.params["lim"], turns.params["lim"]) == (3, 1)

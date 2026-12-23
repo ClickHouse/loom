@@ -1616,16 +1616,20 @@ The handler is `server/insights/app/session_receipt.py`.
   call opens no one's spend. When no namespace is left, the answer is that of a session that
   does not exist.
 - **Two branches find the rows**: `session_id = {sid}`, and `run_id IN {runs}` for the rows
-  that name only a run that began in the session. They are joined with `UNION ALL`, since an
-  `OR` over two columns uses neither bloom index, and the second leaves out the first's rows,
-  so a row counts once.
+  that name one of the session's runs and not this session, whether they name none or
+  another one. They are joined with `UNION ALL`, since an `OR` over two columns uses neither
+  bloom index, and the second leaves out the first's rows, so a row counts once in a
+  receipt. A call made before its run moved to another session names the session it was made
+  in and the run, so it is in the receipts of both.
 - **One serving is one memory in one answer.** The statement (`session_servings`) groups by
   namespace, key and request, so a memory two legs of one search noted is one serving, and
   lists the first 5,000 in time order.
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
   inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
   compares text hashes: a pin or a verification writes a version and changes no text. A
-  receipt with no hash is `current` at the same version and unknown at another.
+  receipt with no hash is `current` at the same version and unknown at another. A slice of
+  keys with more than 20,000 heads fails the read, since a head left out would read as a
+  deleted memory.
 - **The session's reports are read from the usage events** of its runs, not from the runs'
   rows, which never name a private note. A serving takes one outcome, the strongest reported
   of `misled`, `used` and `likely_used`, on the newest serving before the report.
@@ -1635,8 +1639,11 @@ The handler is `server/insights/app/session_receipt.py`.
   of `code.session_timeline`, name the session looked at, so the statements leave out both
   ops: a look at an unknown id never makes the session exist.
 - **The two halves are read side by side** inside what is left of the op's latency budget, 800 ms
-  unless an operator changes it. One that fails leaves the other. The whole receipt is cached for 30
-  seconds per caller, reach, session and window; a later page checks the reach again.
+  unless an operator changes it. One that fails leaves the other, unless that one shows the caller
+  nothing: the op then answers the error, since only both halves tell that a session is not the
+  caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
+  `branch` are empty and `client` is the one the turns name. The whole receipt is cached for 30
+  seconds per caller, reach, label scope, session and window; a later page checks the reach again.
 
 `session.list` counts a page's servings with `served_counts`, by the session's id alone.
 

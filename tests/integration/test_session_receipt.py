@@ -45,19 +45,25 @@ class Desk:
     """Ana, a writer of the team who is no admin, at one coding client."""
 
     def __init__(self, http: httpx.AsyncClient, mint: Callable[..., str]) -> None:
-        self.http, self.org = http, unique_org("session-receipt")
+        self.http, self.org, self.mint = http, unique_org("session-receipt"), mint
+        self.ana = self.person(ANA, "writer")
+        self.boss = self.person("boss@loom.test", "admin")
 
-        def person(subject: str, *roles: str) -> str:
-            return mint(
-                org=self.org,
-                subject=subject,
-                namespaces=[TEAM],
-                roles=list(roles),
-                is_service_account=False,
-            )
+    def person(self, subject: str, role: str, *, namespace: str = TEAM) -> str:
+        return self.mint(
+            org=self.org,
+            subject=subject,
+            namespaces=[namespace],
+            roles=[role],
+            is_service_account=False,
+        )
 
-        self.ana = person(ANA, "writer")
-        self.boss = person("boss@loom.test", "admin")
+    def outsiders(self) -> list[str]:
+        """A reader of another namespace, and one of the team, none of whose calls are Ana's."""
+        return [
+            self.person("bob@loom.test", "viewer", namespace="web"),
+            self.person("carl@loom.test", "viewer"),
+        ]
 
     async def post(
         self, op: str, body: dict[str, Any], *, token: str = "", **labels: str
@@ -249,6 +255,30 @@ async def test_the_receipt_adds_up(desk: Desk) -> None:
     assert [(s["session_id"], s["own"], s["memories_served"]) for s in listed] == [
         (S, True, totals["memories"])
     ]
+
+
+async def test_session_receipt_out_of_reach_answers_as_missing(desk: Desk) -> None:
+    await desk.facts()
+    await desk.team("run.begin", run_id="R", session_id=S, goal="g")
+    await desk.team("memory.get", memory_key="retry-limit")
+    assert (await desk.receipt())["own"] is True
+    for token in desk.outsiders():
+        missing = await desk.receipt(token=token, session_id="none")
+        assert missing["empty_reason"] == "no_such_session"
+        assert await desk.receipt(token=token) == {**missing, "session_id": S}
+        by_run = await desk.receipt(token=token, session_id="-", run_id="R")
+        assert by_run == await desk.receipt(token=token, session_id="-", run_id="none")
+
+
+async def test_session_list_out_of_reach_answers_as_missing(desk: Desk) -> None:
+    await desk.team("run.begin", run_id="R", session_id=S, goal="g")
+    await desk.landed()
+    assert [s["session_id"] for s in (await desk.post("session.list", {}))["sessions"]] == [S]
+    for token in desk.outsiders():
+        missing = await desk.post("session.list", {"namespace": "none"}, token=token)
+        for body in ({}, {"namespace": TEAM}):
+            assert await desk.post("session.list", body, token=token) == missing
+        assert missing["sessions"] == []
 
 
 async def test_an_mcp_save_without_a_session_is_billed_to_it(desk: Desk) -> None:

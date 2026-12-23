@@ -25452,7 +25452,7 @@ export interface CostLine {
   output_tokens: number;
   /** Tokens embedded. */
   embedding_tokens: number;
-  /** Some of it is a share of a batch, split by each row's tokens. */
+  /** Some of it is estimated: a share of a batch split by tokens, or a call whose provider reported no usage. */
   estimated: boolean;
   /** Model calls with no known price, counted as 0. */
   unpriced_calls: number;

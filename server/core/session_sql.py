@@ -1,9 +1,11 @@
 """How a statement finds the rows of one coding session, and whose of them it reads.
 
-A row names its session in `session_id`, or names only one of the session's runs: a hook's
-or an SDK's call and a worker's row can hold the run alone. Both labels are the caller's to
-send, so a label finds rows and opens none: every read here binds the namespaces the caller
-reads, and outside those it administers it takes the caller's own rows alone (`seen`)."""
+A row names its session in `session_id`, or one of the session's runs and not the session:
+a hook's or an SDK's call and a worker's row can hold the run alone, and a call made before
+its run moved here names the session the run was in then, so it is in the reads of both.
+Both labels are the caller's to send, so a label finds rows and opens none: every read here
+binds the namespaces the caller reads, and outside those it administers it takes the
+caller's own rows alone (`seen`)."""
 
 from __future__ import annotations
 
@@ -57,8 +59,9 @@ def seen(column: str) -> str:
 
 def labelled(select: str, table: str, where: str, *, connections: bool = False) -> str:
     """The session's rows of `table` that hold `where`, each once: those that name the
-    session, then those that name one of its runs instead. `connections` adds the background
-    rows that name no session but the implicit run of an MCP connection (`{conns}`)."""
+    session, then those that name one of its runs and no session or another. `connections`
+    adds the background rows that name no session but the implicit run of an MCP connection
+    (`{conns}`)."""
     head = (
         f"SELECT {select} FROM {table} WHERE org = {{org:String}}"
         f" AND namespace IN {{ns:Array(String)}} AND {WINDOW} AND {where}"
