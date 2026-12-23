@@ -33,11 +33,11 @@ export function mergeSteps(code: TimelineStep[], reads: MemoryRead[], codeHasMor
   return rows;
 }
 
-/** `rows` cut before the memory step past the first `most`, never before the time `stays`. */
-export function firstReads(rows: Row[], most: number, stays = ""): Row[] {
-  const kept = time(stays);
+/** `rows` cut before the memory step past the first `most` after the time `from`. */
+export function firstReads(rows: Row[], most: number, from = ""): Row[] {
+  const start = time(from);
   let seen = 0;
-  const end = rows.findIndex((row) => row.kind === "memory" && ++seen > most && time(row.read.ts) > kept);
+  const end = rows.findIndex((row) => row.kind === "memory" && time(row.read.ts) > start && ++seen > most);
   return end < 0 ? rows : rows.slice(0, end);
 }
 

@@ -29,11 +29,11 @@ describe("a session's two lists as one", () => {
     expect(names(code(1, 5, 10), reads(0, 9, 12), true, at(9))).toEqual(["mreq-0-0", "c0", "c1", "mreq-9-1", "c2"]);
   });
 
-  it("is cut before the memory step past the most, and not before a row that stays", () => {
+  it("is cut before the memory step past the most, counted from a time", () => {
     const rows = mergeSteps(code(1, 5, 7), reads(0, 3, 6, 9), false);
     const cut = (...args: [number, string?]) => firstReads(rows, ...args).map(rowKey);
     expect(cut(2)).toEqual(["mreq-0-0", "c0", "mreq-3-1", "c1"]);
-    expect(cut(2, at(7))).toEqual(["mreq-0-0", "c0", "mreq-3-1", "c1", "mreq-6-2", "c2"]);
+    expect(cut(1, at(3))).toEqual(["mreq-0-0", "c0", "mreq-3-1", "c1", "mreq-6-2", "c2"]);
     expect(firstReads(rows, 4)).toBe(rows);
   });
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemory, isAuthDisabled, type CodeRepoSummary } from "../../api";
 import { codeAgentSessions, codeSessionTimeline, type CodeSessionTimeline } from "../../api/agentUse";
 import { recordMemoryOutcome } from "../../api/memoryLifecycle";
-import { sessionReceipt, type SessionReceipt } from "../../api/session";
+import { sessionReceipt, type MemoryRead, type SessionReceipt } from "../../api/session";
 import { MemoryInspector } from "../../components/MemoryInspector";
 import { toast } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
@@ -907,8 +907,24 @@ describe("the memory steps and the cost", () => {
     expect(names().slice(-2)).toEqual(["c2", "c3"]);
   });
 
+  /** The page on its code steps, what the reader does there, and then the late memory steps. */
+  const landLate = async (reads: MemoryRead[], reader: () => void) => {
+    const late = pending<SessionReceipt>();
+    vi.mocked(sessionReceipt).mockReturnValue(late.promise);
+    layOut();
+    window.history.replaceState(null, "", `/repositories?session=${SESSION}`);
+    render(<Shell />);
+    await screen.findByText("Loading the memory steps", {}, { timeout: 2500 });
+    act(reader);
+    await late.land(receiptOf(reads));
+  };
+  const scrollToRow = (n: number) => {
+    must(document.getElementById("main"), "main").scrollTop = n * 73;
+  };
+
   it.each<[at: string, go: (last: HTMLElement) => void, drawn: number]>([
-    ["at the top", () => {}, 202],
+    // The first code step, the memory step of its second, 200 more and the code step among them.
+    ["at the top", () => {}, 203],
     [
       "with the last code step open",
       (last) => {
@@ -918,20 +934,34 @@ describe("the memory steps and the cost", () => {
       254,
     ],
     ["with the focus on the last code step", (last) => last.focus(), 254],
-    ["scrolled to the last code step", () => (must(document.getElementById("main"), "main").scrollTop = 3 * 73), 254],
+    ["scrolled to the last code step", () => scrollToRow(3), 254],
   ])("late memory steps are drawn as far as the reader is: %s", async (_, go, drawn) => {
-    const late = pending<SessionReceipt>();
-    vi.mocked(sessionReceipt).mockReturnValue(late.promise);
-    layOut();
-    window.history.replaceState(null, "", `/repositories?session=${SESSION}`);
-    render(<Shell />);
-    await screen.findByText("Loading the memory steps", {}, { timeout: 2500 });
-    const last = head(row("c3"));
-    act(() => go(last));
-    await late.land(receiptOf(many));
+    await landLate(many, () => go(head(row("c3"))));
     expect(rows(steps())).toHaveLength(drawn);
-    expect(last.isConnected).toBe(drawn === 254);
+    expect(names().includes("c3")).toBe(drawn === 254);
     expect(screen.queryAllByRole("button", { name: "Show more" })).toHaveLength(drawn === 254 ? 0 : 1);
+  });
+
+  it.each<[at: string, go: () => void]>([
+    ["the first on screen", () => scrollToRow(2)],
+    ["the focused one", () => head(row("c2")).focus()],
+  ])("late memory steps take no row from under the one the reader is at: %s", async (_, go) => {
+    // 250 before the third code step, which is past the 200 of a first page, and 5 after it.
+    const after = Array.from({ length: 5 }, (_, i) => memoryRead({ ts: at(725 + i), request_id: `req-after-${i}` }));
+    await landLate([...many, ...after], go);
+    expect(names().slice(-7)).toEqual(["c2", ...after.map((r) => r.request_id), "c3"]);
+  });
+
+  it("late code steps draw no more memory steps, and Show more keeps the focus", async () => {
+    const late = pending<CodeSessionTimeline>();
+    vi.mocked(codeSessionTimeline).mockReturnValue(late.promise);
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(many));
+    show();
+    const button = await screen.findByRole("button", { name: "Show more" }, { timeout: 2500 });
+    act(() => button.focus());
+    await late.land(timeline(STEPS));
+    expect(screen.getByText("202 of 254 steps")).toBeInTheDocument();
+    expect(button).toHaveFocus();
   });
 
   it("Show more in Memory waits for no page of code steps", async () => {

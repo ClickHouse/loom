@@ -234,8 +234,11 @@ export function SessionTimelinePage({
   // Whether the list still waits for the later of the first two answers.
   const [waiting, setWaiting] = useState(true);
   const [landed, setLanded] = useState("");
-  // How many memory steps may be drawn, and the time up to which rows stay whatever lands.
+  // How many memory steps may be drawn after `readerAt`: the time of the row the reader was at
+  // when they landed late, else empty, which is the start of the list.
   const [readsDrawn, setReadsDrawn] = useState(READS_DRAWN);
+  const [readerAt, setReaderAt] = useState("");
+  // The time up to which the memory steps on screen stay when code steps land late.
   const [stays, setStays] = useState("");
   const { open: opened, toggle: toggleStep, show: openStep, closeCode: closeSteps } = useOpenRows();
   const { open: laneOpened, toggle: toggleLaneStep, closeCode: closeLaneSteps } = useOpenRows();
@@ -257,14 +260,16 @@ export function SessionTimelinePage({
   };
   const setShow = (kind: Kind) => {
     setShowState(kind);
+    setReaderAt("");
     setStays("");
     setViewParam("show", kind === "all" ? null : kind);
   };
 
   // Rows that land move nothing the reader is at, and those of a half that was late or failed
-  // are said. Late code steps take no row off the list. Late memory steps can be thousands and
-  // all those before a row that stays are drawn, so only the rows the reader is at stay: the
-  // open ones, the focused one and the first on screen. `listed` is null before the list shows.
+  // are said. Late code steps take no row off the list. Late memory steps can be thousands: all
+  // those before the last row the reader is at (an open one, the focused one or the first on
+  // screen) are drawn, and after it as many as at first, so that the rows below it stay under
+  // it. `listed` is null before the list shows.
   const listed = useRef<{ rows: Row[]; opened: ReadonlySet<string> } | null>(null);
   const land = (half: "code" | "memory", steps: number, first: boolean) => {
     const top = holdPlace();
@@ -272,7 +277,7 @@ export function SessionTimelinePage({
     const { rows, opened } = listed.current;
     const at = [...(stepsList.current?.children ?? [])].map((el) => el === top || el.contains(document.activeElement));
     const last = rows.filter((row, i) => half === "code" || at[i] || opened.has(rowKey(row))).at(-1);
-    setStays(last ? rowTime(last) : "");
+    (half === "code" ? setStays : setReaderAt)(last ? rowTime(last) : "");
     if (steps > 0) setLanded(`${counted(steps, `${half} step`)} added.`);
   };
 
@@ -353,7 +358,7 @@ export function SessionTimelinePage({
       ),
     [kind, steps, reads, shown?.next, stays],
   );
-  const rows = useMemo(() => firstReads(merged, readsDrawn, stays), [merged, readsDrawn, stays]);
+  const rows = useMemo(() => firstReads(merged, readsDrawn, readerAt), [merged, readsDrawn, readerAt]);
   // Whether the list goes on: with rows that are here and not drawn, or with a page of code steps.
   const undrawn = rows.length < merged.length;
   const goesOn = undrawn || (more && kind !== "memory");
@@ -393,12 +398,7 @@ export function SessionTimelinePage({
     fallback: () => null,
   });
 
-  // A page more of memory steps may be drawn, past those on screen: more than `readsDrawn` when
-  // they stayed as a late half landed.
-  const drawMore = () => {
-    const drawn = rows.filter((row) => row.kind === "memory").length;
-    setReadsDrawn((n) => Math.max(n, drawn) + READS_DRAWN);
-  };
+  const drawMore = () => setReadsDrawn((n) => n + READS_DRAWN);
   // Load more extends the steps of the read on screen only; the lane and the compare block
   // came with page 1.
   const loadMore = async () => {
