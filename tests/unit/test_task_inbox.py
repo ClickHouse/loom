@@ -17,6 +17,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pydantic
 import pytest
 from fastapi import HTTPException
 
@@ -1318,6 +1319,14 @@ async def test_history_reads_a_task_past_one_calls_limit_from_since_seq(fake: Fa
         wire.TaskHistoryInput(**ask, since_seq=fake.events[-1]["seq"])
     )
     assert past.found and past.events == [] and not past.truncated
+    # The largest seq a read takes is the largest bigint; one past it is refused before
+    # any store reads it.
+    top = await reads.handle_task_history(wire.TaskHistoryInput(**ask, since_seq=2**63 - 1))
+    assert top.found and top.events == []
+    with pytest.raises(pydantic.ValidationError) as refused:
+        wire.TaskHistoryInput(**ask, since_seq=2**63)
+    [error] = refused.value.errors()
+    assert (error["loc"], error["type"]) == (("since_seq",), "less_than_equal")
 
 
 @pytest.mark.asyncio

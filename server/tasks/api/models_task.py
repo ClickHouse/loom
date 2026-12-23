@@ -40,6 +40,8 @@ MAX_WAIT_SECONDS = 30
 # list filters by (`posted_by`) or a dev-mode call names (`from_subject`): a subject or an
 # agent label. A person's subject can be an address of up to 320 characters.
 POSTER_MAX_CHARS = 512  # not a setting: the wire contract's bound
+# The largest seq a read takes: the largest Postgres bigint, far past any seq a write draws.
+SEQ_MAX = 2**63 - 1  # not a setting: the stores' integer width
 # The most a task's brief or outcome holds, in bytes of its compact JSON in UTF-8.
 TASK_OBJECT_MAX_BYTES = 256 * 1024  # not a setting: the wire contract's bound
 
@@ -680,7 +682,7 @@ class TaskHistoryInput(_Caller, ReplyResume, PerItemInput, AudienceInput):
     # Return the events stored after this seq: pass the last seq of the previous page (0
     # starts at the task's first event), and follow a running task with `task.updates`,
     # since a page can pass over an event still landing.
-    since_seq: int = Field(default=0, ge=0)
+    since_seq: int = Field(default=0, ge=0, le=SEQ_MAX)
     # At most this many events, 1-1000, oldest first.
     limit: int = Field(default=200, ge=1, le=1000)
 
