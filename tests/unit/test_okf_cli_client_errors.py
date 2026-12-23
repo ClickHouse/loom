@@ -40,8 +40,10 @@ def _planned(
     concept = okf_bundle.Concept(
         id=path or f"ops/{memory_key}", type="note", title="", description=""
     )
+    # Every write of a concept has a value, which the import orders its writes by.
     payload = {"memory_key": memory_key, "memory_type": "semantic", "tags": []}
-    payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
+    payload |= {"value": f"{memory_key} holds", "agent": "okf-sync"}
+    payload |= {"user_id": "-", "session_id": "-"}
     return concept, payload | body
 
 
