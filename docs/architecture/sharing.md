@@ -352,8 +352,9 @@ for the audience, whatever its place in the list. The others are counted, not se
 one statement counts their lexical candidates, at most the lexical leg's pool of each,
 and the answer's `coverage.withheld.audience` carries the count, a lower bound since the
 vector leg's candidates are not counted. The code leg is `partial` with reason
-`audience` either way, and `withheld.audience` is left out when the count finds none or
-does not finish inside the fan-out's deadline.
+`audience` either way, and `withheld.audience` is left out when the count finds none. A
+count that fails or does not finish inside the fan-out's deadline leaves the read served
+with no `withheld.audience` and names `code_index: audience_uncounted` in `degraded`.
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
