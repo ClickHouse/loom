@@ -53,6 +53,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -1585,7 +1586,7 @@ def _index_head(data: bytes, scip_pb2: Any, skips: _Skips) -> tuple[str, str]:
 
 def _project_root(data: bytes, scip_pb2: Any) -> Path | None:
     """The checkout the index was produced from (Index.metadata.project_root,
-    a file:// URI), or None when the metadata record is absent. Metadata
+    a file:// URI, percent-decoded), or None when the metadata record is absent. Metadata
     records before the first document merge into one message, as the protobuf
     parser merges a repeated singular message; one that does not decode is a
     ValueError, as an index whose records do not."""
@@ -1602,7 +1603,7 @@ def _project_root(data: bytes, scip_pb2: Any) -> Path | None:
             break  # metadata precedes documents; do not scan the whole index
     root = str(md.project_root or "")
     if root.startswith("file://"):
-        root = root[len("file://") :]
+        root = urllib.parse.unquote(root[len("file://") :])  # `my%20checkout` names `my checkout`
     return Path(root) if root else None
 
 
@@ -1794,23 +1795,26 @@ def _edge(kind: str, encl: tuple[str, str], to_q: str, to_sig: str, line: int) -
     }
 
 
+def _is_factory_call(occ: Any) -> bool:
+    """Is `occ` a reference to a constructing factory (`std::make_shared`)?"""
+    parsed = _parse_symbol(occ.symbol)
+    return (
+        parsed is not None
+        and parsed[1] == "function"
+        and not occ.symbol_roles & 0x1
+        and len(occ.range) >= 3
+        and parsed[0].rsplit("::", 1)[-1] in _CTOR_FACTORY_NAMES
+    )
+
+
 def _factory_ends(doc: Any, lines: list[str] | None, wanted: bool) -> list[tuple[int, int]]:
     """(0-based line, end col) of every factory call in the document, sorted,
     for a type argument that sits on a later line than its factory."""
-    out: list[tuple[int, int]] = []
     if lines is None or not wanted:
-        return out
-    for occ in doc.occurrences:
-        parsed = _parse_symbol(occ.symbol)
-        if (
-            parsed is not None
-            and parsed[1] == "function"
-            and not occ.symbol_roles & 0x1
-            and len(occ.range) >= 3
-            and parsed[0].rsplit("::", 1)[-1] in _CTOR_FACTORY_NAMES
-        ):
-            out.append((int(occ.range[0]), int(occ.range[-1])))
-    return sorted(out)
+        return []
+    return sorted(
+        (int(occ.range[0]), int(occ.range[-1])) for occ in doc.occurrences if _is_factory_call(occ)
+    )
 
 
 # What ends a JVM callable's body on its definition's line: a statement or a block.
@@ -2157,6 +2161,11 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
         return None
     if lines is None and run.is_jvm:
         run.jvm_without_source += 1
+    wanted = bool(run.ctors) or not run.ctors_complete  # a C++ run that reads its root
+    if lines is None and wanted and any(map(_is_factory_call, doc.occurrences)):
+        # the root lacks this file: its factory calls would convert without their
+        # constructor edges; skipped, the file keeps its rows, marked
+        raise ValueError("a factory call, and the checkout lacks the file's source")
     scan = _scan_document(doc, run, lines)
     if scan.factory_refs and not run.ctors_complete:
         # converted without the type's constructors, the call would have no edge and the

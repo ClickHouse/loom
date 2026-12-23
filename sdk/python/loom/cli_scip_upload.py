@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -138,24 +139,30 @@ def _convert(
 
 async def _upload(args: argparse.Namespace, base_url: str | None, delta: Path) -> int:
     from loom.cli_default_namespace import code_agent
-    from loom.scip import PRODUCERS, upload_delta
+    from loom.scip import PRODUCERS, send_delta, wait_for_apply
 
+    org = args.org or ""
     try:
         async with code_agent(args, base_url) as agent:
-            done = await upload_delta(
+            sent = await send_delta(
                 agent,
                 delta,
                 namespace=args.namespace,
                 producer=PRODUCERS[args.producer],
                 commit=args.commit,
                 base=args.base,
-                org=args.org or "",
+                org=org,
                 part_bytes=args.part_bytes,
-                wait_s=args.wait,
+                # set by `loom code entry-lock`: the server refuses a part once it moved
+                entry_lease_holder=os.environ.get("LOOM_ENTRY_LEASE_HOLDER", ""),
+            )
+            # the batch's handle before the wait, which a failed status request ends
+            print(f"batch {sent.batch_id}: {sent.parts} parts uploaded", flush=True)
+            done = await wait_for_apply(
+                agent, sent, namespace=args.namespace, org=org, wait_s=args.wait
             )
     except LoomError as e:
         return refused("scip-upload", e)
-    print(f"batch {done.batch_id}: {done.parts} parts uploaded")
     if done.status == "applied":
         print("applied")
         return 0

@@ -1,6 +1,7 @@
 """The compiler tier from a build host: convert an `index.scip` into the delta
-`code.scip_ingest` accepts (`write_delta_file`), and upload it in parts and wait for its
-apply (`upload_delta`). `loom scip-upload` runs both.
+`code.scip_ingest` accepts (`write_delta_file`), and upload it in parts (`send_delta`) and
+wait for its apply (`wait_for_apply`; `upload_delta` runs the two). `loom scip-upload`
+runs them all.
 
 The conversion reads the index with protobuf: `pip install 'clickhouse-loom[scip]'`.
 The converter itself (`scip_to_delta.py`, with the helpers it imports and the vendored
@@ -33,8 +34,10 @@ __all__ = [
     "MAX_PART_BYTES",
     "PRODUCERS",
     "Upload",
+    "send_delta",
     "split_parts",
     "upload_delta",
+    "wait_for_apply",
     "write_delta_file",
 ]
 
@@ -118,6 +121,74 @@ class Upload:
     error: str = ""
 
 
+async def send_delta(
+    agent: Agent,
+    delta: str | Path,
+    *,
+    namespace: str,
+    producer: str,
+    commit: str,
+    base: str = "",
+    org: str = "",
+    part_bytes: int = MAX_PART_BYTES,
+    entry_lease_holder: str = "",
+) -> Upload:
+    """Send the delta file at `delta` to `namespace` through `code.scip_ingest`, in parts
+    of at most `part_bytes` under one batch id; the batch, `pending`. `org` names another
+    org than the agent's; "" sends the agent's. `entry_lease_holder`: the holder of the
+    entry's lease the delta was built under (`loom code entry-lock` hands it to its
+    command as LOOM_ENTRY_LEASE_HOLDER), sent on every part so that the server refuses a
+    part once the lease moved. A refused part raises the server's error; sending the same
+    batch again is idempotent."""
+    parts = split_parts(await asyncio.to_thread(Path(delta).read_bytes), part_bytes)
+    batch_id = uuid.uuid4().hex
+    for seq, payload in enumerate(parts):
+        part: CodeScipIngestBody = {
+            "namespace": namespace,
+            "batch_id": batch_id,
+            "seq": seq,
+            "total_parts": len(parts),
+            "commit_sha": commit,
+            "base_sha": base,
+            "producer": producer,
+            "payload": payload,
+        }
+        if org:  # an empty org in the body would replace the agent's
+            part["org"] = org
+        if entry_lease_holder:
+            part["entry_lease_holder"] = entry_lease_holder
+        await agent.client.code.scip_ingest(part)
+    return Upload(batch_id, len(parts), "pending")
+
+
+async def wait_for_apply(
+    agent: Agent,
+    sent: Upload,
+    *,
+    namespace: str,
+    org: str = "",
+    wait_s: float = WAIT_S,
+    poll_s: float = POLL_S,
+) -> Upload:
+    """Ask `code.scip_status` about the batch `sent` at once and every `poll_s` seconds
+    after until it is applied or failed, for at most `wait_s` seconds, a request in
+    flight included (0: no request, `pending`). The apply runs on the server's
+    `code_scip_apply` worker. A refused status request raises the server's error."""
+    asked: CodeScipStatusBody = {"namespace": namespace, "batch_id": sent.batch_id}
+    if org:
+        asked["org"] = org
+    deadline = time.monotonic() + wait_s
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            status = await asyncio.wait_for(agent.client.code.scip_status(asked), left)
+        except TimeoutError:
+            break
+        if status["status"] in ("applied", "failed"):
+            return Upload(sent.batch_id, sent.parts, status["status"], status.get("error", ""))
+        await asyncio.sleep(min(poll_s, max(deadline - time.monotonic(), 0.0)))
+    return sent
+
+
 async def upload_delta(
     agent: Agent,
     delta: str | Path,
@@ -130,40 +201,21 @@ async def upload_delta(
     part_bytes: int = MAX_PART_BYTES,
     wait_s: float = WAIT_S,
     poll_s: float = POLL_S,
+    entry_lease_holder: str = "",
 ) -> Upload:
-    """Upload the delta file at `delta` to `namespace` through `code.scip_ingest`, in
-    parts of at most `part_bytes` under one batch id, then ask `code.scip_status` at once
-    and every `poll_s` seconds after until the batch is applied or failed, for at most
-    `wait_s` seconds, a request in flight included (0: return once the parts are in, as
-    `pending`). The apply runs on the server's
-    `code_scip_apply` worker. `org` names another org than the agent's; "" sends the agent's.
-    A refused part raises the server's error; sending the same batch again is idempotent."""
-    parts = split_parts(await asyncio.to_thread(Path(delta).read_bytes), part_bytes)
-    batch_id = uuid.uuid4().hex
-    asked: CodeScipStatusBody = {"namespace": namespace, "batch_id": batch_id}
-    if org:  # an empty org in the body would replace the agent's
-        asked["org"] = org
-    for seq, payload in enumerate(parts):
-        part: CodeScipIngestBody = {
-            "namespace": namespace,
-            "batch_id": batch_id,
-            "seq": seq,
-            "total_parts": len(parts),
-            "commit_sha": commit,
-            "base_sha": base,
-            "producer": producer,
-            "payload": payload,
-        }
-        if org:
-            part["org"] = org
-        await agent.client.code.scip_ingest(part)
-    deadline = time.monotonic() + wait_s
-    while (left := deadline - time.monotonic()) > 0:
-        try:
-            status = await asyncio.wait_for(agent.client.code.scip_status(asked), left)
-        except TimeoutError:
-            break
-        if status["status"] in ("applied", "failed"):
-            return Upload(batch_id, len(parts), status["status"], status.get("error", ""))
-        await asyncio.sleep(min(poll_s, max(deadline - time.monotonic(), 0.0)))
-    return Upload(batch_id, len(parts), "pending")
+    """`send_delta`, then `wait_for_apply`: the delta uploaded in parts under one batch
+    id, and its status when the wait ended."""
+    sent = await send_delta(
+        agent,
+        delta,
+        namespace=namespace,
+        producer=producer,
+        commit=commit,
+        base=base,
+        org=org,
+        part_bytes=part_bytes,
+        entry_lease_holder=entry_lease_holder,
+    )
+    return await wait_for_apply(
+        agent, sent, namespace=namespace, org=org, wait_s=wait_s, poll_s=poll_s
+    )

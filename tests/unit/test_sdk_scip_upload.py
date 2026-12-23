@@ -36,8 +36,8 @@ class _Server:
     """Keeps each `code.scip_ingest` body and answers `code.scip_status` with the next
     of `statuses` (the last one again once they run out)."""
 
-    def __init__(self, *statuses: dict[str, Any], refuse: int = 0) -> None:
-        self.statuses, self.refuse = list(statuses), refuse
+    def __init__(self, *statuses: dict[str, Any], refuse: int = 0, refuse_status: int = 0) -> None:
+        self.statuses, self.refuse, self.refuse_status = list(statuses), refuse, refuse_status
         self.parts: list[dict[str, Any]] = []
         self.asked: list[dict[str, Any]] = []
 
@@ -58,6 +58,8 @@ class _Server:
             )
         assert request.url.path == "/v1/code.scip_status"
         self.asked.append(body)
+        if self.refuse_status:
+            return httpx.Response(self.refuse_status, json={"code": "validation", "message": "no"})
         status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
         return httpx.Response(200, json={"batch_id": body["batch_id"], **status})
 
@@ -266,6 +268,38 @@ def test_a_refused_part_and_an_unreadable_index_exit_2(
     assert code == 2 and "metadata does not decode" in err and server.parts == []
 
 
+def test_every_part_carries_the_entry_lease_holder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under `loom code entry-lock` (LOOM_ENTRY_LEASE_HOLDER set), every part names the
+    holder, the last one included, so the server refuses a part once the lease moved;
+    without the wrapper no part names one (an unfenced upload)."""
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    monkeypatch.setenv("LOOM_ENTRY_LEASE_HOLDER", "host-1:4242:abc")
+    code, _out, _err = _cli(capsys, *_args(_index(tmp_path), "--part-bytes", "200"))
+    assert code == 0 and len(server.parts) > 2
+    assert [p.get("entry_lease_holder") for p in server.parts] == ["host-1:4242:abc"] * len(
+        server.parts
+    )
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    monkeypatch.delenv("LOOM_ENTRY_LEASE_HOLDER")
+    code, _out, _err = _cli(capsys, *_args(_index(tmp_path), "--part-bytes", "200"))
+    assert code == 0 and not any("entry_lease_holder" in p for p in server.parts)
+
+
+def test_a_refused_status_request_keeps_the_batch_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every part taken, the first status request refused (422): the command exits 2 with
+    the refusal on stderr, and the batch id it can ask about later is already on stdout."""
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED, refuse_status=422))
+    code, out, err = _cli(capsys, *_args(_index(tmp_path), "--part-bytes", "200"))
+    batch = server.parts[0]["batch_id"]
+    assert code == 2 and len(server.asked) == 1
+    assert f"batch {batch}: {len(server.parts)} parts uploaded" in out.splitlines()
+    assert "scip-upload" in err and "no" in err
+
+
 def test_the_default_part_fits_the_servers_default_cap() -> None:
     from server.settings import Settings
 
@@ -297,6 +331,21 @@ def test_a_typescript_index_without_its_checkout_is_refused(
     argv[argv.index("clang")] = "typescript"
     code, _out, err = _cli(capsys, *argv)
     assert code == 2 and "--source-root" in err and server.parts == []
+
+
+def test_a_project_root_uri_is_percent_decoded(tmp_path: Path) -> None:
+    """The two-package checkout under `my checkout`: the index's project root is the URI
+    `file://…/my%20checkout/ts`, read as the directory it names, so the default
+    conversion maps both packages as an explicit source root does."""
+    base = tmp_path / "my checkout"
+    base.mkdir()
+    root, index = _ts_index(base)
+    explicit = write_delta_file(
+        index, tmp_path / "e.json", commit=SHA, producer="scip-typescript", source_root=root
+    )
+    got = write_delta_file(index, tmp_path / "d.json", commit=SHA, producer="scip-typescript")
+    assert (got["files"], got["symbols"], got["edges"]) == (2, 3, 2)
+    assert (explicit["files"], explicit["symbols"], explicit["edges"]) == (2, 3, 2)
 
 
 def _syntax_first(index: Path) -> None:
