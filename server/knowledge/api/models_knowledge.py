@@ -89,6 +89,7 @@ from server.knowledge.api.models_docset import (
     LiteralPass,
     LiteralText,
     Preference,
+    RecheckPermissions,
     ReplyFormat,
     Rewrite,
     SeenRef,
@@ -451,7 +452,7 @@ class _SearchHit(Evidence):
     distance: float  # cosine distance; 0=identical, 2=opposite
     similarity: float  # 1 - distance (caller-friendly)
     namespace: str = ""  # source namespace; populated on cross-namespace search
-    ingested_at: datetime | None = None  # when the document was written
+    ingested_at: datetime | None = None  # when the document's text was written
     # The document's title; '' when it has none or its row was not found.
     title: str = ""
     # The https link to the document at its source, as the document's `metadata` holds
@@ -635,6 +636,11 @@ class _SearchHit(Evidence):
     # The whole passage `hit_evidence.snip` cut `content` from; None when the hit is not
     # cut. Not served: `passage_text` reads it.
     _passage: str | None = PrivateAttr(default=None)
+    # True when a live recheck of the caller's access to the hit's item, asked for with
+    # `recheck_permissions`, admitted the caller; not served. A per-item hit among the
+    # first `n` is named in `coverage.recheck_unavailable` unless this is set or another
+    # recheck of the request admitted its item (`permission_recheck.item_notes`).
+    _recheck_admitted: bool = PrivateAttr(default=False)
 
     @property
     def passage_text(self) -> str:
@@ -656,7 +662,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Leave out chunks whose document carries any one of these tags, exact case, at most
     # 64; empty (the default) leaves none out. A blank tag is dropped.
     exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
-    # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
+    # Keep only chunks whose text was written in the last this many seconds, whatever
     # the source's date. Unset = any age.
     since_seconds: int | None = None
     # Keep only chunks of documents dated at or after this time, ISO 8601 with an
@@ -841,6 +847,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # hit carries `snippet_truncated` and a `next` that reads the whole passage. Unset =
     # the whole passage.
     snippet_chars: SnippetChars = None
+    # How many top per-item hits to recheck live at the source (0 to 50, capped by
+    # knowledge_search_recheck_max_items); default 0.
+    recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
     # document hit's `source_uri`, `namespace`, `ref` and `next`, a live result's `id`,
     # `url` and `source`. An unknown name is refused (reason `unknown_field`). Unset =
@@ -1706,7 +1715,7 @@ class DocumentAnswer(FetchEvidence):
     tags: Annotated[list[str] | None, CONTENT] = None
     # The document's metadata JSON; `{}` when it was empty or unreadable.
     metadata: Annotated[dict[str, Any] | None, CONTENT] = None
-    # When this version of the document was written.
+    # When this version's text was written.
     ingested_at: datetime | None = None
     # True when the returned version is soft-deleted or superseded.
     superseded: bool | None = None
@@ -2796,8 +2805,8 @@ class KnowledgeIngestRetryInput(BaseModel):
     sent again. The job keeps its identity and its first writer's authorship; its
     attempts start over. Refused with 409 PRECONDITION_FAILED and a `reason`:
     `cancel_requested` for a cancelled job, `original_gone` once its upload is no longer
-    stored, `superseded` when the document was written or deleted after the job was
-    submitted. A namespace administrator's call."""
+    stored, `superseded` when the document's text was written, or the document deleted,
+    after the job was submitted. A namespace administrator's call."""
 
     org: str
     namespace: str

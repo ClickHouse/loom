@@ -658,17 +658,17 @@ async def current_access_admits(
     reader: str,
     bot: str = "",
     reads_as: Mapping[str, Sequence[str]] | None = None,
-) -> bool:
+) -> bool | None:
     """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
     mirror read admits a copy: by the reader's verified identity, the list's canonical
     owner and the source's group evidence read within `knowledge_source_acl_stale_seconds`.
     With no reader, `bot`, the name of a bot reading on its own token
     (`reader_identity.bot_name`), passes as the principals the source's `reads_as` maps
     the labels its row declares to, as a read plan admits it (`_bot_admits`). Anyone else
-    passes only a list open to anyone. An unread list or any failure to read the
-    evidence answers False."""
+    passes only a list open to anyone. An unread list, or any failure to read the
+    evidence, answers None: the reader is neither admitted nor shown to be left out."""
     if access.unread:
-        return False
+        return None
     try:
         # Decision statements: a wrong read admits an item to a reader.
         with sequential_reads(), private_work(), decision_reads():
@@ -688,7 +688,7 @@ async def current_access_admits(
                     if member_evidence(row, wanted, identity.emails, at)
                 )
     except Exception:  # noqa: BLE001 — unreadable access evidence admits nobody
-        return False
+        return None
     return allows(
         access,
         subject=identity.subject,
@@ -763,6 +763,16 @@ def admin_reads_listing(auth: AuthInfo | None, src: KnowledgeSource) -> bool:
     the grant check passes any role, and never for a worker source. The caller checks the
     admin grant itself."""
     return settings.auth_actually_required() and auth is not None and not is_worker_source(src)
+
+
+def listing_state(plan: ReadPlan | None, src: KnowledgeSource) -> str:
+    """A source's listing state, from the plan the request prepared: `unknown` when the
+    plan was not read, failed or bound no mirror; `fresh` when it holds a current listing
+    for the source; else `stale`, one code for any cause, since a plan that dropped the
+    source admits nobody to its copies."""
+    if plan is None or not plan.marked or plan.unread or plan.failed:
+        return "unknown"
+    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
 
 
 async def has_active_mirrored_sources(org: str, namespace: str) -> bool:

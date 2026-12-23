@@ -54,7 +54,7 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
-import { FollowPatterns } from "./FollowPatterns";
+import { FollowPatterns, PROPOSE_LABELS, PROPOSE_PATTERNS_HELP } from "./FollowPatterns";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
@@ -248,6 +248,64 @@ function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetFie
 export const FOLLOW_CHANNELS_LABEL =
   "Follow channels: read every public channel the app is in, each after its notice is confirmed";
 export const FOLLOW_NOTHING_READ = `Nothing is read until you confirm each channel's notice under ${WAITING_HEADING}.`;
+/** The Propose channels by name switch's label and what the form says under it. */
+export const PROPOSE_CHANNELS_LABEL = "Propose channels by name";
+export const PROPOSE_NOTHING_READ =
+  "Propose public channels whose names match; nothing is joined or read until you confirm each one and add the app.";
+
+/** A slack form's Propose channels by name switch and its patterns, on the add form and
+ *  in Edit items. */
+export function ProposeSwitch({
+  idPrefix,
+  on,
+  include,
+  exclude,
+  onSwitch,
+  onInclude,
+  onExclude,
+}: {
+  idPrefix: string;
+  on: boolean;
+  include: string;
+  exclude: string;
+  onSwitch: (on: boolean) => void;
+  onInclude: (text: string) => void;
+  onExclude: (text: string) => void;
+}) {
+  return (
+    <>
+      <div>
+        <Switch
+          label={PROPOSE_CHANNELS_LABEL}
+          checked={on}
+          onCheckedChange={(v) => onSwitch(v === true)}
+          aria-describedby={`${idPrefix}-propose-note`}
+        />
+        <p id={`${idPrefix}-propose-note`} className="mt-1 text-xs text-text-muted">
+          {PROPOSE_NOTHING_READ}
+        </p>
+      </div>
+      {on && (
+        <FollowPatterns
+          idPrefix={`${idPrefix}-propose`}
+          include={include}
+          exclude={exclude}
+          onInclude={onInclude}
+          onExclude={onExclude}
+          labels={PROPOSE_LABELS}
+          help={PROPOSE_PATTERNS_HELP}
+        />
+      )}
+    </>
+  );
+}
+
+/** What the channel cap is counted beside: the follow item, the propose item, or both. */
+function besideItems(form: SourceForm): string {
+  if (form.follow && form.propose) return " beside the follow and propose items";
+  if (form.follow) return " beside the follow item";
+  return form.propose ? " beside the propose item" : "";
+}
 
 /** A slack source's channels, its follow patterns, its window of earlier threads, and a
  *  contact the notice carries, which stays in the form. */
@@ -274,10 +332,19 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           onExclude={(v) => set("followExclude", v)}
         />
       )}
+      <ProposeSwitch
+        idPrefix="ksrc"
+        on={form.propose}
+        include={form.proposeInclude}
+        exclude={form.proposeExclude}
+        onSwitch={(on) => set("propose", on)}
+        onInclude={(v) => set("proposeInclude", v)}
+        onExclude={(v) => set("proposeExclude", v)}
+      />
       <div>
         <TextAreaField
           id="ksrc-channels"
-          label={form.follow ? "Channels (optional)" : "Channels"}
+          label={form.follow || form.propose ? "Channels (optional)" : "Channels"}
           rows={3}
           className="font-mono"
           value={form.channels}
@@ -285,8 +352,8 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           aria-describedby="ksrc-channels-help"
         />
         <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
-          Links or ids, one per line; up to {slackChannelCap(form.follow)}
-          {form.follow && " beside the follow item"}. Link a channel, not a message.
+          Links or ids, one per line; up to {slackChannelCap(form.follow, form.propose)}
+          {besideItems(form)}. Link a channel, not a message.
         </p>
       </div>
       <div>

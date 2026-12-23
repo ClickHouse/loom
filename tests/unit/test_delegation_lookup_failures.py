@@ -13,8 +13,14 @@ import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
-from server.auth import authz, consent, fail_closed, revocation
-from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token, mint_token
+from server.auth import authz, consent, fail_closed, revocation, sharing
+from server.auth.jwt import (
+    AuthUnavailable,
+    TokenError,
+    authenticate_token,
+    mint_token,
+    verify_token,
+)
 from server.core.errors import BackendUnavailableError
 from server.observability import metrics
 from server.settings import settings
@@ -31,6 +37,8 @@ class Checks:
         self.account = "active"  # active | inactive | unreadable
         self.outcomes: list[str] = []
         self.handled: list[str] = []
+        self.groups: list[str] | None = ["group:support-team"]  # None: unreadable
+        self.groups_read = 0
 
 
 @pytest.fixture
@@ -49,6 +57,13 @@ def checks(monkeypatch: pytest.MonkeyPatch) -> Checks:
             fail_closed.note_unreadable()
         return c.account == "active"
 
+    async def groups_of(org: str, principal: str) -> list[str]:
+        assert (org, principal) == ("acme", "ada")
+        c.groups_read += 1
+        if c.groups is None:
+            raise RuntimeError("the grant store is away")
+        return c.groups
+
     async def run_handler(op: Any, payload: Any, call: Any) -> Any:
         c.handled.append(op.name)
         raise AssertionError("the handler ran for a refused token")
@@ -58,6 +73,7 @@ def checks(monkeypatch: pytest.MonkeyPatch) -> Checks:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(authz, "bot_ended", bot_ended)
     monkeypatch.setattr(consent, "creator_account_active", account_active)
+    monkeypatch.setattr(sharing, "groups_of", groups_of)
     monkeypatch.setattr(metrics, "record_delegation", lambda *, outcome: c.outcomes.append(outcome))
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
     monkeypatch.setattr(http_mod, "_run_handler", run_handler)
@@ -199,3 +215,45 @@ async def test_the_consent_row_is_never_read_per_request(
         with pytest.raises(TokenError) as e:
             await authenticate_token(delegation_token())
         assert e.value.reason == "revoked"
+
+
+async def test_a_group_consent_token_holds_while_the_person_is_in_its_group(
+    checks: Checks,
+) -> None:
+    auth = await authenticate_token(delegation_token(delegation_group="support-team"))
+    assert (auth.subject, auth.delegation_group) == ("ada", "support-team")
+    assert checks.groups_read == 1 and checks.outcomes == []
+    # A token under the person's own consent reads no group.
+    await authenticate_token(delegation_token())
+    assert checks.groups_read == 1
+
+
+def test_a_person_who_left_the_group_answers_401_delegation_inactive(checks: Checks) -> None:
+    checks.groups = ["group:sales"]
+    r = _search(delegation_token(delegation_group="support-team"))
+    assert r.status_code == 401, r.text
+    assert r.json()["detail"]["reason"] == "delegation_inactive"
+    assert checks.handled == []
+
+
+def test_groups_that_cannot_be_read_answer_503_before_the_handler(checks: Checks) -> None:
+    checks.groups = None
+    r = _search(delegation_token(delegation_group="support-team"))
+    assert (r.status_code, r.json()["detail"]["code"]) == (503, "AUTH_UNAVAILABLE")
+    assert checks.handled == [] and checks.outcomes == ["unavailable"]
+
+
+def test_a_group_without_a_bot_reading_is_a_malformed_token() -> None:
+    now = int(time.time())
+    token = mint_token(
+        "ada",
+        "acme",
+        ["support"],
+        [],
+        ttl_seconds=300,
+        is_service_account=False,
+        issued_at=now,
+        delegation_group="support-team",
+    )
+    with pytest.raises(TokenError):
+        verify_token(token)

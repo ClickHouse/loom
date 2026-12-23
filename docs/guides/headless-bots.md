@@ -509,6 +509,15 @@ person: show `consent_link` to that person alone, never in the channel, since it
 them. Their approval sends the return URL a `code`,
 which the bot redeems once: `await agent.delegation.redeem(code, person=person)`.
 
+Pass `person` as the address the person signs in with. When an org admin gave the bot a
+group consent ([group consent](tokens-and-grants.md#group-consent-by-an-org-admin)),
+`token_for` serves a member of the group with no approval: with no refresh grant for the
+person, it exchanges a person assertion signed by the bot's key, and keeps no grant. The
+same `DelegationRequired` comes back for anyone the group consent does not cover, a member
+who opted out included; their approval then gives a consent of their own, which
+`token_for` uses first from then on. A login handle that is no address is never exchanged
+this way.
+
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
 process's memory, and the SDK logs a warning: a restart, or another replica, asks every
 person again. A bot on several replicas sets its own store once at start, an object with
@@ -567,7 +576,8 @@ reads as nobody by default, so it sees only the copies shared with anyone. Two w
 read more:
 
 - **As a person who consented.** A bot registered with `--delegation consented` reads as
-  each person who approves it, exactly what that person may read
+  each person who approves it, or each member of a group an org admin consented for,
+  exactly what that person may read
   ([bots that read as a person](../architecture/delegation.md)). Use this for a bot that
   works for one person at a time; mapping a person's email below is a poor substitute.
 - **As a service user or a group, through a mapping.** For a bot that serves a team, an

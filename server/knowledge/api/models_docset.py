@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, Field, field_validator
 from server.core.input_bounds import ClosedModel
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
+from server.settings.catalog import RECHECK_CEILING
 
 # A literal string the text must hold, in any case (1-200 characters).
 LiteralText = Annotated[str | None, Field(min_length=1, max_length=200)]
@@ -55,6 +56,9 @@ Rewrite = Literal["off", "on"]
 # The most characters each document hit's text keeps (`snippet_chars`); None keeps the
 # whole passage.
 SnippetChars = Annotated[int | None, Field(ge=SNIPPET_MIN, le=SNIPPET_MAX)]
+# How many of the top hits whose access is checked per item a search rechecks live
+# (`recheck_permissions`); 0 rechecks none.
+RecheckPermissions = Annotated[int, Field(ge=0, le=RECHECK_CEILING)]
 # A field a projection keeps (`fields`), by its name in the answer.
 FieldName = Annotated[str, Field(min_length=1, max_length=64)]
 # The most names `fields` takes.

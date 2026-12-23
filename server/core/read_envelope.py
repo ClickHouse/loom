@@ -369,13 +369,22 @@ class CoverageNotes:
     rechecked: int | None = None
     # The refs of served hits whose recheck failed, each once.
     recheck_unavailable: list[str] = dataclasses.field(default_factory=list)
+    # The refs of the hits whose access is checked per item, and of those among them whose
+    # item a live recheck admitted the caller to: an answer that leaves hits out after the
+    # read names the unadmitted ones it moves into the rechecked places. The builder reads
+    # neither.
+    per_item_refs: set[str] = dataclasses.field(default_factory=set)
+    admitted_refs: set[str] = dataclasses.field(default_factory=set)
 
     def add(self, other: CoverageNotes) -> None:
-        """Take `other`'s notes after these: its source notes, the larger `rechecked`,
-        and each ref these do not hold yet."""
+        """Take `other`'s notes after these: its source notes, the larger `rechecked` and
+        each ref these do not hold yet."""
         self.sources += other.sources
         self.rechecked = larger(self.rechecked, other.rechecked)
         self.recheck_unavailable = _merged(self.recheck_unavailable, other.recheck_unavailable)
+        # New sets: a slot `served_notes` copied shares these with its original.
+        self.per_item_refs = self.per_item_refs | other.per_item_refs
+        self.admitted_refs = self.admitted_refs | other.admitted_refs
 
     @classmethod
     def joined(cls, *slots: CoverageNotes) -> CoverageNotes:

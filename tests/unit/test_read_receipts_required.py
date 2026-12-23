@@ -686,3 +686,17 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
     assert stored.queued == [] and len(stored.refused) == 2
     # each refused commit waited 50 ms
     assert len(latencies) == 2 and min(latencies) >= 45
+
+
+@pytest.mark.parametrize("required", ["off", "bots", "all"])
+def test_ops_capabilities_says_which_reads_require_their_receipts(
+    monkeypatch: pytest.MonkeyPatch, required: str
+) -> None:
+    """Fails when `ops.capabilities` answers other than the live setting, which a chat app
+    reads to know whether a read it serves for a bot commits its receipts first."""
+    from server.insights.api.models_ops import OpsCapabilitiesInput
+    from server.insights.app.ops import handle_ops_capabilities
+
+    monkeypatch.setattr(settings, "audit_reads_required", required)
+    out = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
+    assert out.audit_reads_required == required
