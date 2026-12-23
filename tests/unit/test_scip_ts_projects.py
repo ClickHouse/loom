@@ -5360,6 +5360,57 @@ def test_a_package_linked_back_to_itself_imports_its_own_name_by_every_entry(
     assert moved is hoisted
 
 
+def _ranged_settings(root: Path, suffixes: list[str]) -> None:
+    """Install `@x/settings`, whose `typesVersions` maps `base` to `v4/base.json`, which
+    sets NodeNext and the module suffixes `suffixes`, for TypeScript 4.0 and later, a range
+    the check does not test (`_extended_place`): a config that extends `@x/settings/base`
+    builds under those suffixes (tsc 5.9.3), which are unknown to the check."""
+    settings = {"name": "@x/settings", "typesVersions": {">=4.0": {"base": ["./v4/base.json"]}}}
+    _write(root, "node_modules/@x/settings/package.json", json.dumps(settings))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    _write(root, "node_modules/@x/settings/base.json", json.dumps({"compilerOptions": options}))
+    ranged = {"compilerOptions": {**options, "moduleSuffixes": suffixes}}
+    _write(root, "node_modules/@x/settings/v4/base.json", json.dumps(ranged))
+    _write(root, ".gitignore", "node_modules/\n")
+
+
+@pytest.mark.parametrize(
+    ("suffixes", "adds"),
+    [([".native", ""], "index.native.ts"), (["/native", ""], "native.ts")],
+    ids=["suffix", "suffix-directory"],
+)
+@pytest.mark.parametrize("where", ["packages/lib", "."], ids=["nested", "root"])
+def test_a_main_naming_the_package_s_own_directory_counts_under_suffixes_unknown(
+    tmp_path: Path, where: str, suffixes: list[str], adds: str
+) -> None:
+    """`@x/lib`, in `packages/lib` or at the checkout's root, sets `"main": "."`, which the
+    compiler reads as the package's own directory, and a `node_modules/@x/lib` leads back
+    to it. Its config extends `@x/settings/base`, under suffixes the check cannot read,
+    `[".native", ""]` or `["/native", ""]`, so `src/use.ts`'s import of `@x/lib` takes no
+    file at the base and the `index.native.ts`, or the `native.ts`, the window adds in the
+    package's directory (tsc 5.9.3). The check reads the main as a name `.` before an
+    extension, which under unknown suffixes takes any module of its directory, so the
+    window moves the import of the package's project."""
+    _ranged_settings(tmp_path, suffixes)
+    top = "" if where == "." else f"{where}/"
+    to = os.path.relpath(tmp_path / where, tmp_path / "node_modules/@x")
+    (tmp_path / "node_modules/@x/lib").symlink_to(to)
+    _write(tmp_path, f"{top}package.json", json.dumps({"name": "@x/lib", "main": "."}))
+    config = {"extends": "@x/settings/base", "include": ["src"]}
+    _write(tmp_path, f"{top}tsconfig.json", json.dumps(config))
+    _write(tmp_path, f"{top}src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    added = f"{top}{adds}"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    projects = [] if where == "." else [where]
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], projects, paths=False)
+    assert moved == (False, frozenset({"" if where == "." else where}))
+    flags = projects or ["--discovered"]
+    out = _run("has-config", tmp_path, added, "--base", base, *flags)
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize(
     "link",

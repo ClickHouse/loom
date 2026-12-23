@@ -2563,7 +2563,8 @@ def _named_moved(
     output path as its source, by its file name (`_emitted_moved`). Where the suffixes are
     unknown (None), a module whose name starts with an entry's file name less its
     extension counts too, as the compiler puts a suffix between the two (`_suffixed`), and
-    an entry whose file name is all extension takes any module of its directory."""
+    an entry whose file name is all extension, or `.` before one, as for a `main` `.`,
+    which names the package's own directory, takes any module of its directory."""
     tried, emitted, by_link = how
     at_base, touched, relinked = window
     # a config whose options are unknown may read no `exports`, as Node10 through a link
@@ -2579,7 +2580,7 @@ def _named_moved(
     for (_name, pkg_dir, data), keys in entries:
         for path in rewrite.resolution_candidates(pkg_dir, data, at_base, keys, roots=False)[0]:
             ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
-            if stem := path.name[: len(path.name) - len(ext)]:
+            if (stem := path.name[: len(path.name) - len(ext)]) not in ("", "."):
                 stems |= _reported_names(path.with_name(stem), root, root)
             else:
                 stems |= {_prefix(n) for n in _reported_names(path.parent, root, root)}
