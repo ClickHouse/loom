@@ -633,12 +633,14 @@ every reader gets that one item. A place that takes no new source offers Retire 
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
-badge on a paused worker source. Sync now on a paused source stays listed and cannot be
-chosen, with its reason: "Paused" for a registration, "Paused by" the subject that
-assigned it for an assigned source. A registration's row shows its owner and a namespace
-admin how its last turn ended, when it ended and when a refresh was requested; a `live`
-registration takes no turn, and its row says nothing of one while none is recorded. Any
-other reader sees "Sync state is not shown for worker sources".
+badge on a paused source ([pausing a source](#pausing-a-source)). Sync now on a paused
+worker source stays listed and cannot be chosen, with its reason: "Paused" for a
+registration, "Paused by" the subject that assigned it for an assigned source. On any
+other paused source Sync now is offered, and its answer reads "Paused: resume it first."
+A registration's row shows its owner and a namespace admin how its last turn ended, when
+it ended and when a refresh was requested; a `live` registration takes no turn, and its
+row says nothing of one while none is recorded. Any other reader sees "Sync state is not
+shown for worker sources".
 
 Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
 the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
@@ -1055,7 +1057,7 @@ creates a new connection
 | `SOURCE_DOCUMENTS_KEPT`  | `add` names a removed source whose kept documents are still live; remove them for good first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `SOURCE_REPLACED`        | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_WORKER_OWNED`    | `check`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `update` names one with any change but `paused`, `update` with `paused` or `sync_now` names a worker row that is neither a source worker's registration nor assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `SOURCE_PAUSED`          | `sync_now` names a paused worker source (409); resume it with `update` (`paused: false`), then ask again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `SOURCE_PAUSED`          | `sync_now` names a paused source (409); resume it with `update` (`paused: false`), then ask again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `SOURCE_RETIRING`        | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49), or sends `kind_options` while a build that does not keep them may (rule 518, `reason: "rollout_incomplete"`); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -3074,14 +3076,19 @@ grant such an address again once the alias is verified.
   account at it. An account that comes to hold the address another way (a link, an
   operator's account) ends the alias's admission.
 - `person.alias_remove` marks the alias `removed`, whatever the state of the person's
-  account, so the address of a person who left can go to someone else. A list that names
-  the address stops admitting the person from the next read: no server caches an alias.
+  account, so the address of a person who left can go to someone else. An access list that
+  names the address stops admitting the person from their next read, which resolves their
+  aliases uncached. A bot's mapping that names the address, which admits nothing while the
+  address is a person's, follows the change within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s).
   A grant stored under the address stops admitting them as a revoked grant does: at once
-  on the server that removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS`
-  (1 s) on every other, as when the person's account is deactivated or another account
-  comes to hold the address. A grant made to the address while the alias was verified was
-  written under the person's login name, as one made to their verified email is, and
-  stays theirs.
+  on the server that removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s)
+  on every other, as when the person's account is deactivated or another account comes to
+  hold the address. A registry row whose write moves no grants watermark (a first write's
+  registration, `loom namespaces-adopt`, a new collection's directory row,
+  `collections._write_new`) ends the alias's admission at the gate within
+  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address. A grant
+  made to the address while the alias was verified was written under the person's login
+  name, as one made to their verified email is, and stays theirs.
 - Aliases are entered, removed and proved only once every server of the deployment runs
   a build that reads them (503 `rollout_incomplete` until then). The changes of one
   org's aliases run one at a time: a change that waits past a few seconds is refused with
@@ -3470,6 +3477,69 @@ retirements (30 days):
   listing	gone from Google Drive	3	last 2026-12-01T09:30:00+00:00
 last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
 ```
+
+### Pausing a source
+
+A namespace admin pauses a source's sync with `knowledge.source.update` and `paused:
+true`, sent alone, and resumes it with `paused: false`; a crawl source takes either from
+its current operator too. Beside another change of a source Loom syncs itself, `paused`
+is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
+change's own reason when that change is also one set alone (a card field, `rate_budget`,
+`discover_org_wide`, `recheck_after_s`). A pause is meant for a rollback or an incident:
+Loom starts no sync turn, probe or live read of the source, with the exceptions below,
+and what the source already stored is served as its clocks allow. While a source Loom
+syncs itself is paused:
+
+- No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
+  turn backfill reaches it, and its change notification channels are not renewed, so
+  they lapse.
+- `sync_now` answers 409 `SOURCE_PAUSED`. A verified change notification, a fresh read
+  that found an item changed, an item update or an archive import records its sync
+  request as for any source, and the request waits.
+- A live search that names the source answers it `unavailable`, and one that names no
+  source leaves it out. A fresh read of one of its copies answers `fresh_unavailable`
+  `unavailable`, to a caller who may read it otherwise. A search's permission recheck
+  serves the hit as last synced and names it in `coverage.recheck_unavailable`, and a
+  copy past the source's [recheck age](#a-sources-recheck-age) is withheld as
+  `recheck_unavailable`: the source is asked nothing. A live leg is an upstream call
+  like a turn's, so it stops too.
+- Its copies are searched and read under the same grants, access lists, retention and
+  exclusion rules as before, and their clocks run on, since the source takes no listing.
+  A [mirrored](#who-reads-a-sources-copies) source's copies are withheld once its last
+  listing is older than `knowledge_source_acl_stale_seconds`, until the first listing
+  after the resume; its pause answers `copies: "withheld_after_acl_bound"` to say so. A
+  namespace source's copies follow its card's `deletion_lag_action` once its last
+  complete listing passes the deletion bound, and the `deletion_lag` contract incident
+  still opens.
+- `knowledge.source.list` and `knowledge.source.inspect` answer `paused: true`, and the
+  list's `sync.health` reads `paused` with no `lag_bound_s`; a read's coverage and the
+  catalogue card say `paused` too.
+
+Some calls still reach the upstream of a paused source. A turn already running runs to
+its end, and a probe, store check or backfill pass that read the registry before the
+pause landed may still ask the source once. An act that names the source calls the
+upstream as it does for any other source: an item update's probe, `check`,
+`push_configure` and a credential rotation's probe. So does a speaker erasure's preview
+(`erasure.speaker_preview`), which looks up a person's chat member ids with a paused
+Slack source's token, since an erasure must not miss a person's messages for a pause.
+
+A resume changes nothing but the flag: the source's next turn goes on from the cursor
+its last turn stored, and a request that waited is served as a new request would be. A
+pause and a resume write the update's audit row with `paused`, and the governance
+journal records each as the field `sync_paused`. A pause answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`) while a process of an earlier build still serves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 708).
+
+```bash
+loom knowledge source update --namespace docs --name handbook --pause
+loom knowledge source update --namespace docs --name handbook --resume
+```
+
+The dashboard shows a **Paused** badge on the row of any paused source; its row menu
+offers Pause and Resume for a worker source alone. A worker source's pause is its own:
+[a source worker's registration](#registering-a-worker-source) stops serving its copies,
+and [an assigned source](#a-source-assigned-to-a-worker-subject)'s copies are withheld
+and then deleted unless it is resumed.
 
 ### Change notifications
 
@@ -5923,11 +5993,11 @@ their order:
   `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
   not cut. No embedding call is made.
 - **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
-  `namespace`, `ref`, `next` and `source_class`, and a result of `live_sources` keeps
-  `id`, `url`, `source` and `source_class`. An unknown name answers 422
-  `VALIDATION_FAILED` with reason `unknown_field`, `field` naming the first unknown name
-  sent and `known_fields` the names the op serves. The search runs only once every name
-  is known.
+  `namespace`, `ref`, `next` and `source_class`, and under `expand` its `linked` and
+  `linked_cut`; a result of `live_sources` keeps `id`, `url`, `source` and
+  `source_class`. An unknown name answers 422 `VALIDATION_FAILED` with reason
+  `unknown_field`, `field` naming the first unknown name sent and `known_fields` the
+  names the op serves. The search runs only once every name is known.
 - **`format: "table"`** sends the hits as `columns`, `rows` and `constants` in place of
   `results`, and the results of `live_sources` likewise in place of `live.results`.
   `columns` lists the hit fields in first-seen order, a field that holds an object of
@@ -6169,6 +6239,67 @@ links and name `links` in `ignored_args`; a call with `items` still serves its i
 `links.as_of` and `links.derived` are named there too. A server a release behind names
 `links` in `ignored_args`, and the SDKs raise their not-applied error. A deleted document
 answers no `graph`.
+
+### Expanding hits with links
+
+`knowledge.search` and `search.query` take `expand.links`: once the answer's hits are
+ranked, trimmed and cut, each knowledge hit carries under `linked` the links of its
+document you may read, each with the item at its other end.
+
+```bash
+loom call search.query query="rotate the signing key" expand.links.authority=all
+loom call knowledge.search query="rotate the signing key" expand.links.relations=fixes
+```
+
+`expand.links` takes `relations` and `authority` as `links` does, and `limit`, the
+linked items per hit, 1 to 100. `knowledge_links_expand_max` (10 by default) serves an
+unset `limit` and caps a larger one, which `applied` names; the setting at 0 turns
+expansion off. Each hit reads as `knowledge.get` on it does, in the namespace the hit
+is shown in: that namespace's relations resolve `relations`, and a hit whose namespace
+does not register one of them carries no linked item. A name that neither the
+addressed namespace nor any namespace the search may read registers is refused before
+the search runs (422, `relation_unknown`), whichever hits rank. Those are the
+`namespaces` you name, a collection and the collections inside it, or your fan-out,
+for `knowledge.search` with those past its namespace limit, where `sources` may read a
+selected source; and the repository a `search.query` code scope adds. When those
+registries cannot be read, nothing is refused, the search runs and the leg below is
+`unavailable`; when reading them outlasts the search's latency budget, nothing is
+refused and the leg is `cut_off` (`deadline`). A `search.query` whose knowledge section
+does not run (`sections` without `knowledge`, `reviewed_only`, or a `namespaces` list
+you read none of) checks no name, names no clamp and has no such leg. Each entry of
+`linked` holds an `edge` and a `node`, in the order `knowledge.get` with the same
+`relations` and `authority` serves them: strong first, then newest first. For a
+document with at most `knowledge_links_hub_degree` links, each is exactly as that fetch
+serves it. `fields` keeps `linked` and `linked_cut` whichever fields it names, and
+`format: "table"` sends each as one cell of the hit's row.
+
+A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
+yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of
+the document. A document with more links than `limit` or `knowledge_links_hub_degree`,
+whichever is larger, is cut without `remaining`. A hit with no link you may read
+carries neither field.
+
+The expansion changes no hit: it moves, adds and drops none, and leaves every score,
+cut and count as the search ranked them. A link you cannot read is left out before
+anything is counted, as in `knowledge.get`. The answer's coverage has a leg of its own,
+`links_expand`, whose `hits` counts the hits the expansion gave linked items. The
+expansion runs within what is left of the search's latency budget; past it the leg is
+`cut_off` (`deadline`) and no hit is expanded. When the expansion fails, the hits come
+as ranked, unexpanded, and the leg is `unavailable`. A search with `known_as_of`
+(`search.query`: with `as_of` or `known_as_of`) refuses `expand`: links are read as
+they stand now. A server a release behind names `expand` in `ignored_args`.
+
+Under a reply budget (`reply_chars`, or `mcp_reply_max_chars` over MCP), the linked
+items are the first thing a cut gives up: before any hit is dropped or clipped, hits
+lose their `linked`, the last hit first. Such a hit carries `linked_cut` with reason
+`reply_budget`, the links it held counted in `remaining`, and the `knowledge.get` that
+reads them in `next`; when the reply still does not fit, the hits lose that
+`linked_cut` too. A reply that then fits is not cut, unless it is a page of
+[parked hits](../reference/read-envelope.md#parked-continuation) that read only part of
+its list: that page is cut as shed and names the rest in `next`. The `links_expand` leg
+counts the hits as the expansion served them, before the budget: a hit that lost its
+`linked_cut` carries no trace of its links and is still counted there, and
+`knowledge.get` with `links` on it reads them.
 
 ### Hidden text
 

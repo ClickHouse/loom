@@ -10,17 +10,17 @@ A grant write in this process drops the entries whose read covered the
 spelling it wrote, at once; a write to the accounts that tie a person's
 spellings, or to a person's aliases (`server.auth.alias_rows.write`, whose
 verified ones the read holds as the person's), drops its org's. Every other
-process, on this server or another,
-drops the org's entries within `acl_watermark_poll_seconds`: the write moves
-the org's watermark, which each process polls. The watermark counts each kind
-of change apart (grants, groups, the collection tree), so a grant change does
-not reload an org's tree or groups. An entry read before its
-org's watermark moved is not served, and none is while the last poll is older
-than `acl_watermark_max_stale_seconds`; the TTL bounds a change whose watermark
-row was never written. A failed re-read serves the old entry while it is
-younger than `jwt_revocation_max_stale_seconds`, the bound a token check
-already lives with, and refuses (503) past it; an entry a watermark move has
-since superseded is never served so, whoever that write was for.
+process, on this server or another, drops the org's entries within
+`acl_watermark_poll_seconds`: the write moves the org's watermark, which each
+process polls. The watermark counts each kind of change apart (grants, groups,
+the collection tree), so a grant change does not reload an org's tree or
+groups. An entry read before its org's watermark moved is not served, and none
+is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
+bounds a change whose watermark row was never written. A failed re-read serves
+the old entry while it is younger than `jwt_revocation_max_stale_seconds`, the
+bound a token check already lives with, and refuses (503) past it; an entry a
+watermark move has since superseded is never served so, whoever that write was
+for.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -659,25 +659,22 @@ async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
 
 
 async def _read(org: str, subject: str) -> GrantMap:
-    """One read: the subject's rows under every spelling the directory ties to
-    it (`server.auth.aliases`), folded per namespace. Only the spelling itself
-    and its active account's pair, when the account's email is verified
-    (`held`), set the rank there. An unverified pair (a self-signup's email,
-    which anyone could have typed), its deactivated account's pair, and the
-    spellings a release kept (`released_aliases`, never the row's current
-    owner), still tie it at rank 0 (`capping`): their rows may be the
-    revocations that cap, never a grant that admits. The person of each held
-    account also holds the verified aliases that tie them (`GrantMap`), so a row
-    stored under such an address before its proof sets the rank as one under the
-    login handle does. One row: the namespaces' ranks, and every spelling read,
-    for `invalidate`. The `held` it
-    returns is the statement's less an address that spells another subject
-    (`account_address_refusal`). Under Postgres it reads the registry's, the links', the
-    aliases' and the grants' heads (`_read_in_postgres`); a subject of one spelling (an
-    agent, a service account, a group) has no ties to read, nor has the public principal.
-    A row under a tied `public` ranks 0 for anyone but the public principal: that row is
-    its grant, which opens a collection to every caller (`sharing`), never this
-    subject's."""
+    """One read: the subject's rows under every spelling the directory ties to it
+    (`server.auth.aliases`), folded per namespace. Only the spelling itself and its active
+    account's pair, when the account's email is verified (`held`), set the rank there. An
+    unverified pair (a self-signup's email, which anyone could have typed), its deactivated
+    account's pair, and the spellings a release kept (`released_aliases`, never the row's
+    current owner), still tie it at rank 0 (`capping`): their rows may be the revocations
+    that cap, never a grant that admits. The person of each held account also holds the
+    verified aliases that tie them (`GrantMap`), so a row stored under such an address
+    before its proof sets the rank as one under the login handle does. One row: the
+    namespaces' ranks, and every spelling read, for `invalidate`. The `held` it returns is
+    the statement's less an address that spells another subject (`account_address_refusal`).
+    Under Postgres it reads the registry's, the links', the aliases' and the grants' heads
+    (`_read_in_postgres`); a subject of one spelling (an agent, a service account, a group)
+    has no ties to read, nor has the public principal. A row under a tied `public` ranks 0
+    for anyone but the public principal: that row is its grant, which opens a collection to
+    every caller (`sharing`), never this subject's."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 

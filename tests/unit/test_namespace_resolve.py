@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.bot_flags import NO_FLAGS
 from server.transport import namespace_resolve as nr
 
 KNOWN = {
@@ -125,6 +126,8 @@ class _Auth:
     # What a refusal reads to say whether a role is held without being wielded: none is.
     roles = wielded_roles = ()
     ns_roles = ()
+    # A token without the bot flags claim, as `AuthorizationClaims` defaults it.
+    bot_flags = NO_FLAGS
 
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable

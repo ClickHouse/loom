@@ -298,19 +298,34 @@ async def test_a_search_query_replay_refuses_a_time_before_any_request(
     assert "a search.query replay reads at the present time" in capsys.readouterr().err
 
 
-async def test_a_filter_search_query_does_not_take_is_not_comparable_unsent(
-    srv: ParityServer, tmp_path: Path
+@pytest.mark.parametrize(
+    "filters",
+    [{"source_classes": ["asserted"]}, {"formats": ["pdf"]}, {"block_types": ["code"]}],
+)
+async def test_a_search_query_replay_sends_the_document_filters_as_recorded(
+    srv: ParityServer, tmp_path: Path, filters: dict[str, list[str]]
 ) -> None:
+    """Fails when a `search.query` replay leaves out a query that recorded a document
+    filter the op passes to its knowledge section, or sends that filter otherwise than
+    recorded. A filter outside the replay's list (f3's `owner`) stays not comparable,
+    unsent."""
     recorded = queries()
     f2 = next(q for q in recorded if q["query_id"] == "f2")
-    f2["filters"] = {"formats": ["pdf"]}
+    f2["filters"] = filters
     path = tmp_path / "recording.jsonl"
     path.write_text("".join(json.dumps(q) + "\n" for q in recorded))
     args = parse(tmp_path, *MAPPED, "--op", "search.query", recording=path)
     assert await replay.run(args, base_url=BASE, default_token=None) == 1
-    row = next(q for q in json.loads(written(tmp_path)[0])["queries"] if q["query_id"] == "f2")
-    assert (row["outcome"], row["request_ids"]) == ("not_comparable:filter_unsupported", [])
-    assert f2["query"] not in {b["query"] for b in srv.sent(QUERY)}
+    rows = {q["query_id"]: q for q in json.loads(written(tmp_path)[0])["queries"]}
+    assert (rows["f2"]["outcome"], len(rows["f2"]["request_ids"])) == ("measured", 1)
+    [sent] = [b for b in srv.sent(QUERY) if b["query"] == f2["query"]]
+    assert {k: sent[k] for k in filters} == filters
+    assert (rows["f3"]["outcome"], rows["f3"]["request_ids"]) == (
+        "not_comparable:filter_unsupported",
+        [],
+    )
+    f3 = next(q["query"] for q in recorded if q["query_id"] == "f3")
+    assert f3 not in {b["query"] for b in srv.sent(QUERY)}
 
 
 @pytest.mark.parametrize(

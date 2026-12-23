@@ -98,6 +98,8 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
+    PAUSED,
+    PAUSED_ONLY,
     READS_AS,
     RECHECK_AFTER_S,
     REMOVAL_MARK,
@@ -114,6 +116,7 @@ from server.knowledge.domain.sources import (
     items_from_config,
     json_object,
     options_in,
+    paused_option,
     recheck_after,
     retired,
     state_key,
@@ -159,11 +162,13 @@ _HISTORY_COLUMNS = (
 )
 _COLUMNS = f"{_HISTORY_COLUMNS}, version"
 # What a read's coverage judges and lists a source by (`coverage_state.source_state`):
-# its address, kind and access, whether it is assigned to a worker, and an assigned
-# one's config, which holds its pause. No secret, item or option is read.
+# its address, kind and access, whether it is assigned to a worker, an assigned one's
+# config, which holds its pause, and a native one's pause, as options that hold it alone
+# (`paused_option`). No secret, item or other option is read.
 _COVERAGE_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
-    "worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json"
+    "worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json, "
+    f"if(JSONExtractRaw(options_json, '{PAUSED}') = 'true', '{PAUSED_ONLY}', '') AS options_json"
 )
 # What a search's source filter selects a source by, and the live leg judges a name it
 # does not hold by (`source_filter.resolve`, `live_search._unlisted`): its address, kind,
@@ -335,20 +340,22 @@ async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
 
 
 def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
-    """A crawl row's selectors. `discover_org_wide` shares the column and is read apart
-    (`discovers_org_wide`), so it is left out here when true; any other value of it
-    makes the selectors unread."""
+    """A crawl row's selectors. `discover_org_wide` and the pause share the column and
+    are read apart (`discovers_org_wide`, `paused_option`), so each is left out here when
+    true; any other value of either makes the selectors unread."""
     if row.get("credential_mode") != "crawl":
         return {}
     raw = str(row.get("options_json") or "{}")
     try:
         stored = json.loads(raw)
-        if isinstance(stored, dict) and stored.get(DISCOVER_ORG_WIDE) is True:
-            del stored[DISCOVER_ORG_WIDE]
+        for flag in (DISCOVER_ORG_WIDE, PAUSED):
+            if isinstance(stored, dict) and stored.get(flag) is True:
+                del stored[flag]
         return Options.parse(stored).stored()
     except (ValueError, RecursionError):
         # A retired row holds no selectors: this build's retirement keeps only the
-        # discovery switch, stripped above, and an N-1 one writes the column's default.
+        # discovery switch and the pause, stripped above, and an N-1 one writes the
+        # column's default.
         # Crawl authority refuses a source whose options do not parse.
         return {}
 
@@ -452,6 +459,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
         recheck_after_s=recheck_after(native),
+        # A native row's alone: a worker row keeps its pause in its registration bytes.
+        paused=paused_option(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -629,8 +638,9 @@ async def coverage_sources_in(
 ) -> list[KnowledgeSource]:
     """The active sources of `namespaces`, by namespace and name, `limit` at most, with
     only what a read's coverage judges and lists them by (`_COVERAGE_COLUMNS`): their
-    secrets, items and options are left empty. One statement for the names one
-    parameter carries (`ch_params`), and one more for each further such list."""
+    secrets and items are left empty, and their options hold a pause alone. One
+    statement for the names one parameter carries (`ch_params`), and one more for each
+    further such list."""
     if pg.enabled():
         found = await pg_sources.coverage_rows(org, namespaces, limit=limit)
         return [_source(r) for r in found]
@@ -1101,7 +1111,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             raise ValueError("only inactive worker source history may be written")
         return _history_columns(src, history)
     # A live crawl source's options are written strictly; retirement and restore write a
-    # retired one with no selectors, and the discovery switch below when on.
+    # retired one with no selectors, and the discovery switch and the pause below when on.
     retired_without = not src.active and not src.crawl_options
     stored = (
         Options.parse(src.crawl_options).stored()
@@ -1109,8 +1119,8 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         else {}
     )
     if src.credential_mode != "crawl":
-        # A crawl source's options are its selectors alone: it is mirrored, never mined,
-        # tagged or rechecked live (`takes_recheck`).
+        # A crawl source's options are its selectors and the two switches below: it is
+        # mirrored, never mined, tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
@@ -1121,6 +1131,9 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
+    if src.paused:
+        # Every native mode keeps it, a crawl row beside its selectors as the switch above.
+        stored[PAUSED] = True
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
         "source_kind": src.kind,
