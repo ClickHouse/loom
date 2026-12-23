@@ -41,8 +41,9 @@ _LEDGER_AGENT = (
 _LEDGER_NS = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
 )
-# The length of a `memory.set` value: the tail of its `sha256:<hex>/<chars>` leaf, or,
-# when the ledger withheld the value (`event_args.WITHHELD_KEY`), its `value=<chars>` entry.
+# The length of a `memory.set` value: its `value=<chars>` entry, the ledger withholding
+# every value (`event_args.WITHHELD_KEY`), or the tail of the `sha256:<hex>/<chars>` leaf
+# a row an earlier build wrote keeps.
 _SET_VALUE_CHARS = (
     "toUInt32OrZero(if(args['value'] != '', splitByChar('/', args['value'])[-1], "
     "extractKeyValuePairs(args['_withheld'], '=', ',')['value']))"

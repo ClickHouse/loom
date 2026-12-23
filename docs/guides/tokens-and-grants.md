@@ -619,8 +619,8 @@ in the Python SDK sends the same call.
   distinct spelling, keyed by the root secret and bound to the org and the namespace; it
   holds no spelling and nothing of the answer
   ([audit](../features/observability/audit.md)). The ledger row such a call writes keeps
-  nothing of the spellings; rows written before the upgrade keep their digest until ledger
-  retention removes them. A reader of the audit row without the root secret can confirm a
+  nothing of the spellings; a row an earlier build wrote keeps its digest until ledger
+  retention removes it. A reader of the audit row without the root secret can confirm a
   guessed address only by calling `grants.resolve` on that namespace, which takes the
   admin role there. Such an admin can tell which of the addresses they guess were asked
   about on the namespace, by whom and when, and each call that tests guesses writes an

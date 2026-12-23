@@ -2280,9 +2280,9 @@ namespaces gives two values. A rotated root secret parts rows written before it 
 written after. The ledger row such a call writes (`loom.agent_events`), which
 `erasure.export` returns with its `args` to an admin of the namespace and to an org admin,
 keeps nothing of the spellings: `subjects` is marked `LEDGER_HIDDEN`, so the row's `args`
-and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)). Rows written
-before the upgrade keep their digest, which a guessed address can be tested against
-offline, until ledger retention removes them ([rolling upgrades](rolling-upgrades.md),
+and their unkeyed digest (`args._sha256`) leave it out ([Secrets](#secrets)). A row an
+earlier build wrote keeps its digest, which a guessed address can be tested against
+offline, until ledger retention removes it ([rolling upgrades](rolling-upgrades.md),
 rule 712). `grants.list`, open to a viewer, shows a member's alias address in `also` when
 a grant row is stored under it.
 
@@ -3822,10 +3822,12 @@ no search leg returns it. The other reads that could serve its value follow thre
   `memory.bulk_set`, `memory.append_batch` and `memory.revision` rows of a `high` row
   leave `content_sha256` out (`sensitivity.receipt_hash`), and a `memory.amend` row keeps
   none. An audit row built from an op's input keeps an argument named for a SHA-256
-  (`if_match_sha256`, `approved_sha256`) as its length alone, and the rows of
-  `decision.review` and `knowledge.suites.submit_results` keep no content hash. A row
-  written before keeps its hash, and other audit events that name a value's hash
-  (`memory.restates_flagged`, a copy rule's run, `memory.unsupersede`) keep it.
+  (`if_match_sha256`, `approved_sha256`), at any depth, as its length alone, and the rows of
+  `decision.review` and `knowledge.suites.submit_results` keep no content hash. A row an
+  earlier build wrote keeps its hash, and other audit events that name a value's hash
+  (`memory.restates_flagged`, a copy rule's run, `memory.unsupersede`, and the proposal
+  events `memory.proposal_accept`, `memory.proposal_reject` and `memory.proposal_reopen`)
+  keep it.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any
@@ -4790,18 +4792,18 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   withholds the text sent there, the map and the digest leave the field out and keep only
   its length, under `_withheld`, and the row keeps no `out_extract_prompt_keys`, the
   hashes of prompts that hold the text. A document's text, title, description and bytes,
-  a revision's, a batch's or a restore's value, and the text of a decision, hypothesis,
-  requirement or experiment record, are withheld always: the screen reads the source's
-  settings, a revision keeps the stored row's tier, and a record's tier reads a statement
-  the server composes, none of which the call tells. A point write's value is withheld
-  when the call labels it `high` or it reads as high, its `relations` with it, and so are
-  a conversation's text, a capture's messages and a correction's reason when they read as
-  high, a label in one message and its value in the next included. The mark decides from
-  the call alone, so the policy gate, a `policy.check` dry run and the stored row agree;
-  it reads at most 4 KiB of a text (about 2 ms of prose and 9 ms of escaped JSON on the
-  event loop), withholds a longer one unread, and withholds a text its check fails on. An
-  argument named for a SHA-256 (`if_match_sha256`, `approved_sha256`) is left out of
-  every call: it holds the hash the server answered of a stored text. Of an answer, only
+  a point write's, a revision's, a batch's or a restore's value and a write's
+  `relations`, and the text of a decision, hypothesis, requirement or experiment record,
+  are withheld always: the screen reads the source's settings, a write that restates a
+  held row and a revision keep the stored row's tier, and a record's tier reads a
+  statement the server composes, none of which the call tells. A reviewer's rewrite to a
+  fresh key, a conversation's text, a capture's messages and a correction's reason are
+  withheld when they read as high, a label in one message and its value in the next
+  included. The mark decides from the call alone, so the policy gate, a `policy.check` dry
+  run and the stored row agree; it reads at most 4 KiB of a text on the event loop,
+  withholds a longer one unread, and withholds a text its check fails on. An argument
+  named for a SHA-256 (`if_match_sha256`, `approved_sha256`), at any depth, is left out
+  of every call: it holds the hash the server answered of a stored text. Of an answer, only
   `skill.get`'s row keeps `content_sha256`, which its fetch count reads; on the row of a
   `memory.get` or a write it would be the hash of a value a viewer may not read. A reader
   of such a row, a viewer below the tier included, confirms no guess of the withheld text

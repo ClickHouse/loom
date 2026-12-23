@@ -1423,10 +1423,11 @@ under the refusal locks. So `memory.refusals` runs no drain ([erasure](#erasure)
 ### Audit
 
 Every committed row's hash-only audit row (`memory.revision`: key, id, version, content
-hash, source class, status, pin, tombstone, request id, and as actor the token's
-principal, else the pipeline stage's actor, else `-` inside a request and `process:loom`
-for Loom's own jobs, never the earlier writer a copy carries) is built once, stored
-beside the revision in the same transaction, and delivered to `loom.audit_log`. It is
+hash but for a `high` row (`sensitivity.receipt_hash`), source class, status, pin,
+tombstone, request id, and as actor the token's principal, else the pipeline stage's
+actor, else `-` inside a request and `process:loom` for Loom's own jobs, never the earlier
+writer a copy carries) is built once, stored beside the revision in the same transaction,
+and delivered to `loom.audit_log`. It is
 durable before the write answers. A delivery that retries skips audit rows already stored
 by their hash. A write op that leaves its own row (`memory.set`, `memory.update`,
 `memory.update_by_id`, `memory.bulk_set`) still does, with its verdict, beside this one.
