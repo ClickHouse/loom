@@ -1610,9 +1610,11 @@ The reads keep each other end as stored (`ends="stored"`): a pull request usuall
 in the tracker and need not be a stored document, which a resolved read would drop. An
 end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
 repositories, at the strongest authority of its links, and only once the tracker
-answers its number as a pull request row of that repository under the authorized
-tracker namespace. One row read asks at most 64 numbers, strong ones first, then the
-tracker's edges, then the leads of links; any other end is used nowhere.
+answers its `repo#number` as a pull request row under the authorized tracker namespace,
+so another repository's row of the same number neither stands in for it nor drops it.
+One row read asks at most 64 refs, strong links' first, then the tracker's edges', then
+the leads of links; any other end is used nowhere. The candidates are keyed by number:
+of two repositories' pull requests of one number, the first asked is kept.
 
 - **A strong link** names the culprit: its pull requests, at most 8, are the candidates,
   scored 3.0, the scan is not run and the verdict is `graph_named`. On a re-scan the scan

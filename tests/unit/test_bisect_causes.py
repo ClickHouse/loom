@@ -1,14 +1,15 @@
 """An issue's causes as code.bisect_candidates reads them: its `caused_by` links through
 the paged end read a fetch makes, with every authority and, when that read was cut
 short, once more for the strong links alone, their other ends kept as stored, each
-number kept only once the tracker answers it as a pull request of the link's
-repository, and the tracker's `caused_by` edges as leads. A defect these fail on: a link
-whose owner the caller cannot read naming a cause, a downgraded extractor link counted
-strong, a pull request that is no stored document dropped, a number the tracker does
-not answer, or answers for another repository, used or crowding out one it answers,
-leads at the issue cutting a strong link out, a second read when the first held every
-link, a busy link read past its pages or counted twice, a read started with too little
-of the deadline left, or a failed or slow read taking the tracker's edges with it."""
+pull request kept only once the tracker answers its `repo#number` as one, and the
+tracker's `caused_by` edges as leads. A defect these fail on: a link whose owner the
+caller cannot read naming a cause, a downgraded extractor link counted strong, a pull
+request that is no stored document dropped, a ref the tracker does not answer used or
+crowding out one it answers, another repository's row of the same number taken for a
+cause's or dropping it, leads at the issue cutting a strong link out, a second read when
+the first held every link, a busy link read past its pages or counted twice, a read
+started with too little of the deadline left, or a failed or slow read taking the
+tracker's edges with it."""
 
 from __future__ import annotations
 
@@ -41,6 +42,10 @@ def pr(n: int) -> str:
     return f"https://code.example.com/acme/app/pull/{n}"
 
 
+def ref(n: int, repo: str = APP) -> str:
+    return f"{repo}#{n}"
+
+
 def _key(n: int) -> int:
     """The key of pull request `n`'s address: the order a read cut short keeps."""
     return key(ORG, canonical(pr(n)))
@@ -70,30 +75,32 @@ class Downgrading(LinkWorld):
 
 class Tracker:
     """The tracker under `TRACKER`, of repositories `acme/app` and `acme/docs`: pull
-    requests `prs` and issues `issues` of `repo`; `down` refuses every read. `reads`
-    keeps the numbers each read asked."""
+    requests `prs` and issues `issues` of `repo`, and those `add` gives another
+    repository; `down` refuses every read. `reads` keeps the refs each read asked."""
 
     def __init__(
         self, *prs: int, issues: tuple[int, ...] = (), down: bool = False, repo: str = APP
     ) -> None:
-        self.rows = {
-            n: {"repo": repo, "number": n, "is_pr": 1, "title": f"Change {n}"} for n in prs
-        }
-        self.rows |= {
-            n: {"repo": repo, "number": n, "is_pr": 0, "title": "An issue"} for n in issues
-        }
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.add(repo, prs, issues)
         self.down = down
-        self.reads: list[list[int]] = []
+        self.reads: list[list[str]] = []
+
+    def add(self, repo: str, prs: tuple[int, ...] = (), issues: tuple[int, ...] = ()) -> Tracker:
+        for n, is_pr in [*((n, 1) for n in prs), *((n, 0) for n in issues)]:
+            title = f"Change {n}" if is_pr else "An issue"
+            self.rows[ref(n, repo)] = {"repo": repo, "number": n, "is_pr": is_pr, "title": title}
+        return self
 
     def repos(self) -> list[str]:
         return [APP, DOCS]
 
-    async def items_by_number(self, org: str, ns: str, nums: list[int]) -> dict[int, Any]:
+    async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, Any]:
         assert (org, ns) == (ORG, TRACKER)
-        self.reads.append(list(nums))
+        self.reads.append(list(refs))
         if self.down:
             raise TrackerUnavailable("breaker OPEN")
-        return {n: self.rows[n] for n in nums if n in self.rows}
+        return {r: self.rows[r] for r in refs if r in self.rows}
 
 
 @pytest.fixture
@@ -125,8 +132,10 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return seen
 
 
-async def causes(tracker: Tracker, *edge_leads: int, url: str = ISSUE) -> Any:
-    return await bisect_causes.issue_causes(tracker, ORG, TRACKER, {"url": url}, list(edge_leads))
+async def causes(tracker: Tracker, *edge_leads: int, url: str = ISSUE, repo: str = APP) -> Any:
+    """The causes of the issue at `url`, with `caused_by` edges to `repo`'s `edge_leads`."""
+    edges = [(repo, n) for n in edge_leads]
+    return await bisect_causes.issue_causes(tracker, ORG, TRACKER, {"url": url}, edges)
 
 
 async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_requests(
@@ -146,7 +155,8 @@ async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_req
     assert (got.strong, got.leads) == ([77], [81, 78])
     assert sorted(got.rows) == [77, 78, 81] and got.rows[78]["title"] == "Change 78"
     (asked,) = tracker.reads
-    assert sorted(asked) == [77, 78, 79, 80, 81] and set(asked[:2]) == {77, 79}
+    assert sorted(asked) == [ref(n) for n in (77, 78, 79, 80, 81)]
+    assert set(asked[:2]) == {ref(77), ref(79)}
     # The read with every authority held each link: no second read for the strong ones
     (read,) = reads
     assert read["pairs"] == (("caused_by", "out"),) and read["ends"] == "stored"
@@ -157,18 +167,24 @@ async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_req
     assert strong == {pr(77), pr(79)}
 
 
-async def test_a_link_names_the_pull_request_of_its_own_repository(world: Downgrading) -> None:
-    """The row read keys by number alone: a link to `acme/app` pull request 77 names
-    nothing when the tracker answers 77 with `acme/docs`' pull request, which only the
-    tracker's own edge to 77 makes a lead."""
-    world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
-    other = Tracker(77, repo=DOCS)
+async def test_each_cause_reads_the_row_of_its_own_repository(world: Downgrading) -> None:
+    """acme/app holds pull request 77 and acme/docs issue 77: a strong link to the pull
+    request names it, and a tracker edge to the issue names nothing. A strong link to
+    acme/app's 78, which only acme/docs holds as a pull request, names nothing either:
+    only an edge to acme/docs' 78 makes that a lead."""
+    upper = "https://code.example.com/Acme/App/pull/77"  # the repository in another case
+    world.link(TICKET, ISSUE, upper, relation="caused_by", asserter=BLOCK)
+    world.link(TICKET, ISSUE, pr(78), relation="caused_by", asserter=BLOCK)
+    tracker = Tracker(77).add(DOCS, prs=(78,), issues=(77,))
 
-    assert await causes(other) == bisect_causes.IssueCauses()
-    got = await causes(other, 77)
-    assert (got.strong, got.leads) == ([], [77]) and got.rows[77]["repo"] == DOCS
-    got = await causes(Tracker(77, repo="Acme/App"))  # the repository without case
-    assert (got.strong, got.leads) == ([77], [])
+    got = await causes(tracker)
+    assert (got.strong, got.leads) == ([77], []) and got.rows[77]["repo"] == APP
+    got = await causes(tracker, 77, 78, repo=DOCS)
+    assert (got.strong, got.leads) == ([77], [78]) and got.rows[78]["repo"] == DOCS
+    assert set(tracker.reads[-1]) == {ref(77), ref(78), ref(77, DOCS), ref(78, DOCS)}
+    # Two pull requests 77: the answer keys by number, so the strong one holds it
+    got = await causes(Tracker(77).add(DOCS, prs=(77,)), 77, repo=DOCS)
+    assert (got.strong, got.leads) == ([77], []) and got.rows[77]["repo"] == APP
 
 
 async def test_a_downgraded_extractor_link_is_a_lead_as_a_fetch_shows_it(
@@ -297,7 +313,7 @@ async def test_one_row_read_asks_strong_numbers_then_edges_then_links(
 
     (asked,) = tracker.reads
     assert len(asked) == bisect_causes.ROWS_READ
-    assert set(asked[:3]) == {1, 2, 3} and asked[3] == 100
+    assert set(asked[:3]) == {ref(1), ref(2), ref(3)} and asked[3] == ref(100)
     assert sorted(got.strong) == [1, 2, 3] and got.leads[0] == 100
 
 

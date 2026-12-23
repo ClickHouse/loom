@@ -1,7 +1,7 @@
 """The pure half of cause ranking: which pull requests an issue's `caused_by` link ends
 name and at what authority, where a lead lands in a ranked pool, and what the verdict
 counts. A defect these fail on: an end of another repository or of no pull request
-counted, a lead outranking the strong link of a second asserter, a lead placed above a
+counted, a repository spelled otherwise than the tracker's refs, a lead outranking the strong link of a second asserter, a lead placed above a
 scan hit it ties, a lead moved below a neighbour the pool's order ranks apart (a demoted
 one, one with a lesser symbol bonus, one a promotion or the rerank placed), a lead given
 a score, a lead the scan did not reach appended while open, merged at no known time or
@@ -61,6 +61,10 @@ def test_an_end_names_a_pull_request_of_one_of_the_trackers_repositories() -> No
         [APP],
     )
     assert got == {(APP, 77): "lead", (APP, 78): "strong"}
+    # The repository as the tracker names it, which its `repo#number` refs spell
+    assert bi.cause_numbers([(PR.format(77), "strong")], ["Acme/App"]) == {
+        ("Acme/App", 77): "strong"
+    }
 
 
 def test_the_strongest_authority_of_a_pull_request_wins_in_first_seen_order() -> None:

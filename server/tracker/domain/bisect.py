@@ -876,9 +876,10 @@ def cause_numbers(
     """(repository, PR number) -> `strong` | `lead` from the issue's `caused_by` link
     ends, each an `(address, authority)` pair: a web address whose path is
     `/<owner>/<repo>/pull/<n>` (or `/pulls/<n>`) for one of `repos`, compared
-    case-insensitively, the repository lower-cased. A pull request's strongest authority
-    wins; any other address is ignored. In first-seen order."""
-    wanted = {r.lower() for r in repos}
+    case-insensitively, the repository spelled as `repos` names it (the tracker's
+    `repo#number` ref). A pull request's strongest authority wins; any other address is
+    ignored. In first-seen order."""
+    wanted = {r.lower(): r for r in repos}
     out: dict[tuple[str, int], str] = {}
     for address, authority in links:
         try:
@@ -888,8 +889,8 @@ def cause_numbers(
         m = _PR_PATH.fullmatch(parts.path)
         if parts.scheme.lower() not in ("http", "https") or m is None:
             continue
-        repo = f"{m[1]}/{m[2]}".lower()
-        if repo not in wanted:
+        repo = wanted.get(f"{m[1]}/{m[2]}".lower())
+        if repo is None:
             continue
         pr = (repo, int(m[3]))
         if out.get(pr) != "strong":
@@ -912,10 +913,11 @@ _RERANKED: Final = "llm_rerank"
 
 
 def _tie_key(c: Candidate, *, fused: bool) -> tuple[Any, ...]:
-    """What the pool's order ranks `c` by, so two neighbours with equal keys are a tie the
-    order does not break: the demotion tier, then the fused score or, unfused, the score
-    with the symbol bonus (`rank_marked`). A candidate a later stage placed by other
-    evidence (a later PR's cause statement, the fix's blame, the rerank) ties none."""
+    """What the pool's order ranks `c` by but for recency: the demotion tier, then the
+    fused score or, unfused, the score with the symbol bonus (`rank_marked`). Neighbours
+    with equal keys rank together but for recency, and a lead goes below them all. A
+    candidate a later stage placed by other evidence (a later PR's cause statement, the
+    fix's blame, the rerank) ties none."""
     if c.named_cause_by or c.blamed_by_fix or _RERANKED in c.why:
         return ("placed", c.pr_number)
     m = c.mark

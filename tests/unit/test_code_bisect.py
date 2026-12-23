@@ -6,6 +6,7 @@ and every missing input is a named cause on `unknown`, never a guess."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -170,6 +171,13 @@ class _Source:
             if n in getattr(self, "pr_rows", {}):
                 out[n] = self.pr_rows[n]
         return out
+
+    async def items_by_ref(self, org, ns, refs):
+        if self.down:
+            raise TrackerUnavailable("breaker OPEN")
+        rows = [self.issue, *getattr(self, "pr_rows", {}).values()]
+        held = {f"{r.get('repo')}#{r.get('number')}": r for r in rows if r}
+        return {ref: held[ref] for ref in refs if ref in held}
 
     async def edges_from(self, org, ns, refs, rels=None, *, budget_ms=None):
         if self.down:
@@ -730,14 +738,17 @@ async def test_a_lead_merged_after_the_issue_opened_is_not_brought_back(wired, l
 async def test_a_recorded_commit_answers_without_reading_the_causes(wired, links) -> None:
     _, use = wired
     src = use(_cause_source(_cause_issue(introduced_commit="abc123"), edge=True))
-    reads: list[list[int]] = []
-    rows = src.items_by_number
+    reads: list[list[Any]] = []
 
-    async def counted(org: str, ns: str, nums: list[int]) -> dict[int, Any]:
-        reads.append(list(nums))
-        return await rows(org, ns, nums)
+    def counted(read: Any) -> Any:
+        async def answer(org: str, ns: str, keys: list[Any]) -> dict[Any, Any]:
+            reads.append(list(keys))
+            return await read(org, ns, keys)
 
-    src.items_by_number = counted  # type: ignore[method-assign]
+        return answer
+
+    src.items_by_number = counted(src.items_by_number)  # type: ignore[method-assign]
+    src.items_by_ref = counted(src.items_by_ref)  # type: ignore[method-assign]
 
     out = await h.handle_code_bisect_candidates(_bisect())
 
@@ -747,9 +758,36 @@ async def test_a_recorded_commit_answers_without_reading_the_causes(wired, links
     # a re-scan reads them, and the edge's PR is a lead the scan ranks
     reads.clear()
     out = await h.handle_code_bisect_candidates(_bisect(rescan=True))
-    assert out.verdict == "candidates" and [77] in reads
+    assert out.verdict == "candidates" and [f"{APP}#77"] in reads
     assert [c["pr_number"] for c in out.candidates[:2]] == [9, 77]
     assert out.candidates[1]["named_by"] == "caused_by_lead"
+
+
+@pytest.mark.asyncio
+async def test_an_outage_of_the_issue_text_leaves_no_cause_read_running(wired, links) -> None:
+    """The issue's row and edges answer, its text does not: the call answers the outage,
+    and no read of the causes starts then or after it."""
+    _, use = wired
+    src = use(_cause_source(_cause_issue(), edge=True))
+    links.link(TICKET, ISSUE_URL, PR77, relation="caused_by", asserter=VERDICT)
+    asked: list[list[str]] = []
+
+    async def no_text(org: str, ns: str, number: int, *, chars: int = 6000) -> str:
+        await asyncio.sleep(0)  # the row and edge reads answer first
+        raise TrackerUnavailable("breaker OPEN")
+
+    async def rows(org: str, ns: str, refs: list[str]) -> dict[str, Any]:
+        asked.append(list(refs))
+        return {}
+
+    src.issue_text = no_text  # type: ignore[method-assign]
+    src.items_by_ref = rows  # type: ignore[method-assign]
+
+    out = await h.handle_code_bisect_candidates(_bisect())
+    await asyncio.sleep(0.05)  # a read left running would land here
+
+    assert out.tracker_unavailable and "tracker_unavailable" in out.causes
+    assert asked == [] and links.pages == []
 
 
 @pytest.mark.asyncio

@@ -923,6 +923,10 @@ class _TrackerSrc:
             for n in nums
         }
 
+    async def items_by_ref(self, org, ns, refs):
+        rows = await self.items_by_number(org, ns, [int(r.rpartition("#")[2]) for r in refs])
+        return {f"{REPO}#{n}": row for n, row in rows.items()}
+
     async def fix_prs_of_issue(self, org, ns, number):
         return list(self.fixes)
 

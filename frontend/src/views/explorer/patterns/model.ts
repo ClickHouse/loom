@@ -501,7 +501,8 @@ function nodeOf(
  * records read so far (the seed, and its neighbours when a second read
  * fetched their titles); a neighbour without a record is still a node,
  * marked unknown. Roles: `caused_by` PRs are causes, as the tracker's edges record them
- * (marked `causedByEdge`; no culprit a bisect named), `fixed_by` PRs are fixes, duplicates come from the `duplicates` template — its `duplicate_of` rows as
+ * (marked `causedByEdge`; no culprit a bisect named), `fixed_by` PRs are fixes,
+ * duplicates come from the `duplicates` template — its `duplicate_of` rows as
  * duplicates and its `references` rows as linked issues, both below the seed and each
  * labelled for what the graph says (a `references` row is not a duplicate, and the
  * picture must not promote it). A PR seed reads its `fixes` and

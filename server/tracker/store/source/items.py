@@ -137,12 +137,26 @@ class ItemReads(SourceBase):
     ) -> dict[int, dict[str, Any]]:
         """Issue and PR rows keyed by number (≤ 64), across the namespace's
         repositories. A number is repository-global for one repository; with
-        several repositories the first match wins."""
+        several repositories the first match wins (`items_by_ref` reads each)."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
         repos = self.repos()
         if not nums or not repos:
             return {}
-        refs = [f"{repo}#{n}" for repo in repos for n in nums]
+        out: dict[int, dict[str, Any]] = {}
+        for row in await self._items_at([f"{repo}#{n}" for repo in repos for n in nums]):
+            out.setdefault(row["number"], row)
+        return out
+
+    async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, dict[str, Any]]:
+        """Issue and PR rows keyed by their `repo#number` ref (≤ 64, the lowest kept), in
+        the namespace's repositories: refs of one number in two repositories are two rows."""
+        wanted = sorted({str(r) for r in refs if r})[:64]
+        if not wanted:
+            return {}
+        return {f"{row['repo']}#{row['number']}": row for row in await self._items_at(wanted)}
+
+    async def _items_at(self, refs: list[str]) -> list[dict[str, Any]]:
+        """The issue rows, then the PR rows, the namespace reads at `refs`."""
         priv = self._item_scope()
         # two key reads side by side: the issue and PR column lists differ in
         # width, so one UNION ALL is refused (verified live)
@@ -164,12 +178,8 @@ class ItemReads(SourceBase):
                 cache_key=refs,
             ),
         )
-        out: dict[int, dict[str, Any]] = {}
-        for r in [*issues, *prs]:
-            row = issue_row(r) if r.get("kind") == "issue" else pr_row(r)
-            if row["number"] > 0 and row["number"] not in out:
-                out[row["number"]] = row
-        return out
+        rows = [*map(issue_row, issues), *map(pr_row, prs)]
+        return [row for row in rows if row["number"] > 0]
 
     async def issue_text(self, org: str, ns: str, number: int, *, chars: int = 6000) -> str:
         """Title and the head of the body of one issue — the text the bisect

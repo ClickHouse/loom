@@ -6,8 +6,8 @@ wrote, or a tracker `caused_by` edge, which carries no provenance) is ranked by 
 score and never above a hit it ties. The links are read as a fetch reads them, through
 the paged end read (`item_links_read.node_links`) under the one authority rule, so a link
 whose owner the caller cannot read is dropped and counted nowhere. Their other ends are
-kept as stored, so a number counts only once the tracker answers it as a pull request
-the caller reads.
+kept as stored, so a pull request counts only once the tracker answers its `repo#number`
+as one the caller reads.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.namespaces import ref_of
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,8 @@ logger = logging.getLogger(__name__)
 # and the leads kept.
 CAUSES_READ: Final = 64
 CAUSES_MAX: Final = 8
-# The numbers one `items_by_number` read answers: that read's own limit, past which it
-# keeps the lowest numbers rather than the first asked.
+# The refs one `items_by_ref` read answers: that read's own limit, past which it keeps
+# the lowest refs rather than the first asked.
 ROWS_READ: Final = 64
 # The stored pair a cause is read at: a `caused_by` link from the issue, which is also how
 # a `causes` link to the issue is stored.
@@ -55,44 +56,52 @@ class IssueCauses:
 
 
 async def issue_causes(
-    source: Any, org: str, tracker_ns: str, issue: Mapping[str, Any], edge_leads: Sequence[int]
+    source: Any,
+    org: str,
+    tracker_ns: str,
+    issue: Mapping[str, Any],
+    edge_leads: Sequence[tuple[str, int]],
 ) -> IssueCauses:
     """The causes of `issue`, the tracker row of an issue read under `tracker_ns`: the
     pull requests its readable `caused_by` links name, each at its strongest authority,
-    and `edge_leads`, those its tracker `caused_by` edges name, as leads where no link
-    names them strong. One `items_by_number` read under `tracker_ns` reads their tracker
-    rows, strong ones first, then the edges', then the leads of links, since the link
-    read leaves each other end unchecked: a link counts only when the row the tracker
-    answers at its number is a pull request of the link's repository. Of the numbers it
-    answers so, CAUSES_MAX of each authority are kept."""
+    and `edge_leads`, the `(repository, number)` its tracker `caused_by` edges name, as
+    leads where no link names them strong. One `items_by_ref` read under `tracker_ns`
+    reads the row at each `repo#number`, strong links' first, then the edges', then the
+    leads of links, since the link read leaves each other end unchecked: a cause counts
+    only when the tracker answers its ref as a pull request. Of the numbers it answers so,
+    CAUSES_MAX of each authority are kept."""
     linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), source.repos())
-    strong = [n for (_, n), authority in linked.items() if authority == "strong"]
-    # A number the tracker answers with no pull request is dropped before the cut, so
-    # none crowds out a cause it answers; one read answers ROWS_READ numbers.
-    asked = list(dict.fromkeys([*strong, *edge_leads, *(n for _, n in linked)]))[:ROWS_READ]
+    asked_first = [pr for pr, authority in linked.items() if authority == "strong"]
+    # A ref the tracker answers with no pull request is dropped before the cut, so none
+    # crowds out a cause it answers; one read answers ROWS_READ refs.
+    asked = list(dict.fromkeys([*asked_first, *edge_leads, *linked]))[:ROWS_READ]
     if not asked:
         return IssueCauses()
     try:
-        rows = await source.items_by_number(org, tracker_ns, asked)
+        rows = await source.items_by_ref(org, tracker_ns, [ref_of(*pr) for pr in asked])
     except TrackerUnavailable as e:
         # an end the tracker cannot answer is not used: the scan runs as with no cause
         degradations.partial("tracker", "cause_rows_dropped", e)
         logger.info("bisect: cause rows unavailable (%s)", e)
         return IssueCauses()
-    edges = set(edge_leads)
 
-    def authority(n: int) -> str:
-        row = rows.get(n)
+    def held_as(pr: tuple[str, int]) -> str:
+        row = rows.get(ref_of(*pr))
         if row is None or int(row.get("is_pr") or 0) != 1:
             return ""
-        # the row read keys by number alone: a link names the row of its own repository
-        linked_as = linked.get((str(row.get("repo") or "").lower(), n), "")
-        return "strong" if linked_as == "strong" else "lead" if linked_as or n in edges else ""
+        if linked.get(pr) == "strong":
+            return "strong"
+        return "lead"  # a lead link or a tracker edge
 
-    held = {n: authority(n) for n in asked}
-    strong = [n for n, a in held.items() if a == "strong"][:CAUSES_MAX]
-    leads = [n for n, a in held.items() if a == "lead"][:CAUSES_MAX]
-    return IssueCauses(strong, leads, {n: dict(rows[n]) for n in (*strong, *leads)})
+    # The pool keys candidates by number: of two repositories' pull requests of one
+    # number, the first asked holds it, a strong one before any lead.
+    kept: dict[int, tuple[str, dict[str, Any]]] = {}
+    for pr in asked:
+        if held := held_as(pr):
+            kept.setdefault(pr[1], (held, dict(rows[ref_of(*pr)])))
+    strong = [n for n, (held, _) in kept.items() if held == "strong"][:CAUSES_MAX]
+    leads = [n for n, (held, _) in kept.items() if held == "lead"][:CAUSES_MAX]
+    return IssueCauses(strong, leads, {n: kept[n][1] for n in (*strong, *leads)})
 
 
 async def _linked(

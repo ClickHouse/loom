@@ -152,28 +152,32 @@ async def _paths_for_symbols(
     return list(await asyncio.gather(*(one(s) for s in symbols[:12])))
 
 
-def _edge_prs(edges: list[dict[str, Any]], rel: str, direction: str) -> list[int]:
+def _edge_ends(edges: list[dict[str, Any]], rel: str, direction: str) -> list[tuple[str, int]]:
+    """The `(repository, number)` of the first eight PRs the issue's `rel` edges in
+    `direction` reach, each as the edge read resolves its far end."""
     from server.tracker.domain.namespaces import split_source_id
 
-    nums = [
-        split_source_id(str(e.get("dst_ref") or ""))[1]
+    ends = [
+        split_source_id(str(e.get("dst_ref") or ""))
         for e in edges
         if e.get("rel_type") == rel
         and e.get("direction") == direction
         and str(e.get("dst_kind") or "").startswith("github_pr")
     ]
-    return [n for n in dict.fromkeys(nums) if n > 0][:8]
+    return [end for end in dict.fromkeys(ends) if end[1] > 0][:8]
+
+
+def _edge_prs(edges: list[dict[str, Any]], rel: str, direction: str) -> list[int]:
+    return list(dict.fromkeys(n for _, n in _edge_ends(edges, rel, direction)))
 
 
 async def _issue_range(
-    source: Any, org: str, tracker_ns: str, number: int, *, rescan: bool
-) -> IssueFacts:
-    """The issue's facts from its QA row, its edges and its `caused_by` links, read before
-    any scan: a strong link names the culprit where the triage columns hold no commit, a
-    lead or a `caused_by` edge marks a PR the scan ranks, and a `fixes` edge names the fix
-    whose files may seed a frameless scan. A recorded introducing commit answers without
-    any scan unless the caller re-scans, so the causes are not read then: the answer
-    would hold the leads alone."""
+    source: Any, org: str, tracker_ns: str, number: int
+) -> tuple[IssueFacts, dict[str, Any], list[dict[str, Any]]]:
+    """The issue's facts from its QA row and its edges, read before any scan (a `fixes`
+    edge names the fix whose files may seed a frameless scan), with the row and the edges,
+    which `_issue_inputs` reads the issue's causes from. ({}, []) beside them when the
+    tracker holds no such issue."""
     from server.tracker.app.facts import fact_of
 
     rows, edges = await asyncio.gather(
@@ -182,7 +186,7 @@ async def _issue_range(
     )
     row = rows.get(number)
     if not row:
-        return IssueFacts()
+        return IssueFacts(), {}, []
     fact = fact_of(row, edges)
     fact["title"] = str(row.get("title") or "")[:160]
     repro = [str(v) for v in (row.get("reproduces_on") or [])]
@@ -191,23 +195,16 @@ async def _issue_range(
         bad = bi.oldest([str(v) for v in (row.get("affected_versions") or [])])
     good = bi.newest([str(v) for v in (row.get("clean_on") or []) if bi.is_older(str(v), bad)])
     opened = row.get("opened_at") or row.get("created_at")
-    introduced = str(row.get("introduced_commit") or "")
-    causes = bisect_causes.IssueCauses()
-    if rescan or not introduced:
-        edge_leads = _edge_prs(edges, "caused_by", "out")
-        causes = await bisect_causes.issue_causes(source, org, tracker_ns, row, edge_leads)
-    return IssueFacts(
+    facts = IssueFacts(
         fact=fact,
         bad=bad,
         good=good,
         master=bi.master_reproduces(repro),
         opened_at=opened if isinstance(opened, datetime) else None,
-        introduced=introduced,
-        caused=causes.strong,
-        caused_leads=causes.leads,
-        cause_rows=causes.rows,
+        introduced=str(row.get("introduced_commit") or ""),
         fixes=_edge_prs(edges, "fixes", "in"),
     )
+    return facts, row, edges
 
 
 async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> list[dict[str, Any]]:
@@ -371,20 +368,32 @@ async def _issue_inputs(
     patterns: list[str],
     rescan: bool,
 ) -> IssueFacts:
-    """The issue's facts, text and vocabulary; the report's own identifiers join `patterns`,
-    rarest × most frequent first. A tracker outage answers empty with qa_ok False."""
+    """The issue's facts, text, vocabulary and `caused_by` causes; the report's own
+    identifiers join `patterns`, rarest × most frequent first. A tracker outage answers
+    empty with qa_ok False.
+
+    The causes are read once the other reads answered, so an outage leaves no cause read
+    running: a strong link names the culprit where the triage columns hold no commit, and
+    a lead or a `caused_by` edge marks a PR the scan ranks. A recorded introducing commit
+    answers without any scan unless the caller re-scans, so they are not read then: the
+    answer would hold the leads alone."""
     from server.tracker.domain.errors import TrackerUnavailable
 
+    facts: IssueFacts  # `source` is untyped, which leaves the gather's answer Any
     try:
-        got, text, stats = await asyncio.gather(
-            _issue_range(source, org, tracker_ns, number, rescan=rescan),
+        (facts, row, edges), text, stats = await asyncio.gather(
+            _issue_range(source, org, tracker_ns, number),
             source.issue_text(org, tracker_ns, number),
             _vocabulary(source, org, tracker_ns),
         )
     except TrackerUnavailable as e:
         logger.info("bisect: issue read unavailable (%s)", e)
         return IssueFacts(qa_ok=False)
-    facts: IssueFacts = got
+    if row and (rescan or not facts.introduced):
+        edge_leads = _edge_ends(edges, "caused_by", "out")
+        causes = await bisect_causes.issue_causes(source, org, tracker_ns, row, edge_leads)
+        facts.caused, facts.caused_leads = causes.strong, causes.leads
+        facts.cause_rows = causes.rows
     facts.stats = stats
     facts.text = str(text or "")
     for pat in bi.derive_patterns(text, exclude=[*frames, *patterns], stats=stats):
