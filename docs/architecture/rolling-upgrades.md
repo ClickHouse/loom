@@ -16152,7 +16152,7 @@ in ClickHouse as before.
      `tests/unit/test_health_problems.py` check N's side; the mixed-version gate, which
      runs `fake-ngram-1024`, does not check this rule.
 
-704. **A call's result count, exception class, bot and mark in the analyst's event views**
+705. **A call's result count, exception class, bot and mark in the analyst's event views**
      (no migration): N's two event views add `returned_items`, `error_class`, `bot` and
      `mirror_marked` ([the event columns](assistant.md#the-analysis-op)), and N's ledger
      adds `out_served_n` to the `args` of a call of a list read
