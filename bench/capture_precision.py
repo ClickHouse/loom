@@ -1432,6 +1432,7 @@ def server_settings() -> dict[str, Any]:
     out["memory_extract_compact_prompt_max_chars"] = int(
         settings.memory_extract_compact_prompt_max_chars
     )
+    out["memory_link_suggestions_enabled"] = bool(settings.memory_link_suggestions_enabled)
     out["local_llm_free"] = is_free_local_server()
     return out
 
@@ -1886,19 +1887,26 @@ def require_priced(model: str, health: Mapping[str, Any], settings: Mapping[str,
 
 def hosted_models(health: Mapping[str, Any], settings: Mapping[str, Any]) -> list[str]:
     """The models the run's writes may call that a local run cannot price, each with its
-    setting: the extraction verifiers, LOOM_LLM_FALLBACK_MODEL and the conflict resolver's
-    model not billed as LOCAL_MODEL_PRICE. A capture's reply adds the verifiers' tokens, and
-    those of any of its calls that falls back, to the extraction's under a local model's
-    name (`server/memory/app/pipeline.py`), so on a free local server they would count at
-    $0; the resolver judges the writes in a worker, which no reply counts. Empty when the
-    server's own model is not billed as local."""
+    setting: the extraction verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model
+    and, while link suggestions are on, their model, not billed as LOCAL_MODEL_PRICE. A
+    capture's reply adds the verifiers' tokens, and those of any of its calls that falls
+    back, to the extraction's under a local model's name (`server/memory/app/pipeline.py`),
+    so on a free local server they would count at $0; the resolver and link suggestions run
+    in workers, which no reply counts. Empty when the server's own model is not billed as
+    local."""
     if billed_as(str(health.get("llm_model") or ""), health, settings) != LOCAL_MODEL_PRICE:
         return []
     hosted = []
-    for key in ("memory_extract_verify_models", "llm_fallback_model", "conflict_resolver_model"):
+    keys = ["memory_extract_verify_models", "llm_fallback_model", "conflict_resolver_model"]
+    if settings.get("memory_link_suggestions_enabled"):
+        keys.append("memory_link_suggestions_model")
+    for key in keys:
         for model in (m.strip() for m in str(settings.get(key) or "").split(",")):
-            off = model in ("", "(off)")  # the snapshot's value for an empty setting
-            if not off and billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
+            # The snapshot shows an empty setting as `(off)`, a job turned off, or as
+            # `(llm_model: <model>)`, a job on the server's own model, which bills as local.
+            if model.startswith("(") or not model:
+                continue
+            if billed_as(model, health, settings) != LOCAL_MODEL_PRICE:
                 hosted.append(f"{model} ({env_var(key)})")
     return hosted
 

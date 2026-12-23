@@ -866,44 +866,52 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 `--dry`, an optional `"_events": {case_id: [[event, ...], ...]}` (turn ids
 `s<session>-t<turn>`) and `"_turns": {case_id: [n, ...]}` script them.
 
-**Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
-is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
-names the provider and model the server runs, that the conflict resolver is on, and that
-the server's price table (`server/observability/cost_accumulator.py`) prices that model
-under the name the server bills it by. On a free local server that name is `local`, at $0,
-and the run refuses an extraction verifier, `LOOM_LLM_FALLBACK_MODEL` or
-`LOOM_CONFLICT_RESOLVER_MODEL` the server does not run locally: a reply counts the first
-two's tokens under the local model, and the cap never sees the resolver's. A canned capture
-in a throwaway namespace then checks that the token is accepted, that the capture succeeds
-with no pipeline error and spends LLM tokens, and that the table prices the model the
-extraction ran on. Each failure prints one line naming the fix.
+**Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE` is
+set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
+the provider and model the server runs, that the conflict resolver is on, and that the
+server's price table (`server/observability/cost_accumulator.py`) prices that model under
+the name the server bills it by. On a free local server that name is `local`, at $0, and the
+run refuses an extraction verifier, `LOOM_LLM_FALLBACK_MODEL`,
+`LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on, their model, that the
+server does not run locally: a reply counts the first two's tokens under the local model,
+and the cap never sees the workers'. A canned capture in a throwaway namespace then checks
+that the token is accepted, that the capture succeeds with no pipeline error and spends LLM
+tokens, and that the table prices the model the extraction ran on. Each failure prints one
+line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures
-and the preflight. Each reply's tokens are priced from the server's price table under the
-name the server bills the reply's model by, and `--max-usd` (default 6) stops before the
-spend passes it, counting the captures in flight at the mean cost so far. Captures are
-posted past the exact-prompt cache, so every repeat runs the model again, and inline, so
-each reply carries its tokens; with `--deferred` the run polls each batch and prices it at
-the mean.
-A model the server runs on its `local` provider, while `LOOM_ENV_FILE` makes that the
+**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures and
+the preflight. Each reply's tokens are priced from the server's price table under the name
+the server bills the reply's model by, and `--max-usd` (default 6) stops before the spend
+passes it, counting the captures in flight at the mean cost so far. Captures are posted past
+the exact-prompt cache, so every repeat runs the model again, and inline, so each reply
+carries its tokens; with `--deferred` the run polls each batch and prices it at the mean. A
+model the server runs on its `local` provider, while `LOOM_ENV_FILE` makes that the
 operator's own server (`server.llm.local.is_free_local_server`), is priced as the server
 bills it: `local`, $0. A local base URL or root set at runtime, by a Models & keys
 configuration or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL`, is not in that
 file, so the run can price at $0 a model the server meters. A proxy at the local root that
 adds its own provider key is invisible to the run and to the server's ledger, and both price
-its model at $0. The cap counts the captures' replies only: the conflict resolver judges
-writes in a worker, on `LOOM_CONFLICT_RESOLVER_MODEL`, so on a hosted run its spend is not
-counted, and a local run refuses a hosted resolver model.
+its model at $0. The cap counts the captures' replies only: the conflict resolver and link
+suggestions run in workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and
+`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, so on a hosted run their spend is not counted, and a
+local run refuses either model hosted. The run reads `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`
+from the file too; an Admin → Settings override that turns link suggestions on is not there.
 
 **Timeouts.** Each POST the run sends may take `--capture-timeout-s` (default 300 seconds),
 an inline capture's included; a capture on a model on a CPU can need far more. With
 `--deferred` the run polls each batch for at most 900 seconds whatever the flag says, so a
-slow model runs inline.
+slow model runs inline. `make bench-capture-precision` passes no flags; run the harness
+directly to set it:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --base-url http://localhost:7777 \
+  --token ... --capture-timeout-s 3600
+```
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged
