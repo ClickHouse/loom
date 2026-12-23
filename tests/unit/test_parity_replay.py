@@ -89,6 +89,12 @@ def queries() -> list[dict[str, Any]]:
     return [q for q in map(json.loads, lines) if q.get("kind") != "check"]
 
 
+def phase_reads(srv: ParityServer) -> list[tuple[str, dict[str, Any]]]:
+    """The `knowledge.get` and `knowledge.search` requests that carry a time: all but the
+    links check's, which reads an item's links as they stand now."""
+    return [(p, b) for p, b, _ in srv.requests if p in (GET, SEARCH) and "links" not in b]
+
+
 def cell(report: dict[str, Any], phase: str, principal: str, cls: str) -> dict[str, Any]:
     return next(c for c in report[phase] if (c["principal"], c["class"]) == (principal, cls))
 
@@ -169,7 +175,7 @@ async def test_the_verdict_follows_the_classes_and_the_identifier_gate(
 async def test_every_read_carries_the_recorded_time(srv: ParityServer, tmp_path: Path) -> None:
     await run(tmp_path)
     s3 = next(q["query"] for q in queries() if q["query_id"] == "s3")
-    reads = [(p, b) for p, b, _ in srv.requests if p in (GET, SEARCH)]
+    reads = phase_reads(srv)
     assert reads
     for path, body in reads:
         own = body["source_uri"].startswith("doc:s3-") if path == GET else body["query"] == s3
@@ -178,7 +184,7 @@ async def test_every_read_carries_the_recorded_time(srv: ParityServer, tmp_path:
 
 async def test_as_of_replays_every_read_at_that_time(srv: ParityServer, tmp_path: Path) -> None:
     await run(tmp_path, "--as-of", "2026-11-03T00:00:00+02:00")
-    times = {b["known_as_of"] for p, b, _ in srv.requests if p in (GET, SEARCH)}
+    times = {b["known_as_of"] for _, b in phase_reads(srv)}
     assert times == {"2026-11-02T22:00:00.000Z"}
 
 
@@ -687,7 +693,9 @@ async def test_labels_that_share_a_token_read_each_address_once(
 ) -> None:
     shared = (*MAPPED[:4], "--principal-token", "reference=env:PERSON_TOKEN")
     assert await run(tmp_path, *shared, mapped=False) == 1
-    reads = [(b["namespace"], b["source_uri"], b["known_as_of"]) for b in srv.sent(GET)]
+    reads = [
+        (b["namespace"], b["source_uri"], b["known_as_of"]) for p, b in phase_reads(srv) if p == GET
+    ]
     assert len(reads) == len(set(reads))
     phase1 = cell(json.loads(written(tmp_path)[0]), "phase1", "person", "filter_heavy")
     assert phase1["missing"] == {"not_found": 1}

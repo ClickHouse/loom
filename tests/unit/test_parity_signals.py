@@ -1,9 +1,11 @@
 """The parity replay's checks against a fake server: check rows read or are refused by line,
 the fixture's answers are answers the server gives, each signal's figures match the
-hand-computed report, `known_as_of` goes only where the op takes it, each check reads under
-its label's read-only token, a cut answer is incomplete and never equal, a refused read or
-a live call that answered no rows is an error row, a field not applied stops the run, the
-report is deterministic and names nobody, and the command and the harness agree."""
+hand-computed report, `known_as_of` goes only where the op answers it for that time, the
+documented check runs, each check reads under its label's read-only token, a cut figure is
+read on through its block's `cut.next` and is otherwise incomplete and never equal, a
+refused read or a live call that answered no rows is an error row, a field not applied or
+a rerank stops the run, the report is deterministic and names nobody, and the command and
+the harness agree."""
 
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.parity_fake import FIXTURES, TOKENS, ParityServer
 
 BASE = "http://loom.example.test"
+DOCS = Path(__file__).parents[2] / "docs" / "benchmarks" / "running.md"
 MAPPED = (
     "--principal-token",
     "bot=env:BOT_TOKEN",
@@ -153,6 +156,7 @@ def write(tmp_path: Path, *rows: dict[str, Any]) -> Path:
         ),
         ({"request": links_request(org="acme")}, "arguments hold org: the token's org is used"),
         ({"request": links_request(known_as_of=RECORDED)}, "the replay sets known_as_of"),
+        ({"request": links_request(revision=2)}, "arguments hold revision: the replay sets"),
         ({"request": links_request(content="text")}, "content is not a request field of"),
         ({"figure": links_figure(pointer="graph/edges")}, "figure.pointer is not an RFC 6901"),
         ({"figure": links_figure(pointer="/graph/~2")}, "figure.pointer is not an RFC 6901"),
@@ -259,12 +263,13 @@ async def test_each_signal_matches_hand_computed_figures(srv: ParityServer, tmp_
     ("extra", "when"),
     [((), RECORDED), (("--as-of", "2026-11-05T00:00:00Z"), "2026-11-05T00:00:00.000Z")],
 )
-async def test_checks_carry_known_as_of_where_the_op_takes_it(
+async def test_checks_carry_known_as_of_where_the_read_answers_for_it(
     srv: ParityServer, tmp_path: Path, extra: tuple[str, ...], when: str
 ) -> None:
     await run(tmp_path, *extra)
     sent = {path: body for path, body, _ in check_requests(srv) if path != "/v1/live.query"}
-    assert sent["/v1/knowledge.get"]["known_as_of"] == when
+    # The links of an item are read as they stand now, whatever time the op takes.
+    assert "known_as_of" not in sent["/v1/knowledge.get"]
     assert sent["/v1/knowledge.search"]["known_as_of"] == when
     # The one check op that takes `rerank` is sent none: no deployment default reranks.
     assert sent["/v1/knowledge.search"]["rerank"] == "none"
@@ -274,7 +279,7 @@ async def test_checks_carry_known_as_of_where_the_op_takes_it(
     assert len(live) == 2 and not [b for b in live if "known_as_of" in b]
     as_of = {check_id: r["as_of"] for check_id, r in rows(tmp_path).items()}
     assert as_of == {
-        "links-1": when,
+        "links-1": "live",
         "exposure-1": when,
         "facets-1": "live",
         "persons-1": "live",
@@ -292,6 +297,94 @@ async def test_an_op_the_server_lists_without_known_as_of_reads_live(
     await run(tmp_path)
     assert not [b for _, b, _ in check_requests(srv) if "known_as_of" in b]
     assert {r["as_of"] for r in rows(tmp_path).values()} == {"live"}
+
+
+def exposure(op: str, arguments: dict[str, Any], pointer: str) -> signals.RecordedCheck:
+    return signals.parse_check(
+        {
+            "kind": "check",
+            "id": "exposure-9",
+            "signal": "exposure",
+            "recorded_at": RECORDED,
+            "request": {"op": op, "arguments": arguments},
+            "figure": {"pointer": pointer, "baseline": 1},
+        }
+    )
+
+
+ITEM = {"namespace": "docs", "source_uri": "doc:runbook-7"}
+SEARCH = {"namespace": "docs", "query": EXPOSURE_QUERY}
+
+
+@pytest.mark.parametrize(
+    ("op", "arguments", "pointer", "timed"),
+    [
+        ("knowledge.get", {**ITEM, "links": {}}, "/graph/edges", False),
+        ("knowledge.get", {**ITEM, "explain": "facets"}, "/facet_explain", False),
+        ("knowledge.get", ITEM, "/facets/owner", False),
+        ("knowledge.get", {**ITEM, "lines": {"start": 1, "end": 9}}, "/sections", False),
+        ("knowledge.get", {**ITEM, "include_turns": False}, "/sections", True),
+        ("knowledge.get", ITEM, "/sections", True),
+        ("knowledge.search", {**SEARCH, "expand": {"links": {}}}, "/results", False),
+        ("knowledge.search", {**SEARCH, "order": "recent"}, "/results", False),
+        ("knowledge.search", {**SEARCH, "namespace_scope": "all_mine"}, "/results", False),
+        (
+            "knowledge.search",
+            {**SEARCH, "live_sources": [{"namespace": "docs", "name": "tickets"}]},
+            "/results",
+            False,
+        ),
+        (
+            "knowledge.search",
+            {**SEARCH, "order": "relevance", "namespace_scope": "this"},
+            "/results",
+            True,
+        ),
+        ("knowledge.search", {**SEARCH, "expand": {}}, "/results", True),
+    ],
+)
+def test_a_check_of_what_its_op_answers_only_now_reads_the_present(
+    op: str, arguments: dict[str, Any], pointer: str, timed: bool
+) -> None:
+    """With `known_as_of`, the server leaves links and facets out of `knowledge.get` (it
+    names `links` in `ignored_args`) and refuses text ranges, and refuses linked items, an
+    order by date, every namespace and live sources on `knowledge.search`: such a check is
+    sent without it, and its row says `live`."""
+    OPERATIONS_BY_NAME[op].input_model.model_validate({**arguments, "org": "acme"})
+    capabilities = json.loads((FIXTURES / "answers.json").read_text())["capabilities"]
+    sent: list[dict[str, Any]] = []
+
+    async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
+        sent.append(body)
+        return {}, f"r{page}"
+
+    check = exposure(op, arguments, pointer)
+    row = asyncio.run(signals.run_check(call, signals.served_fields(capabilities), check, RECORDED))
+    assert ("known_as_of" in sent[0], row.as_of) == (timed, RECORDED if timed else "live")
+
+
+def documented_check() -> dict[str, Any]:
+    """The check line `docs/benchmarks/running.md` gives as its example."""
+    text = DOCS.read_text()
+    start = text.index("```json\n", text.index("**Checks.**")) + len("```json\n")
+    return json.loads(text[start : text.index("```", start)])
+
+
+async def test_the_documented_check_runs_against_a_server_that_reads_links_now(
+    srv: ParityServer, tmp_path: Path
+) -> None:
+    """The fake answers a past-time read as the server does, so a check sent with
+    `known_as_of` would stop the run (links) or give an error row (linked hits)."""
+    example = documented_check()
+    assert example["request"] == check_line("links-1")["request"]
+    linked = check_line("exposure-1")
+    linked["id"] = "exposure-linked"
+    linked["request"]["arguments"]["expand"] = {"links": {}}
+    queries = [x for x in lines() if x.get("kind") != "check"]
+    assert await run(tmp_path, recording=write(tmp_path, *queries, example, linked)) == 1
+    got = {k: (r["state"], r["as_of"]) for k, r in rows(tmp_path).items()}
+    assert got == {"links-1": ("compared", "live"), "exposure-linked": ("compared", "live")}
+    assert not [b for _, b, _ in check_requests(srv) if "known_as_of" in b]
 
 
 def labelled(tmp_path: Path, srv: ParityServer, principal: str) -> Path:
@@ -340,12 +433,23 @@ def answering(srv: ParityServer, path: str, change: Any) -> None:
     srv.override = override
 
 
+def graph_cut(body: dict[str, Any], answer: dict[str, Any], cursor: str) -> dict[str, Any]:
+    """`answer` with its graph cut at the node cap, as the server cuts it: the `next` call
+    reads the same item's links on from `cursor`."""
+    links = {**body["links"], "cursor": cursor}
+    nxt = {"op": "knowledge.get", "arguments": {**ITEM, "links": links}}
+    graph = {**answer["graph"], "truncated": True, "cut": {"reason": "nodes", "next": nxt}}
+    cut = {**answer, "graph": graph}
+    OPERATIONS_BY_NAME["knowledge.get"].output_model.model_validate(cut)
+    return cut
+
+
 async def test_a_cut_figure_is_incomplete_never_equal(srv: ParityServer, tmp_path: Path) -> None:
     def paged(body: dict[str, Any], answer: dict[str, Any]) -> httpx.Response:
         if "links" not in body:
             return httpx.Response(200, json=answer)
-        nxt = {"tool": "loom_fetch", "op": "knowledge.get", "arguments": {**body, "cursor": "c"}}
-        return httpx.Response(200, json={**answer, "next": nxt})
+        page = int(body["links"].get("cursor", "c0")[1:])
+        return httpx.Response(200, json=graph_cut(body, answer, f"c{page + 1}"))
 
     answering(srv, "/v1/knowledge.get", paged)
     await run(tmp_path)
@@ -353,8 +457,9 @@ async def test_a_cut_figure_is_incomplete_never_equal(srv: ParityServer, tmp_pat
     assert links["state"] == "incomplete"
     assert len(links["request_ids"]) == signals.CHECK_PAGES_MAX
     pages = [b for p, b, _ in check_requests(srv) if p == "/v1/knowledge.get"]
-    assert len(pages) == signals.CHECK_PAGES_MAX
-    assert {b["known_as_of"] for b in pages} == {RECORDED}
+    # Each page reads on from the cursor the graph's cut named.
+    assert [b["links"].get("cursor") for b in pages] == [None, *(f"c{n}" for n in range(1, 10))]
+    assert not [b for b in pages if "known_as_of" in b]
     # Each page's edges are counted: ten pages of two `blocks` links.
     assert links["figures"]["by_relation"]["blocks"]["loom"] == 2 * signals.CHECK_PAGES_MAX
 
@@ -370,6 +475,34 @@ async def test_a_cut_figure_is_incomplete_never_equal(srv: ParityServer, tmp_pat
     assert (same["state"], same["figures"]["equivalent"]) == ("incomplete", True)
     summary = d["signals"]["summary"]["named_read"]
     assert (summary["compared"], summary["incomplete"], summary["equivalent"]) == (0, 2, 0)
+
+
+def test_a_graph_cut_is_read_on_and_the_answers_own_cut_is_not() -> None:
+    """A graph cut at the node cap is read on to its last page, whose figure is whole; the
+    answer's own `cut.next` reads on through the text, so its figure stays incomplete."""
+    check = signals.parse_check(check_line("links-1"))
+    scripted = json.loads((FIXTURES / "answers.json").read_text())["checks"]
+    first = scripted[TOKENS["BOT_TOKEN"]]["knowledge.get"][0]["answer"]
+    body = check_line("links-1")["request"]["arguments"]
+    nxt = {"op": "knowledge.get", "arguments": {**ITEM, "links": body["links"], "reply_offset": 9}}
+    texts = {**first, "truncated": True, "cut": {"reason": "reply_budget", "next": nxt}}
+    OPERATIONS_BY_NAME["knowledge.get"].output_model.model_validate(texts)
+
+    def read(*answers: dict[str, Any]) -> tuple[signals.SignalRow, list[dict[str, Any]]]:
+        sent: list[dict[str, Any]] = []
+
+        async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
+            sent.append(body)
+            return copy.deepcopy(answers[page]), f"r{page}"
+
+        return asyncio.run(signals.run_check(call, {}, check, RECORDED)), sent
+
+    row, sent = read(graph_cut(body, first, "c1"), first)
+    assert (row.state, row.request_ids) == ("compared", ("r0", "r1"))
+    assert sent[1] == {**ITEM, "links": {**body["links"], "cursor": "c1"}}
+    assert row.figures["by_relation"]["blocks"]["loom"] == 4
+    row, sent = read(texts)
+    assert (row.state, len(sent)) == ("incomplete", 1)
 
 
 def checked(check_id: str, **changed: Any) -> signals.SignalRow:
@@ -392,6 +525,9 @@ def checked(check_id: str, **changed: Any) -> signals.SignalRow:
         ("links-1", {}, "compared"),
         ("facets-1", {"complete": False}, "incomplete"),
         ("persons-1", {"next_cursor": "c2"}, "incomplete"),
+        # entity.history lists at most 20 matches, and says nothing when more match.
+        ("persons-1", {"matches": [{"name": f"p{n}"} for n in range(20)]}, "incomplete"),
+        ("persons-1", {"matches": [{"name": f"p{n}"} for n in range(19)]}, "compared"),
         ("exposure-1", {"next_cursor": "c2"}, "incomplete"),
         ("exposure-1", {"coverage": {"complete": False}}, "incomplete"),
         ("links-1", {"history_coverage": {"complete": False}}, "incomplete"),
@@ -463,27 +599,52 @@ async def test_a_refused_check_is_an_error_row(srv: ParityServer, tmp_path: Path
     assert (summary["links"]["errors"], summary["links"]["relations"]) == (1, 0)
 
 
-def unapplied(body: dict[str, Any], answer: dict[str, Any]) -> httpx.Response:
-    return httpx.Response(200, json={**answer, "ignored_args": ["known_as_of"]})
+def unlinked(body: dict[str, Any], answer: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(200, json={**answer, "ignored_args": ["links"]})
 
 
 def uncovered(body: dict[str, Any], answer: dict[str, Any]) -> httpx.Response:
     return httpx.Response(200, json={k: v for k, v in answer.items() if k != "coverage"})
 
 
+def reranked(body: dict[str, Any], answer: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(200, json={**answer, "reranked_by": "acme-reranker"})
+
+
 @pytest.mark.parametrize(
-    ("path", "change"), [("/v1/knowledge.get", unapplied), ("/v1/knowledge.search", uncovered)]
+    ("path", "change", "said"),
+    [
+        (
+            "/v1/knowledge.get",
+            unlinked,
+            "parity: not applied by this server: links; try again after the upgrade",
+        ),
+        (
+            "/v1/knowledge.search",
+            uncovered,
+            "parity: not applied by this server: known_as_of; try again after the upgrade",
+        ),
+        (
+            "/v1/knowledge.search",
+            reranked,
+            "check exposure-1: the server reranked though the replay sent rerank none",
+        ),
+    ],
 )
 async def test_not_applied_stops_the_run(
-    srv: ParityServer, tmp_path: Path, capsys: pytest.CaptureFixture[str], path: str, change: Any
+    srv: ParityServer,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+    change: Any,
+    said: str,
 ) -> None:
     def only_checks(body: dict[str, Any], answer: dict[str, Any]) -> httpx.Response:
         return change(body, answer) if is_check(path, body) else httpx.Response(200, json=answer)
 
     answering(srv, path, only_checks)
     assert await run(tmp_path) == 1
-    err = capsys.readouterr().err
-    assert "parity: not applied by this server: known_as_of; try again after the upgrade" in err
+    assert said in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
 

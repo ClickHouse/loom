@@ -34,34 +34,78 @@ State = Literal["compared", "incomplete", "error"]
 # The reads a check may send: the list is what keeps the replay read-only, whatever the
 # token would allow (`tests/unit/test_parity_check_ops.py` holds each to a viewer read).
 # `search.query` is not one: it takes no `rerank`, and its legs rerank and expand the query
-# by the deployment's defaults, which may call a model.
+# by the deployment's defaults, which may call a model. Links are read for the present
+# (`_PRESENT_FIELDS`).
 CHECK_OPS: Final = frozenset(
     {
         "knowledge.get",  # an item's links, an entity's fetch
-        "knowledge.search",  # exposure, the hits listed and their links
+        "knowledge.search",  # exposure, the hits listed and, under `expand`, their links
         "knowledge.query",  # facet aggregates, exposure counts
-        "entity.history",  # person matches
+        "entity.history",  # person matches, up to ENTITY_MATCHES_MAX a read
         "live.query",  # named reads
     }
 )
-# Pages of one check's answer read at most, following its `next` call.
+# Pages of one check's answer read at most, following the `cut.next` of a block on the
+# figure's path (`_continued`).
 CHECK_PAGES_MAX: Final = 10
 CHECK_ARGS_MAX_CHARS: Final = 16_384
 CHECKS_MAX: Final = 10_000
 POINTER_MAX_CHARS: Final = 512
-# The `as_of` of a check whose op reads the present: its figures may differ by time.
+# `entity.history` lists at most this many name matches and does not say when a prefix
+# matches more, so a list this long counts as cut.
+ENTITY_MATCHES_MAX: Final = 20
+# The `as_of` of a check that reads the present: its figures may differ by time.
 LIVE: Final = "live"
 # Fields a check never carries: the token's org is used, the replay sets the time, and a
 # model-backed option would call a model.
 _REFUSED: Final = {
     "org": "the token's org is used",
     "known_as_of": "the replay sets known_as_of from recorded_at or --as-of",
+    "revision": "the replay sets the time from recorded_at or --as-of",
     "rerank": "it asks for a model call; the replay calls no model",
     "narrow_spans": "it asks for a model call; the replay calls no model",
 }
 # Sent on every check whose op takes the field, so no deployment default calls a model.
 _NO_MODEL: Final = {"rerank": "none"}
+
+
+def _asked(value: object) -> bool:
+    return value is not None and value is not False
+
+
+# The request fields an op answers only for the present, each with the test of a value
+# that asks for it. Sent with `known_as_of`, `knowledge.get` names `links` in
+# `ignored_args`, leaves out the facets `explain` explains and refuses text ranges, turns
+# and deleted rows; `knowledge.search` refuses linked items, an order by date, a cursor,
+# more than one namespace, live sources and the glossary. A check that asks for one reads
+# the present.
+_PRESENT_FIELDS: Final[dict[str, dict[str, Callable[[Any], bool]]]] = {
+    "knowledge.get": dict.fromkeys(
+        (
+            "links",
+            "explain",
+            "lines",
+            "chars",
+            "include_turns",
+            "turns_cursor",
+            "include_superseded",
+        ),
+        _asked,
+    ),
+    "knowledge.search": {
+        "expand": lambda v: isinstance(v, dict) and v.get("links") is not None,
+        "order": lambda v: v == "recent",
+        "cursor": _asked,
+        "namespaces": bool,
+        "namespace_scope": lambda v: v == "all_mine",
+        "live_sources": bool,
+        "glossary": bool,
+    },
+}
+# The answer fields an op serves only for the present: `knowledge.get` reads facets now.
+_PRESENT_FIGURES: Final = {"knowledge.get": frozenset({"facets", "facet_explain"})}
 _CHECK_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+# A word an error or a call status names, kept in a row when it is a code: never a body.
 _CODE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _KEY = re.compile(r"[A-Za-z0-9_]{1,64}")
 _POINTER = re.compile(r"(?:/(?:[^~/]|~[01])*)*")
@@ -121,12 +165,18 @@ class SignalRow:
     request_ids: tuple[str, ...]
 
 
+def _codes(*words: object) -> list[str]:
+    """The words that are codes (`_CODE`), in order: what a row may say of an error."""
+    return [w for w in words if isinstance(w, str) and _CODE.fullmatch(w)]
+
+
 class CheckRefused(Exception):
     """A check's read answered with an error: its row is an error row naming the HTTP
-    status, the error code and a reason code, and the other checks still run."""
+    status, and the error code and the reason where each is a code, and the other checks
+    still run."""
 
-    def __init__(self, status: int, code: str, reason: str, request_id: str) -> None:
-        super().__init__(" ".join(str(p) for p in (status, code, reason) if p))
+    def __init__(self, status: int, code: object, reason: object, request_id: str) -> None:
+        super().__init__(" ".join(_codes(str(status or ""), code, reason)))
         self.request_id = request_id
 
 
@@ -293,7 +343,7 @@ def resolve(answer: Any, pointer: str) -> Any:
     return _path(answer, pointer)[-1]
 
 
-def _call(op: str, answer: Mapping[str, Any], pointer: str) -> Mapping[str, Any]:
+def _live_call(op: str, answer: Mapping[str, Any], pointer: str) -> Mapping[str, Any]:
     """The `live.query` call a figure is read from (`/calls/<i>/...`); empty for any
     other figure."""
     tokens = _tokens(pointer)
@@ -307,29 +357,54 @@ def _unanswered(op: str, answer: Mapping[str, Any], pointer: str, value: Any) ->
     """The status and reason of the `live.query` call the figure is read from, when the
     call holds no figure: any status but `ok`, `partial` and `cut_off`, which keep the
     rows read, or `partial` or `cut_off` with nothing at the pointer. '' otherwise."""
-    call = _call(op, answer, pointer)
+    call = _live_call(op, answer, pointer)
     status = call.get("status")
     held = value is not None and value is not ABSENT
     if not isinstance(status, str) or status == "ok" or (status in _CALL_CUT and held):
         return ""
-    said = [w for w in (status, call.get("reason")) if isinstance(w, str) and _CODE.fullmatch(w)]
-    return " ".join(["call", *said])
+    return " ".join(["call", *_codes(status, call.get("reason"))])
 
 
-def _cut(op: str, answer: Mapping[str, Any], pointer: str) -> bool:
+def _continued(
+    op: str, answer: Mapping[str, Any], pointer: str
+) -> tuple[Mapping[str, Any], dict[str, Any]] | None:
+    """The innermost block on the pointer's path below the answer whose `cut.next` calls
+    `op` again, such as a graph past its node cap, and that call's arguments: its answer
+    holds the rest of the figure. The answer's own `cut.next` reads on through the text
+    and would read the figure again, so it is not followed."""
+    for block in reversed(_path(answer, pointer)[1:-1]):
+        cut = block.get("cut") if isinstance(block, dict) else None
+        nxt = cut.get("next") if isinstance(cut, dict) else None
+        if isinstance(nxt, dict) and nxt.get("op") == op and isinstance(nxt.get("arguments"), dict):
+            return block, nxt["arguments"]
+    return None
+
+
+def _cut(
+    op: str, answer: Mapping[str, Any], pointer: str, read_on: Mapping[str, Any] | None = None
+) -> bool:
     """Whether the answer says it holds part of the figure: the op's coverage block not
     complete (`history_coverage` on `knowledge.get`), a `knowledge.query` result not
     complete, a cursor to a further page, `truncated` on the answer or on any object on
-    the path to the figure, or a `live.query` call that stopped before its end."""
+    the path to the figure but `read_on`, the block a further page read on from, a
+    `live.query` call that stopped before its end, or `entity.history` matches, read by
+    the figure, as many as the op lists at most."""
     timed = ops.PAST_TIME_OPS.get(op)
     coverage = answer.get(timed[1] if timed else "coverage")
     if isinstance(coverage, dict) and coverage.get("complete") is False:
         return True
     if op == "knowledge.query" and answer.get("complete") is False:
         return True
-    if answer.get("next_cursor") or _call(op, answer, pointer).get("status") in _CALL_CUT:
+    if answer.get("next_cursor") or _live_call(op, answer, pointer).get("status") in _CALL_CUT:
         return True
-    return any(isinstance(n, dict) and n.get("truncated") is True for n in _path(answer, pointer))
+    if op == "entity.history" and _tokens(pointer)[:1] == ["matches"]:
+        matches = answer.get("matches")
+        if isinstance(matches, list) and len(matches) >= ENTITY_MATCHES_MAX:
+            return True
+    path = _path(answer, pointer)
+    return any(
+        isinstance(n, dict) and n is not read_on and n.get("truncated") is True for n in path
+    )
 
 
 def _merged(values: Sequence[Any]) -> Any:
@@ -512,6 +587,15 @@ _REDUCE: Final[dict[Signal, Callable[[Any, Figure, bool], dict[str, Any]]]] = {
 }
 
 
+def _reads_present(check: RecordedCheck) -> bool:
+    """Whether the check asks for what its op answers only for the present
+    (`_PRESENT_FIELDS`, `_PRESENT_FIGURES`): it is then sent without `known_as_of`."""
+    asks = _PRESENT_FIELDS.get(check.op, {})
+    if any(test(check.arguments[name]) for name, test in asks.items() if name in check.arguments):
+        return True
+    return next(iter(_tokens(check.figure.pointer)), "") in _PRESENT_FIGURES.get(check.op, ())
+
+
 async def run_check(
     call: CallFn,
     served: Mapping[str, frozenset[str]],
@@ -521,17 +605,22 @@ async def run_check(
     detail: bool = False,
 ) -> SignalRow:
     """Read the check's figure and compare it with the baseline's. `known_as_of` is
-    `when` on an op whose served fields (`served_fields`) list it; any other op reads the
-    present and the row says `live`. Each `next` call of the same op is followed, up to
-    CHECK_PAGES_MAX pages in all. A `live.query` call that answered no rows is an error
-    row naming its status and reason. `detail` adds the links by relation, the facet
-    values and the named-read rows one side alone holds (`--show-queries`)."""
-    timed = "known_as_of" in served.get(check.op, ())
+    `when` on an op whose served fields (`served_fields`) list it, unless the check asks
+    for what the op answers only for the present (`_reads_present`); any other check
+    reads the present and its row says `live`. The `cut.next` of a block on the figure's
+    path (`_continued`) is followed, up to CHECK_PAGES_MAX pages in all, the figure's
+    lists concatenated and counts summed. A `live.query` call that answered no rows is an
+    error row naming its status and reason. `detail` adds the links by relation, the
+    facet values and the named-read rows one side alone holds (`--show-queries`)."""
+    timed = "known_as_of" in served.get(check.op, ()) and not _reads_present(check)
     fixed = {k: v for k, v in _NO_MODEL.items() if k in _request_fields(check.op)}
     if timed:
         fixed["known_as_of"] = when
     body = {**check.arguments, **fixed}
+    pointer = check.figure.pointer
     answers: list[Mapping[str, Any]] = []
+    # Of each page but the last, the block whose cut the next page read on from.
+    read_on: list[Mapping[str, Any] | None] = []
     ids: list[str] = []
 
     def row(state: State, figures: Mapping[str, Any], error: str) -> SignalRow:
@@ -552,19 +641,14 @@ async def run_check(
             answer, rid = await call(check.op, body, len(answers))
             answers.append(answer)
             ids.append(rid)
-            nxt = answer.get("next")
-            if (
-                len(answers) == CHECK_PAGES_MAX
-                or not isinstance(nxt, dict)
-                or nxt.get("op") != check.op
-                or not isinstance(nxt.get("arguments"), dict)
-            ):
+            further = _continued(check.op, answer, pointer)
+            if further is None or len(answers) == CHECK_PAGES_MAX:
                 break
-            body = {**nxt["arguments"], **fixed}
+            read_on.append(further[0])
+            body = {**further[1], **fixed}
     except CheckRefused as e:
         ids.append(e.request_id)
         return row("error", {}, str(e))
-    pointer = check.figure.pointer
     values = [resolve(a, pointer) for a in answers]
     for answer, value in zip(answers, values, strict=True):
         if said := _unanswered(check.op, answer, pointer, value):
@@ -575,7 +659,9 @@ async def run_check(
         figures = _REDUCE[check.signal](_merged(values), check.figure, detail)
     except _FigureError as e:
         return row("error", {}, str(e))
-    cut = answers[-1].get("next") is not None or any(_cut(check.op, a, pointer) for a in answers)
+    # A further page left unread, or a cut no further page read on from.
+    pages = zip(answers, [*read_on, None], strict=True)
+    cut = further is not None or any(_cut(check.op, a, pointer, block) for a, block in pages)
     return row("incomplete" if cut else "compared", figures, "")
 
 
@@ -620,24 +706,25 @@ def summary(rows: Sequence[SignalRow]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def headline(row: SignalRow) -> str:
-    """One row's figures in a few words, for the Markdown report: counts and ratios only."""
-    if row.state == "error":
-        return row.error
-    f = row.figures
-    if row.signal == "links":
+def headline(row: Mapping[str, Any]) -> str:
+    """One report row's figures (a `SignalRow` as a dict) in a few words, for the Markdown
+    report: counts and ratios only."""
+    if row["state"] == "error":
+        return str(row["error"])
+    f, signal = row["figures"], row["signal"]
+    if signal == "links":
         return f"relations equal {f['relations_equal']} of {f['relations']}"
-    if row.signal == "facets":
+    if signal == "facets":
         return (
             f"agreement {f['agreement']}; values only in Loom {f['values_only_loom']}, "
             f"only in the baseline {f['values_only_baseline']}"
         )
-    if row.signal == "persons":
+    if signal == "persons":
         return (
             f"matched {f['matched']}, only in Loom {f['loom_only']}, only in the baseline "
             f"{f['baseline_only']}; precision {f['precision']}, recall {f['recall']}"
         )
-    if row.signal == "exposure":
+    if signal == "exposure":
         return f"Loom {f['loom']}, baseline {f['baseline']}, delta {f['delta']}"
     said = "equivalent" if f["equivalent"] else "not equivalent"
     return (

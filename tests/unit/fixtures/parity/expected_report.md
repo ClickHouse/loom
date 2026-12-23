@@ -121,10 +121,11 @@ no `decoys` gate runs without `--identifier-gate`. The signals below change no g
 
 Six check rows follow the queries, all recorded at 2026-11-02T10:00:00Z, and every one runs
 whatever `--classes` or `--sample` asks. `ops.capabilities` lists `known_as_of` for
-`knowledge.get` and `knowledge.search`, so those two checks send it and their rows carry the
-recorded time; `knowledge.query`, `entity.history` and `live.query` read the present and their
-rows say `live`. The `knowledge.search` check also sends `rerank: "none"`. No answer is cut,
-so every row is `compared`.
+`knowledge.get` and `knowledge.search`, so the `knowledge.search` check sends it and its row
+carries the recorded time. links-1 asks `knowledge.get` for links, which it reads only as they
+stand now, so it reads the present, as `knowledge.query`, `entity.history` and `live.query`
+do, and those rows say `live`. The `knowledge.search` check also sends `rerank: "none"`. No
+answer is cut, so every row is `compared`.
 
 | Check        | Principal | Read               | Loom's figure                                                           | Baseline                                               |
 | ------------ | --------- | ------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------ |

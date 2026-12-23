@@ -192,12 +192,12 @@ def _table(title: str, rows: Sequence[dict[str, Any]], columns: dict[str, str]) 
     return [*lines, ""]
 
 
-def _signals(result: ReplayResult) -> list[str]:
-    """The checks, one row each, and each signal's summary; nothing for a recording
-    without checks."""
-    if not result.signals:
+def _signals(block: dict[str, Any]) -> list[str]:
+    """The report's `signals`: the checks, one row each, and each signal's summary;
+    nothing for a recording without checks."""
+    if not block["rows"]:
         return []
-    rows = [{**asdict(r), "figures": signals.headline(r)} for r in result.signals]
+    rows = [{**r, "figures": signals.headline(r)} for r in block["rows"]]
     lines = _table(
         "Signals",
         rows,
@@ -217,7 +217,7 @@ def _signals(result: ReplayResult) -> list[str]:
             **{k: v for k, v in s.items() if k in _COUNTS},
             "headline": {k: v for k, v in s.items() if k not in _COUNTS},
         }
-        for name, s in signals.summary(result.signals).items()
+        for name, s in block["summary"].items()
     ]
     columns = {"signal": "Signal", **{k: k.capitalize() for k in _COUNTS}, "headline": "Headline"}
     return lines + _table("Signals summary", totals, columns)
@@ -283,7 +283,7 @@ def to_markdown(result: ReplayResult) -> str:
     lines += _table("Identifier misses", d["identifiers"]["misses"], query)
     lines += _table("Decoys", d["identifiers"]["decoys"], {**query, "identifier": "Identifier"})
     lines += _table("Reach", d["reach"], {**cell, "lost": "Lost", "addresses": "Addresses"})
-    lines += _signals(result)
+    lines += _signals(d["signals"])
     lines += _table(
         "Gates",
         d["gates"],

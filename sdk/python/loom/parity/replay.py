@@ -145,8 +145,6 @@ MISSING: Final = (*GOVERNED, "waived", "not_readable", "not_found")
 CONTENT_GAPS: Final = frozenset({"todays"})
 _NO_GAPS: Final = frozenset[str]()
 _VAR = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# A reason an error detail names, kept on a check's error row when it is a code.
-_REASON = re.compile(r"[a-z0-9_.:-]{1,64}")
 T = TypeVar("T")
 
 
@@ -668,7 +666,8 @@ class _Run:
 
     async def check(self, i: int, c: RecordedCheck) -> None:
         """One recorded check under its principal's token: a refused read is an error row;
-        a field the server did not apply, or a token it does not accept, stops the run."""
+        a field the server did not apply, an answer reranked though the check sent
+        `rerank: "none"`, or a token the server does not accept stops the run."""
         label = label_of(c)
 
         async def call(op: str, body: dict[str, Any], page: int) -> tuple[dict[str, Any], str]:
@@ -685,10 +684,13 @@ class _Run:
                 ) from e
             except LoomError as e:
                 reason = e.detail.get("reason")
-                code = reason if isinstance(reason, str) and _REASON.fullmatch(reason) else ""
-                raise signals.CheckRefused(e.status, e.code, code, e.request_id or rid) from e
+                raise signals.CheckRefused(e.status, e.code, reason, e.request_id or rid) from e
             if ignored := not_applied(result.data, body):
                 raise ReplayStopped(_not_applied_line(ignored))
+            if body.get("rerank") == "none" and result.data.get("reranked_by"):
+                raise ReplayStopped(
+                    f"check {c.check_id}: the server reranked though the replay sent rerank none"
+                )
             return result.data, result.request_id or rid
 
         when = _iso(self.options.as_of or c.recorded_at)
@@ -1088,8 +1090,8 @@ async def run(args: argparse.Namespace, *, base_url: str, default_token: str | N
         for g in report.gates(result):
             if g.verdict == "fail":
                 print(f"  {g.gate} {g.cell} {g.value} {g.threshold}")
-        for name, done in signals.summary(result.signals).items():
-            print(f"  signal {name}: {done['compared']} of {done['checks']} checks compared")
+        for name, counts in signals.summary(result.signals).items():
+            print(f"  signal {name}: {counts['compared']} of {counts['checks']} checks compared")
         print("\n".join(f"  {p}" for p in paths))
     if not result.complete:
         print(
