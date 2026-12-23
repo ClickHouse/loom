@@ -379,6 +379,7 @@ OpName = Literal[
     "memory.bulk_set",
     "memory.chain",
     "memory.changes",
+    "memory.clean_up",
     "memory.clear",
     "memory.consolidate",
     "memory.consolidate_apply",
@@ -969,6 +970,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.bulk_set",
     "memory.chain",
     "memory.changes",
+    "memory.clean_up",
     "memory.clear",
     "memory.consolidate",
     "memory.consolidate_apply",
@@ -5131,6 +5133,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.clean_up": OpSpec(
+        "memory.clean_up",
+        "MemoryCleanUpInput",
+        "MemoryCleanUpBody",
+        "MemoryCleanUpOutput",
+        True,
+        "viewer",
+        "experimental",
+        2000,
+        False,
+        True,
+    ),
     "memory.clear": OpSpec(
         "memory.clear",
         "MemoryClearInput",
@@ -9280,6 +9294,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_brief": "memory.brief",
     "loom_memory_chain": "memory.chain",
     "loom_memory_changes": "memory.changes",
+    "loom_memory_clean_up": "memory.clean_up",
     "loom_memory_clear": "memory.clear",
     "loom_memory_consolidate": "memory.consolidate",
     "loom_memory_consolidate_apply": "memory.consolidate_apply",
@@ -31513,6 +31528,56 @@ class MemoryChange(TypedDict, total=False):
     source_trace: NotRequired[str]
     text_changed: Required[bool]
     versions_in_window: Required[int]
+
+
+class MemoryCleanUpInput(TypedDict, total=False):
+    "The memories of a namespace to consider removing, and why; it changes nothing."
+
+    org: Required[str]
+    namespace: Required[str]
+    group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class MemoryCleanUpBody(TypedDict, total=False):
+    "The memories of a namespace to consider removing, and why; it changes nothing."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class MemoryCleanUpOutput(TypedDict, total=False):
+    groups: NotRequired[list["CleanUpGroup"]]
+    rows: NotRequired[list["CleanUpRow"]]
+    next_cursor: NotRequired[Optional[str]]
+    may_expire: NotRequired[bool]
+    why_not: NotRequired[str]
+    receipts_since: NotRequired[Optional[str]]
+    degraded: NotRequired[list[str]]
+
+
+class CleanUpGroup(TypedDict, total=False):
+    group: Required[Literal["misleading", "unused", "not_served"]]
+    total: Required[int]
+
+
+class CleanUpRow(TypedDict, total=False):
+    memory_key: Required[str]
+    memory_id: Required[str]
+    version_text: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    reason: Required[str]
+    misled: NotRequired[int]
+    used: NotRequired[int]
+    served_days: NotRequired[int]
+    last_served_on: NotRequired[str]
+    source_ref: NotRequired[str]
 
 
 class MemoryClearInput(TypedDict, total=False):

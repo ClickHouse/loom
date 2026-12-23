@@ -595,6 +595,30 @@ List the keys of a namespace that changed between two record times, how each cha
 | `next_cursor` | `str \| None` | Present exactly when `truncated`: send it back as `cursor`. |
 | `coverage` | `Coverage` | What the answer covers and every reason it may be incomplete. |
 
+## `memory.clean_up`
+
+The memories of a namespace to consider removing, and why; it changes nothing.
+
+`POST /v1/memory.clean_up` · MCP `loom_memory_clean_up` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `group` | `Literal['misleading', 'unused', 'not_served'] \| None` | `None` | The group whose rows to list; unset, the totals of all three and no rows. |
+| `limit` | `int` | `50` | Rows per page, 1 to 200 (default 50). |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of the same group; unset, its first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `groups` | `list[CleanUpGroup]` | The groups asked for: the named one, or all three. |
+| `rows` | `list[CleanUpRow]` | One page of the named group, the strongest case first. |
+| `next_cursor` | `str \| None` | Send as `cursor` for the next page; null on the last. |
+| `may_expire` | `bool` | Whether a memory expired here can be restored: false in a namespace that removes memories by age, where lowering the confidence (`demote`) is what is left. |
+| `why_not` | `str` | Why `may_expire` is false; "" when it is true. |
+| `receipts_since` | `str \| None` | Null when 90 days of reads are kept. |
+| `degraded` | `list[str]` | `memory.clean_up: <group>_unread` for each group that could not be read, which is then empty; ask again after a minute. |
+
 ## `memory.clear`
 
 Bulk-tombstone memories in one scope.

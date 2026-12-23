@@ -248,6 +248,7 @@ CACHE_NAMES = frozenset(
         "memory.admission_vectors",
         "memory.blacklist_hit_flushes",
         "memory.bm25_corpus",
+        "memory.clean_up",
         "memory.code_link_anchors",
         "memory.code_link_removals",
         "memory.consumer_closers",

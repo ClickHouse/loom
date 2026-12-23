@@ -1,0 +1,271 @@
+"""The statements of the clean-up report (`memory.clean_up`): one for each group, the day
+since when an org's reads are kept, and the last day each listed memory was served.
+
+A group's statement reads the head of each key in one pass over narrow columns, with no
+FINAL, and answers at most `LISTED_MAX` rows with the count of all it found. The answer is
+kept for every reader of the namespace, so a row that carries a removal entry, which some of
+them may not read, is in no group."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any, Final
+
+from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.clean_up import (
+    KEPT_TYPES,
+    LISTED_STATUSES,
+    MIN_MISLED,
+    MIN_SERVED_DAYS,
+    Group,
+    ReportRow,
+)
+from server.memory.domain.lock import unlocked_predicate
+from server.memory.store import read_receipts
+from server.memory.store.sql import attested_sql
+from server.memory.store.usage import (
+    EVIDENCE_EVENT,
+    MISLED_EVENT,
+    USAGE_WINDOW,
+    USED_CITED_EVENT,
+    USED_EVENT,
+    usage_window_params,
+)
+from server.observability.consumer import INSPECTOR_CONSUMERS
+
+LISTED_MAX: Final = 1000  # not a setting: the rows of a group one report holds
+
+_SCOPE = "org = {org:String} AND namespace = {ns:String}"
+_KEY = "agent, user_id, session_id, memory_key"
+
+# Whether the report may name a head, its removal entries aside (`_heads` tests them):
+# `domain.clean_up.cleanable` is its form over a row.
+CLEANABLE = (
+    f"tombstoned_at IS NULL AND status IN {LISTED_STATUSES} AND pinned = 0"
+    f" AND {unlocked_predicate()} AND NOT {attested_sql()}"
+    f" AND memory_type NOT IN {KEPT_TYPES} AND sensitivity != 'high'"
+    " AND (expires_at IS NULL OR expires_at > now())"
+)
+
+
+def _heads(narrow: str) -> str:
+    """The newest version of each key that `narrow`, a condition on the key, keeps, where
+    the report may name it. `written_on` is the day the key was first written."""
+    return f"""
+        SELECT {_KEY}, head.1 AS memory_id, head.2 AS sha, head.3 AS source_ref,
+               head.4 AS written_on, head.5 AS has_files
+        FROM (
+            SELECT {_KEY},
+                   argMax(tuple(memory_id, toStringCutToZero(content_sha256), source_trace,
+                                toDate(created_at), notEmpty(files),
+                                {CLEANABLE} AND empty(reach_removed)),
+                          version) AS head
+            FROM loom.memory
+            WHERE {_SCOPE} AND {narrow}
+            GROUP BY {_KEY}
+        )
+        WHERE head.6"""
+
+
+# The columns every group answers, each named again: past a join a column would answer as
+# `h.<name>`.
+_ROW = (
+    "h.agent AS agent, h.user_id AS user_id, h.session_id AS session_id,"
+    " h.memory_key AS memory_key, toString(h.memory_id) AS mid, h.sha AS sha,"
+    " h.source_ref AS source_ref, h.written_on AS written_on, count() OVER () AS total"
+)
+
+_REPORTED_HEADS = _heads(
+    f"({_KEY}) IN (SELECT {_KEY} FROM loom.memory"
+    f" WHERE {_SCOPE} AND memory_id IN (SELECT memory_id FROM reported))"
+)
+# Labels are counted since the memory's text last changed, so a corrected memory is not
+# listed for its old mistakes. `other` is the last version that held a different text.
+_MISLEADING_SQL = f"""
+    WITH reported AS (
+        SELECT memory_id FROM loom.memory_usage_events
+        WHERE {_SCOPE} AND event_type = '{MISLED_EVENT}' AND {USAGE_WINDOW}
+        GROUP BY memory_id HAVING sum(event_count) >= {MIN_MISLED}
+    ),
+    heads AS ({_REPORTED_HEADS}
+    ),
+    texts AS (
+        SELECT memory_id, minIf(updated_at, version > other) AS since
+        FROM (
+            SELECT v.memory_id AS memory_id, v.updated_at AS updated_at, v.version AS version,
+                   maxIf(v.version, toStringCutToZero(v.content_sha256) != h.sha)
+                       OVER (PARTITION BY v.memory_id) AS other
+            FROM (
+                SELECT memory_id, updated_at, version, content_sha256 FROM loom.memory_versions
+                WHERE {_SCOPE} AND ({_KEY}) IN (SELECT {_KEY} FROM heads)
+            ) AS v
+            INNER JOIN heads AS h ON h.memory_id = v.memory_id
+        )
+        GROUP BY memory_id
+    )
+    SELECT {_ROW}, c.misled AS misled, c.used AS used
+    FROM heads AS h
+    INNER JOIN (
+        SELECT e.memory_id AS memory_id,
+               sumIf(e.event_count, e.event_type = '{MISLED_EVENT}') AS misled,
+               sumIf(e.event_count, e.event_type != '{MISLED_EVENT}') AS used
+        FROM (
+            SELECT memory_id, event_type, event_count, credited_at
+            FROM loom.memory_usage_events
+            WHERE {_SCOPE} AND memory_id IN (SELECT memory_id FROM reported)
+              AND event_type IN ('{MISLED_EVENT}', '{USED_EVENT}', '{USED_CITED_EVENT}')
+              AND {USAGE_WINDOW}
+        ) AS e
+        INNER JOIN texts AS t ON t.memory_id = e.memory_id
+        WHERE e.credited_at >= t.since
+        GROUP BY e.memory_id
+        HAVING misled >= {MIN_MISLED} AND misled > used
+    ) AS c ON c.memory_id = h.memory_id
+    ORDER BY used - misled, mid
+    LIMIT {LISTED_MAX}
+"""
+
+# A day counts when a run that reported what it used was served the text the memory holds
+# now, by the run the receipt names or by its session. An answer recorded whole in the
+# private store is not read here: a missed day only keeps a memory off the list.
+_UNUSED_SQL = f"""
+    WITH reporting AS (
+        SELECT run_id, any(session_id) AS session FROM loom.agent_runs
+        WHERE {_SCOPE} AND started_at >= {{since:DateTime}}
+        GROUP BY run_id
+        HAVING argMax(notEmpty(memories_used)
+                      OR notEmpty(JSONExtractArrayRaw(metadata, 'memories_misled')), version)
+    )
+    SELECT {_ROW}, s.days AS served_days
+    FROM ({_heads("1")}
+    ) AS h
+    INNER JOIN (
+        SELECT item_key, content_sha256 AS sha, uniqExact(toDate(ts)) AS days
+        FROM {read_receipts.TABLE}
+        WHERE {_SCOPE} AND kind = 'memory' AND ts >= {{since:DateTime}}
+          AND operation IN {{operations:Array(String)}}
+          AND consumer NOT IN {{inspectors:Array(String)}}
+          AND (run_id IN (SELECT run_id FROM reporting)
+               OR (session_id != '-' AND session_id IN (SELECT session FROM reporting)))
+        GROUP BY item_key, sha HAVING days >= {MIN_SERVED_DAYS}
+    ) AS s ON s.item_key = h.memory_key AND s.sha = h.sha
+    WHERE NOT h.has_files AND h.memory_id NOT IN (
+        SELECT memory_id FROM loom.memory_usage_events
+        WHERE {_SCOPE} AND event_type IN ('{USED_EVENT}', '{USED_CITED_EVENT}', '{EVIDENCE_EVENT}')
+          AND {USAGE_WINDOW}
+        GROUP BY memory_id HAVING sum(event_count) > 0
+    )
+    ORDER BY served_days DESC, mid
+    LIMIT {LISTED_MAX}
+"""
+
+
+def _served_keys(table: str) -> str:
+    return (
+        f"SELECT item_key FROM {table} WHERE {_SCOPE} AND kind = 'memory'"
+        " AND ts >= {since:DateTime} AND consumer NOT IN {inspectors:Array(String)}"
+    )
+
+
+# An answer that held one private item is recorded whole in the private store, so a key in
+# either table, or in the daily counts, was served. The keys served are most of the
+# namespace's: looked up in the index they skip nothing, and the lookup outlasts the read.
+_UNRECEIPTED_HEADS = _heads(
+    f"memory_key NOT IN ({_served_keys(read_receipts.TABLE)}"
+    f" UNION ALL {_served_keys(read_receipts.PRIVATE_TABLE)})"
+)
+_NOT_SERVED_SQL = f"""
+    SELECT {_ROW}
+    FROM ({_UNRECEIPTED_HEADS}
+    ) AS h
+    WHERE NOT h.has_files AND h.written_on < toDate({{since:DateTime}}) AND h.memory_id NOT IN (
+        SELECT memory_id FROM loom.memory_served_daily
+        WHERE {_SCOPE} AND day >= toDate({{since:DateTime}})
+    )
+    ORDER BY written_on, mid
+    LIMIT {LISTED_MAX}
+    SETTINGS use_index_for_in_with_subqueries = 0
+"""
+
+_GROUP_SQL: dict[Group, str] = {
+    "misleading": _MISLEADING_SQL,
+    "unused": _UNUSED_SQL,
+    "not_served": _NOT_SERVED_SQL,
+}
+
+_LAST_SERVED_SQL = f"""
+    SELECT toString(memory_id) AS mid, toString(max(day)) AS last_day
+    FROM loom.memory_served_daily
+    WHERE {_SCOPE} AND memory_id IN {{ids:Array(UUID)}}
+    GROUP BY memory_id
+"""
+
+_KEPT_SINCE_SQL = f"""
+    SELECT minOrNull(ts) AS since FROM (
+        SELECT ts FROM {read_receipts.TABLE} WHERE org = {{org:String}}
+        UNION ALL
+        SELECT ts FROM {read_receipts.PRIVATE_TABLE} WHERE org = {{org:String}}
+    )
+"""
+
+
+async def kept_since(org: str, *, limit_s: float, ch: _CHClient | None = None) -> datetime | None:
+    """When the first read still kept for the org was made; None when none is."""
+    rows = await (ch or _default_client()).query_all(
+        _KEPT_SINCE_SQL, {"org": org}, settings={"max_execution_time": limit_s}
+    )
+    since: datetime | None = rows[0]["since"]
+    return since
+
+
+async def group_rows(
+    org: str,
+    namespace: str,
+    group: Group,
+    *,
+    since: datetime,
+    operations: Sequence[str],
+    limit_s: float,
+    ch: _CHClient | None = None,
+) -> tuple[list[ReportRow], int]:
+    """The rows of one group in its order (`domain.clean_up.position`), at most
+    `LISTED_MAX`, and how many it has. `since` opens the window of the two groups that read
+    receipts, and `operations` are the recalls a served day counts. Each of the two
+    statements stops at `limit_s`."""
+    ch = ch or _default_client()
+    limits = {"max_execution_time": limit_s}
+    params: dict[str, Any] = {"org": org, "ns": namespace, **usage_window_params()}
+    if group != "misleading":
+        params |= {"since": since, "inspectors": list(INSPECTOR_CONSUMERS)}
+    if group == "unused":
+        params["operations"] = list(operations)
+    found = await ch.query_all(_GROUP_SQL[group], params, settings=limits)
+    if not found:
+        return [], 0
+    ids = [r["mid"] for r in found]
+    served = await ch.query_all(
+        _LAST_SERVED_SQL, {"org": org, "ns": namespace, "ids": ids}, settings=limits
+    )
+    last = {r["mid"]: r["last_day"] for r in served}
+    rows = [
+        ReportRow(
+            memory_key=r["memory_key"],
+            memory_id=r["mid"],
+            agent=r["agent"],
+            user_id=r["user_id"],
+            session_id=r["session_id"],
+            sha=r["sha"],
+            source_ref=r["source_ref"],
+            written_on=str(r["written_on"]),
+            last_served_on=last.get(r["mid"], ""),
+            misled=int(r.get("misled", 0)),
+            used=int(r.get("used", 0)),
+            served_days=int(r.get("served_days", 0)),
+        )
+        for r in found
+    ]
+    return rows, int(found[0]["total"])
+
+
+__all__ = ["CLEANABLE", "LISTED_MAX", "group_rows", "kept_since"]

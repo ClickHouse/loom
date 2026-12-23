@@ -732,6 +732,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",
+            "server.memory.store.clean_up:_heads",
         ),
         _SHARED_COUNT,
     ),

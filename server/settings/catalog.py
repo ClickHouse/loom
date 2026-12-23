@@ -10018,6 +10018,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # set-aside requirement, 16 statements) measured p50 250-275 ms and p99 279-412 ms
     # over 200 calls.
     "memory.chain": 500,
+    # Three grouped reads side by side (a namespace's heads against its usage events, 90
+    # days of its read receipts and its served days), each kept 10 minutes; a page of a
+    # kept group is one keyed read of its heads.
+    "memory.clean_up": 2000,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,

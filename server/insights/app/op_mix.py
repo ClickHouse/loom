@@ -44,6 +44,7 @@ _READ = {
     "memory.get_by_id",
     "memory.statuses",
     "memory.auto_retirements",
+    "memory.clean_up",
     "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.bulk_get",

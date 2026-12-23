@@ -1919,6 +1919,42 @@ A hold outlives its namespace's erasure; see
 
 ## Prune what is never read
 
+`loom memory prune` lists the memories of a namespace to consider removing, each with its
+reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds three groups:
+
+| Group        | Listed when                                                                                                                              |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `misleading` | Runs reported it as misleading at least twice, and more often than used, since its text last changed.                                    |
+| `unused`     | It was served on 10 or more of the last 90 days to agents that report what they use, and no run ever reported it as used or as evidence. |
+| `not_served` | It was written more than 90 days ago and no agent was served it for 90 days.                                                             |
+
+Only active and conflicted memories are listed. A memory that is pinned, locked, verified
+for its current text, of sensitivity `high`, or of type `episodic` or `profile` is never
+listed, and one with file rules only under `misleading`. A dashboard read does not count as
+served. A token narrowed to one user lists and counts that user's memories alone.
+
+`unused` and `not_served` need 90 days of
+[read receipts](../../architecture/read-receipts.md). Before that they are empty, and
+`receipts_since` is the day the org's reads are kept since. The report of a group is kept
+for 10 minutes; each page reads its memories again, so one that was expired, rewritten or
+pinned since is gone from it.
+
+```bash
+loom memory prune --namespace team
+loom memory prune --namespace team --group misleading --apply
+loom memory prune --namespace team --group unused --demote --apply
+```
+
+With `--apply` the command prints up to 50 memories of one group and expires those, each
+only while it is still at the version printed. An expired memory leaves search and recall
+at once. The expiry sweep then removes it, and for 14 days `memory.restore` brings it back.
+`--demote` halves the confidence instead. A namespace with a retention window removes
+memories by age and takes `--demote` only: `may_expire` is false there and `why_not` says
+why.
+
+A script does the same with `memory.apply`: send each row's `memory_key` and
+`version_text` in `target.rows` under the row's `agent`, `user_id` and `session_id`.
+
 `memory.health` (viewer) reports how many live rows nobody has read. A row is
 `silent` when it has no recall credit and no served read in the last
 `silent_after_days` (default 30, from 1 to 3650). `silent_share` is `silent` divided

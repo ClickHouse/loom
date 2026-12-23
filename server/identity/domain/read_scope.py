@@ -318,6 +318,8 @@ SCOPED_OPS = frozenset(
         "memory.chain",
         # Every statement carries the scope, the counts too.
         "memory.changes",
+        # The report is the namespace's; its rows and totals are cut to the scope's.
+        "memory.clean_up",
         "memory.digests",
         "memory.evidence",
         "memory.extraction_retry_mine",

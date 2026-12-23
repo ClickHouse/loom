@@ -29,6 +29,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
+from server.memory.domain.clean_up import GROUPS
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
@@ -1932,6 +1933,30 @@ async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.insights.store import provider_staging
 
     await provider_staging.session_chunks(ORG, NS, "s1", 0, 64, ch=ch)
+
+
+async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The clean-up report: a group's rows, the last day each was served, and since when
+    the org's reads are kept."""
+    from server.memory.store import clean_up
+
+    await clean_up.group_rows(
+        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+    )
+    await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
+
+
+_CLEAN_UP_ROW = {
+    "mid": _UUID,
+    "memory_key": "k",
+    "agent": AGENT,
+    "user_id": "-",
+    "session_id": "-",
+    "sha": "",
+    "source_ref": "",
+    "written_on": _DT.date(),
+    "total": 1,
+}
 
 
 async def _profiles(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3881,6 +3906,17 @@ def cases() -> list[Case]:
             "server.insights.store.provider_staging",
             _rebuild_session_chunks,
             {},
+        )
+    )
+    out.append(
+        Case(
+            "clean_up.report",
+            "server.memory.store.clean_up",
+            _clean_up,
+            {"group": GROUPS},
+            rows=rows_by_substring(
+                {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
+            ),
         )
     )
     out.append(Case("profiles", "server.memory.store.profile_sources", _profiles, {}))
