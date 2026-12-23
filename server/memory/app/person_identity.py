@@ -270,6 +270,8 @@ class _HolderIndex:
     by_key: dict[str, list[Holder]] = field(default_factory=dict)
     # keys more than HOLDERS_MAX records hold, which were not all read
     cut: set[str] = field(default_factory=set)
+    # an identity's keys -> its hop as `extend` read it, before the decisions
+    first_hop: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
     # (namespace, kind) -> the ends of each `different` in force there
     differents: dict[tuple[str, str], set[tuple[str, str]]] = field(default_factory=dict)
     # (namespace, other end) -> the kept end of each `same` in force there
@@ -297,12 +299,14 @@ class _HolderIndex:
         self.by_key |= by_key
         self.cut |= {k for k, found in by_key.items() if len(found) > HOLDERS_MAX}
 
-    async def extend(self, org: str, keys: Sequence[Sequence[str]]) -> None:
-        """Read the holders of the keys one hop on from each of `keys` (those its own keys'
-        holders hold) that were not asked yet. Run before `decide`, so the hop also takes
-        a holder a `different` drops, which `address` then leaves out."""
-        more = {k for own in keys if not self.cut.intersection(own) for k in self.hop(own)}
-        await self._read(org, more - self.asked)
+    async def extend(self, org: str, identities: Sequence[tuple[str, ...]]) -> None:
+        """Keep each identity's hop (the keys its own keys' holders hold) and read the
+        holders of the keys in it that were not asked yet. Run before `decide`, so the hop
+        also takes a holder a `different` drops, which `address` then leaves out."""
+        for own in identities:
+            if not self.cut.intersection(own):
+                self.first_hop[own] = self.hop(own)
+        await self._read(org, {k for hop in self.first_hop.values() for k in hop} - self.asked)
 
     async def decide(self, org: str) -> None:
         """Read the decisions in force between the holders read: one statement per person
@@ -355,13 +359,15 @@ class _HolderIndex:
         reached = sorted({k for key in keys for h in self.counted(key) for k in h.person_keys})
         return list(dict.fromkeys([*keys, *reached]))[:HOP_KEYS_MAX]
 
-    def address(self, keys: Sequence[str]) -> tuple[str | None, str]:
+    def address(self, keys: tuple[str, ...]) -> tuple[str | None, str]:
         """The address of the identity holding `keys`, and its outcome: `resolved`,
         `unresolved` with no counted holder, or `shared` past HOLDERS_MAX holders or with
         a key whose holders were not all read. The hop is taken again now the decisions
-        are known, over the keys `extend` read: a `different` that narrows it lets in no
-        key the hop's bound left unread."""
-        hopped = [k for k in self.hop(keys) if k in self.asked]
+        are known, within the identity's own hop as `extend` read it (its keys alone when
+        `extend` skipped it): a `different` that narrows it lets in no key its bound left
+        out, even one another identity of the call read."""
+        first = set(self.first_hop.get(keys, keys))
+        hopped = [k for k in self.hop(keys) if k in first]
         if self.cut.intersection(hopped):
             return None, "shared"
         candidates = {(h.namespace, h.address): h for k in hopped for h in self.counted(k)}

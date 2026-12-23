@@ -343,12 +343,13 @@ that it has not read, then the decisions between every holder read: one decision
 statement per person kind, its addresses bound in as many parameters as they need. A
 holders statement takes as many keys as one form field carries, up to four run at once,
 and it serves at most 5,000 rows, 65 a key. Keys whose holders reach that bound are read
-again, 76 a statement, the most whose 65 rows each fit it, so the bound never cuts a key's
-holders: whether an identity is shared depends on its own holders alone, never on the
-other identities read in the same call. A decisions read that reaches its 1,000-row bound
-fails the lookup rather than choose an address without a decision it left unread. A
-`different` read after the hop can narrow it, but never lets in a key the hop's bound left
-unread.
+again in a second pass, 76 a statement, the most whose 65 rows each fit it, so the bound
+never cuts a key's holders. A decisions read that reaches its 1,000-row bound fails the
+lookup rather than choose an address without a decision it left unread. A `different`
+read after the hop can narrow it, but the narrowed hop keeps within the identity's own hop
+as first read, so it never takes a key that hop's bound left out. An identity's address
+therefore depends on its own holders alone, never on the other identities read in the
+same call.
 
 Two readers may get two addresses for one participant: each gets the oldest record it can
 read. `keys_of_address` goes the other way, from a served address to the keys a filter by

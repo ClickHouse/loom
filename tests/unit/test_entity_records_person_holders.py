@@ -3,10 +3,12 @@ the asked (namespace, kind) pairs that hold it, at most `pool` of each key; anot
 kind's, another namespace's, another org's and a record retired past the window are no
 holders; keys whose holders reach a statement's row bound are read again, as many a
 statement as the bound serves whole, so no key's holders are cut; and the read narrows
-by the sort key and the person-keys index."""
+by the sort key and the person-keys index. Over a fake client: however many chunks are
+read again, no more than four statements run at once."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import timedelta
 from pathlib import Path
@@ -21,7 +23,7 @@ from server.memory.store import entity_records as store
 from tests.unit import item_link_rows as rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
-pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 ORG = "acme"
 PAIR = ("people", "person")
@@ -86,6 +88,7 @@ async def _stored(tmp_path: Path) -> KeptCH:
     return ch
 
 
+@needs_clickhouse
 async def test_a_key_finds_the_served_holders_of_the_asked_kinds(tmp_path: Path) -> None:
     ch = await _stored(tmp_path)
     assert await _held(ch, ["k-1", "k-2", "k-none"]) == {
@@ -109,6 +112,7 @@ async def test_a_key_finds_the_served_holders_of_the_asked_kinds(tmp_path: Path)
     assert ada.first_seen < naive_utc_now_ms() - timedelta(days=2)
 
 
+@needs_clickhouse
 async def test_each_key_serves_at_most_its_pool(tmp_path: Path) -> None:
     ch = await _stored(tmp_path)
     found = await _held(ch, ["k-1", "k-2"], pool=1)
@@ -127,6 +131,7 @@ class _Counted:
         return await self.ch.query_all(sql, params)
 
 
+@needs_clickhouse
 async def test_keys_whose_holders_reach_the_bound_are_read_again_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -147,6 +152,55 @@ async def test_keys_whose_holders_reach_the_bound_are_read_again_whole(
     assert [r["keys"] for r in ch.reads] == [["k-1", "k-none"]]
 
 
+class _Overlap:
+    """Answers each holders statement with one holder of each of its keys, up to its
+    limit, and keeps the most statements that ran at once."""
+
+    def __init__(self) -> None:
+        self.running = self.most = 0
+        self.reads: list[list[str]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        self.reads.append(params["keys"])
+        await asyncio.sleep(0)
+        self.running -= 1
+        held = [
+            {
+                "pk": k,
+                "namespace": "people",
+                "kind": "person",
+                "key": f"p{n}",
+                "origin": "stream:chat",
+                "first_seen": naive_utc_now_ms(),
+                "person_keys": [k],
+            }
+            for n, k in enumerate(params["keys"])
+        ]
+        return held[: params["limit"]]
+
+
+async def test_keys_read_again_from_many_chunks_run_four_statements_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # two rows a statement: every chunk of the 5,000 keys fills its statement, and each is
+    # read again two keys a statement, in a pass that runs no more statements at once
+    monkeypatch.setattr(store, "PERSON_HOLDERS_READ_MAX", 2)
+    keys = [f"{n:064x}" for n in range(5_000)]
+    overlap = _Overlap()
+    ch: Any = overlap
+    found = await store.person_holders(ORG, [PAIR], keys, history_days=30, pool=1, ch=ch)
+    assert sorted(found) == keys
+    assert overlap.most == store.PERSON_HOLDERS_AT_ONCE
+    # the chunks first, then their keys again
+    chunks = [len(part) for part in overlap.reads if len(part) > 2]
+    assert len(chunks) > store.PERSON_HOLDERS_AT_ONCE and sum(chunks) == len(keys)
+    again = overlap.reads[len(chunks) :]
+    assert max(map(len, again)) == 2 and sorted(k for part in again for k in part) == keys
+
+
+@needs_clickhouse
 async def test_no_pair_or_no_key_reads_nothing(tmp_path: Path) -> None:
     counted = _Counted(await _stored(tmp_path))
     ch: Any = counted
@@ -155,6 +209,7 @@ async def test_no_pair_or_no_key_reads_nothing(tmp_path: Path) -> None:
     assert counted.reads == []
 
 
+@needs_clickhouse
 async def test_the_read_narrows_by_the_sort_key_and_the_person_keys_index(
     tmp_path: Path,
 ) -> None:

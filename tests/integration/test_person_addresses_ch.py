@@ -4,9 +4,10 @@ its store id (the person keys of the record the tracker's identity stream keyed 
 are served one person address, the oldest record the reader can read; a reader of one
 of the holders' namespaces gets that namespace's oldest holder on all three and never
 the other's; a key two records of one origin hold resolves nobody; and the address gives
-back the keys a filter by it matches. `knowledge.get` of a meeting whose participants
-hold those keys serves a reader who cannot read a holder's namespace the answer, byte for
-byte and with the same `degraded`, it serves where that holder does not exist.
+back the keys a filter by it matches. `knowledge.get` of a meeting and of a chat thread
+whose participants hold those keys names one person for each participant on both, and
+serves a reader who cannot read a holder's namespace the answer, byte for byte and with
+the same `degraded`, it serves where that holder does not exist.
 
 A defect these fail on: a bind the server refuses (the namespace and kind pairs, the
 keys, the decision ends), a holders read that leaves out the history window or the
@@ -21,8 +22,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -32,7 +34,7 @@ from server.core import keyed_hash
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import item_links_write
 from server.knowledge.app.document_reads import handle_knowledge_get
-from server.knowledge.domain.discussion import Participant
+from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.transcripts import Entry, recording_turn_map
 from server.knowledge.store import discussion_turns, documents
 from server.memory.app import entity_records, person_identity
@@ -62,6 +64,7 @@ ANA = "ana@example.com"
 BO = "bo@example.com"
 TEAM = "team"
 MEETING = "https://meetings.example.com/m/weekly"
+CHAT = "https://chat.example.com/archives/C0TEAM/p1730642400000100"
 WHEN = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
 
 
@@ -150,19 +153,45 @@ async def test_a_key_two_records_of_one_origin_hold_resolves_nobody(ch_client: A
     assert got == [None]
 
 
-async def _meeting(org: str) -> None:
-    """A meeting in TEAM whose participants hold the keys of their verified emails, as a
-    sync write stamps them."""
-    people = [
-        Participant(name, email, f"U{n}", email_verified=True)
-        for n, (name, email) in enumerate((("Ana", ANA), ("Bo", BO)))
-    ]
-    text, tm = recording_turn_map(
-        [Entry(0.0, 1.5, "Ana", "the plan holds"), Entry(2.0, 3.5, "Bo", "agreed")],
-        recording_start=WHEN,
+def _thread(people: Sequence[Participant]) -> tuple[str, TurnMap]:
+    """A chat thread's text and map: Bo asks and Ana answers, one message a turn."""
+    text, turns = "", []
+    for n, (who, words) in enumerate((("Bo", "is the plan still on?"), ("Ana", "it holds")), 1):
+        said = f"{who}: {words}"
+        turns.append(
+            Turn(
+                turn_id=n,
+                speaker=who,
+                speaker_ref=[p.name for p in people].index(who),
+                offset_start_ms=None,
+                offset_end_ms=None,
+                said_at=WHEN + timedelta(minutes=n),
+                char_start=len(text),
+                char_end=len(text) + len(said),
+                permalink=f"{CHAT}?m={n}",
+                asr_confidence=None,
+            )
+        )
+        text += f"{said}\n\n"
+    tm = TurnMap(
+        kind="chat",
+        item_type="slack_thread",
         item_time=WHEN,
-        participants=people,
+        time_precision="turn",
+        recording_start=None,
+        recording_link="",
+        topic="",
+        participants=tuple(people),
+        turns=tuple(turns),
+        low_confidence=(),
+        confidence_available=False,
     )
+    return text, tm
+
+
+async def _write(org: str, uri: str, n: int, text: str, tm: TurnMap, **meta: str) -> None:
+    """Store the discussion `uri` in TEAM, its participants holding the keys of their
+    verified emails, as a sync write stamps them."""
     tm = replace(
         tm,
         participants=tuple(
@@ -173,29 +202,44 @@ async def _meeting(org: str) -> None:
         prior=None,
         org=org,
         namespace=TEAM,
-        source_uri=MEETING,
-        doc_id="00000000-0000-4000-8000-000000000001",
+        source_uri=uri,
+        doc_id=f"00000000-0000-4000-8000-{n:012}",
         title="Weekly",
         content=text,
-        metadata=json.dumps({"ingested_format": "transcript"}),
+        metadata=json.dumps(meta),
         version=time.time_ns(),
         revision=1,
         ingested_at=WHEN.replace(tzinfo=None),
     )
     await documents.insert_one(row, admission=admitting(row), over=0)
-    doc = await documents.get_one(org, TEAM, MEETING)
+    doc = await documents.get_one(org, TEAM, uri)
     assert doc is not None
     await discussion_turns.write_turn_maps([(doc, tm)])
 
 
-async def _get(org: str, *namespaces: str) -> tuple[Any, list[str]]:
-    """The meeting's `knowledge.get` answer for a viewer of `namespaces`, and its
-    `degraded` notes."""
+async def _discussions(org: str) -> None:
+    """A meeting and a chat thread in TEAM, both between Ana and Bo."""
+    people = [
+        Participant(name, email, f"U{n}", email_verified=True)
+        for n, (name, email) in enumerate((("Ana", ANA), ("Bo", BO)))
+    ]
+    text, tm = recording_turn_map(
+        [Entry(0.0, 1.5, "Ana", "the plan holds"), Entry(2.0, 3.5, "Bo", "agreed")],
+        recording_start=WHEN,
+        item_time=WHEN,
+        participants=people,
+    )
+    await _write(org, MEETING, 1, text, tm, ingested_format="transcript")
+    text, tm = _thread(people)
+    await _write(org, CHAT, 2, text, tm, source_kind="slack", source_item_type="slack_thread")
+
+
+async def _get(org: str, uri: str, *namespaces: str) -> tuple[Any, list[str]]:
+    """The `knowledge.get` answer of the discussion `uri` for a viewer of `namespaces`,
+    and its `degraded` notes."""
     degradations.begin()
     with _reader(org, *namespaces):
-        out = await handle_knowledge_get(
-            KnowledgeGetInput(org=org, namespace=TEAM, source_uri=MEETING)
-        )
+        out = await handle_knowledge_get(KnowledgeGetInput(org=org, namespace=TEAM, source_uri=uri))
     return out, degradations.current()
 
 
@@ -203,8 +247,8 @@ async def _get(org: str, *namespaces: str) -> tuple[Any, list[str]]:
 async def test_knowledge_get_shows_no_trace_of_a_holder_the_reader_cannot_read(
     ch_client: Any,
 ) -> None:
-    # Both orgs hold the meeting and Ana's record in `people`; only `held` also holds the
-    # older directory records of Ana and Bo in `people-hr`.
+    # Both orgs hold the meeting, the chat thread and Ana's record in `people`; only `held`
+    # also holds the older directory records of Ana and Bo in `people-hr`.
     held, absent = unique_org("person-get-held"), unique_org("person-get-absent")
     for org in (held, absent):
         _kinds(ch_client, org)
@@ -213,16 +257,21 @@ async def test_knowledge_get_shows_no_trace_of_a_holder_the_reader_cannot_read(
         await _put(held, HR, "catalog:hr/list", "B00HR", email=[BO])
         for org in (held, absent):
             await _put(org, PEOPLE, "stream:chat", "A01CHAT", email=[ANA])
-            await _meeting(org)
-        both = await _get(held, TEAM, PEOPLE, HR)
-        one = await _get(held, TEAM, PEOPLE)
-        none = await _get(absent, TEAM, PEOPLE)
+            await _discussions(org)
+        both = [await _get(held, uri, TEAM, PEOPLE, HR) for uri in (MEETING, CHAT)]
+        one = [await _get(held, uri, TEAM, PEOPLE) for uri in (MEETING, CHAT)]
+        none = [await _get(absent, uri, TEAM, PEOPLE) for uri in (MEETING, CHAT)]
 
     def persons(answer: tuple[Any, list[str]]) -> list[tuple[str, str | None]]:
         return [(p.name, p.person) for p in answer[0].discussion.participants]
 
-    assert persons(both) == [("Ana", "entity:member/A00HR"), ("Bo", "entity:member/B00HR")]
+    # the meeting and the chat thread name one person each for Ana and for Bo
+    named = [("Ana", "entity:member/A00HR"), ("Bo", "entity:member/B00HR")]
+    assert [persons(answer) for answer in both] == [named, named]
     # the readable holder stands for Ana, Bo has none, and nothing else differs
-    assert persons(one) == [("Ana", "entity:member/A01CHAT"), ("Bo", None)]
-    assert one[0].model_dump_json() == none[0].model_dump_json()
-    assert one[1] == none[1] == []
+    assert [persons(answer) for answer in one] == [
+        [("Ana", "entity:member/A01CHAT"), ("Bo", None)]
+    ] * 2
+    for (seen, noted), (unseen, unnoted) in zip(one, none, strict=True):
+        assert seen.model_dump_json() == unseen.model_dump_json()
+        assert noted == unnoted == []

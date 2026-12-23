@@ -222,12 +222,14 @@ async def test_a_different_that_narrows_the_hop_lets_in_no_key_left_unread(
 
     a, b = holder("people", "a", "stream:chat", 1), holder("people", "b", "stream:tracker", 2)
     c = holder("people-hr", "c", "stream:directory", 3)
-    unread = Rec("people-hr", "d", "stream:mail", 0, ("k-c05",))
-    people.records += [a, b, c, unread]
+    d = Rec("people-hr", "d", "stream:mail", 0, ("k-c05",))
+    people.records += [a, b, c, d]
     people.decide(a, b, "different")
     # the `different` leaves c alone holding k-own, and k-c05 was never read
     assert await _addresses(("k-own",)) == [c.address]
     assert not any("k-c05" in r["keys"] for r in people.holders_reads())
+    # nor is it taken when another identity of the call reads its holders
+    assert await _addresses(("k-own",), ("k-c05",)) == [c.address, d.address]
 
 
 async def test_an_unverifiable_reach_reads_nothing_and_says_so(

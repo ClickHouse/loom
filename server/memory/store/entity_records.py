@@ -386,10 +386,10 @@ async def person_holders(
     ch: _CHClient | None = None,
 ) -> dict[str, list[Holder]]:
     """Person key -> the served records of the `(namespace, kind)` pairs that hold it, at
-    most `pool` of each; a key no record holds is absent. One statement per chunk of keys,
-    PERSON_HOLDERS_AT_ONCE at once. A chunk whose holders reach PERSON_HOLDERS_READ_MAX
-    rows is read again in statements of as many keys as the bound serves `pool` rows of,
-    so the bound never cuts a key's holders."""
+    most `pool` of each; a key no record holds is absent. One statement per chunk of keys;
+    then the keys of each chunk whose holders reached PERSON_HOLDERS_READ_MAX rows are read
+    again, in statements of as many keys as the bound serves `pool` rows of, so the bound
+    never cuts a key's holders. At most PERSON_HOLDERS_AT_ONCE statements run at once."""
     if not pairs or not keys:
         return {}
     client = ch or _default_client()
@@ -398,18 +398,22 @@ async def person_holders(
 
     async def statement(part: Sequence[str]) -> list[dict[str, Any]]:
         limit = min(pool * len(part), PERSON_HOLDERS_READ_MAX)
-        bound = {**params, "keys": list(part), "limit": limit}
-        rows = await client.query_all(_PERSON_HOLDERS, params=bound)
-        if len(part) <= whole or len(rows) < limit:
-            return rows
-        pages = await bounded_gather(
-            PERSON_HOLDERS_AT_ONCE, (statement(sub) for sub in batched(part, whole))
+        return await client.query_all(
+            _PERSON_HOLDERS, params={**params, "keys": list(part), "limit": limit}
         )
-        return [r for page in pages for r in page]
 
-    pages = await bounded_gather(
-        PERSON_HOLDERS_AT_ONCE, (statement(part) for part in ch_params.chunks(sorted(set(keys))))
-    )
+    parts = list(ch_params.chunks(sorted(set(keys))))
+    first = await bounded_gather(PERSON_HOLDERS_AT_ONCE, map(statement, parts))
+    # a chunk read at the bound is read again in a second pass, never inside the first,
+    # where each such chunk would run PERSON_HOLDERS_AT_ONCE statements of its own
+    pages: list[list[dict[str, Any]]] = []
+    again: list[Sequence[str]] = []
+    for part, rows in zip(parts, first, strict=True):
+        if len(part) > whole and len(rows) >= PERSON_HOLDERS_READ_MAX:
+            again += batched(part, whole)
+        else:
+            pages.append(rows)
+    pages += await bounded_gather(PERSON_HOLDERS_AT_ONCE, map(statement, again))
     found: dict[str, list[Holder]] = {}
     for r in (r for page in pages for r in page):
         kind, key = str(r["kind"]), str(r["key"])

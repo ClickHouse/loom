@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import batched
@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.auth import authz
 from server.auth.authz import Role
 from server.core import cursor_envelope
+from server.core.background import gather_or_cancel
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_citations import CitationAnswer
@@ -200,7 +201,8 @@ async def document_discussion(
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
     admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
-    link, persons = await asyncio.gather(_row_link(org, row, tm), _persons(org, tm))
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (_row_link(org, row, tm), _persons(org, tm))
+    link, persons = await gather_or_cancel(*reads)
     answer = DiscussionDocument(
         kind=kind,
         title=row.title,
