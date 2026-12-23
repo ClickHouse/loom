@@ -142,8 +142,8 @@ _GROUP_CONSENT_REDO = "delegation.admin_consent.set"
 _CONSENTS_SINCE: Final = 335
 # schemas/migrations/351_group_consents.sql, which adds a consent's kind, group and approver.
 _CONSENT_KINDS_SINCE: Final = 351
-# schemas/migrations/351_consent_audiences.sql, which adds a consent's audiences column.
-_CONSENT_AUDIENCES_SINCE: Final = 351
+# schemas/migrations/355_consent_audiences.sql, which adds a consent's audiences column.
+_CONSENT_AUDIENCES_SINCE: Final = 355
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
 # schemas/migrations/354_repo_audience.sql, which creates the repository audience table.

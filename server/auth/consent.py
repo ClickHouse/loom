@@ -154,11 +154,11 @@ DELEGATION_MIGRATION: Final = 336
 # runs it: an older one reads every row as a person's own consent, and would serve the
 # token without checking, on every request, that the person is still in the group.
 ADMIN_CONSENT_MIGRATION: Final = 351
-# schemas/migrations/351_consent_audiences.sql: a consent link that names audiences, and a
+# schemas/migrations/355_consent_audiences.sql: a consent link that names audiences, and a
 # token bound to one, wait until every live process runs it: an older one would approve the
 # link for the person alone, renew the consent without its audiences, or mint an unbound
 # token for a consent that binds.
-CONSENT_AUDIENCES_MIGRATION: Final = 351
+CONSENT_AUDIENCES_MIGRATION: Final = 355
 # A person's own consent, an org admin's consent for the members of one group, and a
 # member's opt-out of one bot's group consents: rows of one table, told apart by `kind`.
 PERSON: Final = "person"

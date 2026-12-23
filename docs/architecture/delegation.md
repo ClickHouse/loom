@@ -325,7 +325,7 @@ older build never meets a group consent during the roll. A rollback past the mig
 first ends every group consent, or turns delegation off and waits 15 minutes
 ([rolling upgrades](rolling-upgrades.md), rule 675).
 
-A build before `351_consent_audiences.sql`, which adds the consent's `audiences` column,
+A build before `355_consent_audiences.sql`, which adds the consent's `audiences` column,
 mints every consent's tokens unbound, reading as the person for any audience, and approves
 a link that asks for audiences as one that names none. So a consent link that asks for
 audiences answers 503 `rollout_incomplete`, and a redemption or exchange that would bind
@@ -334,7 +334,7 @@ rollback below it turns delegation off first and keeps it off until the older bu
 serves alone and an hour has passed, the longest a consent link lives
 (`auth_delegation_link_ttl_s` is at most 3600 seconds): the newer build signs links that
 ask for audiences until the setting is off. Such consents are then revoked before the
-setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 672).
+setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 680).
 
 ## Rejected alternatives
 

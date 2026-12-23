@@ -2531,7 +2531,7 @@ loom call delegation.revoke org=<org> consent_id=<consent_id>
 ```
 
 Then turn the setting on again, or keep it off while that build serves
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 672).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 680).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
