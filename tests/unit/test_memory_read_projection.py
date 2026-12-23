@@ -51,9 +51,9 @@ def test_new_input_fields_default_off() -> None:
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, the scope fields while
-# it applies everywhere, and the code state while it is linked to no code. A row that is
-# no decision carries no decision trust field, no review field and no `use_guidance`, and
-# a row of no kind no `kind_state`.
+# it applies everywhere, the code state while it is linked to no code, and the changed
+# dependencies while none changed. A row that is no decision carries no decision trust
+# field, no review field and no `use_guidance`, and a row of no kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _REVIEW_FIELDS = {
     "reviews",
