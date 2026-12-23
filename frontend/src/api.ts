@@ -252,8 +252,8 @@ export async function whoami(asToken?: string | null): Promise<WhoAmI> {
   return readJson(r);
 }
 
-/** `undecided`: an idea put forward in a session and never decided, which session start
- *  leaves out. `decided` or "" for any other row. */
+/** `undecided`: an idea put forward in a session and never decided, which session start,
+ *  prompts and file edits leave out. `decided` or "" for any other row. */
 export type MemoryStage = "" | "decided" | "undecided";
 /** Where a memory applies: everywhere, or only in one session, on one branch or for one
  *  person (its `scope:` tag). */

@@ -75,9 +75,10 @@ costs roughly twice the bytes, and it only helps where keys carry meaning.
 **Rows a pack never ranks.** The search `context.pack` runs for its memories reads only
 rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo-Ids`):
 the condition is in each leg's statement, beside the hard tag filter, so another
-repository's row takes no candidate's place. An undecided row is dropped after the
-search, which is asked for a few hits more. `memory.search` itself ranks both
-([what the automatic surfaces leave out](../features/memory/search-and-ask.md)).
+repository's row, or a chunk of it, takes no candidate's place. An undecided row is dropped
+after the search, which is asked for a few hits more. A leg whose hits carry no tags or
+stage to judge reads only rows a pack would serve, or does not run. `memory.search` itself
+ranks both ([what the automatic surfaces leave out](../features/memory/search-and-ask.md)).
 
 **Planning and budgets.** `retrieval_budget` (`fast`, `standard`, `deep`) decides which
 expensive legs run. Under `standard`, cheap recall runs first and the LLM legs

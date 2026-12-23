@@ -243,16 +243,19 @@ def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
     """Set the hit's `said_by`, `stage`, `kind_state` and scope (`fact_scope`,
     `fact_branch`, and the tags they were read from, `_scope_tags`) from the head read
     (`row`), or, when no head was read, from the tags the hit's leg read, and the head's
-    writer (`_row_actor`). Without a head the pin and the attestation are unknown, so an
-    attested or pinned assistant-only row reads undecided for that read."""
+    writer (`_row_actor`). The type is the head's too: a hit made from a chunk of a long
+    value shows the chunk's (`_chunk_typed`). Without a head the pin and the attestation
+    are unknown, so an attested or pinned assistant-only row reads undecided for that
+    read."""
     if "actor" in row:
         hit._row_actor = str(row["actor"] or "")
     tags = row["tags"] if "tags" in row else hit._row_tags
     if tags is None:
         return
+    memory_type = row.get("memory_type") or hit.memory_type
     hit.said_by = memory_stage.said_by_of(tags)
-    hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
-    hit.kind_state = kind_state(hit.memory_type, tags)
+    hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": memory_type})
+    hit.kind_state = kind_state(memory_type, tags)
     hit._scope_tags = tuple(tags)
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
 
@@ -423,7 +426,8 @@ async def attach_search_guidance(
             hit_trust = trust.get(i)
             apply_trust(hit, hit_trust)
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
-            attach_stage(hit, row)
+            # The stage is the row's, whatever passage of it the hit shows.
+            attach_stage(hit, evidence.get(i, row))
             hit.event = event_flags.get(i)
             hit.use_guidance = guidance_for_row(
                 row,

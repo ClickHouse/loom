@@ -11,8 +11,9 @@ from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import search_pages
+from server.memory.app import search_pages, serve_line
 from server.memory.app.search import guidance
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.store import pg_memory, reads
 from server.memory.store.rows import IDENTITY_COLUMNS
 from tests.unit.memory_rows import CONTENT_KEY, sealed
@@ -651,6 +652,40 @@ async def test_stage_from_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
     hit.memory_type = "preference"
     await guidance.attach_search_guidance(_INPUT, [hit])
     assert (hit.said_by, hit.stage) == ("assistant", "decided")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("head", "stage"),
+    [
+        ({"memory_type": "semantic", "tags": ["decision:proposed"], "pinned": 1}, ""),
+        ({"memory_type": "semantic", "tags": ["decision:proposed"]}, "undecided"),
+        ({"memory_type": "preference", "tags": _ASSISTANT}, "decided"),
+        ({"memory_type": "preference", "tags": _ASSISTANT, "verified_by": ""}, "undecided"),
+    ],
+    ids=["pinned", "proposed", "attested-preference", "assistant-preference"],
+)
+async def test_a_passage_of_a_long_memory_takes_the_stage_of_its_row(
+    monkeypatch: pytest.MonkeyPatch, head: dict[str, Any], stage: str
+) -> None:
+    """Fails when a pack leaves out a pinned or attested long memory because the search
+    found it by a passage, or serves an undecided one under the passage's own type."""
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(**{"pinned": 0, **head})}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    hit.memory_type = "episodic"
+    hit._chunk_typed = True
+    hit._row_content_sha256 = ""
+    hit._row_tags = tuple(head["tags"])
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.stage, hit.memory_type) == (stage, "episodic")
+    # The approval is the whole memory's: it says nothing of the passage.
+    assert hit.use_guidance is not None and hit.use_guidance.review != "human"
+    served, _ = serve_line.pack_hits([hit], [], ServeLine(), repo_tags=(), top_k=5)
+    assert served == ([] if stage == "undecided" else [hit])
 
 
 @pytest.mark.asyncio

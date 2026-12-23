@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity
 
 AGENT = "claude-code"
@@ -51,8 +52,10 @@ class _Space:
         assert r.status_code == 200, (op, r.text[:400])
         return dict(r.json())
 
-    async def save(self, key: str, value: str, *tags: str, op: str = "memory.set") -> None:
-        body = {"memory_key": key, "value": value, "tags": list(tags), "files": [FILE]}
+    async def save(
+        self, key: str, value: str, *tags: str, op: str = "memory.set", **more: Any
+    ) -> None:
+        body = {"memory_key": key, "value": value, "tags": list(tags), "files": [FILE], **more}
         assert (await self.call(op, body))["memory_id"]
 
     async def packed(self, *repos: str, query: str = QUERY, top_k: int = 5, **body: Any) -> str:
@@ -172,3 +175,86 @@ async def test_an_undecided_memory_is_served_only_when_asked_for(space: _Space) 
     found = await space.searched("billing release checklist wiki")
     assert found["idea"]["stage"] == "undecided"
     assert {"idea", "pinned_idea", "decided"} == await space.listed()
+
+
+@pytest.mark.parametrize("tag", ["decision:proposed", ELSEWHERE])
+async def test_a_pack_states_no_current_value_from_a_memory_it_leaves_out(
+    space: _Space, tag: str
+) -> None:
+    """Fails when the current-state line of a "how many" question is read from an idea or
+    from another repository's memory: that read sees no tags."""
+    value = "The billing service runs 12 Kafka brokers"
+    await space.save("brokers", value, tag, entities=["kafka"], valid_at="2026-03-05T00:00:00Z")
+    question = "How many Kafka brokers do we have?"
+    rendered = await space.packed(HERE, query=question)
+    assert "brokers" not in rendered and "12" not in rendered
+    assert "brokers" in await space.searched(question)
+
+
+async def test_a_packs_count_and_sum_rest_on_the_memories_it_serves(space: _Space) -> None:
+    """Fails when a pack counts what another repository or an undecided memory holds, and
+    lists it by name."""
+
+    def spent(key: str, amount: int, what: str, *tags: str) -> dict[str, Any]:
+        operand = {"predicate": "spent", "object": what, "category": "gear"}
+        return {
+            "memory_key": key,
+            "value": f"We spent {amount} on a {what}",
+            "tags": list(tags),
+            "derived": [{**operand, "numeric_value": amount}],
+        }
+
+    entries = [
+        spent("ours", 40, "helmet", HERE),
+        spent("theirs", 700, "crane", ELSEWHERE),
+        spent("idea", 9000, "satellite", "decision:proposed"),
+    ]
+    await space.call("memory.bulk_set", {"entries": entries})
+    question = {"query": "How many gear did we spend on?", "top_k": 5}
+
+    async def all_counted() -> bool:
+        found = (await space.call("memory.search", question)).get("derived_aggregate")
+        return bool(found) and found["count"] == len(entries)
+
+    await eventually(all_counted, description="the three operands counted by memory.search")
+    rendered = await space.packed(HERE, query=question["query"])
+    assert "helmet" in rendered and "count = 1" in rendered
+    assert "crane" not in rendered and "satellite" not in rendered
+
+
+async def test_a_pack_computes_no_time_between_another_repositorys_memories(
+    space: _Space,
+) -> None:
+    space.where["agent"] = "*"  # the date read matches the request's agent alone
+    launched, audited = "We launched the billing export", "We finished the tax audit"
+    await space.save("launched", launched, ELSEWHERE, valid_at="2026-01-05T00:00:00Z")
+    await space.save("audited", audited, ELSEWHERE, valid_at="2026-03-05T00:00:00Z")
+    question = (
+        "How many days passed between the day we launched the billing export "
+        "and the day we finished the tax audit?"
+    )
+    # 59 days: what the explicit search computes.
+    found = await space.call("memory.search", {"query": question, "top_k": 5})
+    assert any("59" in h["content_excerpt"] for h in found["results"])
+    rendered = await space.packed(HERE, query=question)
+    assert "59" not in rendered and launched not in rendered and audited not in rendered
+
+
+# Long enough that the memory is embedded in passages and the search finds it by one.
+ROUTINE = " ".join(
+    f"Line {i} of the runbook names another ordinary step of the weekly routine." for i in range(60)
+)
+
+
+async def test_a_passage_is_judged_as_its_whole_memory(space: _Space) -> None:
+    """Fails when a pinned long idea is left out because the search found it by a passage,
+    or an assistant's own long preference is served because its passage is no preference."""
+    pinned = "The zebra gateway drains its connections before the certificate rotation"
+    floated = "Prefer quokka tokens for the staging sidecar"
+    said = ("source:claude-code", "source_role:assistant")
+    await space.save("pinned", f"{ROUTINE} {pinned}", "decision:proposed", op="memory.pin")
+    await space.save("floated", f"{ROUTINE} {floated}", *said, memory_type="preference")
+    assert "zebra gateway" in await space.packed(query=pinned)
+    assert (await space.searched(pinned))["pinned"]["stage"] != "undecided"
+    assert "quokka" not in await space.packed(query=floated)
+    assert (await space.searched(floated))["floated"]["stage"] == "undecided"

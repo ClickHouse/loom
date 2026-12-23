@@ -206,7 +206,8 @@ says what taking a namespace up is).
   `candidates_total`, the page handle and `next` are those of the same request with
   `this`. The taken-up hits are answered whether or not the home search abstains.
 - **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
-  once, for three rows, by the dense leg with the request's query vector and filters.
+  once, for three rows, by the dense leg with the request's query vector and filters. A
+  `context.pack` reads five more of each, as it drops some of them.
   The reinforcement boost (`reinforcement_weight`) and the recency re-rank
   (`recency_pool_weight`) do not apply to its rows: a namespace's rows are ranked by
   similarity alone. No model is called and the query is not embedded again.
@@ -425,8 +426,12 @@ Of these surfaces, all but `loom_search` also leave out two kinds of memory, in 
   repository's memories, except that `memory.for_file` then reads only the untagged ones
   of a namespace the caller took up.
 
-Such a memory leaves before the limit, so the next one takes its place. `memory.search`,
-`memory.list` and `loom_search` still serve it, the undecided one labelled.
+Such a memory leaves before the limit, so the next one takes its place; a pack with a
+query drops the undecided ones after its search, which asks for a few more hits. A count, a
+sum or a date difference a pack prints covers only the memories it would serve. A pack
+prints no current-state observation and, for a request that names its repositories, no
+entity summary. `memory.search`, `memory.list` and `loom_search` still serve both kinds,
+the undecided one labelled.
 
 `memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
 without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and

@@ -1212,10 +1212,11 @@ then reads decided whether or not it is pinned
 ### Why a memory no longer appears at session start
 
 A memory a coding session stored from an option nobody decided (an assistant's
-suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
-session-start primer, the profile and the memory stack, and a search still finds it,
-labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
-assistant alone are read the same way. To make one standing context, decide it: say so
+suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of every
+`context.pack` (session start and prompts), the block before an edit, the profile and the
+memory stack, and a search still finds it, labelled `(undecided)` or
+`(undecided, said=assistant)`. Older memories said by the assistant alone are read the same
+way. To make one standing context, decide it: say so
 in a session ("yes, move CI caching to the Redis sidecar"), and the session's capture
 adopts it; or pin it, or edit it on the dashboard. To see them all, filter the
 dashboard's Memories by Status → Undecided. A capture held in capture review, when that

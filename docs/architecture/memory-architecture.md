@@ -3345,7 +3345,7 @@ person. Tags match as stored, case-sensitively.
   in the stack's pinned and recent reads. Over search hits it runs in Python
   (`serve_line.drop_out_of_line`): a pack asks the search for five hits more
   (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to `top_k`, so the hits it drops
-  do not leave the section short, and keeps the computed, derived and observation rows
+  do not leave the section short, and keeps the computed and derived rows
   the search serves on top of them (`context_block.is_tier0`); the search judges a pack's
   taken-up hits on the pack's line before it cuts them to three
   (`MemorySearchInput._serve_line`), so a hit off it gives its place to the next one;
@@ -3366,9 +3366,16 @@ person. Tags match as stored, case-sensitively.
   of its request. The statements of the startup listing, the stack and `memory.for_file`
   hold both conditions before their limits. A pack's search holds the repository's in each
   leg that reads memory rows (`MemorySearchInput._repo_tags`, `search_sql.hard_tag_where`),
-  as does the procedure match of a pack or the stack, and is asked for five hits more
-  (`UNSETTLED_SLACK`) for the undecided ones the pack drops; its hits are judged again on
-  their head's tags. A pinned row is decided, so it stays.
+  as does the procedure match of a pack or the stack; the chunk leg tests a chunk's parent
+  key, which one row of those repositories keeps, and a chunk of no memory row stays. The
+  search is asked for five hits more (`UNSETTLED_SLACK`), and for five rows more of each
+  taken-up namespace, for the undecided ones the pack drops; its hits are judged again on
+  their head's tags, a hit that shows a chunk of a long memory on that memory's head
+  (`guidance.attach_stage`). A pinned row is decided, so it stays. A leg whose hits carry no
+  tags or stage is judged on the rows it reads: a pack's derived aggregate and date
+  difference rest only on decided memories of its repositories (`settled_repos`). The
+  current-state observation does not run for a pack, and entity summaries do not run for a
+  search that names repositories.
 - **Fail closed.** A search hit is judged, and its printed line labelled, on the head
   read's tags, else the ones a search leg or the `include_tags` point read stamped
   (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a

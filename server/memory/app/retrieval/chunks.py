@@ -15,6 +15,7 @@ from server.core.datetimes import to_naive_utc_second
 from server.core.tag_sql import excluded_where, required_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
+from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL
 from server.memory.domain.passage_trim import trim_chunk_excerpt
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import hard_tag_filter, names_key_sql, names_sql, read_bounds
@@ -124,7 +125,8 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     and sessions distinct. Canonical rows carry status even without a vector.
     Hard tags additionally require a matching searchable parent, and excluded tags a
     parent key whose searchable rows carry none of them, among the rows within the read's
-    user, session and run bounds (`read_bounds`). Both stages and neighbour
+    user, session and run bounds (`read_bounds`). A pack's repositories (`repo_tags`) leave
+    out a parent key that only other repositories' rows hold. Both stages and neighbour
     windows use this predicate. Long point-write chunks have a synthetic session; the
     pool checks those against their current value.
 
@@ -135,27 +137,36 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     has no FINAL: a superset of identities excludes the same rows.
 
     Under Postgres the statements read no `loom.memory`: the leg reads the parents'
-    heads beside them (`_ParentHeads`), and the predicate holds the tag filter alone: the
-    required tags' semi-join and the excluded keys' anti-join, over the mirror's tags.
+    heads beside them (`_ParentHeads`), and the predicate holds the tag tests alone: the
+    required tags' semi-join and the anti-joins of the excluded keys and of the other
+    repositories', over the mirror's tags.
     """
     terms = _chunk_parent_state(q, params)
     parent = "" if pg.enabled() else _unserved_parent_pred(terms, chunks)
     hard = hard_tag_filter(q)
-    if hard is None:
+    if hard is None and not q.repo_tags:
         return parent
     # A key's rows the read may reach, as the fact leg bounds them: a row outside the
     # read's user, session or run decides nothing about the chunks it serves.
     bounds = read_bounds(q, params, alias="")
+    rows = " AND ".join([*terms.identity, *bounds, *terms.state])
 
-    def parents(test: str) -> str:
-        where = " AND ".join([*terms.identity, *bounds, *terms.state, test])
-        return f"(SELECT memory_key FROM loom.memory_embeddings FINAL WHERE {where})"
+    def parents(kept: str) -> str:
+        return f"(SELECT memory_key FROM loom.memory_embeddings FINAL WHERE {rows} {kept})"
 
-    if hard.tags:
-        parent += f"\nAND c.parent_memory_key IN {parents(required_where(hard, params))}"
-    if hard.exclude:
+    if hard is not None and hard.tags:
+        required = parents(f"AND {required_where(hard, params)}")
+        parent += f"\nAND c.parent_memory_key IN {required}"
+    if hard is not None and hard.exclude:
         # A key, not a row: the key of a row carrying one leaves every row's chunks out.
-        parent += f"\nAND c.parent_memory_key NOT IN {parents(excluded_where(hard, params))}"
+        excluded = parents(f"AND {excluded_where(hard, params)}")
+        parent += f"\nAND c.parent_memory_key NOT IN {excluded}"
+    if q.repo_tags:
+        # One served row keeps its key's chunks: the fold tells whose each is
+        # (`pool._set_chunk_rows`).
+        elsewhere = parents(f"GROUP BY memory_key HAVING NOT max({SAME_REPOSITORY_SQL})")
+        parent += f"\nAND c.parent_memory_key NOT IN {elsewhere}"
+        params["repo_tags"] = list(q.repo_tags)
     return parent
 
 

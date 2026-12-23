@@ -77,6 +77,8 @@ from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
 from server.memory.app.search.payload import _get_call
 from server.memory.app.serve_line import (
+    OUT_OF_LINE_SLACK,
+    UNSETTLED_SLACK,
     current_serve_line,
     line_scope_label,
     pack_hits,
@@ -1885,13 +1887,6 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
             "evidence_truncated": packed.truncated or not all(item.text for item in evidence),
         },
     )
-
-
-# The hits a pack's search asks for beyond `top_k`, so the ones it drops do not leave the
-# section short: the undecided ones, and at session start the refuted and set-aside ones.
-UNSETTLED_SLACK = 5  # not a setting: a few more rows scored by the same search
-# And for the hits off the request's line (`serve_line.pack_hits` drops both).
-OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
 
 
 def _standing_only(hits: list[Any]) -> list[Any]:

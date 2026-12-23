@@ -1033,8 +1033,9 @@ A memory a coding session stored from an idea nobody decided reads `stage=undeci
 ([stage and speaker](memory/extraction.md#stage-and-speaker)). In Memories its card shows
 an **Undecided** badge and leads its tags with an **undecided** chip, and its drawer shows
 the badge beside the key with **About undecided**. The chip and that button say:
-"Undecided: put forward in a session, never decided. Left out of session start and the
-profile; search still finds it, labelled. To decide it, pin it or edit it."
+"Undecided: put forward in a session, never decided. Left out of session start, prompts,
+file edits and the profile; search still finds it, labelled. To decide it, pin it or edit
+it."
 
 The chip filters the list by **Status → Undecided**, and a second press goes back to
 **Live**. The server applies that status over the whole namespace

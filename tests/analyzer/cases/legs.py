@@ -241,9 +241,12 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         object_like="tea" if c["triples"] else None,
         subject_canonical_expanded=["user", "me"] if c["accessible"] else None,
         since=_AS_OF if c["accessible"] else None,
+        settled_repos=_PACK_REPOS if c["accessible"] else None,
     )
 
 
+# What a pack asks its computed rows to rest on: decided memories of these repositories.
+_PACK_REPOS = ("repo:0123456789",)
 # A search's hard tag filter at its widest: every one of two tags, none of another.
 _SUMMARY_TAGS = TagFilter(("kind:lesson", "kind:fact"), "exact_all", ("wip",))
 
@@ -300,6 +303,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        settled_repos=_PACK_REPOS if c["tag_filter"] else None,
     )
 
 

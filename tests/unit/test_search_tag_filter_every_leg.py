@@ -37,7 +37,8 @@ from server.memory.app.search.sql import (
 from server.memory.app.search.tiers import _prepend_anchor, _prepend_recent
 from server.memory.app.search.vector_legs import _stamp_row_fields
 from server.memory.app.search_tag_filter import stamp_row_tags, tagged_row_hit
-from server.memory.domain.fact_scope import same_repository_sql
+from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL, ServeLine, same_repository_sql
+from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.domain.search_sql import _build_where, hard_tag_filter, hard_tag_where
 from server.memory.domain.search_types import SearchHit, SearchQuery
 
@@ -62,6 +63,8 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "tags_every": False,
         "exclude_tags": [],
         "include_duplicates": None,
+        "_serve_line": None,
+        "_repo_tags": (),
     }
     base.update(kw)
     return SimpleNamespace(**base)
@@ -716,6 +719,7 @@ def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
 # ------------------------------------------------- side legs off the fact table
 
 WHOLE = TagFilter(("retry", "billing"), "exact_all", ("wip",))
+REPOS = ("repo:0123456789",)
 
 
 class _StubCH:
@@ -820,13 +824,16 @@ async def test_the_search_hands_its_filter_to_the_observation_and_date_differenc
     await task
     await computed._maybe_temporal_diff(ctx)  # type: ignore[arg-type]
     assert seen == {"observation": WHOLE, "diff": WHOLE}
+    # An observation carries no stage or tags a pack could judge: a pack opens none.
+    inp._serve_line = ServeLine()
+    assert side_legs._launch_observation_leg(ctx) is None  # type: ignore[arg-type]
 
 
 async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an entity summary, written over rows of any tags, is served to a search
-    that keeps only some tags or leaves one out."""
+    that keeps only some tags, leaves one out or names its repositories."""
     import server.memory.app.retrieval as retrieval
     from server.memory.app.search import side_legs
 
@@ -845,7 +852,7 @@ async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
             input=inp, embedder=None, namespaces=["ns"], effective_entity_filter=[]
         )
 
-    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}):
+    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}, {"_repo_tags": REPOS}):
         assert await side_legs._launch_entity_summary_leg(_ctx(**hard)) is None
     assert asked == []
     await side_legs._launch_entity_summary_leg(_ctx(tags=["retry"], tags_soft=True))
@@ -928,7 +935,7 @@ def test_a_packs_repositories_narrow_every_leg_and_no_other_search() -> None:
     inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="retries", tags=["x"])
     query = {"org": "o", "namespace": "ns", "embedding_model": "m", "query_vec": [0.1], "top_k": 5}
     assert "repo_tags" not in _build_where(SearchQuery(**query, **read_filters(inp)))[1]
-    inp._repo_tags = ("repo:0123456789",)
+    inp._repo_tags = REPOS
     where, params = _build_where(SearchQuery(**query, **read_filters(inp.model_copy())))
     assert TAG in where and same_repository_sql("e.") in where
     assert params["repo_tags"] == ["repo:0123456789"]
@@ -940,3 +947,44 @@ def test_a_packs_repositories_narrow_every_leg_and_no_other_search() -> None:
         params = {}
         assert same_repository_sql(alias) in leg(inp, params, _LABEL)
         assert params["repo_tags"] == ["repo:0123456789"]
+
+
+@pytest.mark.parametrize("line", [None, ServeLine()], ids=["search", "pack"])
+async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
+    monkeypatch: pytest.MonkeyPatch, line: ServeLine | None
+) -> None:
+    """Fails when a pack counts, or dates an event from, a memory nobody decided or one of
+    another repository: a computed row carries no tags or stage, so its statement is the
+    only place the rule holds. Any other search reads every memory."""
+    from server.memory.app.search import computed
+
+    async def _embed(*a: Any, **kw: Any) -> list[float]:
+        return [0.1]
+
+    ch = _StubCH()
+    monkeypatch.setattr(computed, "bounded_embed", _embed)
+    monkeypatch.setattr(computed, "get_client", lambda: ch)
+    inp = _inp(user_id="u", session_id=None, session_ids=[], scope="private")
+    inp._serve_line, inp._repo_tags = line, REPOS if line else ()
+    ctx = SimpleNamespace(
+        input=inp,
+        embedder=SimpleNamespace(model_name="m"),
+        llm_free=True,
+        query_shape="aggregational",
+        stated_value_update=False,
+        parser_derived_intent={"op": "count", "predicate": "spent"},
+        derived_aggregate_cache={},
+        temporal_diff_cache={},
+        temporal_diff_spec={"operands": ["a", "b"], "to_observation": False},
+        actual_work={"embedding_calls": 0},
+        obs_date=None,
+    )
+    await computed._maybe_derived_aggregate(ctx)  # type: ignore[arg-type]
+    await computed._maybe_temporal_diff(ctx)  # type: ignore[arg-type]
+    reads = {"FROM loom.derived_facts": 1, "FROM loom.memory_embeddings": 2}
+    for table, n in reads.items():
+        sent = [(sql, params) for sql, params in ch.calls if table in sql]
+        assert len(sent) == n
+        for sql, params in sent:
+            assert (SAME_REPOSITORY_SQL in sql, UNDECIDED_SQL in sql) == (bool(line),) * 2
+            assert params.get("repo_tags") == (list(REPOS) if line else None)

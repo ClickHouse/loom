@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, tenant_slots
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL
+from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
@@ -93,6 +96,7 @@ async def fetch_derived_aggregate(
     user_id: str | None = None,
     session_id: str | None = None,
     session_ids: list[str] | None = None,
+    settled_repos: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
     """Compute cross-session numeric/temporal aggregates over loom.derived_facts.
 
@@ -126,7 +130,9 @@ async def fetch_derived_aggregate(
     An operand counts only while the memory at its key may hold facts
     (`GRAPH_HOLDER_SQL`): a deleted, retired, expired, ended or `high` memory's
     operands leave the scalars and the items, and a restored memory's return.
-    Nothing is written to loom.derived_facts for either.
+    Nothing is written to loom.derived_facts for either. With `settled_repos` (a pack's
+    `repo:` tags, none = every repository) that memory must also be decided and hold for
+    one of them.
 
     Returns None on empty match (reader falls back to the vector path); fail-
     open on any error, the liveness test's included: a count that may include
@@ -193,7 +199,8 @@ async def fetch_derived_aggregate(
         where.append("occurred_at IS NOT NULL AND occurred_at <= {until:DateTime}")
         params["until"] = until
     matched_sql = " AND ".join(where)
-    where_sql = f"{matched_sql} AND {await _live_operands(org, namespace, params, matched_sql)}"
+    live_sql = await _live_operands(org, namespace, params, matched_sql, settled_repos)
+    where_sql = f"{matched_sql} AND {live_sql}"
     # Skip indexes off: this is a primary-key read, and the n-gram index on
     # loom.memory's `memory_key` would test every matched key against each of its
     # granules.
@@ -260,19 +267,30 @@ _TEMPORAL_DIFF_MIN_SIMILARITY = 0.35
 _TEMPORAL_DIFF_ANCHOR_MARGIN = 0.05
 
 
-async def _live_operands(org: str, namespace: str, params: dict[str, Any], matched: str) -> str:
+async def _live_operands(
+    org: str,
+    namespace: str,
+    params: dict[str, Any],
+    matched: str,
+    settled_repos: Collection[str] | None,
+) -> str:
     """The liveness test of the operands `matched` selects: the memory at the operand's
     key, judged at its newest version (FINAL) under the namespace condition the request
-    reads (`label_scope.where`). It reads loom.memory at the matched operands' keys
-    alone, which is a range of its sort key, never the namespace."""
+    reads (`label_scope.where`), and with `settled_repos` decided and of one of those
+    repositories. It reads loom.memory at the matched operands' keys alone, which is a
+    range of its sort key, never the namespace."""
     names = await label_scope.where(params, org=org, targets=[namespace])
+    settled = ""
+    if settled_repos is not None:
+        settled = f" AND NOT {UNDECIDED_SQL} AND {SAME_REPOSITORY_SQL}"
+        params["repo_tags"] = list(settled_repos)
     return (
         "(agent, user_id, session_id, memory_key) IN ("
         "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
         f"WHERE org = {{org:String}} AND {names} "
         "AND (agent, user_id, session_id, memory_key) IN ("
         f"SELECT agent, user_id, session_id, memory_key FROM loom.derived_facts WHERE {matched}) "
-        f"AND {GRAPH_HOLDER_SQL})"
+        f"AND {GRAPH_HOLDER_SQL}{settled})"
     )
 
 
@@ -288,6 +306,7 @@ async def _resolve_operand_event_date(
     min_similarity: float = _TEMPORAL_DIFF_MIN_SIMILARITY,
     run_id: str = "",
     tag_filter: TagFilter | None = None,
+    settled_repos: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
     """Best dated fact for one operand probe, with its resolved EVENT date.
 
@@ -308,9 +327,19 @@ async def _resolve_operand_event_date(
     }
     names = await label_scope.where(params, org=org, targets=[namespace])
     # Under a run, the date seed comes from the run's own facts; under the search's hard
-    # tag filter, from the rows it keeps.
+    # tag filter, from the rows it keeps; for a pack, from decided rows of its
+    # repositories (`settled_repos`). The pin that decides a row is on `loom.memory` alone.
     run_sql = "AND run_id = {run_id:String}" if run_id else ""
     tag_sql = f"AND {tag_where(tag_filter, params)}" if tag_filter is not None else ""
+    settled_sql = ""
+    if settled_repos is not None:
+        params["repo_tags"] = list(settled_repos)
+        settled_sql = f"""AND {SAME_REPOSITORY_SQL}
+          AND (session_id, memory_key) NOT IN (
+              SELECT session_id, memory_key FROM loom.memory FINAL
+              WHERE org = {{org:String}} AND {names}
+                AND agent = {{agent:String}} AND user_id = {{uid:String}}
+                AND {UNDECIDED_SQL})"""
     sql = f"""
         SELECT toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
@@ -334,6 +363,7 @@ async def _resolve_operand_event_date(
           AND coalesce(temporal_anchor, valid_at) IS NOT NULL
           {run_sql}
           {tag_sql}
+          {settled_sql}
         ORDER BY distance ASC
         LIMIT 3
         {vector_search_settings(limit=3, table="loom.memory_embeddings")}
@@ -502,6 +532,7 @@ async def fetch_temporal_diff(
     to_observation: bool = False,
     run_id: str = "",
     tag_filter: TagFilter | None = None,
+    settled_repos: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
     """Deterministic interval between two event dates, computed server-side.
 
@@ -547,6 +578,7 @@ async def fetch_temporal_diff(
                 embedding_model=embedding_model,
                 run_id=run_id,
                 tag_filter=tag_filter,
+                settled_repos=settled_repos,
             )
             for v in operand_vecs
         ]

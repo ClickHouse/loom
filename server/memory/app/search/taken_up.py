@@ -46,7 +46,12 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
-from server.memory.app.serve_line import current_serve_line, mark_hits, on_line
+from server.memory.app.serve_line import (
+    UNSETTLED_SLACK,
+    current_serve_line,
+    mark_hits,
+    on_line,
+)
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
@@ -194,7 +199,8 @@ def launch(
     # The dense leg alone, so a hit's distance is a cosine its namespace's verdict can
     # judge, and no reinforcement or recency weight: the rows are ranked by that cosine,
     # so the leg is one statement. The request's query vector and filters, and counters
-    # of its own.
+    # of its own. A pack asks for a few more rows, as `_answered` drops some of them.
+    slack = UNSETTLED_SLACK if ctx.input._serve_line is not None else 0
     nested = replace(
         ctx,
         input=ctx.input.model_copy(
@@ -207,7 +213,7 @@ def launch(
             }
         ),
         search_plan=replace(ctx.search_plan, planes=["fact"]),
-        pool_top_k=HITS_PER_NAMESPACE,
+        pool_top_k=HITS_PER_NAMESPACE + slack,
         actual_work={"vector_queries": 0},
     )
     read = _Read(work=nested.actual_work)

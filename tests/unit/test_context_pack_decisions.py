@@ -532,7 +532,7 @@ def _undecided(base: Any, **over: Any) -> Any:
 def test_a_pack_leaves_undecided_hits_out_and_asks_for_more(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    from server.memory.app.context_pack import OUT_OF_LINE_SLACK, UNSETTLED_SLACK
+    from server.memory.app.serve_line import OUT_OF_LINE_SLACK, UNSETTLED_SLACK
 
     _dead_other_sections(monkeypatch)
     idea = _undecided(_DECISION, memory_key="ci_cache_redis_sidecar", content_excerpt=_IDEA)

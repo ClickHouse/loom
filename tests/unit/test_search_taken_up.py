@@ -438,13 +438,12 @@ async def test_a_hit_whose_current_row_is_not_the_one_it_read_is_dropped(world: 
     """Fails when a taken-up hit is answered with the excerpt of a row that was since
     redacted, rejected, retired or rewritten: its vector row lags the row, and every
     other served hit is judged by its current row."""
-    world.namespace(
-        "t1", ("redacted", 0.95), ("rejected", 0.9), ("retired", 0.85), ("current", 0.5)
-    )
+    world.namespace("t1", ("redacted", 0.95), ("rejected", 0.9), ("current", 0.5))
     world.namespace("t2", ("rewritten", 0.8), ("new-body", 0.75), ("touched", 0.4))
+    world.namespace("t3", ("retired", 0.85))
     world.heads[_id("t1", "redacted")]["redacted_at"] = "2001-01-01 00:00:00"
     world.heads[_id("t1", "rejected")]["status"] = "rejected"
-    world.heads[_id("t1", "retired")]["status"] = "superseded"
+    world.heads[_id("t3", "retired")]["status"] = "superseded"
     # another revision holding another body, and the same revision holding another body
     world.heads[_id("t2", "rewritten")] = _head("the row as rewritten", version=2)
     world.heads[_id("t2", "new-body")] = _head("another body")
@@ -452,7 +451,7 @@ async def test_a_hit_whose_current_row_is_not_the_one_it_read_is_dropped(world: 
     world.heads[_id("t2", "touched")]["version"] = 3
     out = await _search()
     assert _keys(out) == [("t1", "current"), ("t2", "touched")]
-    assert out.namespaces_searched == [HOME, "t1", "t2"]
+    assert out.namespaces_searched == [HOME, "t1", "t2", "t3"]
 
 
 async def test_a_stale_hit_is_dropped_under_the_postgres_authority(
@@ -483,7 +482,8 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     from server.memory.domain.request_repo import set_request_client, set_request_repo
     from server.memory.store.instructions import RefRow
 
-    world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7), ("d", 0.6))
+    world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7))
+    world.namespace("t2", ("d", 0.6))
     ref = RefRow(
         namespace="t1",
         memory_id="00000000-0000-4000-8000-000000000001",
@@ -505,7 +505,7 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     set_request_repo("repo:0123456789")
     set_request_client("claude-code")
     out = await _search()
-    assert _keys(out) == [("t1", "b"), ("t1", "c"), ("t1", "d")]
+    assert _keys(out) == [("t1", "b"), ("t1", "c"), ("t2", "d")]
     assert out.retrieval_work["in_instruction_file_dropped"] == 1
 
 
@@ -1506,14 +1506,12 @@ async def test_a_taken_up_hit_off_the_pack_line_gives_its_place(
 async def test_an_undecided_taken_up_memory_gives_its_place_in_a_pack(
     world: _World, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    """Fails when a pack prints a taken-up memory nobody decided, or when one takes one of
-    the three places."""
-    world.namespace("t1", ("undecided", 0.9), ("b", 0.8), ("c", 0.7), ("d", 0.6))
-    world.heads[_id("t1", "undecided")]["tags"] = ["decision:proposed"]
+    """Fails when a pack prints a taken-up memory nobody decided, or when the undecided
+    rows nearest the query fill the places a namespace's read has."""
+    ideas = [("idea_1", 0.95), ("idea_2", 0.9), ("idea_3", 0.85)]
+    world.namespace("t1", *ideas, ("b", 0.8), ("c", 0.7), ("d", 0.6), ("e", 0.55))
+    for key, _ in ideas:
+        world.heads[_id("t1", key)]["tags"] = ["decision:proposed"]
     section = (await _taken_up_pack(world, monkeypatch, mode)).sections["taken_up_memories"]
-    assert [f"memory:t1/{key} " in section for key in ("undecided", "b", "c", "d")] == [
-        False,
-        True,
-        True,
-        True,
-    ]
+    keys = ("idea_1", "idea_2", "idea_3", "b", "c", "d", "e")
+    assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]

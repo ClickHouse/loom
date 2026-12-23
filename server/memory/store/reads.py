@@ -843,6 +843,7 @@ async def memory_rows_by_identity_keys(
 
 _GUIDANCE_COLUMNS = (
     "memory_id",
+    "memory_type",
     "version",
     "source_class",
     "status",
