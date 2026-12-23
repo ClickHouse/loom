@@ -1038,7 +1038,7 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
 
 CursorMode = Literal["limit", "nodes", "reply"]
 _MODES: Final = frozenset({"limit", "nodes", "reply"})
-_KEY_MAX: Final = (1 << 64) - 1  # not a setting: a link's key is a UInt64
+_KEY_MAX: Final = (1 << 64) - 1  # not a setting: an address key is a UInt64
 
 
 @dataclass(frozen=True, slots=True)

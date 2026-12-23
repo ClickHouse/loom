@@ -50,8 +50,8 @@ log = logging.getLogger(__name__)
 
 WORKER: Final = "governance_journal_drainer"
 LEASE: Final = "governance_journal_drain"
-# not a setting: the drain lease's time, longer than a pass reads new pages for
-# (PASS_BUDGET_S)
+# not a setting: how long a drainer that stopped renewing the drain lease keeps another
+# process out
 LEASE_TTL_S: Final = 30.0
 # not a setting: rows per page on Postgres; a full page reads the next one
 PASS_ROWS: Final = 5_000
@@ -63,7 +63,7 @@ APPEND_BATCH: Final = 500
 # not a setting: record ids of the oldest droppable day checked a pass; a day with more
 # is checked over several passes
 DROP_CHECKS_PER_PASS: Final = 2_000
-# not a setting: a pass reads no new page past it; shorter than the lease's time
+# not a setting: past it a pass reads no new page
 PASS_BUDGET_S: Final = 20.0  # a pass with work left past this is marked behind
 # not a setting: how long an outbox day stays after it ended, so a restore of a recent
 # backup still finds every row it may have to journal again
