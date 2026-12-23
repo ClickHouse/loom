@@ -256,6 +256,12 @@ class LoomClient:
         # Streams open on each agent: an agent replaced by a new token closes after its last.
         self._streams: dict[loom.Agent, int] = {}
 
+    @property
+    def bot_agent(self) -> loom.Agent | None:
+        """The agent on the bot's login, whose key a code redemption and a delegation
+        exchange prove; None with a token file."""
+        return self._agent if self._login is not None else None
+
     def _build_agent(self, bearer: str | None) -> loom.Agent:
         """An agent on the bot's login, else on `bearer`, which is never blank. Either is
         the one credential: the SDK reads no other, as it would after a blank bearer."""

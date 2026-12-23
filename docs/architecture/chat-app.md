@@ -49,6 +49,11 @@ in [chat app operations](../operations/chat-app.md).
   unmapped person as itself.
 - `chat_app/loom_chat_app/readiness.py` (`Readiness`, `State`, `CHECKS`): the named
   readiness checks, run every interval, and the status file the probes read.
+- `chat_app/loom_chat_app/delegation.py` (`person_grants`, `StoreGrants`, `sign_state`,
+  `open_state`): a person's delegation grant and PKCE verifier in the store, loaded
+  before and written back after one call of the SDK's `DelegationClient`, and the signed
+  state a consent link carries. `chat_app/loom_chat_app/callback.py` (`app`,
+  `CallbackServer`): the consent callback, the one route the app serves.
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`,
   `renderer`): the platform protocol and the adapter registry. `testing.MemoryPlatform`
   is the in-memory platform the tests run on; `slack/` is the adapter for the first chat
@@ -557,19 +562,28 @@ can share one store during a rolling restart.
 - Once an hour a replica tries to claim the daily `retention_sweep` row in
   `chat_app_meta`; one replica a day wins. It deletes turns and fallback feedback rows
   created more than `store.retention_days` ago, in batches of 1,000 rows.
-- `chat-app forget --person ID [--workspace W]` deletes a person's turns and fallback
-  feedback rows for the configured platform, in one workspace or all of them. `ID` is the
-  person's platform member id.
+- The same claim deletes the records of private lines older than 90 days, the longest
+  interval a line repeats at, and the PKCE verifiers unwritten for a day: a consent link
+  lives an hour at most, and `person_grants` writes a person's verifier back after every
+  call that answers a link.
+- `chat-app forget --person ID [--workspace W]` deletes a person's turns, fallback
+  feedback rows, delegation rows and prompt records for the configured platform, in one
+  workspace or all of them, in one transaction. `ID` is the person's platform member id.
 
 ## What the store never holds
 
-The store has three tables: `chat_turns`, `chat_feedback_fallback` (a feedback value per
-run and voter) and `chat_app_meta` (the schema version and the daily claims). Their rows
-hold platform ids, enums, counts and times. No table holds message, question, answer or
-note text, or the asker's email: the answering pass reads the person and the question
-from the platform, and a deleted question settles `failed` with the outcome `skipped`
-and the reason `question_gone`, posting nothing. `marks` holds the platform ids of the
-turn's posts only.
+The store has five tables: `chat_turns`, `chat_feedback_fallback` (a feedback value per
+run and voter), `chat_delegation` (a person's refresh grant and PKCE verifier),
+`chat_prompts` (when a private line of a kind last went to a member) and
+`chat_app_meta` (the schema version and the daily claims). Their rows hold platform ids,
+enums, counts and times. No table holds message, question, answer or note text: the
+answering pass reads the person and the question from the platform, and a deleted
+question settles `failed` with the outcome `skipped` and the reason `question_gone`,
+posting nothing. `marks` holds the platform ids of the turn's posts only. The asker's
+email appears only in a `chat_delegation` key, `grant:<email>` or `verifier:<email>`,
+which is the SDK's, beside the platform, workspace and member id the row was written
+for; `forget` deletes by the member id. A refresh grant reads nothing on its own: each
+exchange also proves the bot's key.
 
 The app logs one JSON object per line on stderr. A line carries ids, enums, counts and
 exception class names (`logs.FIELDS`), never message text, the requester's id or an
@@ -620,7 +634,9 @@ It then runs `app.live_checks` and opens the store. On the embedded store a
 replica takes an exclusive lock on `<store file>.owner`, held for the process's life; a
 second process on the same file reports `embedded_store_taken`, tries again each
 interval and opens no event connection. Then it runs a pass, starts the readiness loop,
-opens the event connection and starts the scheduler.
+with `delegation.enabled` binds and serves the consent callback, opens the event
+connection and starts the scheduler. The callback stops with the drain, and its requests
+in flight get `store.shutdown_grace_s`.
 
 With `telemetry.otlp_endpoint` set, the app exports its metrics over OTLP/HTTP each
 `telemetry.export_interval_s`, as `service.namespace` `loom` and `service.name`
@@ -630,8 +646,10 @@ With `telemetry.otlp_endpoint` set, the app exports its metrics over OTLP/HTTP e
 The image builds from the repository root (`chat_app/Dockerfile`) on the source worker's
 pinned base images and runs as uid 10001 on a read-only root filesystem. The chart runs
 one replica on the embedded store, replaced by `Recreate`, or two or more on Postgres
-under a disruption budget of one; its NetworkPolicy admits no ingress and only the
-egress the values list ([chart](../../chat_app/chart/README.md)).
+under a disruption budget of one; its NetworkPolicy admits no ingress but the consent
+callback's port, from the peers `delegation.ingressFrom` names under
+`delegation.enabled`, and only the egress the values list
+([chart](../../chat_app/chart/README.md)).
 
 ## Metrics
 

@@ -1,0 +1,30 @@
+{{- if and .Values.delegation.enabled .Values.delegation.ingress.enabled }}
+{{- $ingress := .Values.delegation.ingress }}
+{{- /* The consent callback's path alone: the app serves nothing else. */}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "loom-chat-app.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  {{- with $ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with $ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - http:
+        paths:
+          - path: {{ include "loom-chat-app.callbackPath" . | quote }}
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "loom-chat-app.fullname" . }}
+                port:
+                  name: callback
+      {{- with $ingress.host }}
+      host: {{ . | quote }}
+      {{- end }}
+{{- end }}

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -143,13 +144,42 @@ async def test_forget_deletes_a_persons_turns(store: Store, command: Command) ->
     code, out, _ = await command(
         "--json", "forget", "--person", "member-9", "--workspace", "workspace-2"
     )
-    assert (code, json.loads(out)) == (0, {"turns": 1, "feedback": 0})
+    assert (code, json.loads(out)) == (0, {"turns": 1, "feedback": 0, "grants": 0, "prompts": 0})
     assert await command("forget", "--person", "member-9") == (
         0,
-        "forgot 1 turn and 0 feedback rows\n",
+        "forgot 1 turn, 0 feedback rows, 0 grant rows and 0 prompt rows\n",
         "",
     )
     assert await store.turn(new("m3").turn_id) is not None
+
+
+async def test_forget_deletes_a_members_grants_and_prompts(store: Store, command: Command) -> None:
+    now = datetime.now(UTC)
+    week = timedelta(days=7)
+    await store.grant_put(
+        "testing", "workspace-1", "U1", {"grant:alice@example.com": "g1"}, (), now
+    )
+    both = {"grant:bob@example.com": "g2", "verifier:bob@example.com": "v2"}
+    await store.grant_put("testing", "workspace-1", "U2", both, (), now)
+    for kind, target in (("consent", "consent"), ("connect", "source-1")):
+        assert await store.claim_prompt("testing", "workspace-1", "U2", kind, target, week, now)
+    assert await command("forget", "--person", "U1") == (
+        0,
+        "forgot 0 turns, 0 feedback rows, 1 grant row and 0 prompt rows\n",
+        "",
+    )
+    assert await command("forget", "--person", "U2") == (
+        0,
+        "forgot 0 turns, 0 feedback rows, 2 grant rows and 2 prompt rows\n",
+        "",
+    )
+    assert await store.grant_get("testing", "workspace-1", "U2", list(both)) == {}
+    await store.grant_put(
+        "testing", "workspace-1", "U1", {"grant:alice@example.com": "g1"}, (), now
+    )
+    code, out, _ = await command("--json", "forget", "--person", "U1")
+    assert (code, json.loads(out)) == (0, {"turns": 0, "feedback": 0, "grants": 1, "prompts": 0})
+    assert await store.grant_get("testing", "workspace-1", "U1", ["grant:alice@example.com"]) == {}
 
 
 @pytest.mark.parametrize("backend", ["embedded"], indirect=True)

@@ -32,6 +32,26 @@ skip. No template creates a Secret: the values only name them. */}}
 {{- if and (eq .Values.store.mode "postgres") (not .Values.store.dsnSecret.name) -}}
 {{- fail "postgres mode needs store.dsnSecret.name" -}}
 {{- end -}}
+{{- if .Values.delegation.enabled -}}
+{{- if not .Values.secrets.loomKey.name -}}
+{{- fail "delegation needs secrets.loomKey.name: a code is redeemed with the bot's key" -}}
+{{- end -}}
+{{- if not .Values.secrets.stateKey.name -}}
+{{- fail "delegation needs secrets.stateKey.name" -}}
+{{- end -}}
+{{- if not .Values.delegation.ingressFrom -}}
+{{- fail "delegation needs delegation.ingressFrom" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The consent callback's port and path, from the app's config and its defaults. */}}
+{{- define "loom-chat-app.callbackPort" -}}
+{{- (((.Values.config | default dict).delegation | default dict).callback | default dict).port | default 8080 | int -}}
+{{- end -}}
+
+{{- define "loom-chat-app.callbackPath" -}}
+{{- (((.Values.config | default dict).delegation | default dict).callback | default dict).path | default "/delegation/callback" -}}
 {{- end -}}
 
 {{/* The replica count: `replicas`, else 2 with postgres and 1 embedded. One SQLite file
@@ -59,7 +79,7 @@ serves one replica, so embedded refuses more. */}}
 telemetry export the chart decides. */}}
 {{- define "loom-chat-app.config" -}}
 {{- $cfg := deepCopy (.Values.config | default dict) -}}
-{{- range list "loom.key_file" "loom.token_file" "platform.credential_files" "store.dsn_file" "store.embedded_file" "readiness.status_file" "telemetry.service_name" "telemetry.otlp_endpoint" -}}
+{{- range list "loom.key_file" "loom.token_file" "platform.credential_files" "store.dsn_file" "store.embedded_file" "readiness.status_file" "telemetry.service_name" "telemetry.otlp_endpoint" "delegation.enabled" "delegation.state_key_file" -}}
 {{- $parts := splitList "." . -}}
 {{- if hasKey (get $cfg (index $parts 0) | default dict) (index $parts 1) -}}
 {{- fail (printf "config.%s is set by the chart from its values" .) -}}
@@ -89,7 +109,12 @@ telemetry export the chart decides. */}}
 {{- $telemetry := get $cfg "telemetry" | default dict -}}
 {{- $_ := set $telemetry "service_name" (include "loom-chat-app.fullname" .) -}}
 {{- $_ := set $telemetry "otlp_endpoint" .Values.telemetry.otlpEndpoint -}}
-{{- range $section, $value := dict "loom" $loom "platform" $platform "store" $store "readiness" $readiness "telemetry" $telemetry -}}
+{{- $delegation := get $cfg "delegation" | default dict -}}
+{{- $_ := set $delegation "enabled" .Values.delegation.enabled -}}
+{{- if .Values.delegation.enabled -}}
+{{- $_ := set $delegation "state_key_file" (printf "%s/delegation-state-key" $secrets) -}}
+{{- end -}}
+{{- range $section, $value := dict "loom" $loom "platform" $platform "store" $store "readiness" $readiness "telemetry" $telemetry "delegation" $delegation -}}
 {{- $_ := set $cfg $section $value -}}
 {{- end -}}
 {{- toYaml $cfg -}}
