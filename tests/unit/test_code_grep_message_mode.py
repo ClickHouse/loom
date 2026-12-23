@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+import server.auth.authz as authz
+from server.code.app import grep as grep_app
 from server.code.app import message_grep as mg
+from server.code.domain import search_scope
+from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
 from server.core.ttl_cache import clear_all
 from server.settings import settings
@@ -504,6 +509,36 @@ def test_files_mode_falls_back_the_same_way() -> None:
     out = _grep(repo, pattern="deduplication_v2|/blocks", mode="files")
     assert repo.calls == [("files", False), ("files", True)]
     assert [f["path"] for f in out.files] == ["src/a.cpp"] and out.note == mg.REGEX_FALLBACK_NOTE
+
+
+@pytest.mark.parametrize("regex", [True, False])
+def test_a_presence_grep_compiles_its_pattern_once_for_every_namespace(
+    monkeypatch: pytest.MonkeyPatch, regex: bool
+) -> None:
+    """Presence runs the files mode once for each namespace, and that mode searches no
+    line with the compiled pattern. It takes RE2's kept verdict, so a `regex` pattern, and
+    a literal read again as a regex, is compiled once for the call."""
+    compiled: list[str] = []
+
+    def counted(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_caller_regex(pattern, **options)
+
+    async def readable(org: str, ns: str, role: Any = None, *, hides_answer: bool = True) -> bool:
+        return True
+
+    for module in (search_scope, grep_app, mg):
+        monkeypatch.setattr(module, "compile_caller_regex", counted)
+    monkeypatch.setattr(authz, "row_in_scope", readable)
+    # A pattern no other test's verdict holds.
+    pattern = rf"isAlias_{uuid.uuid4().hex}|ALIAS"
+    repo = _Repo(literal=[], regex=[LINE_CHUNK])
+    out = _grep(repo, pattern=pattern, regex=regex, mode="presence", namespaces=["a", "b", "c"])
+    assert [(row["namespace"], row["verdict"]) for row in out.presence] == [
+        (ns, "present") for ns in ("n", "a", "b", "c")
+    ]
+    assert repo.calls.count(("files", True)) == 4
+    assert compiled == [pattern]
 
 
 def test_message_mode_returns_verdict_template_code_and_ranked_statements() -> None:

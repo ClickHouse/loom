@@ -111,12 +111,16 @@ def test_a_compiled_pattern_stays_out_of_the_regex_modules_cache(options: dict[s
 
 
 def test_a_refused_pattern_stays_out_of_the_regex_modules_cache() -> None:
+    # Pins a property the helper relies on, not one it adds: the module's cache keeps no
+    # call that raised, `re2.compile`'s included.
     re2.purge()
     for refused in ("a)", r"x(a)\1", "ab\ud800c"):
         with pytest.raises(ValidationError):
             compile_caller_regex(refused)
     with pytest.raises(PatternTooLargeError):
         compile_caller_regex(r"\pL{10}", max_mem=1 << 16)
+    with pytest.raises(re2.error):
+        re2.compile("a)")
     assert _kept_by_the_regex_module() == 0
 
 

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, Final, Literal, Protocol
 
-from server.core.caller_regex import compile_caller_regex
+from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
 from server.core.errors import ValidationError
 from server.core.ttl_cache import memo
 from server.live.domain import spec
@@ -662,12 +662,19 @@ def _compiled(pattern: str) -> Any:
 
 
 def regex_error(pattern: str) -> str | None:
-    """Why RE2 refuses `pattern` (`compile_caller_regex`'s words); None when it
-    compiles. A request's body is validated before its caller's role is checked, so the
-    pattern is compiled outside the memo and kept nowhere: the process holds only what a
-    series is held against."""
+    """Why `pattern` is refused: the bound and the remedy for one past `PATTERN_MAX_MEM`,
+    else RE2's reason (`compile_caller_regex`'s words); None when it compiles. A
+    request's body is validated before its caller's role is checked, so the pattern is
+    compiled outside the memo and kept nowhere: the process holds only what a series is
+    held against."""
     try:
         _compile(pattern)
+    except PatternTooLargeError:
+        mib = PATTERN_MAX_MEM >> 20
+        return (
+            f"compiles past RE2's memory bound of {mib} MiB; shorten the pattern or a "
+            "counted repeat in it"
+        )
     except ValidationError as e:
         return e.message
     return None

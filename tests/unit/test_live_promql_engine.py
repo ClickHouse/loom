@@ -97,6 +97,7 @@ SERIES_PAGE_CHARS = 4_000
 OVER_BOUND = r"\pL{400}"
 # One alternation of 41 service names, as long as a matcher's value may be.
 SERVICE_NAMES = "|".join(f"checkout-service-eu-{i:04d}" for i in range(41))
+assert len(SERVICE_NAMES) == 1024
 
 
 def _row(ad_hoc_sql: int = 0, **limits: Any) -> SourceRow:
@@ -475,11 +476,6 @@ def test_a_regex_matcher_reads_a_newline_as_the_api_does() -> None:
     assert "missing )" in (promql.regex_error("(unclosed") or "")
 
 
-def test_a_pattern_past_the_memory_bound_is_refused_as_one_re2_cannot_read() -> None:
-    refused = promql.regex_error(OVER_BOUND)
-    assert refused is not None and "pattern too large - compile failed" in refused
-
-
 @pytest.mark.parametrize(
     ("pattern", "value"),
     [
@@ -489,9 +485,11 @@ def test_a_pattern_past_the_memory_bound_is_refused_as_one_re2_cannot_read() -> 
         (SERVICE_NAMES, "checkout-service-eu-0040"),
     ],
 )
-def test_a_matcher_of_ordinary_shape_compiles_within_the_bound(pattern: str, value: str) -> None:
-    assert len(SERVICE_NAMES) == 1024  # the longest value a matcher takes
-    assert promql.regex_error(pattern) is None
+def test_a_matcher_of_ordinary_shape_matches_a_value_within_the_bound(
+    pattern: str, value: str
+) -> None:
+    """The model's test of these shapes holds that each is accepted. This one holds what
+    it cannot: the pattern, compiled under the bound, matches a series' value whole."""
     assert promql.matches({"service": value}, Matcher(label="service", op="=~", value=pattern))
 
 
@@ -507,33 +505,15 @@ def _compiles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return compiled
 
 
-def test_the_memo_keeps_a_matched_pattern_and_not_a_validated_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A body is validated before its caller's role is checked, so validating a pattern
-    adds nothing to the memo: the first series compiles it again, and the memo answers
-    the next."""
-    compiled = _compiles(monkeypatch)
-    # A pattern the process-wide memo cannot hold from another test.
-    pattern = f"tenant-{uuid.uuid4().hex}-.*"
-    assert promql.regex_error(pattern) is None
-    matcher = Matcher(label="tenant", op="=~", value=pattern)
-    assert compiled == [pattern, pattern]  # `regex_error`, then the model's own check
-    series_labels = {"tenant": pattern.removesuffix(".*") + "a"}
-    assert promql.matches(series_labels, matcher)
-    assert compiled == [pattern, pattern, pattern]
-    assert promql.matches(series_labels, matcher)
-    assert promql.matches({"tenant": "b"}, matcher) is False
-    assert compiled == [pattern, pattern, pattern]
-
-
 def test_a_body_validated_through_the_model_keeps_no_pattern(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A body's options are validated before its caller's role is checked. Their patterns
     reach neither the matcher memo, nor the options kept for a stored text, nor the regex
-    module's cache: the same body compiles them again, and so does the first series."""
+    module's cache: the same body compiles them again, and so does the first series,
+    which the matcher memo then answers for the next."""
     compiled = _compiles(monkeypatch)
+    # A pattern the process-wide memo cannot hold from another test.
     pattern = f"tenant-{uuid.uuid4().hex}-.*"
     body = {"enforced_matchers": [{"label": "tenant", "op": "=~", "value": pattern}]}
     re2.purge()
@@ -541,7 +521,11 @@ def test_a_body_validated_through_the_model_keeps_no_pattern(
     PromqlOptions.model_validate(body)
     assert compiled == [pattern, pattern]
     assert re2._Regexp._make.cache_info().currsize == 0
-    assert promql.matches({"tenant": pattern.removesuffix(".*") + "a"}, matcher)
+    series_labels = {"tenant": pattern.removesuffix(".*") + "a"}
+    assert promql.matches(series_labels, matcher)
+    assert compiled == [pattern, pattern, pattern]
+    assert promql.matches(series_labels, matcher)
+    assert promql.matches({"tenant": "b"}, matcher) is False
     assert compiled == [pattern, pattern, pattern]
 
 
@@ -708,7 +692,7 @@ async def test_an_ad_hoc_query_on_a_stored_matcher_past_the_bound_sends_nothing(
     """The row's options do not load as the call resolves, so the request fails with
     nothing sent."""
     _store_matcher_past_the_bound(fake, ad_hoc_sql=30)
-    with pytest.raises(pydantic.ValidationError, match="pattern too large - compile failed"):
+    with pytest.raises(pydantic.ValidationError, match="past RE2's memory bound of 1 MiB"):
         await _ask("up")
     assert fake.requests == []
 

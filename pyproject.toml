@@ -65,10 +65,12 @@ dependencies = [
   # RE2 (linear-time, no backtracking) for caller-supplied regexes matched in
   # Python: code.grep's line step and context.fetch. Same engine as ClickHouse's
   # match(), so a pattern means the same thing in both places.
-  # server/knowledge/domain/reference_rules.py also reads its private binding
-  # (`re2._re2`): the floor is the release it was written against, and the lock pins
-  # the release the unit tests check it on. Every build of a release line is numbered
-  # 1.1.<date>, so `<1.2` only keeps a new line out; the lock and the tests are the check.
+  # Two modules read private names of the package: server/knowledge/domain/reference_rules.py
+  # its binding (`re2._re2`), and server/core/caller_regex.py the class `re2.compile`
+  # builds (`re2._Regexp`), to compile outside the package's cache. The floor is the
+  # release they were written against, and the lock pins the release the unit tests check
+  # them on. Every build of a release line is numbered 1.1.<date>, so `<1.2` only keeps a
+  # new line out; the lock and the tests are the check.
   "google-re2>=1.1.20251105,<1.2",
   # Postgres for the Postgres storage profile (LOOM_STORAGE_AUTHORITY=postgres): the async
   # driver and its pool. Imported only when that profile is configured.
