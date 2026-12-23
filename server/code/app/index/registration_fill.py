@@ -130,7 +130,7 @@ async def _read(path: str, source: bytes | None) -> tuple[list[Registration], in
     pf, error = await asyncio.to_thread(parse_for_ingest, path, source)
     if pf is None:
         return [], UNREAD
-    return await read_registrations(pf, path, parsed=not error)
+    return await read_registrations(pf, path, len(source), parsed=not error)
 
 
 async def _retire_orphans(repo: Any, org: str, ns: str, result: CodeIngestResult) -> bool:

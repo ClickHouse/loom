@@ -17,7 +17,7 @@ import { inTurn, sharedTurn } from "./inTurn";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
-import { truncate } from "./format";
+import { andList, truncate } from "./format";
 import { displaySubject } from "./grantSubject";
 import { knownUpstreamEdges, shared } from "./sharedReads";
 
@@ -344,27 +344,32 @@ export function refusalLine(err: unknown, upstreamKey: string): string {
  *  the changes past those served (`upstream_changes_more`). */
 export const changedUpstreams = (changes: UpstreamChange[], more = 0) =>
   new Set(changes.map((c) => JSON.stringify([c.key, c.relation]))).size + more;
+const restInstead = (successor: string, up: string, others: number) =>
+  `rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
 export const repointBox = (successor: string, up: string, others: number) =>
-  `Rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
+  capital(restInstead(successor, up, others));
 export const stopsWatching = (up: string) => `${up} will not change again; this memory stops being watched for it.`;
-/** The Still true confirm's line for `n` changed upstreams, after `outOfDate`, the
- *  out-of-date message, when the row is out of date too. */
-export function stillTrueLine(n: number, outOfDate?: string): string {
+/** The Still true confirm's line for `n` changed upstreams: after `signs`, the message for
+ *  the other marks on the row, when it has one, and naming each re-point the press makes
+ *  (`ticked`), whose checkbox can be off screen where the button is pressed. */
+export function stillTrueLine(n: number, signs = "", ticked: (UpstreamChange & { successor: RowRef })[] = []): string {
   const notes =
     n === 1 ? "the note from its changed upstream" : `the notes from all ${n.toLocaleString()} changed upstreams`;
-  return outOfDate
-    ? `${outOfDate} It also settles ${notes}.`
+  const line = signs
+    ? `${signs} It also settles ${notes}.`
     : `This signs the text as verified by you and settles ${notes}.`;
+  if (ticked.length === 0) return line;
+  const moves = ticked.map((c) => restInstead(c.successor.key, c.key, c.also_settles_other_writers));
+  return `${line} This memory will then ${andList(moves)}.`;
 }
-/** Still true's done line: what it settled, after the re-points it made first. */
-export function stillTrueDone(n: number, opts: { outOfDate?: boolean; moved?: string[] } = {}): string {
+/** Still true's done line: what it settled, after the re-points it made first (`moved`) and
+ *  the other marks it `cleared` (`clearedMarks`). */
+export function stillTrueDone(n: number, opts: { cleared?: string; moved?: string[] } = {}): string {
   const notes =
     n === 1
       ? "the note from its changed upstream is settled"
       : `the notes from ${n.toLocaleString()} changed upstreams are settled`;
-  const done = opts.outOfDate
-    ? `marked still true; the out-of-date label is cleared, and ${notes}`
-    : `marked still true; ${notes}`;
+  const done = `marked still true; ${opts.cleared ? `${opts.cleared}, and ` : ""}${notes}`;
   return opts.moved?.length ? `${nowRestsOn(opts.moved)}; ${done}.` : `${capital(done)}.`;
 }
 /** The line above Save: "This memory rests on B (revised 3 Dec). Saving a change settles
@@ -497,10 +502,10 @@ export function restingNow(
 
 // A read can lag a settle by a replica's lag, so every surface leaves out, for 20 s, a note
 // a settle here cleared. An edge settle keeps each row of its `notes_settled` with the
-// change it cleared, so a newer change on the edge still shows. A whole-row settle (Still
-// true, an edit) keeps the server's time of the write, so a note whose `since` is later
-// still shows. The times are the server's, never the browser clock. A search hit carries no
-// memory id, so each is also kept by the row's key and writer for the badge.
+// change it cleared, so a newer change on the edge still shows. A whole-row settle (Verify,
+// Still true, an edit) keeps the server's time of the write, so a note whose `since` is
+// later still shows. The times are the server's, never the browser clock. A search hit
+// carries no memory id, so each is also kept by the row's key and writer for the badge.
 const KEEP_MS = 20_000;
 const edges = new Map<string, { at: number; changedAt: number }>();
 const wholeRows = new Map<string, { at: number; time: number }>();
@@ -549,6 +554,13 @@ export function rememberRow(memoryId: string, row: HitRow, serverMs: number, now
   const kept = { at: now, time: serverMs };
   wholeRows.set(byId(memoryId), kept);
   wholeRows.set(byRow(row), kept);
+  changed();
+}
+
+/** Forget a whole-row settle: a revoked attestation brings the row's notes back. */
+export function forgetRow(memoryId: string, row: HitRow): void {
+  wholeRows.delete(byId(memoryId));
+  wholeRows.delete(byRow(row));
   changed();
 }
 

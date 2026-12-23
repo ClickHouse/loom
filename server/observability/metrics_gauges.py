@@ -294,6 +294,13 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "{namespace}",
     ),
     (
+        "loom.sli.degraded_orgs",
+        "sli_degraded_orgs",
+        "Organizations over 10% server faults or slow successes in 15 minutes, "
+        "by reason, with at least 20 requests or 20 successes respectively",
+        "{organization}",
+    ),
+    (
         "loom.sli.namespace_check_time",
         "sli_namespace_check_time",
         "Unix time of the last successful namespace health check",

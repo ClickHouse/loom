@@ -98,8 +98,10 @@ def same_key_victims(
     undecided row disputes nothing. A live row retires only behind a new row of its
     own scope key (`fact_scope.scope_key` over `tags` and `session_id`, which both
     sides carry): an everywhere row and a session note of one key never retire each
-    other, and a live row whose tags were not read retires behind none."""
-    newest_by_key: dict[str, tuple[str, tuple[str, ...]]] = {}
+    other, and a live row whose tags were not read retires behind none. Nor does the same
+    text learned in another repository: the new row is not served there
+    (`fact_scope.covers_repositories`)."""
+    newest_by_key: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {}
     new_ids: set[str] = set()
     for r in new_rows:
         key = str(r.get("memory_key") or "")
@@ -111,7 +113,7 @@ def same_key_victims(
             newest_by_key.pop(key, None)
         else:
             scope = fact_scope.scope_key(r.get("tags") or (), str(r.get("session_id") or ""))
-            newest_by_key[key] = (mid, scope)
+            newest_by_key[key] = (r, scope)
     out: list[dict[str, Any]] = []
     for m in live_rows:
         key = str(m.get("memory_key") or "")
@@ -124,7 +126,10 @@ def same_key_victims(
         tags = m.get("tags")
         if tags is None or fact_scope.scope_key(tags, str(m.get("session_id") or "")) != scope:
             continue
-        out.append(victim(m, newest))
+        restated = str(m.get("value") or "") == str(newest.get("value") or "")
+        if restated and not fact_scope.covers_repositories(newest.get("tags") or (), tags):
+            continue
+        out.append(victim(m, str(newest["memory_id"])))
     return out
 
 

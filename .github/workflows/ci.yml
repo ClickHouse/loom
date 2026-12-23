@@ -964,6 +964,9 @@ jobs:
       # their tests are node:test files beside them.
       - name: node --test (hook scripts shared by the Claude Code and Codex plugins)
         run: node --test integrations/claude-code-plugin/tests/*.test.mjs
+      # Many sessions of hook processes, whose outcome no platform changes: this job alone runs them.
+      - name: node --test (labelled failures replayed through the recall hooks)
+        run: node --test integrations/claude-code-plugin/tests/replay/failures.test.mjs
       - name: node --test (grep shim)
         run: node --test integrations/grep-shim/tests/*.test.mjs
       - name: Cursor hook sample
@@ -1932,6 +1935,7 @@ jobs:
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
           tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
+          tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
           tests/integration/test_memory_get.py
           tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
@@ -1949,7 +1953,7 @@ jobs:
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_review_policy.py
           tests/integration/test_memory_by_id.py
-          tests/integration/test_label_lapse_reads.py::test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads
+          tests/integration/test_label_lapse_reads.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
@@ -1961,6 +1965,7 @@ jobs:
           tests/integration/test_governance_outbox_pg.py
           tests/integration/test_governance_journal_pg.py
           tests/integration/test_governance_journal_outage.py
+          tests/integration/test_reconcile_journal.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
