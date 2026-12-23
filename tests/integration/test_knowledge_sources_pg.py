@@ -164,6 +164,28 @@ async def test_names_by_id_read_each_known_source_from_postgres(ch: Any) -> None
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
 
 
+async def test_source_kinds_read_each_kind_from_postgres(ch: Any) -> None:
+    """A links read's node kinds: the registration one of the `(namespace, name)` pairs or
+    one of the source ids names, active or not, with its kind; a pair or id another org
+    registers, or one Postgres cannot store, names none."""
+    org, other = unique_org("sources-pg"), unique_org("sources-pg")
+    await sources.insert_source(_source(org), ch=ch)
+    runbooks = _source(org, namespace="ops", name="runbooks", kind="slack", source_id=OTHER_ID)
+    await sources.insert_source(dataclasses.replace(runbooks, active=False), ch=ch)
+    elsewhere = "00000000-0000-4000-8000-0000000000c3"
+    await sources.insert_source(
+        _source(other, name="notes", kind="notion", source_id=elsewhere), ch=ch
+    )
+
+    names = [(NS, "docs"), (NS, "notes"), (NS, "a\x00b")]
+    assert await sources.source_kinds(org, names, [], ch=ch) == [(NS, "docs", SOURCE_ID, "gdrive")]
+    assert await sources.source_kinds(org, [], [OTHER_ID, elsewhere, "a\x00b"], ch=ch) == [
+        ("ops", "runbooks", OTHER_ID, "slack")
+    ]
+    assert await sources.source_kinds(other, [(NS, "docs")], [SOURCE_ID], ch=ch) == []
+    assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
 async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
     org = unique_org("sources-pg")
     reg = PushRegistration(org, NS, "docs", SOURCE_ID, "gdrive", "g1", "fp", secret_enc="s")

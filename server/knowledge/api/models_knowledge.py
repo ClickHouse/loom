@@ -101,6 +101,7 @@ from server.knowledge.api.models_docset import (
     known_source_classes,
 )
 from server.knowledge.api.models_legal_holds import omit_none
+from server.knowledge.api.models_links import Graph, LinksRequest
 from server.knowledge.api.models_live_search import (
     KnowledgeLiveHit,
     KnowledgeLiveResults,
@@ -1411,6 +1412,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
+    # Linked items: relations, direction, depth, limit per item and cursor; strong links
+    # unless authority says otherwise. The answer's `graph` holds them; unset reads none.
+    # With `items` the items are read without links, and `ignored_args` names it.
+    links: LinksRequest | None = None
+
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
         # It names what a `reply_offset` counts: without one there is no page to count.
@@ -1900,8 +1906,10 @@ class DocumentAnswer(FetchEvidence):
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
 # What the answer of a read of several documents serves beside its items, the audience
-# echo included.
-_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut", "audience"})
+# echo and the `links` it did not read included.
+_ITEMS_ANSWER_FIELDS = frozenset(
+    {"found", "source_uri", "items", "truncated", "cut", "audience", "ignored_args"}
+)
 
 
 class FetchItemOut(DocumentAnswer):
@@ -1921,15 +1929,31 @@ class FetchItemOut(DocumentAnswer):
 class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
-    # `source_uri` '', `truncated`, `cut` and `audience` alone. Absent on a read of one
-    # document.
+    # `source_uri` '', `truncated`, `cut`, `audience` and `ignored_args` alone. Absent on
+    # a read of one document.
     items: list[FetchItemOut] | None = None
 
+    # Links, answered to a request that sent `links`
+    # The document's links the caller may read: the document and each linked item as
+    # nodes, each logical link once as an edge. Null when `links` was not sent.
+    graph: Graph | None = None
+    # The `links` fields served otherwise than sent: a deeper `depth` is read as 1.
+    applied: list[Applied] = Field(default_factory=list)
+    # The request fields this answer did not apply: `links` on a read at a past time, of
+    # a catalogue card or of several documents, and `links.as_of` and `links.derived`,
+    # which this server does not serve.
+    ignored_args: list[str] | None = None
+    # The caller's namespaces past the fan-out cap, whose links the graph does not read.
+    namespaces_unread_count: int | None = Field(default=None, ge=0)
+
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
-        if self.items is None:
-            data.pop("items", None)
-            return data
-        return project(data, _ITEMS_ANSWER_FIELDS)
+        # The links fields ride only on an answer to a request that sent `links`.
+        if self.items is not None:
+            return omit_none(project(data, _ITEMS_ANSWER_FIELDS), ("ignored_args",))
+        data.pop("items", None)
+        if not self.applied:
+            data.pop("applied", None)
+        return omit_none(data, ("graph", "ignored_args", "namespaces_unread_count"))
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):

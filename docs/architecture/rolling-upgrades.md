@@ -15861,6 +15861,29 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
+694. **A document chunk's vector is copied into `loom.chunk_ivf` once every replica runs
+     the table's migration** (`361_chunk_ivf.sql`; `vector_copy.COPY_MIGRATION`): the
+     migration adds the table, which no earlier build reads or writes. N writes a
+     chunk's copy row before its index row and the chunk, and only once
+     `instances.every_live_replica_at` says every live replica of the deployment runs
+     migration 361. N-1's erasure has no step for the table, so while N-1 serves, N
+     writes no copy row and an erasure N-1 runs leaves none behind. A process of N that
+     has seen the gate open, or that writes to a namespace whose copy slot is set or
+     whose copy state cannot be read, answers a chunk write it cannot copy with 503
+     `BACKEND_UNAVAILABLE` and stores nothing, rather than a chunk the copy lacks. A
+     workers child of N, which reads no replica list, reads it for its chunk writes
+     alone, so its read opens no other gate of the process. N's erasure, legal-hold
+     release, purges and retention reach the table from its first row. N's embedding
+     rebuild stages the table (`derive_copy`), so its table list differs from N-1's and
+     each build refuses a rebuild the other planned: change or reset the embedder only
+     once every replica runs N
+     ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
+     Before a rollback, stop the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
+     checks that a document N adds beside N-1 has no copy row and that one N adds once
+     N-1 stops has one for each chunk that carries a vector.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

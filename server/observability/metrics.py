@@ -78,6 +78,8 @@ _links_refused: Any = None
 _vocabulary_reads: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
+_link_read_seconds: Any = None
+_links_unresolved: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -397,7 +399,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
-    global _links_deferred
+    global _links_deferred, _link_read_seconds, _links_unresolved
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -448,6 +450,19 @@ def _init_memory_instruments(meter: Any) -> None:
         description="Links refused at write, by reason",
         unit="1",
     )
+    # A links read of `knowledge.get`, by depth, and per read the share of its served
+    # links of each relation whose other end is an entity no item answers.
+    _link_read_seconds = meter.create_histogram(
+        name="loom.links.read",
+        description="Seconds one links read took, by depth",
+        unit="s",
+    )
+    _links_unresolved = meter.create_histogram(
+        name="loom.links.unresolved_ratio",
+        description="Served links of one relation whose other end is unresolved, per read",
+        unit="1",
+    )
+
     # Link rows an owner's write stored, by relation (a seed relation's name, `other` for
     # a namespace's own) and authority; and the document waves whose links were deferred.
     _links_written = meter.create_counter(
@@ -2639,6 +2654,17 @@ def record_vocabulary_read(read: str, result: str) -> None:
 
 
 @public_only
+def record_link_read(seconds: float, *, depth: int) -> None:
+    """Record one links read's time by its depth, a small whole number. Never raises."""
+    if _link_read_seconds is None:
+        return
+    try:
+        _link_read_seconds.record(float(seconds), attributes={"depth": str(int(depth))})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_links_written(written: Mapping[tuple[str, str], int]) -> None:
     """Count stored link rows by (relation, authority), both bounded. Never raises."""
     if _links_written is None:
@@ -2659,6 +2685,19 @@ def record_links_deferred(n: int) -> None:
         return
     try:
         _links_deferred.add(int(n))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_links_unresolved(relation: str, ratio: float) -> None:
+    """Record the unresolved share of one read's served links of `relation`: a relation
+    every namespace starts with, or `other` for one a namespace registered, so the label
+    stays bounded. Never raises."""
+    if _links_unresolved is None:
+        return
+    try:
+        _links_unresolved.record(float(ratio), attributes={"relation": str(relation)[:64]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

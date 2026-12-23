@@ -4579,6 +4579,14 @@ settings:
   # `links_capped`, not stored. [live]
   # knowledge_links_per_item_max: 2000
 
+  # The links one read page takes per address key of an item, past the links a read
+  # wants, 10 to 100,000: a larger page reads a busy item in fewer statements. [live]
+  # knowledge_links_hub_degree: 200
+
+  # The most nodes one links read answers, the item read included, 100 to 20,000; past
+  # it the graph is cut with reason `nodes` and a `next` that reads on. [live]
+  # knowledge_links_traverse_max_nodes: 2500
+
   # Days a retired entity record still resolves its address, 1 to 3,650; a record
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
@@ -7522,8 +7530,9 @@ settings:
   # with no turn of the thread left; ClickHouse-only keeps them. [restart]
   # retention_conversations_days: 0
 
-  # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are
-  # in use: a table TTL deletes rows a hold keeps. [restart]
+  # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf`) are kept; 0 =
+  # forever. Leave it unset while legal holds are in use: a table TTL deletes rows a
+  # hold keeps. [restart]
   # retention_chunks_days: 0
 
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.

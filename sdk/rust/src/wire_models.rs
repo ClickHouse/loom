@@ -3151,6 +3151,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_turns", ""),
             ("items", "items"),
             ("lines", ""),
+            ("links", ""),
             ("machine_authored", ""),
             ("reply_unit", ""),
             ("turns_cursor", ""),
@@ -7897,6 +7898,150 @@ pub struct FetchItemOut {
     pub deferred: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphNodeState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NodeCutReason {
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "hub")]
+    Hub,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NodeCut {
+    pub reason: NodeCutReason,
+    #[serde(default = "default_node_cut_remaining")]
+    pub remaining: Option<Integer>,
+    pub next: NextCall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GraphNode {
+    pub address: String,
+    #[serde(default = "default_graph_node_title")]
+    pub title: String,
+    pub kind: String,
+    #[serde(default = "default_graph_node_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_graph_node_source_class")]
+    pub source_class: Option<String>,
+    pub state: GraphNodeState,
+    pub hop: Integer,
+    #[serde(default = "default_graph_node_moved_from")]
+    pub moved_from: Option<String>,
+    #[serde(default = "default_graph_node_hub")]
+    pub hub: Option<bool>,
+    #[serde(default = "default_graph_node_degree")]
+    pub degree: Option<Integer>,
+    #[serde(default = "default_graph_node_degree_bounded")]
+    pub degree_bounded: Option<bool>,
+    #[serde(default = "default_graph_node_truncated")]
+    pub truncated: Option<bool>,
+    #[serde(default = "default_graph_node_cut")]
+    pub cut: Option<NodeCut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphEdgeDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphEdgeAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "lead")]
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphEdgeBasis {
+    #[serde(rename = "declared")]
+    Declared,
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "inferred")]
+    Inferred,
+    #[serde(rename = "decided")]
+    Decided,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Validity {
+    #[serde(default = "default_validity_from")]
+    pub from: Option<String>,
+    #[serde(default = "default_validity_to")]
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    pub direction: GraphEdgeDirection,
+    pub authority: GraphEdgeAuthority,
+    pub basis: GraphEdgeBasis,
+    pub asserters: Vec<String>,
+    #[serde(default = "default_graph_edge_attributes")]
+    pub attributes: std::collections::HashMap<String, String>,
+    #[serde(default = "default_graph_edge_validity")]
+    pub validity: Validity,
+    pub hop: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GraphCutReason {
+    #[serde(rename = "nodes")]
+    Nodes,
+    #[serde(rename = "reply_budget")]
+    ReplyBudget,
+    #[serde(rename = "transport_ceiling")]
+    TransportCeiling,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GraphCut {
+    pub reason: GraphCutReason,
+    pub next: NextCall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    #[serde(default = "default_graph_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_graph_cut")]
+    pub cut: Option<GraphCut>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeGetOutput {
@@ -8038,6 +8183,14 @@ pub struct KnowledgeGetOutput {
     pub hold_ids: Option<Vec<String>>,
     #[serde(default = "default_knowledge_get_output_items")]
     pub items: Option<Vec<FetchItemOut>>,
+    #[serde(default = "default_knowledge_get_output_graph")]
+    pub graph: Option<Graph>,
+    #[serde(default = "default_knowledge_get_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_get_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_get_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8166,6 +8319,146 @@ pub enum KnowledgeGetInputMachineAuthored {
 pub enum KnowledgeGetInputDraft {
     #[serde(rename = "mine")]
     Mine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinksRequestDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinksRequestAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinksRequest {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<LinksRequestDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<LinksRequestAuthority>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub depth: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub limit: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for LinksRequest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl LinksRequest {
+    pub fn new() -> Self {
+        Self {
+            relations: None,
+            direction: None,
+            authority: None,
+            depth: None,
+            limit: None,
+            as_of: None,
+            derived: None,
+            cursor: None,
+        }
+    }
+    pub fn relations(mut self, relations: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.relations = Some(Some(relations.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn direction(mut self, direction: LinksRequestDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn authority(mut self, authority: LinksRequestAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+    pub fn depth(mut self, depth: impl Into<Integer>) -> Self {
+        self.depth = Some(depth.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(Some(limit.into()));
+        self
+    }
+    pub fn limit_null(mut self) -> Self {
+        self.limit = Some(None);
+        self
+    }
+    pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
+        self.as_of = Some(Some(as_of.into()));
+        self
+    }
+    pub fn as_of_null(mut self) -> Self {
+        self.as_of = Some(None);
+        self
+    }
+    pub fn derived(mut self, derived: bool) -> Self {
+        self.derived = Some(derived);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8314,6 +8607,12 @@ pub struct KnowledgeGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub links: Option<Option<LinksRequest>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeGetInput {
@@ -8347,6 +8646,7 @@ impl KnowledgeGetInput {
             machine_authored: None,
             draft: None,
             draft_id: None,
+            links: None,
             include_per_item: None,
         }
     }
@@ -8500,6 +8800,14 @@ impl KnowledgeGetInput {
     }
     pub fn draft_id_null(mut self) -> Self {
         self.draft_id = Some(None);
+        self
+    }
+    pub fn links(mut self, links: LinksRequest) -> Self {
+        self.links = Some(Some(links));
+        self
+    }
+    pub fn links_null(mut self) -> Self {
+        self.links = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -141784,6 +142092,66 @@ fn default_fetch_item_out_deferred() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_get_output_items() -> Option<Vec<FetchItemOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_graph_node_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_graph_node_source_class() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_moved_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_hub() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_degree() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_degree_bounded() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_truncated() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_node_cut_remaining() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_cut() -> Option<NodeCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_edge_attributes() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_validity_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_validity_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_edge_validity() -> Validity {
+    serde_json::from_str("{\"from\":null,\"to\":null}").expect("schema default")
+}
+fn default_graph_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_graph_cut() -> Option<GraphCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_graph() -> Option<Graph> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_get_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_namespaces_unread_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_audience() -> Option<String> {
