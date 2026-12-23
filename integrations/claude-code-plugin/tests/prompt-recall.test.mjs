@@ -1715,6 +1715,14 @@ test("a pointer names the stored key where its brackets escape it", () => {
   assert.equal(pointerOf(`${cite}#doc-1`, `${at("doc-1")} "Use it." (#${key})`), `${at("doc-1")} Use it. (#${key})`);
   const plain = "- [memory:ns/k#a%20b by=ann] Use it.";
   assert.equal(pointerOf("memory:ns/k#a b", plain), plain);
+  // No other row than a memory's has one: a `#` is the key's own.
+  const decisions = {
+    section: "decisions",
+    label: "governance.decisions",
+    rendered: "- [ns/my%20store#2 by=ann] 2026-01-02 pick a store",
+    citations: ["decision:ns/my store#2"],
+  };
+  assert.equal(pointersOf(asPointers({ blocks: [decisions] }).text).lines[1], `${decisions.rendered} (#my store#2)`);
   // The block prints `<` and `>` escaped, a citation does not.
   assert.equal(
     pointerOf("memory:ns/a<b", "- [memory:ns/a&lt;b by=ann] Use it."),
@@ -1723,6 +1731,39 @@ test("a pointer names the stored key where its brackets escape it", () => {
   // A key with a line break would open a line of its own.
   const broken = "- [memory:ns/a%0A- by=ann] Use it.";
   assert.equal(pointerOf("memory:ns/a\n-", broken), broken);
+});
+
+test("a pointer names the key of a row with a source resource only where the server's line does", () => {
+  const cut = `"${"word ".repeat(60)}`;
+  const mark = (key) =>
+    ` [cut here: memory.get(namespace="ns", memory_key=${key}, agent="ann") reads the whole record]`;
+  // `my key#2` can be a key, or the key `my key` with the resource `2`: the call of a cut line tells.
+  for (const [row, key] of [
+    ["my key#doc-1", "my key"],
+    ["my key#2#doc-1", "my key#2"],
+    ["my key#2", "my key#2"],
+  ]) {
+    const label = `- [memory:ns/${row.replace(" ", "%20")} by=ann]`;
+    const at = (text) => pointerOf(`memory:ns/${row}`, `${label} ${text}`);
+    const pointer = at(`${cut}${mark(JSON.stringify(key))}`);
+    assert.ok(pointer.length <= 160 && pointer.endsWith(`word ... (#${key})`), pointer);
+    // With the key behind the text too, it is named once.
+    assert.equal(at(`"Use it." (#${key})${mark(JSON.stringify(key))}`), `${label} Use it. (#${key})`);
+    // The end of a text of several lines names it, before the words to check.
+    for (const end of [` (#${key})`, mark(JSON.stringify(key))]) {
+      assert.equal(at(`Use it\n  twice.${end}\n  Check the number 40`), `${label} Use it (#${key})`);
+    }
+    // A cut line that names no key: neither does the pointer.
+    for (const end of ["", " [cut here]", mark('"another key"')]) {
+      const unnamed = at(`${cut}${end}`);
+      assert.ok(unnamed.startsWith(label) && unnamed.endsWith("word ..."), unnamed);
+    }
+  }
+  // The call writes `<` and `>` its own way, the block another.
+  assert.equal(
+    pointerOf("memory:ns/a<b c#d", `- [memory:ns/a&lt;b%20c#d by=ann] "Use it.${mark('"a\\u003cb c"')}`),
+    "- [memory:ns/a&lt;b%20c#d by=ann] Use it. (#a&lt;b c)",
+  );
 });
 
 test("a line the server cut inside its brackets has no pointer", () => {

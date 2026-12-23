@@ -625,20 +625,20 @@ const callValue = (value) =>
  *  follow the key at a `#` (`<key>#<resource>`), and a key can hold a `#` of its own. */
 const rowKeys = (row) => [row, ...[...row.matchAll(/#/g)].map((found) => row.slice(0, found.index))];
 
-/** The server's mark that ends `text`, as [the line before it, its call], when the call
- *  opens with the namespace and key of the row `key` cites (`memory:<namespace>/<key>`,
- *  or `memory:<namespace>/<key>#<resource>` for a row with a source resource), as the
- *  server's does; null otherwise: a mark that names another row, or no call, is the
- *  record's own text (a quoted line). */
+/** The server's mark that ends `text`, as [the line before it, its call, the key the call
+ *  names], when the call opens with the namespace and key of the row `key` cites
+ *  (`memory:<namespace>/<key>`, or `memory:<namespace>/<key>#<resource>` for a row with a
+ *  source resource), as the server's does; null otherwise: a mark that names another row,
+ *  or no call, is the record's own text (a quoted line). */
 function serverRest(text, key) {
   const rest = text.match(SERVER_REST);
   const row = String(key).match(/^memory:([^/]*)\/(.+)$/s);
   if (!rest || !row) return null;
-  const named = rowKeys(row[2]).some((k) => {
+  const named = rowKeys(row[2]).find((k) => {
     const head = `memory.get(namespace=${callValue(row[1])}, memory_key=${callValue(k)}`;
     return rest[2] === `${head})` || rest[2].startsWith(`${head}, `);
   });
-  return named ? [rest[1], rest[2]] : null;
+  return named ? [rest[1], rest[2], named] : null;
 }
 
 /** `text`, one record's line, in at most `max` characters, as a record that is
@@ -721,19 +721,36 @@ function storedText(text) {
   }
 }
 
+/** The stored key of the record `line` prints, as the block writes it: the row its citation
+ *  `key` names. A `#` in a memory's row can be the key's own or open a source resource, so there
+ *  the key is the one the server ends the text with: in the call of its mark, or as ` (#<key>)`,
+ *  on the text's last line, which a meeting decision's words to check can follow. "" when that
+ *  names none, for a turn or a procedure, and for a row with a line break, since the rest of it
+ *  would stand as a line of its own. */
+function storedKey(line, key) {
+  const [, plane, cited] = key.match(/^(memory|decision):[^/]*\/(.+)$/) || [];
+  // The server writes `<` and `>` this way in all of a block's text, not in a citation.
+  const inBlock = (text) => text.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const row = inBlock(cited || "");
+  if (plane !== "memory" || !row.includes("#")) return row;
+  const keys = rowKeys(row);
+  const named = line.split("\n").map((said) => {
+    const text = said.slice(0, said.match(LINE_END).index);
+    const called = serverRest(text, key)?.[2];
+    return called ? inBlock(called) : keys.find((k) => text.endsWith(` (#${k})`));
+  });
+  return named.findLast(Boolean) || "";
+}
+
 /** `text`, a record's after its labels, as [the text without the key it can end with, that
  *  key as ` (#<key>)` when the brackets `cited` show it only escaped, else ""]: a read takes
- *  the stored key. `key` is the record's citation. A key with a line break stays escaped,
- *  since the rest of it would stand as a line of its own. */
-function splitKey(text, key, cited) {
-  const [, row] = key.match(/^(?:memory|decision):[^/]*\/(.+)$/) || [];
-  if (!row) return [text, ""];
-  // The server writes `<` and `>` this way in all of a block's text, not in a citation.
-  const keys = rowKeys(row.replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
-  const last = keys.find((k) => text.endsWith(` (#${k})`));
+ *  the key as stored (storedKey, "" when it is not known). */
+function splitKey(text, stored, cited) {
+  if (!stored) return [text, ""];
+  const named = ` (#${stored})`;
   // To its end: the escape of a last `%` is `%25`, which opens with the key as stored.
-  const shown = (last ? [last] : keys).some((k) => [" ", "]", "#"].some((end) => cited.includes(`/${k}${end}`)));
-  return [last ? text.slice(0, -` (#${last})`.length) : text, shown ? "" : ` (#${last || keys[0]})`];
+  const shown = [" ", "]", "#"].some((end) => cited.includes(`/${stored}${end}`));
+  return [text.endsWith(named) ? text.slice(0, -named.length) : text, shown ? "" : named];
 }
 
 /** The first sentence of `text`, on one line. The number that opens a list (`1. `) ends no
@@ -788,7 +805,7 @@ function pointerLine(line, key) {
     if (key.startsWith("procedure:")) return `- [${key}`;
     return mine ? `${cite} by=you` : cite;
   });
-  const [text, named] = splitKey(rest.slice(served.length).replace(CODE_NOTE, ""), key, cited);
+  const [text, named] = splitKey(rest.slice(served.length).replace(CODE_NOTE, ""), storedKey(line, key), cited);
   const head = `${cited} ${served}${disputed ? `${disputed} ` : ""}`;
   const room = POINTER_LINE - head.length - named.length;
   const said = room < POINTER_TEXT_MIN ? "" : cutSentence(firstSentence(storedText(text).trim(), decision), room);

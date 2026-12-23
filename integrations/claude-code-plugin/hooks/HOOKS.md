@@ -1885,8 +1885,12 @@ in.
   meeting decision's words to check, which the full record has. A
   procedure's line carries its citation in place of its name. A key that the
   brackets percent-escape stands as stored at the end of the line, as in
-  ` (#my key)`; in the citation of a record with a source resource the key
-  is the part before `#<resource>`. The block is followed by
+  ` (#my key)`. A memory with a source resource is cited as
+  `<key>#<resource>`, and a key can hold a `#` of its own, so the brackets
+  alone do not tell where the key ends: with a `#` in them, the escaped key
+  is the one that the server's line ends with or that the `memory.get` call
+  of its cut mark names, and with neither the line ends with no key. The
+  block is followed by
   `Read one in full with loom_memory_get (namespace and key are in the brackets).`,
   so `pointers` needs that tool in the session's toolset. The lines and that
   sentence take 700 characters at most, within
