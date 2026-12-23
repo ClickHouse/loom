@@ -14,6 +14,8 @@ memory tables and reads the vector leg before and after; `fleet` sends `memory.s
 loop at a fixed rate over several servers; `parts` inserts a flush's rows into the memory
 tables from several loops at a flush's pace, with no server; `drain` times the
 publication lanes' passes over a staged backlog in this process (`bench/scale_drain.py`);
+`run-reads` writes days of a run's record of the namespaces it read and reports its size
+(`bench/scale_run_reads.py`);
 `authority` rewrites the recorded storage authority (`loom.storage_authority`,
 `loom.authority`), so it is only for stores of the harness's own.
 
@@ -1743,9 +1745,10 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--out", required=True)
     a = sub.add_parser("authority", help="switch this private deployment's recorded authority")
     a.add_argument("--to", choices=("clickhouse", "postgres"), required=True)
-    from bench import scale_drain
+    from bench import scale_drain, scale_run_reads
 
     scale_drain.add_parser(sub, _number)
+    scale_run_reads.add_parser(sub)
     args = p.parse_args(argv)
     {
         "load-ch": load_ch,
@@ -1758,6 +1761,7 @@ def main(argv: list[str] | None = None) -> int:
         "fleet": fleet,
         "parts": publish_parts,
         "drain": scale_drain.drain,
+        "run-reads": scale_run_reads.run,
     }[args.cmd](args)
     return 0
 

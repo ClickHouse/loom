@@ -98,12 +98,14 @@ COLD_WAIT_S: Final = 0.25
 SLICE_S: Final = 0.1
 # not a setting: the longest statement of a build
 STATEMENT_S: Final = 2.0
-# not a setting: the rows a build lists, the 4,000 provenance-and-conflicts.md states, and
-# those one slice of it judges together
+# not a setting: the rows a build lists, the 4,000 provenance-and-conflicts.md states
 ROWS_READ: Final = 4_000
+# not a setting: the rows one slice of a build judges together. A build ends with the same
+# list for any slice: the slice sizes only the statements of one round and how often a
+# build caches what it reached
 BUILD_SLICE: Final = 300
 # not a setting: the newest replaced decisions that dropped a name a list keeps, the 2,000
-# history-and-provenance.md states; an older one marks nothing
+# provenance-and-conflicts.md states; an older one marks nothing
 REPLACEMENTS_MAX: Final = 2_000
 # not a setting: the newest replaced texts of one row, and the pairs of texts one thread
 # hop compares
@@ -117,8 +119,8 @@ NAMING_MAX: Final = 8
 # not a setting: the rows of a page one confirmation reads, so it fits the slice `SLICE_S` gives
 ROWS_MAX: Final = 20
 # not a setting: the newest candidates of one row a confirmation checks; `names_replaced_more`
-# counts the rest of these 20 past the 3 shown (history-and-provenance.md), so changing it
-# changes what a client reads
+# counts those confirmed past the `SHOWN_MAX` shown (history-and-provenance.md), so changing
+# it changes what a client reads
 CANDIDATES_MAX: Final = 20
 # not a setting: the marks `names_replaced` carries, at most 3 as the op reference states
 SHOWN_MAX: Final = 3

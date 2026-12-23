@@ -3902,3 +3902,67 @@ def test_the_sync_write_runs_in_the_builds_tree_and_reads_its_last_line(
     assert sent["cmd"][1:3] == ["-c", mixed_version.SYNC_WRITE]
     assert sent["cmd"][3:] == ["org", "ns", "gate-keys", uri, "error 62"]
     compile(mixed_version.SYNC_WRITE, "sync_write", "exec")
+
+
+@pytest.mark.parametrize(
+    ("carried", "rows", "base_answer", "failures"),
+    [
+        pytest.param((), "0", {"run_id": "r2", "ignored_args": ["parent_run"]}, 0, id="waits"),
+        pytest.param((), "2", {"run_id": "r2", "ignored_args": ["parent_run"]}, 1, id="recorded"),
+        pytest.param((), "0", {"run_id": "r2", "ignored_args": []}, 1, id="parent-applied"),
+        pytest.param(
+            (),
+            "0",
+            {"run_id": "r2", "ignored_args": ["parent_run"], "parent_run": "r1"},
+            1,
+            id="parent-linked",
+        ),
+        pytest.param(("373_run_reads.sql",), "5", {}, 0, id="base-carries-the-table"),
+    ],
+)
+def test_n_records_no_run_read_while_a_base_build_without_the_table_serves(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    rows: str,
+    base_answer: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when N records a run's read or refuses a writing bot's read beside a base
+    build without the table, or when the base build applies `parent_run` or does not name
+    it in `ignored_args`; asks nothing of a base build that carries the table."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    calls: list[tuple[str, str, dict[str, object], dict[str, str] | None]] = []
+
+    def n_call(
+        token: str, op: str, body: dict[str, object], headers: dict[str, str] | None = None
+    ) -> dict[str, object]:
+        calls.append(("N", op, body, headers))
+        return {"memory": {"memory_key": body.get("memory_key")}}
+
+    def call(build: str, op: str, body: dict[str, object], token: str | None = None) -> object:
+        calls.append((build, op, body, None))
+        return {"run_id": "r1"} if build == "N" else base_answer
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(tree=tmp_path),
+        "N": SimpleNamespace(call=n_call),
+    }
+    scenario.org, scenario.failures, scenario.token, scenario.ch_port = "org", [], "t", 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", lambda port, query, params=None: rows)
+    scenario.run_reads_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert calls == []
+        return
+    assert ("N", "memory.get") in {(b, op) for b, op, _, _ in calls}
+    read = next(c for c in calls if c[1] == "memory.get")
+    assert read[3] == {"X-Loom-Run-Id": "r1"}
+    begun = next(c for c in calls if c[0] == "N-1")
+    assert begun[1] == "run.begin" and begun[2]["parent_run"] == "r1"

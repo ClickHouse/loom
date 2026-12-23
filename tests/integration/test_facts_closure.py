@@ -1,7 +1,8 @@
 """`facts.traverse` with `closure` against ClickHouse: the relation a namespace marks
 transitive, followed from a seed in each direction through the facts memories state, with
-the chain behind each node, and with and without the support test. An alias walks as the
-relation's name and the inverse the other way. A relation the namespace does not mark
+the chain behind each node under the name asked, and with and without the support test. An
+alias walks as the relation's name and the inverse the other way, and the facts stored
+under the inverse are walked from the other end. A relation the namespace does not mark
 transitive is refused with the command that marks it. Each test writes through the
 handlers in its own org."""
 
@@ -18,7 +19,7 @@ from server.memory.domain.graph_relink import Cursor
 from tests.integration._resources import unique_org
 
 NS = "closure"
-DEPENDS = "depend_on"  # what the triple writer stores for depends_on
+DEPENDS = "depends_on"  # served under its name; the triple writer stores `depend_on`
 
 
 @pytest.fixture
@@ -212,7 +213,8 @@ async def test_a_relation_not_marked_transitive_is_refused(org: str) -> None:
 
 async def test_an_alias_walks_as_its_name_and_the_inverse_the_other_way(org: str) -> None:
     # Fails when a closure over an alias or the inverse is refused, a hop reads only the
-    # spelling sent, or the inverse walks the direction it was sent.
+    # spelling sent, or the inverse walks the direction it was sent. Each edge is served
+    # under the name of the spelling asked, read in its orientation.
     await _relation(org, "depends_on", transitive=True, aliases=["requires"], inverse="needed_by")
     await _states(org, "deps/checkout", ("checkout", "depends_on", "cart"))
     await _states(org, "deps/cart", ("cart", "requires", "pricing"))
@@ -225,13 +227,59 @@ async def test_an_alias_walks_as_its_name_and_the_inverse_the_other_way(org: str
         "pricing": (
             2,
             ["checkout", "cart", "pricing"],
-            [("checkout", "cart", DEPENDS, "out"), ("cart", "pricing", "requir", "out")],
+            [("checkout", "cart", DEPENDS, "out"), ("cart", "pricing", DEPENDS, "out")],
         ),
     }
+    assert out.nodes[1].relation_stored == "requir"
     assert _reached(await _closure(org, "out", relation="depends_on")) == _reached(out)
     needed_by = await _closure(org, "out", relation="needed_by")
     assert _reached(needed_by) == {
-        "payment": (1, ["checkout", "payment"], [("checkout", "payment", DEPENDS, "in")]),
-        "billing": (1, ["checkout", "billing"], [("checkout", "billing", "requir", "in")]),
+        "payment": (1, ["checkout", "payment"], [("checkout", "payment", "needed_by", "out")]),
+        "billing": (1, ["checkout", "billing"], [("checkout", "billing", "needed_by", "out")]),
     }
-    assert _reached(await _closure(org, "in", relation="needed_by")) == _reached(out)
+    assert {(n.via_inverse, n.read_from) for n in needed_by.nodes} == {(True, "depends_on")}
+    reaching = await _closure(org, "in", relation="needed_by")
+    assert {n.entity: (n.hop, n.path) for n in reaching.nodes} == {
+        n.entity: (n.hop, n.path) for n in out.nodes
+    }
+
+
+async def test_a_closure_walks_the_facts_stored_under_the_inverse(org: str, support: bool) -> None:
+    # Fails when a hop reads the facts stored under the relation's name and aliases alone:
+    # `payment needed_by checkout` states `checkout depends_on payment`.
+    await _relation(org, "depends_on", transitive=True, inverse="needed_by")
+    await _states(org, "deps/checkout", ("checkout", "depends_on", "cart"))
+    await _states(org, "deps/payment", ("payment", "needed_by", "cart"))
+    await _states(org, "deps/ledger", ("ledger", "needed_by", "payment"))
+
+    out = await _closure(org, "out")
+    assert _reached(out) == {
+        "cart": (1, ["checkout", "cart"], [("checkout", "cart", DEPENDS, "out")]),
+        "payment": (
+            2,
+            ["checkout", "cart", "payment"],
+            [("checkout", "cart", DEPENDS, "out"), ("cart", "payment", DEPENDS, "out")],
+        ),
+        "ledger": (
+            3,
+            ["checkout", "cart", "payment", "ledger"],
+            [
+                ("checkout", "cart", DEPENDS, "out"),
+                ("cart", "payment", DEPENDS, "out"),
+                ("payment", "ledger", DEPENDS, "out"),
+            ],
+        ),
+    }
+    marks = {n.entity: (n.via_inverse, n.read_from, n.relation_stored) for n in out.nodes}
+    assert marks == {
+        "cart": (False, None, None),
+        "payment": (True, "needed_by", "need_by"),
+        "ledger": (True, "needed_by", "need_by"),
+    }
+    # Asked by the inverse, the same facts read as stated.
+    reaching = await _closure(org, "in", relation="needed_by")
+    assert [(n.entity, n.via_relation, n.via_direction, n.via_inverse) for n in reaching.nodes] == [
+        ("cart", "needed_by", "in", True),
+        ("payment", "needed_by", "in", False),
+        ("ledger", "needed_by", "in", False),
+    ]

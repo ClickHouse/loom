@@ -44,6 +44,8 @@ def _args(key: Path) -> argparse.Namespace:
         reads_as=[],
         audience_groups=[],
         dry_run=False,
+        companion_writer="",
+        declares_derivation=False,
         replace=False,
         clear_flags=False,
     )

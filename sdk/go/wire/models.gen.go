@@ -9126,6 +9126,9 @@ type FactRow struct {
 	Stale            *bool            `json:"stale,omitempty"`
 	Current          *bool            `json:"current,omitempty"`
 	NotCurrentReason Optional[string] `json:"not_current_reason,omitempty"`
+	ViaInverse       *bool            `json:"via_inverse,omitempty"`
+	ReadFrom         Optional[string] `json:"read_from,omitempty"`
+	RelationStored   Optional[string] `json:"relation_stored,omitempty"`
 }
 
 // FactsExpireByAdapterInput is the request to facts.expire_by_adapter.
@@ -21824,13 +21827,16 @@ type PartOut struct {
 
 // PathEdge is a model used by Loom operations.
 type PathEdge struct {
-	EntityA   string           `json:"entity_a"`
-	EntityB   string           `json:"entity_b"`
-	Relation  *string          `json:"relation,omitempty"`
-	Direction *string          `json:"direction,omitempty"`
-	CoOccur   int64            `json:"co_occur"`
-	ValidFrom Optional[string] `json:"valid_from,omitempty"`
-	ValidTo   Optional[string] `json:"valid_to,omitempty"`
+	EntityA        string           `json:"entity_a"`
+	EntityB        string           `json:"entity_b"`
+	Relation       *string          `json:"relation,omitempty"`
+	Direction      *string          `json:"direction,omitempty"`
+	CoOccur        int64            `json:"co_occur"`
+	ValidFrom      Optional[string] `json:"valid_from,omitempty"`
+	ValidTo        Optional[string] `json:"valid_to,omitempty"`
+	ViaInverse     *bool            `json:"via_inverse,omitempty"`
+	ReadFrom       Optional[string] `json:"read_from,omitempty"`
+	RelationStored Optional[string] `json:"relation_stored,omitempty"`
 }
 
 // PathsHeader is a model used by Loom operations.
@@ -23997,6 +24003,7 @@ type RunBeginInput struct {
 	BaseCommit      *string                     `json:"base_commit,omitempty"`
 	TaskID          *string                     `json:"task_id,omitempty"`
 	Presence        Optional[string]            `json:"presence,omitempty"`
+	ParentRun       *string                     `json:"parent_run,omitempty"`
 }
 
 // RunBeginOutput is the response from run.begin.
@@ -24009,6 +24016,7 @@ type RunBeginOutput struct {
 	Status      *string            `json:"status,omitempty"`
 	StartedAt   string             `json:"started_at"`
 	Next        *string            `json:"next,omitempty"`
+	ParentRun   *string            `json:"parent_run,omitempty"`
 }
 
 // RunCode is a model used by Loom operations.
@@ -27991,21 +27999,24 @@ type TransferListOutput struct {
 
 // TraversalNode is a model used by Loom operations.
 type TraversalNode struct {
-	Entity           string          `json:"entity"`
-	Spellings        *[]string       `json:"spellings,omitempty"`
-	Hop              int64           `json:"hop"`
-	CumulativeWeight float64         `json:"cumulative_weight"`
-	ViaCoOccur       int64           `json:"via_co_occur"`
-	Hub              *bool           `json:"hub,omitempty"`
-	Degree           *int64          `json:"degree,omitempty"`
-	ViaRelation      *string         `json:"via_relation,omitempty"`
-	ViaDirection     *string         `json:"via_direction,omitempty"`
-	ViaProvenance    *string         `json:"via_provenance,omitempty"`
-	ValidFrom        *string         `json:"valid_from,omitempty"`
-	ValidTo          *string         `json:"valid_to,omitempty"`
-	CommunityID      Optional[int64] `json:"community_id,omitempty"`
-	Path             *[]string       `json:"path,omitempty"`
-	Chain            *[]PathEdge     `json:"chain,omitempty"`
+	Entity           string           `json:"entity"`
+	Spellings        *[]string        `json:"spellings,omitempty"`
+	Hop              int64            `json:"hop"`
+	CumulativeWeight float64          `json:"cumulative_weight"`
+	ViaCoOccur       int64            `json:"via_co_occur"`
+	Hub              *bool            `json:"hub,omitempty"`
+	Degree           *int64           `json:"degree,omitempty"`
+	ViaRelation      *string          `json:"via_relation,omitempty"`
+	ViaDirection     *string          `json:"via_direction,omitempty"`
+	ViaInverse       *bool            `json:"via_inverse,omitempty"`
+	ReadFrom         Optional[string] `json:"read_from,omitempty"`
+	RelationStored   Optional[string] `json:"relation_stored,omitempty"`
+	ViaProvenance    *string          `json:"via_provenance,omitempty"`
+	ValidFrom        *string          `json:"valid_from,omitempty"`
+	ValidTo          *string          `json:"valid_to,omitempty"`
+	CommunityID      Optional[int64]  `json:"community_id,omitempty"`
+	Path             *[]string        `json:"path,omitempty"`
+	Chain            *[]PathEdge      `json:"chain,omitempty"`
 }
 
 // TriedEntry is a model used by Loom operations.

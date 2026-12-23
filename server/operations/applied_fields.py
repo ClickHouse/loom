@@ -381,6 +381,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
+    # A server a release behind opens the run without linking it to the run it continues,
+    # and names `parent_run` in `ignored_args`; one that links it echoes it.
+    "run.begin": {"parent_run": "parent_run"},
     # A window and the tag fields, as for memory.search; `include_turns` as for
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
