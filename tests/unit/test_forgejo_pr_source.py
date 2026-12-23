@@ -401,10 +401,10 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
     assert {q.url.path.rsplit("/", 1)[-1] for q in calls} <= {"pulls", "files"}
     assert all(str(q.url).startswith(API) for q in calls)
     newest = max(forgejo._parse_dt(p["updated_at"]) or datetime.min for p in pulls if p["merged"])
-    assert repo.set_state.call_args.args[2:] == (
-        "pr_cursor",
-        f"{newest.isoformat()}|forgejo.example.org/acme/widgets",
-    )
+    assert [c.args[2:] for c in repo.set_state.call_args_list[-2:]] == [
+        ("pr_cursor", newest.isoformat()),
+        ("pr_cursor_repo", "forgejo.example.org/acme/widgets"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -635,10 +635,10 @@ async def test_the_worker_reads_past_ten_pages_of_other_branches_to_its_cursor()
     assert result.errors == []
     _table, written = repo.insert_rows.call_args_list[0].args
     assert sorted(x["pr_number"] for x in written) == [9001, 9002]
-    assert repo.set_state.call_args.args[2:] == (
-        "pr_cursor",
-        "2026-11-20T12:00:00|forgejo.example.org/acme/widgets",
-    )
+    assert [c.args[2:] for c in repo.set_state.call_args_list[-2:]] == [
+        ("pr_cursor", "2026-11-20T12:00:00"),
+        ("pr_cursor_repo", "forgejo.example.org/acme/widgets"),
+    ]
 
     # A budget keeps the oldest PRs, so the cursor never passes one left unread.
     since = datetime(2026, 11, 1)

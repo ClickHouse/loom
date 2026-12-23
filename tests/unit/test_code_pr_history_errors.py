@@ -530,9 +530,10 @@ async def test_sync_repo_enqueues_after_trailers() -> None:
         assert await w._sync_repo(_Cfg(), repo, result, w.KeepOut(_Cfg(), w.WORKER_ACTOR)) is True
     assert order == ["trailers", "queue", "code_pr_history"]
     assert (result.pr_reads_queued, result.prs_unchanged, result.prs_upserted) == (1, 1, 2)
-    repo.set_state.assert_awaited_once_with(
-        "o", "code-x", "pr_cursor", "2026-09-22T12:00:00|Org/Repo"
-    )
+    assert [c.args for c in repo.set_state.await_args_list] == [
+        ("o", "code-x", "pr_cursor", "2026-09-22T12:00:00"),
+        ("o", "code-x", "pr_cursor_repo", "Org/Repo"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -715,7 +716,8 @@ async def test_a_remote_naming_another_repository_reads_its_history_from_the_win
     written = {call.args[0]: call.args[1] for call in repo.insert_rows.call_args_list}
     assert [r["pr_number"] for r in written.get("code_pr_history", [])] == [9]
     assert [r["number"] for r in written.get("code_gh_items", [])] == [9]
-    assert state["pr_cursor"] == f"{at.isoformat()}|fork/app"
-    assert state["gh_items_cursor"] == f"{at.isoformat()}|fork/app"
+    # Each cursor keeps main's plain ISO value; the row beside it names fork/app.
+    assert state["pr_cursor"] == state["gh_items_cursor"] == at.isoformat()
+    assert state["pr_cursor_repo"] == state["gh_items_cursor_repo"] == "fork/app"
     # The next pass follows fork/app's cursors and reads nothing twice.
     assert await w.read_cursor(repo, cfg, "pr_cursor") == at.isoformat()

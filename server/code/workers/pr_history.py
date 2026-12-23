@@ -7,9 +7,9 @@ since `pr_cursor` (the max `updated_at` seen; re-seeing the tail is absorbed by
 deterministic RMT upserts), or for a git-history entry the commits since `pr_git_head`
 (`sync_git`), then walks GitHub entries back through
 `code_pr_backfill_months` from `pr_backfill_date`, a day at a time. A rate limit
-or 5xx leaves the cursor it hit unmoved. Each forge cursor names the repository it was
-read from (`read_cursor`), so an entry whose remote comes to name another repository
-reads that one's history from the window's start.
+or 5xx leaves the cursor it hit unmoved. Beside each forge cursor a `<key>_repo` row
+names the repository it was read from (`read_cursor`), so an entry whose remote comes to
+name another repository reads that one's history from the window's start.
 
 In Postgres mode every workers pod runs the pass over the entries its shard owns, whose
 mirrors the head fill and the link resolution read after the sync, each entry under its
@@ -299,15 +299,19 @@ async def _walkable(cfg: Any, repo: Any, limited: set[str]) -> bool:
 async def read_cursor(repo: Any, cfg: Any, key: str) -> str:
     """The entry's `key` cursor (`pr_cursor`, `gh_items_cursor`, `pr_backfill_date`) when
     it was read from the repository its forge is asked about (`cfg.remote_repo`), else
-    ''. `write_cursor` stores `<cursor>|<repository>`; a cursor stored before it named
-    one was read from the entry's name, the repository GitHub was asked about then."""
-    held, _, source = (await repo.get_state(cfg.org, cfg.namespace, key)).partition("|")
-    return held if (source or cfg.repo) == cfg.remote_repo else ""
+    ''. The `<key>_repo` row names that repository (`write_cursor`); a cursor with none
+    was read from the entry's name, the repository GitHub was asked about before."""
+    org, ns = cfg.org, cfg.namespace
+    source = await repo.get_state(org, ns, f"{key}_repo") or cfg.repo
+    return await repo.get_state(org, ns, key) if source == cfg.remote_repo else ""
 
 
 async def write_cursor(repo: Any, cfg: Any, key: str, value: str) -> None:
-    """Store the entry's `key` cursor with the repository it was read from."""
-    await repo.set_state(cfg.org, cfg.namespace, key, f"{value}|{cfg.remote_repo}")
+    """Store the entry's `key` cursor, then the repository it was read from: a pass cut
+    between the two leaves a cursor whose repository reads as the entry's name, so the
+    next pass of an entry named apart from its remote reads the window again."""
+    await repo.set_state(cfg.org, cfg.namespace, key, value)
+    await repo.set_state(cfg.org, cfg.namespace, f"{key}_repo", cfg.remote_repo)
 
 
 @dataclass
