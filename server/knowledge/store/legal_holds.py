@@ -2,11 +2,12 @@
 covers. Every statement binds its values, filters on the `(org, namespace)` prefix and
 carries a LIMIT where it can return many rows, except `addresses_naming`, whose caller
 binds one slice of hashes and needs every address. The app builds every column of a write.
-A statement that reads stored holds' targets inside reads past every cache, as the app
-reads the hold rows, so what it answers is about the version the app read. The reads a
-deleting path asks (`active_rows`, `active_count`, `active_namespaces`, `source_tags_of`,
-`waiting_erasure_of` and `held_params_of`) are decision statements for every caller
-(`ch.decision_reads`)."""
+A statement that reads stored holds' targets inside reads at sequential consistency, as
+the app reads the hold rows, so what it answers is about the version the app read. Six
+reads a deleting path asks (`active_rows`, `active_count`, `active_namespaces`,
+`source_tags_of`, `waiting_erasure_of` and `held_params_of`) are decision statements for
+every caller (`ch.decision_reads`); a statement that carries the held-documents term in
+its own text keeps the scope of the path that sends it."""
 
 from __future__ import annotations
 

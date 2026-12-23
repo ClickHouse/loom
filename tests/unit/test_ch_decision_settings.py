@@ -504,17 +504,47 @@ async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
 
 async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     """The reads of a namespace's legal holds a deleting path asks before it deletes or
-    keeps (`server.knowledge.store.legal_holds`): its active holds, the head tags of the
-    addresses asked about, its count of active holds, the namespaces with one, the
-    erasures waiting at an address and the namespace a mirror belongs to, one statement
-    each, whoever calls them."""
-    await _active_rows("org-a", "team", ch=client)  # type: ignore[arg-type]
+    keeps (`server.knowledge.store.legal_holds`), whoever calls them, ten statements: a
+    mirror's active holds (its registry row, then the hold rows), the head tags of the
+    addresses asked about, a namespace's count of active holds, the namespaces with an
+    active hold among those asked (a mirror's registry row, then the hold rows) and in
+    the whole org (the hold rows, sent and then answered as one namespace, then that
+    namespace's mirrors), the erasures waiting at an address and the namespace a mirror
+    belongs to (its registry row). The registry rows are read from ClickHouse here, as
+    under the ClickHouse authority. Only the read of the waiting erasures asks for
+    sequential consistency itself."""
+    mirror = "acl-0123456789abcdef01234567"
+    record = client.query_all
+
+    async def one_held_namespace(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return [{"namespace": "team"}] if sql.startswith("SELECT DISTINCT namespace") else rows
+
+    await _active_rows("org-a", mirror, ch=client)  # type: ignore[arg-type]
     await legal_holds.source_tags_of("org-a", "team", ["doc://a"], ch=client)  # type: ignore[arg-type]
     await _active_count("org-a", "team", ch=client)  # type: ignore[arg-type]
-    await _active_namespaces("org-a", ["team"], ch=client)  # type: ignore[arg-type]
+    await _active_namespaces("org-a", [mirror], ch=client)  # type: ignore[arg-type]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", one_held_namespace)
+        assert await _active_namespaces("org-a", None, ch=client) == {"team"}  # type: ignore[arg-type]
     await _waiting_erasure_of("org-a", ["team"], ["doc://a"], ch=client)  # type: ignore[arg-type]
-    await legal_holds.held_params_of("org-a", ["acl-0123456789abcdef01234567"], ch=client)  # type: ignore[arg-type]
-    assert len(client.sent) == 6
+    await legal_holds.held_params_of("org-a", [mirror], ch=client)  # type: ignore[arg-type]
+    assert len(client.sent) == 10
+    # The consistency each statement asks for itself, in the order sent.
+    assert [sent.get("select_sequential_consistency") for _, sent in client.sent] == [
+        None,  # active_rows: the mirror's registry row
+        None,  # active_rows: the hold rows
+        None,  # source_tags_of
+        None,  # active_count
+        None,  # active_namespaces of a mirror: its registry row
+        None,  # active_namespaces of a mirror: the namespaces with a hold
+        None,  # active_namespaces of the org: the namespaces with a hold
+        None,  # active_namespaces of the org: their mirrors
+        1,  # waiting_erasure_of
+        None,  # held_params_of: the mirror's registry row
+    ]
 
 
 async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
@@ -1722,20 +1752,29 @@ def test_every_statement_of_the_held_steps_is_sent_by_their_one_read() -> None:
     """`steps_held._read` enters the decision block, and no other call of the module hands
     a statement to a ClickHouse client or fetches one, so every ClickHouse statement of the
     module is a decision statement, one no funnel above reaches included. The scan reads
-    the module's own source: it does not see a statement another module's function sends
-    with a client the module hands on."""
+    the module's own source. It does not see a statement another module's function sends,
+    nor a statement text built here and sent elsewhere."""
     assert _sent_outside_read(Path(steps_held.__file__).read_text()) == []
 
 
 def test_the_scan_of_the_held_steps_names_a_statement_sent_past_the_read() -> None:
+    """A listed call outside `_read` is named whether it is written as a client's method
+    or as a bare name."""
     source = (
         "async def _read(ch, sql):\n"
         "    return await ch.query_all(sql)\n"
         "\n"
         "async def held(ch, sql):\n"
         "    return await ch.query_all(sql)\n"
+        "\n"
+        "async def sliced(sql):\n"
+        '    return await query_all_sliced(_default_client(), sql, {}, "k")\n'
     )
-    assert _sent_outside_read(source) == [("query_all", 5)]
+    assert _sent_outside_read(source) == [
+        ("query_all", 5),
+        ("query_all_sliced", 8),
+        ("_default_client", 8),
+    ]
 
 
 def test_the_scan_of_the_held_steps_names_a_columnar_and_a_raw_read_past_the_read() -> None:

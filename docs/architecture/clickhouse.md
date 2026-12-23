@@ -3655,17 +3655,17 @@ of the copies below the head of a passage gone since the preview, the org deleti
 residue count, the residue count of a released hold's documents and the whole speaker
 release runner, the reads of the legal holds an erasure works beside, which say what its
 steps keep, its record of held documents writes and a release erases
-(`server/erasure/store/steps_held.py`, where one function sends every ClickHouse statement
-of the module, which the test file named below checks by the module's source), a document
-purge's read of the originals the stored versions of held documents name, the reads of a
-namespace's legal holds that a deleting path asks before it deletes or keeps (its active
-holds, the head tags of the addresses asked about, its count of active holds, the
-namespaces with one, the erasures waiting at an address and the namespace a mirror
-belongs to, whose registry read is a Postgres statement under the Postgres authority),
-each a decision statement in the store function that sends it, so for every
+(`server/erasure/store/steps_held.py`, where one function sends every ClickHouse
+statement of the module, which the test file named below checks by the module's source),
+a document purge's read of the originals the stored versions of held documents name, the
+reads of a namespace's legal holds that a deleting path asks before it deletes or keeps
+(its active holds, the head tags of the addresses asked about, its count of active
+holds, the namespaces with one, the erasures waiting at an address and the namespace a
+mirror belongs to, whose registry read is a Postgres statement under the Postgres
+authority), each a decision statement in the hold read that asks it, so for every
 caller, the check under a tombstone write among them
-(`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings, the
-revocation
+(`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings,
+the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
