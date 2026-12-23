@@ -682,6 +682,42 @@ began a run; `session.receipt` answers any session by its id. Its `memories_serv
 the calls that named the session, not those that named only a run. With `namespace` it lists
 everyone's sessions there for the namespace's administrator.
 
+### In a terminal
+
+`loom session show` prints a receipt. In a checkout it takes your latest session of the
+repository its origin names, on the checkout's branch before any other; anywhere, it takes
+the id of a session, which `loom session list` prints:
+
+```bash
+loom session show                    # this checkout's latest session
+loom session show <session> --cost   # or --memory, for one part
+loom session list --branch feat/oauth
+```
+
+```text
+Session 7f3a… · Claude Code · 2h 14m · org/app @ feat/oauth
+Cost                       USD   input   output    embed
+  Agent model             4.12    1.2M      38k        -
+  Loom requests           0.01     41k        -       9k
+  Loom background         0.03     88k       6k      12k   estimate
+  Total                   4.16    1.3M      44k      21k   partial: subagents are not counted
+Memory served: 9 in 5 reads · used 3 · likely used 1 · misled 0 · no signal 5
+  10:02  session start    4   acme/ch-port, acme/deploy-freeze …
+  10:41  topic changed    2   acme/oauth-retry (used), acme/token-ttl
+  11:05  error            1   acme/ch-port (likely used)
+  11:20  file             1   acme/auth-owner (used)
+  11:52  agent's search   1   acme/retry-limits (used)
+Silent 12 times: 9 on the same topic, 2 with no confident match, 1 past the limit
+```
+
+The dollars are rounded so that the lines add up to the total, and a line below a cent reads
+`under 0.01`. A total that leaves something out says why after `partial:`, and there is none
+when the client reported no turns. A read's line has its local time, its trigger, how many
+memories it served and the first two of their keys; `--json` prints the whole receipt, a
+failed command's or a file's `cause` included. The command exits 1 when you see no such
+session or none is recorded for the repository, and 2 outside a checkout with a remote when
+no session is named.
+
 ## Which agents are talking to Loom
 
 `agents.connected` rolls `agent_events` up per agent over `window_hours` (24, up to 720):
