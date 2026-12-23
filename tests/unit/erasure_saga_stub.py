@@ -145,6 +145,23 @@ class _TraceCH:
         if sql.startswith("SELECT DISTINCT namespace, source_uri FROM loom.documents"):
             rewrote = any(" UPDATE published_by = if(" in done for done in self.executed)
             return [] if rewrote else [_AnyRow()]
+        # The history of the memories naming the user: one another writer holds, of which
+        # the user wrote a version and settled a conflict, so the principal step rewrites
+        # its writer and its marker.
+        if "AS mid, min(version) AS first" in sql:
+            return [
+                {
+                    "ns": "a",
+                    "mid": "00000000-0000-0000-0000-0000000000a1",
+                    "first": 1,
+                    "by_first": False,
+                    "by_head": False,
+                    "wrote": True,
+                    "wrote_at": datetime(2026, 1, 1),
+                    "resolved": True,
+                    "resolved_at": datetime(2026, 1, 1),
+                }
+            ]
         if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
             key = _KEYS[m.group(1)]
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]

@@ -302,7 +302,10 @@ rows is settled as before.
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
 `allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
 the token's actor, and a `resolved_by` in the request is ignored and named in
-`ignored_args`.
+`ignored_args`. Each row a `revise` or a `contract` retires carries the decision in its
+`source_trace` as `resolve:<decision>:<reason>:<resolved_by>`; a user erasure writes
+`<erased>` in place of a `resolved_by` that names the user, with or without a kind
+(`human:`, `process:`) ([erasure](retention-and-erasure.md#the-saga)).
 
 A peer a `revise` supersedes is retired as the conflict resolver retires a row: it is no
 longer served or found by search, `memory.get` of its key answers it with `status:
