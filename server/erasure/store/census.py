@@ -1394,7 +1394,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
-    "loom.audit_checkpoints": "hash-chain checkpoints over the audit log; digests only.",
+    "loom.audit_checkpoints": (
+        "hash-chain checkpoints over the audit log and the read receipts: window times, "
+        "counts, digests and a note the audit key signs over them; no org, person or content."
+    ),
     "loom.audit_removal_markers": (
         "removal markers of the audit chain: stream, record time, record hash, reason, "
         "removal id; no org, person or content."
