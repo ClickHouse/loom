@@ -1440,14 +1440,16 @@ answer, is refused with the same words in the CLI and the dashboard. Leave a row
 `--skip-document NS/ADDRESS` or `NS/MEMORY_ID`, or its checkbox on the tab. An org-wide
 admin's erasure also erases added rows in namespaces the preview did not search that the
 admin administers; the receipt names them, and a confirmation by a caller who may not
-erase one of those namespaces is refused. The list of added rows shows only those in
-namespaces the caller reads, each line as `knowledge.get` serves it: a line inside a
-passage the original file hid is erased with the row but not shown, and a copy withheld
-from every read is answered as not found. A row changed since the preview refuses the
-erasure `preview_stale`, naming it, and a namespace it needs a keep-out entry in counts
-toward `erasure_keep_out_max_entries`. An erasure stops with `preview_stale` before it
-erases anything when a row it would change was added to its preview, or changed there,
-after the confirmation.
+erase one of those namespaces is refused. The list of added rows shows only the rows
+you read: a row in a namespace you do not read, a copy withheld from every read and a row
+carrying a removal you do not hold are left out, as each is answered as not found when
+sent, and the receipt names none in a namespace you do not read or carrying a removal
+you do not hold. Each line is shown as `knowledge.get` serves it: a line inside a passage
+the original file hid is erased with the row but not shown. A row changed since the
+preview refuses the erasure `preview_stale`, naming it when you read it, and a namespace
+it needs a keep-out entry in counts toward `erasure_keep_out_max_entries`. An erasure
+stops with `preview_stale` before it erases anything when a row it would change was added
+to its preview, or changed there, after the confirmation.
 
 The receipt lists each added row you can read with its outcome, in the same words in the
 CLI and the dashboard, and the source that holds a synced one upstream, counts those

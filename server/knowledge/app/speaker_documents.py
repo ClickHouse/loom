@@ -611,6 +611,7 @@ __all__ = [
     "label_counts",
     "load_current",
     "load_deleted",
+    "loaded",
     "namespaces_matching",
     "owed_heads",
     "pending_uris",
@@ -1076,6 +1077,10 @@ async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Doc
     return out
 
 
+# The read whose hidden passages a served head's text is counted under.
+_LISTING_OP = "erasure.speaker_preview"
+
+
 @dataclass(frozen=True, slots=True)
 class ServedHead:
     """A live head as a read of its namespace serves it to the caller."""
@@ -1085,13 +1090,13 @@ class ServedHead:
     # is unverified, or a row the caller's label scope leaves out. No text is served.
     withheld: bool = False
 
-    def served(self, op: str) -> str:
-        """The text a read of `op` serves: the stored one without the passages its
+    def served(self) -> str:
+        """The text the preview's listing serves: the stored one without the passages its
         original hid (`hidden_reads.served`); '' for a withheld head."""
         if self.withheld:
             return ""
         r = self.row
-        return hidden_reads.served(r.content, r.hidden_json, r.hidden_visible, op=op).text
+        return hidden_reads.served(r.content, r.hidden_json, r.hidden_visible, op=_LISTING_OP).text
 
 
 async def served_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, ServedHead]:
@@ -1101,10 +1106,10 @@ async def served_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Serv
     heads = await derived_heads(org, ns, uris)
     if not heads:
         return {}
-    served = set(await copy_freshness.served(org, ns, sorted(heads)))
+    fresh = set(await copy_freshness.served(org, ns, sorted(heads)))
     label = await label_scope.scope(org, [ns])
     return {
-        u: ServedHead(h, withheld=u not in served or not label_scope.admits(h, label))
+        u: ServedHead(h, withheld=u not in fresh or not label_scope.admits(h, label))
         for u, h in heads.items()
     }
 

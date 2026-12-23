@@ -12,7 +12,8 @@ a namespace no preview searched, an address of a left-out or memory row in an en
 synced document erased with no form its content test can find, a row added after the
 confirmation copied and erased, the copy and the confirmation hashing the rows apart, a
 sync turn running where only a limited entry stands left unwaited by the step or the
-census, or one waited for where no entry was written."""
+census, one waited for where no entry was written, or a census that reads the added rows
+again to find those namespaces."""
 
 from __future__ import annotations
 
@@ -186,7 +187,8 @@ async def test_the_saga_waits_for_the_sync_turns_where_it_writes_a_limited_entry
     """A turn running in a namespace the preview did not search read its entries before
     the limited one existed: the step and the census wait for it as for the scope's own.
     A namespace where the erasure only erases an upload gets no entry, so no turn there
-    is waited for."""
+    is waited for. The census reads those namespaces from the run's detail, never the
+    added rows again."""
     _added(world, "ops", "drive://ops/synced", "erased_whole", synced=True, kind="document")
     _added(world, "misc", "upload://misc/x", "erased_whole", synced=False, kind="document")
     lease = {"turn:ops:drive": ("worker-1", naive_utc_now())}
@@ -210,5 +212,10 @@ async def test_the_saga_waits_for_the_sync_turns_where_it_writes_a_limited_entry
     run = await _run([])
     assert run.scope.added_namespaces == ("misc", "ops")
     await speaker_saga.step_suppress(run)
+
+    async def reread(run: Any) -> Any:
+        raise AssertionError("the census reads the limited namespaces from the detail")
+
+    monkeypatch.setattr(speaker_added, "entry_parts", reread)
     assert await speaker_saga.step_verify(run, {}) == 0
     assert (asked, waited) == ([[NS, "ops"]] * 2, [lease] * 2)

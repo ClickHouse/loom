@@ -483,7 +483,7 @@ class SpeakerAddedRow(BaseModel):
     # The lines that name the person, read from its current text now.
     lines: list[SpeakerAddedLine] = Field(default_factory=list)
     # Lines that named the person when it was added and are no longer in its current
-    # text; 0 for a row a read withholds from the caller now, whose text is not read.
+    # text.
     lines_gone: int = 0
     # A high-sensitivity memory: matched by its key alone and listed without its value.
     value_withheld: bool = False

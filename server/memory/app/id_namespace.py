@@ -71,13 +71,19 @@ async def namespaces_for_ids(
     return out
 
 
-async def heads_by_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> dict[str, MemoryRow]:
-    """Each live id's head in `namespace`, keyed by the id as given: read current from the
-    memory authority, less a head the request's label scope leaves out
-    (`memory_repo.heads_by_ids`). An id no head carries now is absent."""
-    import server.memory.store as memory_repo
+async def heads_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, tuple[MemoryRow, bool]]:
+    """Each live id's head in `namespace`, keyed by the id as given and read current from
+    the memory authority, with whether the request's label scope admits it
+    (`label_scope.admits`, as a read by id asks it): a check of a head's text it never
+    shows reads one the caller may not be served. An id no head carries now is absent."""
+    from server.core import label_scope
+    from server.memory.store.reads import written_heads_by_ids
 
-    return await memory_repo.heads_by_ids(org, namespace, memory_ids, strong=True)
+    heads = await written_heads_by_ids(org, namespace, memory_ids, strong=True)
+    scope = await label_scope.scope(org, [namespace])
+    return {given: (h, label_scope.admits(h, scope)) for given, h in heads.items()}
 
 
 def refuse_wildcard_row(namespace: str) -> None:

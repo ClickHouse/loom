@@ -9,13 +9,13 @@ keys its caller sent: a carried row the caller does not read is never named.
 
 A defect these fail on: a forged or stale line listed, a line of a passage the original
 hid listed or numbered otherwise than knowledge.get numbers it, a withheld copy read or
-listed, a row carrying a removal the caller does not hold read or listed, a matched head
-read twice, an unreadable key told apart from a missing one, a carried key of a namespace the
-caller does not read named, a memory id of a mirror or code store left unanswered, a
-continuation with other identifiers or namespaces accepted, a row listed to a caller who
-no longer reads its namespace, a withheld copy's lines counted gone, a first call's added
-row labelled before the call's own rows are written, an added row the hash does not
-cover, or a page that cannot be followed."""
+listed, a document or memory carrying a removal the caller does not hold read or listed,
+a matched head read twice, an unreadable key told apart from a missing one, a carried key
+of a namespace the caller does not read named, a memory id of a mirror or code store left
+unanswered, a continuation with other identifiers or namespaces accepted, a row listed to
+a caller who no longer reads its namespace, a first call's added row labelled before the
+call's own rows are written, an added row the hash does not cover, or a page that cannot
+be followed."""
 
 from __future__ import annotations
 
@@ -47,14 +47,17 @@ from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.legal_holds import HeldSet
 from server.memory.app import id_namespace
+from server.memory.store import reads as memory_reads
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import EMAIL, NS, ORG, PREVIEW_ID, World
 
 FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 MEMORY = "11111111-1111-4111-8111-111111111111"
 MIRRORED = "33333333-3333-4333-8333-333333333333"
+# A memory of the namespace carrying a removal, as REMOVED below.
+REMOVED_MEMORY = "55555555-5555-4555-8555-555555555555"
 # The namespace that holds each memory id: MIRRORED's is a mirror's.
-HOLDERS = {MEMORY: NS, MIRRORED: "acl-0123456789abcdef01234567"}
+HOLDERS = {MEMORY: NS, MIRRORED: "acl-0123456789abcdef01234567", REMOVED_MEMORY: NS}
 UNREAD = {"hr"}
 TEXTS = {
     (NS, "drive://eng/sheet"): f"budget\nowner: {EMAIL}\nreply: thanks",
@@ -130,22 +133,28 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def namespaces_for_ids(org: str, ids: Sequence[str], *a: Any) -> dict[str, str]:
         return {i: HOLDERS[i] for i in ids if i in HOLDERS}
 
-    async def heads_by_ids(org: str, ns: str, ids: Sequence[str]) -> dict[str, Any]:
+    async def written_heads_by_ids(
+        org: str, ns: str, ids: Sequence[str], **kw: Any
+    ) -> dict[str, Any]:
         # A high-sensitivity row: matched by its key alone, listed without its value.
-        head = SimpleNamespace(
-            namespace=NS,
-            agent="agent",
-            user_id="-",
-            session_id="-",
-            memory_key=f"contact {EMAIL}",
-            version=2,
-            value_text="v",
-            value="v",
-            sensitivity="high",
-            redacted_at=None,
-            status="active",
-        )
-        return {i: head for i in ids if (ns, i) == (NS, MEMORY)}
+        def head(memory_id: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                namespace=NS,
+                agent="agent",
+                user_id="-",
+                session_id="-",
+                memory_key=f"contact {EMAIL}",
+                version=2,
+                value_text="v",
+                value="v",
+                sensitivity="high",
+                redacted_at=None,
+                status="active",
+                reach_removed=[ENTRY] if memory_id == REMOVED_MEMORY else [],
+                label_set_id=0,
+            )
+
+        return {i: head(i) for i in ids if ns == NS and i in (MEMORY, REMOVED_MEMORY)}
 
     async def loaded(org: str, ns: str, rows: Sequence[Any]) -> dict[str, Any]:
         return {}
@@ -162,7 +171,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(id_namespace, "namespaces_for_ids", namespaces_for_ids)
-    monkeypatch.setattr(id_namespace, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(memory_reads, "written_heads_by_ids", written_heads_by_ids)
     record = speaker_added.PersonRecord(
         at=naive_utc_now(),
         digest=speaker_added.identifiers_digest(ORG, [EMAIL], [], [], []),
@@ -277,40 +286,53 @@ async def test_a_copy_every_read_withholds_is_answered_missing_and_never_listed(
     out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
     assert out.added_rows == []
     assert [(u.key, u.reason) for u in out.added_unrecorded] == [(COPY, "missing")]
-    # Recorded while its source was verified, then withheld: listed with none of its text.
+    # Recorded while its source was verified, then withheld: left out of the list, as a
+    # key sent now answers missing, while the hash still covers it.
     monkeypatch.setattr(sys.modules[__name__], "WITHHELD", set())
     await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
     monkeypatch.setattr(sys.modules[__name__], "WITHHELD", {COPY})
-    [row] = (await speaker_preview.speaker_preview(_input(), caller=None)).added_rows
-    # Its stored text is not read: no line is listed or counted gone.
-    assert (row.key, row.lines, row.lines_gone) == (COPY, [], 0)
+    out = await speaker_preview.speaker_preview(_input(), caller=None)
+    assert (out.added_rows, out.added_rows_total) == ([], 1)
 
 
 async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_missing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row of the namespace whose removal the caller does not hold is left out of every
-    read the caller makes, as knowledge.get leaves it out: it answers as a missing one, so
-    the call tells nothing of it, and once recorded by a caller who held the removal it
-    is listed to this one with none of its text and no line counted gone."""
+    """A document or memory of the namespace whose removal the caller does not hold is
+    left out of every read the caller makes, as knowledge.get and memory.get_by_id leave
+    it out: it answers as a missing one, so the call tells nothing of it, and once
+    recorded by a caller who held the removal it is left out of this one's list, its
+    address never named, while the hash still covers it."""
 
     async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={NS: (ENTRY,)})
 
-    page = AddedRowsPage(namespace=NS, documents=[REMOVED])
+    pages = [AddedRowsPage(namespace=NS, documents=[REMOVED], memories=[REMOVED_MEMORY])]
     monkeypatch.setattr(label_scope, "_loader", unheld)
-    out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    out = await speaker_preview.speaker_preview(_input(added_rows=pages), caller=None)
     assert out.added_rows == []
-    assert [(u.key, u.reason) for u in out.added_unrecorded] == [(REMOVED, "missing")]
+    assert [(u.key, u.reason) for u in out.added_unrecorded] == [
+        (REMOVED, "missing"),
+        (REMOVED_MEMORY, "missing"),
+    ]
     # Recorded by a caller who holds the removal, then listed to one who does not.
     monkeypatch.setattr(label_scope, "_loader", None)
-    [held] = (
-        await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
-    ).added_rows
-    assert (held.key, [x.line for x in held.lines]) == (REMOVED, [1])
+    held = (await speaker_preview.speaker_preview(_input(added_rows=pages), caller=None)).added_rows
+    assert [(r.key, [x.line for x in r.lines]) for r in held] == [
+        (REMOVED_MEMORY, [1]),
+        (REMOVED, [1]),
+    ]
     monkeypatch.setattr(label_scope, "_loader", unheld)
-    [row] = (await speaker_preview.speaker_preview(_input(), caller=None)).added_rows
-    assert (row.key, row.lines, row.lines_gone) == (REMOVED, [], 0)
+    out = await speaker_preview.speaker_preview(_input(), caller=None)
+    assert (out.added_rows, out.added_rows_total) == ([], 2)
+    assert REMOVED not in out.model_dump_json() and REMOVED_MEMORY not in out.model_dump_json()
+    # The record keeps the removals each head carried, which a receipt's reader must hold.
+    recorded = {
+        key: json.loads(v)["reach_removed"]
+        for (pid, kind, _ns, key), v in world.item_store.items()
+        if (pid, kind) == (PREVIEW_ID, speaker_items.PREVIEW_ADDED)
+    }
+    assert recorded == {REMOVED: [ENTRY], REMOVED_MEMORY: [ENTRY]}
 
 
 async def test_the_added_rows_are_listed_a_page_at_a_time(

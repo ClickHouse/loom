@@ -197,7 +197,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `derived_scrubbed` | `dict[str, int] \| None` |  |
 | `derived_outside_scope` | `int \| None` |  |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
-| `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): each one in a namespace you read (500 at most), how many it kept, those erased by kind (`document`, `memory`; a held document once its hold… |
+| `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): each one you read (500 at most), how many it kept, those erased by kind (`document`, `memory`; a held document once its hold is released)… |
 | `added_rows_total` | `int \| None` |  |
 | `added_erased` | `dict[str, int] \| None` |  |
 | `added_namespaces` | `list[str] \| None` |  |

@@ -9,7 +9,8 @@ A defect these fail on: a runner hold_waits does not find, a document still held
 a kept repository head purged, a clear one erased whole, a release judged by a saga item
 that may have expired, a purge left reported done, a released row shown held or its
 erasure left uncounted, a row worded otherwise than its outcome (a clear head's by its
-label), a row of an unread namespace shown, a namespace the reader's view hides named, or
+label), a row of an unread namespace shown, a row whose head carried a removal the
+reader does not hold named, a namespace the reader's view hides named, or
 Preview again carrying an erasure of another org, a running or an old one, or one whose
 namespaces the caller does not administer in full, each answered otherwise than as a
 missing id."""
@@ -23,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
 from server.erasure.app import hold_waits, speaker_added
@@ -177,6 +179,46 @@ async def test_the_receipt_shows_a_released_row_with_what_its_release_applied(
     # The one the step erased, unread or not, and the one a release erased; the clear
     # head's count is the step's.
     assert fields.erased["document"] == 2 and fields.total == 5
+
+
+async def test_the_receipt_names_no_row_the_readers_label_scope_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row whose head carried a removal the reader does not hold is left out of the
+    receipt's list, as a read of its key answers it missing; it is still counted."""
+    removal, plan, memory = "finance#0:default_label", "drive://acme/plan", "m-1"
+
+    def erased(kind: str, *removed: str) -> dict[str, Any]:
+        value = {"kind": kind, "label": "erased_whole", "outcome": "erased"}
+        return {**value, "reach_removed": list(removed)}
+
+    recorded = [
+        (NS, plan, erased("document")),
+        (NS, WIKI, erased("document", removal)),
+        (NS, memory, erased("memory", removal)),
+    ]
+
+    async def items_page(org: str, erasure_id: str, kind: str, after: Any, limit: int) -> Any:
+        page = [(kind, ns, key, json.dumps(v)) for ns, key, v in recorded]
+        return page if after is None else []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        return True
+
+    async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
+
+    counts = {"added_erased_document": 2, "added_erased_memory": 1}
+    monkeypatch.setattr(speaker_items, "items_page", items_page)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(label_scope, "_loader", unheld)
+    fields = await speaker_added.status_fields(ORG, ERASURE, counts)
+    assert [r["key"] for r in fields.rows] == [plan]
+    assert (fields.total, fields.erased) == (3, {"document": 2, "memory": 1})
+    # A reader who holds the removal is shown every row.
+    monkeypatch.setattr(label_scope, "_loader", None)
+    fields = await speaker_added.status_fields(ORG, ERASURE, counts)
+    assert [r["key"] for r in fields.rows] == [plan, WIKI, memory]
 
 
 async def test_the_receipt_names_the_added_namespaces_only_as_the_readers_view_shows_them(

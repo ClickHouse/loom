@@ -905,9 +905,9 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
    *  preview lists it, and who erases them: the same words on every person receipt. */
   outside_left?: number | null;
   outside_line?: string | null;
-  /** A speaker erasure's rows its requester added from the identifier search: each in a
-   *  namespace you read (500 at most), how many it kept, those erased by kind, and the
-   *  namespaces its preview did not search where it erased one, under their label. */
+  /** A speaker erasure's rows its requester added from the identifier search: each one you
+   *  read (500 at most), how many it kept, those erased by kind, and the namespaces its
+   *  preview did not search where it erased one, under their label. */
   added_rows?: AddedOutcome[] | null;
   added_rows_total?: number | null;
   added_erased?: Record<string, number> | null;

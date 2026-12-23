@@ -424,7 +424,7 @@ class ErasureStatusOutput(BaseModel):
     # administer, until the hold is released.
     held_derived: list[HeldDerived] | None = None
     # A `speaker` erasure's rows its requester added from the identifier search (None
-    # for other scopes): each one in a namespace you read (500 at most), how many it kept,
+    # for other scopes): each one you read (500 at most), how many it kept,
     # those erased by kind (`document`, `memory`; a held document once its hold is
     # released), and the namespaces its preview did not search where it erased one, under
     # their label.

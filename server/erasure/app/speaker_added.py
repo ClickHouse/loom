@@ -10,8 +10,8 @@ exist answers `missing`, one whose current text names the person on no line `no_
 every other one is labelled (`added_rows.label_for`) and recorded as a `preview_added`
 row under its own namespace, with the keyed hashes of its matched lines, never their
 text. A call with `preview_id` adds pages to that record without previewing again, and
-every answer lists the record's added rows a page at a time, each one in a namespace the
-current caller reads, with its current text read again (`listing`).
+every answer lists the record's added rows a page at a time, each one the current caller
+reads, with its current text read again (`listing`).
 
 **Confirmation.** `plan` checks the record's added rows for `prepare` in one pass: the
 leave-outs name recorded rows, a row the erasure changes still writes each line the
@@ -52,7 +52,7 @@ from typing import Any, Final, Literal, cast
 
 from server.auth import authz, machines
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
-from server.core import ch
+from server.core import ch, label_scope
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
@@ -99,7 +99,6 @@ WAIT: Final = "speaker_added"  # the wait row of a held added document its relea
 WAIT_BELOW: Final = "speaker_added_below"
 PAGE: Final = 20  # not a setting: documents one read loads, as the saga's pages
 BATCH: Final = 500  # not a setting: recorded added rows one read of the record takes
-_OP: Final = "erasure.speaker_preview"  # the read that serves a listed row's text
 # The outcomes of a row the step erased, counted by kind on the receipt.
 _ERASED: Final = frozenset({"erased", "already_removed"})
 # The labels whose recorded lines a confirmation reads again: the others are left, or
@@ -235,15 +234,21 @@ class _Memory:
     version: int
     text: str  # what it is matched by: its value, or for a high-sensitivity row its key alone
     high: bool
+    reach_removed: tuple[str, ...]  # the removals it carries (labels.md)
+    withheld: bool  # the caller's label scope leaves it out: no text is served
+
+    def served(self) -> str:
+        """The text a read serves the caller: '' for a withheld head."""
+        return "" if self.withheld else self.text
 
 
 async def _memory_heads(
     org: str, pairs: Iterable[tuple[str, str]]
 ) -> dict[tuple[str, str], _Memory]:
     """(namespace, memory id) -> the live head of each pair's id in its namespace, read
-    current from the memory authority with the request's label scope
-    (`id_namespace.heads_by_ids`); a pair whose id no head carries now, deleted, redacted
-    or left out by the caller's labels, is absent."""
+    current from the memory authority (`id_namespace.heads_by_ids`), `withheld` when the
+    request's label scope leaves it out; a pair whose id no head carries now, deleted or
+    redacted, is absent."""
     by_ns: dict[str, list[str]] = defaultdict(list)
     for ns, memory_id in pairs:
         by_ns[ns].append(memory_id)
@@ -251,7 +256,8 @@ async def _memory_heads(
     n = ar.ADDED_PAGE_KEYS
     for ns, ids in sorted(by_ns.items()):
         for i in range(0, len(ids), n):
-            for given, h in (await id_namespace.heads_by_ids(org, ns, ids[i : i + n])).items():
+            heads = await id_namespace.heads_by_ids(org, ns, ids[i : i + n])
+            for given, (h, admitted) in heads.items():
                 if h.redacted_at is not None or h.status == "tombstoned":
                     continue
                 high = h.sensitivity == "high"
@@ -260,6 +266,8 @@ async def _memory_heads(
                     version=h.version,
                     text=h.memory_key if high else h.value_text or json.dumps(h.value),
                     high=high,
+                    reach_removed=tuple(h.reach_removed),
+                    withheld=not admitted,
                 )
     return out
 
@@ -272,6 +280,7 @@ class _Matched:
     line_sha256: list[str]
     synced: bool
     match: Literal["item", "name_only", ""]
+    reach_removed: list[str]  # the removals the head carries, which a receipt's reader must hold
 
 
 @dataclass
@@ -370,6 +379,7 @@ class Resolver:
                     line_sha256=sorted({ar.line_sha256(self.org, m.text) for m in lines[u]}),
                     synced=source_name_of(heads[u].tags) is not None,
                     match=_match(self.record.person, loaded.get(u)),
+                    reach_removed=sorted(heads[u].reach_removed),
                 )
         self._unrecorded(ns, missing, "missing")
         self._unrecorded(ns, no_match, "no_match")
@@ -411,12 +421,15 @@ class Resolver:
                 "held": uri in on_hold,
                 "repo_file": facts.repo_file,
                 "searched": searched,
+                "reach_removed": m.reach_removed,
             }
             rows.append((speaker_items.PREVIEW_ADDED, ns, uri, dumps(value)))
         await self._write(rows)
 
     async def _memories(self, pairs: Sequence[tuple[str, str]]) -> None:
-        heads = await _memory_heads(self.org, pairs)
+        """Each memory head of `pairs` matched, labelled and recorded; one the caller's
+        label scope leaves out answers as a missing one."""
+        heads = {p: h for p, h in (await _memory_heads(self.org, pairs)).items() if not h.withheld}
         for ns, memory_id in pairs:
             if (ns, memory_id) not in heads:
                 self._unrecorded(ns, [memory_id], "missing")
@@ -450,6 +463,7 @@ class Resolver:
                 "mkey": list(h.key[1:]),
                 "high": h.high,
                 "searched": ns in self.record.parts,
+                "reach_removed": sorted(h.reach_removed),
             }
             rows.append((speaker_items.PREVIEW_ADDED, ns, memory_id, dumps(value)))
         await self._write(rows)
@@ -588,12 +602,14 @@ def next_call(arguments: Mapping[str, Any], cursor: str | None) -> NextCall | No
 
 async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str | None) -> Listing:
     """One page of the record's added rows from `cursor` (ADDED_LISTED at most), each one
-    in a namespace the current caller reads, with the lines of its current text whose hash
-    the record holds, as a read serves that text to the caller (numbered as
-    `knowledge.get` numbers them, never from a passage the original hid), and how many it
-    holds that are no longer there. A row whose namespace the caller no longer reads is
-    left out, its text never read: whoever added it, a continuation answers only what its
-    own caller may read."""
+    the current caller reads, with the lines of its current text whose hash the record
+    holds, as a read serves that text to the caller (numbered as `knowledge.get` numbers
+    them, never from a passage the original hid), and how many it holds that are no
+    longer there. Whoever added it, a continuation answers only what its own caller may
+    read: a row whose namespace the caller no longer reads is left out, its text never
+    read, and so is one a read withholds from the caller (a copy whose source is
+    unverified, or one the caller's label scope leaves out), as a key sent now would
+    answer `missing`. The hash still covers every recorded row."""
     after: speaker_items.After = None
     if cursor:
         ns, key = json.loads(decode_bound_key(cursor, _cursor_scope(org, preview_id)))
@@ -605,9 +621,17 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
     page = page[: ar.ADDED_LISTED]
     readable = await _reads(org, (ns for _t, ns, _k, _v in page))
     rows = [(ns, key, json.loads(v or "{}")) for _t, ns, key, v in page if readable[ns]]
-    current = await _current(org, rows, record.forms)
+    current: dict[tuple[str, str], _Current] = {}
+    withheld: set[tuple[str, str]] = set()
+    async for ns, key, v, h in _heads(org, rows):
+        if h.withheld:
+            withheld.add((ns, key))
+        else:
+            current[(ns, key)] = _still(org, v, h.stored, h.served(), record.forms)
     out: list[SpeakerAddedRow] = []
     for ns, key, v in rows:
+        if (ns, key) in withheld:
+            continue
         # A row gone since shows no line and counts every recorded one gone.
         now = current.get((ns, key)) or _Current(gone=len(_recorded(v)))
         label = cast(ar.Label, v.get("label"))
@@ -653,10 +677,6 @@ class _Current:
     shown: tuple[ar.MatchedLine, ...] = ()  # recorded lines as a read serves the text
 
 
-# A head a read withholds now: its text unread, no line shown or counted gone.
-_WITHHELD: Final = _Current(gone=0)
-
-
 def _still(
     org: str, v: Mapping[str, Any], stored: str, served: str, forms: Mapping[str, FormKind]
 ) -> _Current:
@@ -669,39 +689,42 @@ def _still(
     return _Current(gone=len(recorded - ar.line_hashes(org, stored)), shown=shown)
 
 
-async def _current(
-    org: str,
-    rows: Sequence[tuple[str, str, Mapping[str, Any]]],
-    forms: Mapping[str, FormKind],
-) -> dict[tuple[str, str], _Current]:
-    """(namespace, key) -> what each recorded row's current text still holds of it
-    (`_still`): a live document's head as a read serves it to the caller
-    (`speaker_documents.served_heads`), a live memory's value (its key for a
-    high-sensitivity one). Lines are shown only for `forms` (the person's, for a
-    listing; none for a confirmation's check). Documents are read a PAGE at a time, each
-    text reduced before the next page is read. A head the read withholds is
-    `_WITHHELD`; a row gone since is absent."""
+@dataclass(frozen=True, slots=True)
+class _Head:
+    """A recorded row's live head: the text the person is matched in, whether a read
+    withholds it from the caller (a copy whose source is unverified, or a row the
+    caller's label scope leaves out), and the text a read serves the caller, built only
+    when called ('' for a withheld head)."""
+
+    stored: str
+    withheld: bool
+    served: Callable[[], str]
+
+
+async def _heads(
+    org: str, rows: Sequence[tuple[str, str, Mapping[str, Any]]]
+) -> AsyncIterator[tuple[str, str, Mapping[str, Any], _Head]]:
+    """Each recorded row of `rows` that has a live head, (namespace, key, value, head):
+    a document's head as a read serves it to the caller
+    (`speaker_documents.served_heads`), read a PAGE at a time so the consumer reduces
+    each text before the next page is read; a memory's value (its key for a
+    high-sensitivity one) as the memory authority holds it. A row gone since is
+    skipped."""
+    values: dict[tuple[str, str], Mapping[str, Any]] = {}
     by_ns: dict[str, list[str]] = defaultdict(list)
     pairs: list[tuple[str, str]] = []
-    values: dict[tuple[str, str], Mapping[str, Any]] = {}
     for ns, key, v in rows:
         values[(ns, key)] = v
         if v.get("kind") == "document":
             by_ns[ns].append(key)
         else:
             pairs.append((ns, key))
-    out: dict[tuple[str, str], _Current] = {}
     for ns, uris in sorted(by_ns.items()):
         for i in range(0, len(uris), PAGE):
             for u, h in (await docs.served_heads(org, ns, uris[i : i + PAGE])).items():
-                if h.withheld:
-                    out[(ns, u)] = _WITHHELD
-                    continue
-                served = h.served(_OP) if forms else ""  # no line to show: not built
-                out[(ns, u)] = _still(org, values[(ns, u)], h.row.content, served, forms)
-    for p, m in (await _memory_heads(org, pairs)).items():
-        out[p] = _still(org, values[p], m.text, m.text, forms)
-    return out
+                yield ns, u, values[(ns, u)], _Head(h.row.content, h.withheld, h.served)
+    for (ns, key), m in (await _memory_heads(org, pairs)).items():
+        yield ns, key, values[(ns, key)], _Head(m.text, m.withheld, m.served)
 
 
 # ============================================================
@@ -718,7 +741,9 @@ class AddedPlan:
     kept_sha256: str = ""  # their hash (`_kept_sha256`), which the stored scope keeps
     namespaces: set[str] = field(default_factory=set)  # unsearched ones with a kept row
     entries: set[str] = field(default_factory=set)  # those of them that need an entry
-    stale: list[dict[str, str]] = field(default_factory=list)
+    stale: list[dict[str, str]] = field(default_factory=list)  # named in the refusal
+    # Stale rows a read withholds from the confirming caller: they refuse, never named.
+    stale_withheld: int = 0
 
 
 async def plan(org: str, scope: SpeakerScope) -> AddedPlan:
@@ -726,9 +751,10 @@ async def plan(org: str, scope: SpeakerScope) -> AddedPlan:
     the hash part; how many rows the erasure changes, and their hash; each namespace the
     preview did not search where a kept row is erased, and those of them that need a
     keep-out entry; and each kept row the erasure would erase whose lines the preview
-    showed are no longer all in its current text (a row gone since, or one a read
-    withholds from the confirming caller, refuses nothing). ValidationError
-    `preview_mismatch` for a leave-out of no recorded row."""
+    showed are no longer all in its stored text: named in `stale`, or counted unnamed in
+    `stale_withheld` when a read withholds it from the confirming caller, since the check
+    reads the stored text and shows none of it. A row gone since refuses nothing.
+    ValidationError `preview_mismatch` for a leave-out of no recorded row."""
     out = AddedPlan()
     left = set(scope.added_left_out)
     if await person_record(org, scope.preview_id) is None:
@@ -754,16 +780,16 @@ async def plan(org: str, scope: SpeakerScope) -> AddedPlan:
                     out.entries.add(ns)
             if label in _STALE_CHECKED:
                 checked.append((ns, key, v))
-        # No line is shown: only the recorded lines' presence is checked.
-        current = await _current(org, checked, {})
-        out.stale += [
-            {"namespace": ns, "key": key}
-            for ns, key, _v in checked
-            # A row gone since, or one a read withholds, refuses nothing.
-            if (now := current.get((ns, key))) is not None and now.gone
-        ]
+        async for ns, key, row, head in _heads(org, checked):
+            if _recorded(row) <= ar.line_hashes(org, head.stored):
+                continue
+            if head.withheld:
+                out.stale_withheld += 1
+            else:
+                out.stale.append({"namespace": ns, "key": key})
     if left - seen:
         raise _unknown_left_out()
+    out.stale.sort(key=lambda r: (r["namespace"], r["key"]))
     out.part = sha256_value(entries) if entries else None
     out.kept, out.kept_sha256 = len(kept), _kept_sha256(kept)
     return out
@@ -950,12 +976,14 @@ Plan = tuple[Outcome, Mapping[str, Any]]  # a document's outcome, and its item
 def _judged(v: Mapping[str, Any], f: HeadFacts | None, *, held: bool) -> Plan:
     """A kept document's outcome by its label and its head now: gone, `already_removed`;
     one a hold covers, `held` with what its release does (`released`); else what the
-    step applies (`_applied`). An erased one names its doc_id and source."""
+    step applies (`_applied`). An erased one names its doc_id and source; each one keeps
+    the removals its head carried, which the receipt's reader must hold."""
     value: dict[str, Any] = {
         "kind": "document",
         "label": str(v["label"]),
         "synced": bool(v.get("synced")),
         "repo_file": bool(v.get("repo_file")),
+        "reach_removed": list(v.get("reach_removed") or ()),
     }
     if f is None:
         return "already_removed", value
@@ -1083,14 +1111,18 @@ async def _settle_heads(
     run: saga.SpeakerRun, ns: str, uris: Sequence[str], plans: Mapping[str, Plan]
 ) -> None:
     """A repository document whose head no longer names the person: its outcome
-    `erased` (the label `head_clear`), recorded after the purge below it."""
+    `erased` (the label `head_clear`), recorded after the purge below it. The heads are
+    read a PAGE at a time, each page reduced to its clear addresses before the next."""
     if not uris:
         return
     forms = await _forms(run)
-    heads = await docs.derived_heads(run.org, ns, uris)
-    clear = [
-        u for u in uris if u in heads and not ar.matched_lines(run.org, heads[u].content, forms)
-    ]
+    clear: list[str] = []
+    for i in range(0, len(uris), PAGE):
+        page = uris[i : i + PAGE]
+        heads = await docs.derived_heads(run.org, ns, page)
+        clear += [
+            u for u in page if u in heads and not ar.matched_lines(run.org, heads[u].content, forms)
+        ]
     await run.record(
         [
             (
@@ -1126,7 +1158,12 @@ async def _memories(
     reason = f"person erasure {run.erasure_id}"
     keys = {key: _mkey(ns, v) for key, v in items}
     values = {
-        key: {"kind": "memory", "label": v["label"], "mkey": list(keys[key][1:])}
+        key: {
+            "kind": "memory",
+            "label": v["label"],
+            "mkey": list(keys[key][1:]),
+            "reach_removed": list(v.get("reach_removed") or ()),
+        }
         for key, v in items
     }
     new = sorted(key for key in keys if key not in recorded)
@@ -1253,10 +1290,10 @@ class AddedFields:
 
 
 async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) -> AddedFields:
-    """The receipt's added rows: each one the step recorded in a namespace the caller
-    reads (ADDED_LISTED at most) with its outcome's fixed words (`outcome_words`), a held
-    one with the outcome its hold's release applied once it ran; and the rows erased by
-    kind, a released one counted when its release erased it."""
+    """The receipt's added rows: each one the step recorded that the caller reads
+    (`_named`; ADDED_LISTED at most) with its outcome's fixed words (`outcome_words`), a
+    held one with the outcome its hold's release applied once it ran; and the rows erased
+    by kind, a released one counted when its release erased it."""
     erased = {k: int(counts.get(f"added_erased_{k}", 0)) for k in ("document", "memory")}
     rows: list[dict[str, Any]] = []
     total = 0
@@ -1270,12 +1307,17 @@ async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) ->
             org, erasure_id, [(ns, key) for ns, key, v in items if v.get("outcome") == "held"]
         )
         readable |= await _reads(org, {ns for ns, _key, _v in items} - readable.keys())
+        named = (
+            await _named(org, [(ns, key, v) for ns, key, v in items if readable[ns]])
+            if len(rows) < ar.ADDED_LISTED
+            else set()
+        )
         for ns, key, v in items:
             outcome = str(v.get("outcome") or "")
             if (ns, key) in released:
                 outcome = str(v.get("released") or "")
                 erased["document"] += int(outcome == "erased")
-            if not readable[ns] or len(rows) >= ar.ADDED_LISTED:
+            if (ns, key) not in named or len(rows) >= ar.ADDED_LISTED:
                 continue
             label = str(v.get("label") or "")
             row = {
@@ -1295,6 +1337,23 @@ async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) ->
         if len(page) < BATCH:
             break
     return AddedFields(rows=rows, total=total, erased=erased)
+
+
+async def _named(
+    org: str, items: Sequence[tuple[str, str, Mapping[str, Any]]]
+) -> set[tuple[str, str]]:
+    """Of the receipt's rows in namespaces its reader reads, those the reader's label
+    scope admits by the removals each row's head carried when the preview added it
+    (`label_scope.admits`, as a read of the row asks it): a row a read withholds from the
+    reader is not named, as a key it sends to a preview answers `missing`."""
+    if not items:
+        return set()
+    label = await label_scope.scope(org, {ns for ns, _key, _v in items})
+    return {
+        (ns, key)
+        for ns, key, v in items
+        if label_scope.admits({"namespace": ns, "reach_removed": v.get("reach_removed")}, label)
+    }
 
 
 async def _released(

@@ -7,7 +7,8 @@ namespace the preview did not search rewritten without their units, a repository
 document purged below its head and kept, or `erased` once its head names the person no
 more. A left-out row or one labelled to stay is never touched; a resume keeps each
 recorded outcome and finishes its writes, unless a hold covers the document now, which
-it then leaves to the hold; the census counts what an outcome left.
+it then leaves to the hold; each item keeps the removals its head carried, by which the
+receipt names it to a reader; the census counts what an outcome left.
 
 A defect these fail on: a write before its record, an upload's removal naming no
 source, a held document erased or recorded as erased, a held item given a second wait
@@ -15,9 +16,10 @@ row, a held repository document waiting on a row whose release erases it, a whol
 erased where only the person's units go, a kept head purged, a
 document a hold placed before a resume covers removed or purged below its head, a memory
 left live because ClickHouse holds no unredacted version of it yet, a resume that
-records an erased document as already removed, or a census that counts a clear head's
-rows as an erased document's or a held one's at all, or skips a memory found already
-removed."""
+records an erased document as already removed, an item that loses its head's removals,
+a repository's heads all held at once to be matched again, or a census that counts a
+clear head's rows as an erased document's or a held one's at all, or skips a memory found
+already removed."""
 
 from __future__ import annotations
 
@@ -47,6 +49,7 @@ MEMORY = "11111111-1111-4111-8111-111111111111"
 UPLOAD, SYNCED, HELD = "upload://ops/notes", "drive://ops/sheet", "drive://ops/held"
 ITEM, REPO, CLEAR = "zoom://ops/standup", "repo-doc:r1:README.md", "repo-doc:r1:NOTES.md"
 LEFT, STAYS = "drive://ops/left", "drive://ops/stays"
+REMOVAL = "finance#0:default_label"
 
 
 def _head(uri: str, *, deleted: bool = False) -> HeadFacts:
@@ -235,6 +238,32 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
     assert erased == 4  # the memory, the upload, the synced document, the clear head
     assert run.counts["added_erased_document"] == 3
     assert (run.counts["added_units_removed"], run.counts["added_head_kept"]) == (1, 1)
+
+
+async def test_each_item_keeps_its_heads_removals_and_heads_are_matched_a_page_at_a_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The receipt names a row to a reader by the removals its head carried when it was
+    added, so each item keeps them; a repository's heads are matched again a PAGE at a
+    time, so the step holds one page's texts."""
+    for key in (SYNCED, MEMORY):
+        at = (ERASURE_ID, speaker_items.PREVIEW_ADDED, "ops", key)
+        added = {**json.loads(world.item_store[at]), "reach_removed": [REMOVAL]}
+        world.item_store[at] = speaker_items.dumps(added)
+    read: list[list[str]] = []
+    heads = docs.derived_heads
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        read.append(list(uris))
+        return await heads(org, ns, uris)
+
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(speaker_added, "PAGE", 1)
+    await speaker_added.step(_run())
+    removals = {u: v["reach_removed"] for u, v in _values(world).items() if v["reach_removed"]}
+    assert removals == {SYNCED: [REMOVAL], MEMORY: [REMOVAL]}
+    assert read == [[CLEAR], [REPO]]
+    assert _outcomes(world)[CLEAR] == ("head_clear", "erased")
 
 
 async def test_a_held_item_waits_through_the_rewrite_and_a_deleted_held_document_waits(

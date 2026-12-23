@@ -2,15 +2,17 @@
 search, before anything is written: the preview's hash covers the record's added rows,
 a row the erasure changes refuses `preview_stale` only when a line the preview showed is
 no longer in its current text (a reply or an edit elsewhere, a row deleted since, or a
-repository's document refuses nothing), a namespace the preview did not search that
-needs an entry counts toward `erasure_keep_out_max_entries`, a kept row there is
-erased only for a confirming caller who may erase it, and the confirmation waits for
-every replica to run `speaker.added`.
+repository's document refuses nothing), and a row a read withholds from the confirming
+caller refuses unnamed; a namespace the preview did not search that needs an entry
+counts toward `erasure_keep_out_max_entries`, a kept row there is erased only for a
+confirming caller who may erase it, and the confirmation waits for every replica to run
+`speaker.added`.
 
 A defect these fail on: an added row erased without the hash covering it, a stale line
-accepted, a reply refused, a leave-out of no recorded row accepted, a full namespace
-taking one more entry, an org admin's preview confirmed by a caller who does not reach
-its rows, or a build before the step resuming the saga."""
+accepted, a stale row the confirming caller may not read accepted or named, a reply
+refused, a leave-out of no recorded row accepted, a full namespace taking one more
+entry, an org admin's preview confirmed by a caller who does not reach its rows, or a
+build before the step resuming the saga."""
 
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -47,6 +50,8 @@ PLANNING = "zoom://acme/meetings/planning"
 SHEET = "drive://acme/sheet"
 FORMS = keep_out.form_kinds(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
 LINE = f"owner: {EMAIL}"
+# A document carrying a removal (labels.md): a caller who does not hold it is not served it.
+REMOVED, REMOVAL = "drive://ops/removed", "finance#0:default_label"
 
 
 @pytest.fixture
@@ -69,6 +74,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 tags=[],
                 hidden_json="",
                 hidden_visible=[],
+                reach_removed=[REMOVAL] if u == REMOVED else [],
             )
             for u in uris
             if (ns, u) in texts
@@ -262,6 +268,32 @@ async def test_a_stale_added_row_refuses_with_the_row_named(previewed: World) ->
         await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
     assert e.value.extra["reason"] == "preview_stale"
     assert e.value.extra["added_rows"] == [{"namespace": "ops", "key": "drive://ops/synced"}]
+
+
+async def test_a_stale_row_the_confirming_caller_may_not_read_refuses_unnamed(
+    previewed: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept row a read withholds from the confirming caller, here one carrying a removal
+    the caller does not hold, is still checked against its stored text, which the check
+    never shows: a changed line refuses the confirmation without naming the row."""
+
+    async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={"ops": (REMOVAL,)})
+
+    _added(previewed, "ops", REMOVED)
+    _texts(previewed)[("ops", REMOVED)] = LINE
+    monkeypatch.setattr(label_scope, "_loader", unheld)
+    assert (await speaker_added.plan(ORG, _scope())).stale_withheld == 0
+    _texts(previewed)[("ops", REMOVED)] = "owner: someone else"
+    plan = await speaker_added.plan(ORG, _scope())
+    assert (plan.stale, plan.stale_withheld) == ([], 1)
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.prepare(_body(await _sha(previewed)), decisions_reach="org")
+    assert (e.value.extra["reason"], e.value.extra["added_rows"]) == ("preview_stale", [])
+    assert REMOVED not in str(e.value) + json.dumps(e.value.extra)
+    # A caller who holds the removal is told which row changed.
+    monkeypatch.setattr(label_scope, "_loader", None)
+    assert (await speaker_added.plan(ORG, _scope())).stale == [{"namespace": "ops", "key": REMOVED}]
 
 
 def test_the_gate_is_the_comment_only_migration_of_its_number() -> None:

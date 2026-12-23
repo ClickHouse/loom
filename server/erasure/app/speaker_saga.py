@@ -146,6 +146,8 @@ SPEAKER_PG_STEPS = frozenset(
     }
 )
 _SLACK_ITEMS = ("slack_thread", "slack_channel_day")
+# The run's detail key of the namespaces `speaker.suppress` wrote a limited entry in.
+_LIMITED = "limited_namespaces"
 _TRAILING_UTC = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC$")
 _RECORD_GONE = (
     "This preview can no longer be confirmed: it is more than 89 days old, Loom no longer "
@@ -507,7 +509,7 @@ async def prepare(
             reason="preview_mismatch",
         )
     await speaker_added.check_reach(org, added.namespaces, decisions_reach)
-    if stale or added.stale:
+    if stale or added.stale or added.stale_withheld:
         raise PreconditionFailedError(
             "This person's words in a selected document or an added row changed since the "
             "preview. Preview again; your choices are kept.",
@@ -727,7 +729,8 @@ async def step_suppress(run: SpeakerRun) -> int:
         )
         written += 1
     if "suppressed_at" not in run.detail:
-        run.detail["suppressed_at"] = _iso_now()
+        # The census waits for the turns of the namespaces with a limited entry too.
+        run.detail |= {"suppressed_at": _iso_now(), _LIMITED: limited}
         await run.save()
     await _wait_for_turns(run, limited)
     return written
@@ -1645,10 +1648,7 @@ async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
         left = (suppressed + timedelta(seconds=SETTLE_S) - naive_utc_now()).total_seconds()
         if left > 0:
             await asyncio.sleep(left)
-    from server.erasure.app import speaker_added  # it imports this module
-
-    added = (await speaker_added.entry_parts(run))[0] if run.scope.added_namespaces else {}
-    await _wait_for_turns(run, _limited(run, added))
+    await _wait_for_turns(run, run.detail.get(_LIMITED) or ())
     per_table = await speaker_residue(run)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
