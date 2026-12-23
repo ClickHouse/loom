@@ -15727,7 +15727,7 @@ in ClickHouse as before.
      the source's mining off before rolling back. `tests/unit/test_slack_mining_notice.py`
      checks the gate; the mixed-version gate does not check this rule.
 
-687. **A cut task briefing replays from its parked hits** (no migration; wire change;
+688. **A cut task briefing replays from its parked hits** (no migration; wire change;
      `search_pages.store_page`). N cuts a `code.context_pack` reply over its budget by
      its `context`, then its `lessons`, and names a `cut.next` that replays the call from
      a position (`reply_offset`, `reply_item_offset`, `reply_set`); N-1 cuts it with no
