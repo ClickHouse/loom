@@ -183,12 +183,12 @@ ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 # One `decisions` entry: a decision key as written, with an optional trailing comment.
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 # How a writer says it knows a document's text. None is not '' (unknown), and a tool listing
-# does not show '', so the first sentence, which every profile keeps, says what None does.
+# does not show '', so the first 120 characters, which every profile keeps, say what None does.
 SentEvidenceClass = Annotated[
     EvidenceClass | None,
     Field(
         description="How the writer knows the text; left out, unchanged text keeps its class "
-        "and new text has none. `firsthand` is seen or done, `reported` told by someone else, "
+        "and new text has none; `firsthand` is seen or done, `reported` told by someone else, "
         "`inferred` concluded from other facts."
     ),
 ]

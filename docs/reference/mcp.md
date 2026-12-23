@@ -572,13 +572,14 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   `audience`, the dashboard-only fields (`_HIDDEN_OP_PROPS` in
   `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`, a nested
   model's too;
-  `namespace` stays as an optional property. An input schema never lists the empty
-  string as a value, since some model APIs refuse a tool whose schema does; the server
-  accepts it (`without_empty_values` in `server/transport/schema_empty.py`). An output
-  schema lists it, because answers hold it. Hidden fields stay accepted by
+  `namespace` stays as an optional property. Hidden fields stay accepted by
   name: the continuation fields `reply_offset`, `reply_item_offset` and
   `reply_set` appear only inside a cut reply's rendered `next`
   ([continuing a cut answer](read-envelope.md#continuing-a-cut-answer)).
+  An input schema never lists the empty string as a value, since some model APIs
+  refuse a tool whose schema does; the server accepts it (`without_empty_values` in
+  `server/transport/schema_empty.py`). An output schema lists it, because answers
+  hold it.
   `audience`, who will read the answer of a content read, is the caller's
   to name, not the model's: the content tools (`loom_search`, `loom_fetch`,
   `loom_context_pack` and the content ops `loom_op` routes) take it by name, and
@@ -1055,7 +1056,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 18,467 bytes, `tasks` 14,126,
-`tracker` 14,583, `readonly` 43,466, `assistant` 47,435, `all` 86,878, `context` 10,649,
+`tracker` 14,583, `readonly` 43,466, `assistant` 47,435, `all` 86,875, `context` 10,649,
 `core+context` 21,141 and `coding+context` 39,247. `full` on `all` is 498,568 bytes
 (124,642 tokens).
 

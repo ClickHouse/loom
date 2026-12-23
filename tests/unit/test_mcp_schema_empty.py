@@ -178,7 +178,7 @@ def test_empty_and_missing_both_validate(
         ),
     ],
 )
-def test_the_function(schema: dict[str, Any], expected: dict[str, Any]) -> None:
+def test_without_empty_values(schema: dict[str, Any], expected: dict[str, Any]) -> None:
     before = copy.deepcopy(schema)
     assert without_empty_values(schema) == expected
-    assert schema == before, "the listing's schema is a copy"
+    assert schema == before, "without_empty_values changed its input"

@@ -291,7 +291,7 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     authority_class: _Authority | None = Field(
         default=None,
         description="How far a link is trusted; left out, the relation keeps its class, and "
-        "a new one follows the source's trust policy. `lead` keeps every link a lead; "
+        "a new one follows the source's trust policy; `lead` keeps every link a lead, "
         "`strong` makes a declared link strong without a policy entry.",
     )
     # Endpoint types allowed at the from end: item, item:<kind>, entity or
