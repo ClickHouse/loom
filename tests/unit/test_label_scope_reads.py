@@ -71,6 +71,14 @@ _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
     "rewrites or deletes: it covers every row of its scope, whatever a reader may see"
 )
+# Kept apart from _PLAIN: when `memory` joins CONVERTED_TABLES these reads stay exempt and
+# take no label_scope.where, since a reader's condition would leave the redacted text in a
+# copy whose removal lapsed for that reader.
+_REDACTION = (
+    "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
+    "it must reach every copy of the key whatever a reader may see; nothing is scrubbed "
+    "before the caller is authorized on the key's namespace"
+)
 _PLAIN = (
     "a read of memory, records, conversations, briefs, skills, reports or working memory: it "
     "keeps the plain namespace filter until every read of its table takes the condition"
@@ -371,6 +379,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.history:_delivered_target",
+            "server.memory.store.history:_delivered_traces",
+            "server.memory.store.redaction:_live_texts",
+            "server.memory.store.redaction:key_derivative_scrubs",
+            "server.memory.store.redaction:kind_record_scrubs",
+            "server.memory.store.redaction:kind_records",
+            "server.memory.store.redaction:run_scrubs",
+            "server.memory.store.redaction:scrub_shared_copies",
+            "server.memory.store.redaction:set_chunk_count",
+        ),
+        _REDACTION,
+    ),
+    **dict.fromkeys(
+        (
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.identity.app.namespace_audit:_value_check",
@@ -624,8 +646,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_type_rows:entity_types",
             "server.memory.store.graph_relink:retired_page",
             "server.memory.store.graph_support:_backed_sql",
-            "server.memory.store.history:_delivered_target",
-            "server.memory.store.history:_delivered_traces",
             "server.memory.store.history:list_history",
             "server.memory.store.history:rollback_change_rows",
             "server.memory.store.instructions:_drop_refs_of_erased",
@@ -713,13 +733,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records_copy:copy_heads_page",
             "server.memory.store.records_copy:projection_keys_since",
             "server.memory.store.records_copy:projection_of_keys",
-            "server.memory.store.redaction:_live_texts",
-            "server.memory.store.redaction:key_derivative_scrubs",
-            "server.memory.store.redaction:kind_record_scrubs",
-            "server.memory.store.redaction:kind_records",
-            "server.memory.store.redaction:run_scrubs",
-            "server.memory.store.redaction:scrub_shared_copies",
-            "server.memory.store.redaction:set_chunk_count",
             "server.memory.store.refusals:_delete_old_vector",
             "server.memory.store.restore_backlog:_documents",
             "server.memory.store.restore_backlog:_retire",
