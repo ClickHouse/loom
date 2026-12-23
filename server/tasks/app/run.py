@@ -141,8 +141,9 @@ RECALLED = "recalled_keys"
 # The fields of a report that are plain lists of memory keys.
 _KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used", "recalled_keys")
 # How long an answer waits for a person's private notes to be credited, for those labels to
-# land, or for the credit to be taken back. Not a setting: only a store that is down takes
-# longer. A label insert this call sends is not cut: `ch_timeout_write_s` bounds it.
+# land, or for the credit to be taken back. A label insert this call sends is not cut:
+# `ch_timeout_write_s` bounds it.
+# not a setting: only a store that is down takes longer
 _PRIVATE_WRITE_S: Final = 5.0
 # The metadata key that says who ends a run with a coding plugin's `environment`
 # (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is

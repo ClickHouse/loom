@@ -188,7 +188,7 @@ async def reported_kinds(
     return kinds
 
 
-# What `run.get` and `run.list` read of a page's runs: a bound, not a page.
+# not a setting: it bounds what `run.get` and `run.list` read of a page's runs, not a page
 _RUN_LABELS_MAX = 500
 
 
