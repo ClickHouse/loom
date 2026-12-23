@@ -912,6 +912,46 @@ fails with one of node's or V8's out-of-memory messages, the harness ends its ou
 that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and inside the
 sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 
+**Python deltas.** The harness narrows a Python delta to its window. It writes a temporary
+window config, `scip-pyrightconfig.json`, which scip-python reads before
+`pyrightconfig.json`: the checkout's `pyrightconfig.json` with `include` set to the window's
+changed `.py` files. The window config is removed when the pass ends, and a pass removes one
+a killed pass left behind before it indexes. scip-python indexes the changed files and the
+files they import, directly or through other files, so a pass's memory and time follow that
+import closure rather than the size of the tree, and a window with a file whose imports
+reach most of the tree costs about as much as a whole-tree pass. The window config keeps the
+checkout's `exclude` as it is, so pyright applies it, or its defaults when it names none, as
+in a whole-tree pass. With no `exclude` entry pyright reads (a relative path in a list),
+pyright also leaves out each virtual environment directory it walks into, but not a file
+`include` names inside one, so the window config leaves out the changed files inside one. So
+a window leaves out what a whole-tree pass leaves out, and a changed file under `exclude` is
+indexed only when a window file imports it. One that only unchanged files import keeps its
+old rows, which a whole-tree pass would replace, and they read as current: `code.callers`
+and `code.callees` serve its old edges and do not name it in `scip_stale_files`. They stay
+until a window that changes it again, and in which a window file imports it, directly or
+through other files, indexes it again, or until a first run does.
+
+A first run indexes the whole tree, with a whole-tree pass's memory and time. Where that may
+not fit `LOOM_CODE_SCIP_PY_HEAP_MB`, raise the heap first, and inside the sandbox
+`LOOM_CODE_SANDBOX_MEMORY_MB` with it: a run that does not fit fails on every pass and
+leaves the watermark unset, so no delta runs again. Then delete the entry's watermark, and
+the next pass starts the first run:
+
+```sql
+DELETE FROM loom.code_index_state
+WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
+```
+
+Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
+C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
+tier has run after the change, though its compiler rows are still the old ones.
+
+A delta indexes the whole tree too when the checkout has its own `scip-pyrightconfig.json`,
+when its `pyrightconfig.json` names an `include`, or when the harness cannot read that file
+as one plain JSON object of the checkout, as with a link to a shared config; the pass's
+output names which. A list of changed files cannot stand in for what such a config selects.
+
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
 before the pass's deadline. The first entry of a pass always runs. When a later one's last

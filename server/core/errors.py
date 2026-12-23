@@ -288,6 +288,17 @@ class VectorInputTooLargeError(ValidationError):
     status_code = 422
 
 
+class ScopeUnknownError(ValidationError):
+    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for`
+    `session` or `branch` and the call names none: a session is the `X-Loom-Lineage`
+    header or the `session_id`, a branch the `X-Loom-Branch` header with `X-Loom-Repo`.
+    Nothing was written. Name it, or leave `only_for` out for a memory that applies
+    everywhere."""
+
+    code = "SCOPE_UNKNOWN"
+    status_code = 422
+
+
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
     preview or a cost summary by group would read past its bound. A memory.search or

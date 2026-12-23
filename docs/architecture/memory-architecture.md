@@ -76,6 +76,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
    row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
+   A restatement that keeps its row's scope reads the pinned row of that scope instead.
    A revision, a copy and a restore ask the same before they write
    (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
    between the read and the insert is missed, as by the close-peer check.
@@ -1773,10 +1774,14 @@ and shared duplicate selection by phrase completion.
 
 6. **Fuse and rank** (`fusion.py`, `ranking.py`). The per-mode rank expression
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,
-   soft tags, categories) and the correctness tail (demotions, reinforcement,
-   provenance trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic
-   orders by reciprocal rank instead. Reinforcement is read from `memory_reinforcement`
-   after the fetch. A configured reranker reorders the pool and fails open:
+   soft tags, categories) and the correctness tail (demotions, reinforcement, provenance
+   trust) from `_fact_rank_tail`. `rrf` mode fuses the lexical and semantic orders by
+   reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
+   fetch, and is not read at all for a query that takes no priors
+   (`personalization="none"`, or `semantic` mode). The rows' pins, locks and
+   attestations are read beside it when the pool has a free slot, for at most 0.25 s;
+   without them every row is boosted and decays, and `degraded` names
+   `reinforcement_unread`. A configured reranker reorders the pool and fails open:
    identifier-pinned rows keep their slots and are not sent to it, and a changed order
    hands out the pool's own scores in the new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
@@ -2105,12 +2110,12 @@ leaves only the branch refs unmarked and notes `event_refs: branch_state_unknown
 marks the memory (`marks`) when the ref is cued with a class the build knows, of a
 repository indexed here, made from the memory's current inputs; the item merged or closed
 (not as a duplicate) after `written_at`, and was opened before it (a branch has no opening
-time); the head is served; and no attestation of the current text is dated at or after
-the event. The mirror is the one place an item's state lives, so a ref stored before its
-item is mirrored needs no retry, a reopen unmarks at the next read, and a memory is never
-written by the mark: a person keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
-now, a repeat by the same actor too, so a keep after a reopen and a second close clears
-the mark again.
+time); the head is served; and no attestation of the current text, nor its `confirmed_at`,
+is dated at or after the event. The mirror is the one place an item's state lives, so a
+ref stored before its item is mirrored needs no retry, a reopen unmarks at the next read,
+and a memory is never written by the mark: a person keeps it with `memory.verify` or
+rewrites it. Every attestation writes a version dated now, a repeat by the same actor too,
+so a keep after a reopen and a second close clears the mark again.
 
 Coverage says whether those checks run for a repository, and if not why and who fixes it
 (`server/code/domain/event_coverage.py`). The causes are checked in a fixed order, so the
@@ -2240,7 +2245,8 @@ return it as `version` and, exact for a JavaScript caller, as the decimal string
 plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so both
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
-(`memory.delete_version:<v>`). Only that tombstone carries the marker; every other version
+(`memory.delete_version:<v>`, or `memory.withdraw_version:<v>` for a withdrawal, below).
+Only that tombstone carries the marker; every other version
 drops it (restore, move, the cross-namespace copies), a `namespace.rollback` keeps it only
 on a tombstone, and no caller may write it (`memory.set`, `memory.bulk_set` and
 `profile.set` answer 422). The delete then reads the key's newest version other than its
@@ -2286,6 +2292,44 @@ another user's row. Between the tombstone and a write back, the key reads as del
 op, also tombstones the key's decision record unless the record's writer still has a live
 decision row under the key.
 
+The delete refuses the text it removes: its tombstone's insert records a content refusal
+for the row's user in the namespace ([memory consent](memory-consent.md)). A call with
+`withdraw_version` withdraws the version instead, for a caller that removes its own copy
+of a source and decides nothing about the text. Everything above holds for it, the key
+lock, the head compare of the tombstone's insert, the check, the retirement of derived
+rows and the removal record, whose body then names `withdrawn`; no refusal is recorded,
+so a later write of the same text is an ordinary write and `memory.restore` brings the
+version back inside its window. The check holds the choice (`refuse_value`: a column of
+`loom.delete_version_checks`, a boolean in the job's payload), so a tombstone the check
+writes again refuses or not as the call did, and a check without the choice is a
+refusing delete's. A retry looks up the check of its own choice, so one that asks for the
+other choice than its key's open check does not run that check: until the check has
+run, the call answers as a read of the key does, `found=false`.
+
+The tombstone says which choice wrote it, by its marker, and a removal's check counts
+only its own choice's tombstones as its own. A tombstone the other choice wrote over the
+same version is another remover's while the removal has none of its own in the key's
+history: a delete whose tombstone was refused because a withdrawal's landed first
+answers `found=false` and writes no tombstone, so it never says the text is refused when
+no refusal was recorded, and a withdrawal that lost to a delete answers `found=false`
+too. Neither copies the other's tombstone under its own marker. Under the Postgres
+authority the removal that lost keeps no removal record: the one its tombstone's commit
+would have carried is dropped. Under the ClickHouse authority the record is written
+before the tombstone, so a deployment with a journal store keeps a
+`memory.delete_version` record of the call that removed nothing, with `withdrawn` for a
+withdrawal and without it for a delete
+([governance journal](governance-journal.md#the-write-rule)).
+Should both tombstones be in, which the head compare of each tombstone's insert is
+there to exclude, each removal stands and retires what the version derived: the
+delete's refusal is recorded, and a withdrawal lifts none. Every other reader of
+the marker reads a withdrawal's tombstone as a delete's: a write in flight lands above
+it (`write_fence`), no later version carries it and no caller may write it. One reader
+tells them apart: the decision extractor puts back the edge it dropped under a
+withdrawal's tombstone, as under any removal by a principal, and leaves it dropped
+under a delete's marker, which may be another run's retire; a run never withdraws. A withdrawal is
+served only once every live replica reads the choice
+([rolling-upgrade rule 716](rolling-upgrades.md#the-rules)).
+
 Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
 and marks it done once the check has run; if its insert fails, the call answers the same
 503 as below: nothing is deleted unless the insert committed anyway, and then a retry or
@@ -2301,7 +2345,11 @@ together or not at all, so a failed commit deleted nothing and leaves nothing ow
 the 503 asks for a retry. The finished check deletes its ready jobs, a retry finds an open
 one, and the worker claims each job and runs it under the job's lease, which bounds its
 ClickHouse writes, so an erasure that fenced the job waits out that lease
-(`memory/store/pg_delete_checks.py`). A run that fails, or ends past the lease, runs
+(`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
+version it removed, and a withdrawal's by its choice too. So the removal that loses to
+the other choice closes its own check and leaves the ready job of the one that won, which
+runs that check when the winner's own call does not finish it, and a retry never finds
+the other choice's job. A run that fails, or ends past the lease, runs
 again, unless its job is 30 days old, when the failure is final. `pg_retention_sweep`
 deletes a finished job, and one enqueued 30 days ago in any state, as the ClickHouse
 table's TTL drops its rows. The first boot of a deployment under the Postgres authority
@@ -3320,6 +3368,25 @@ person. Tags match as stored, case-sensitively.
   fact, keeps one that changes how later work in that session or on that branch is
   done and drops one that is the task itself, and never folds a fact into one of
   another scope label.
+- **Direct saves.** `memory.set`, `memory.pin` and each `memory.bulk_set` entry take
+  `stage` and `only_for`, and store them as `decision:proposed` and the tags above, which
+  every reader already reads. `fact_scope.said_tags` adds them before any lock or read,
+  from the request's line, the call's `session_id` standing in for a lineage; a call that
+  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
+  but the request's (MCP adds the one of the connection's indexed repository), and a
+  restatement of the same bytes that names no scope keeps the row's and loses its own
+  `repo:`, `branch:` and `lineage:` tags (`fact_scope.restated_tags`). So no direct save
+  lifts a scope, `memory.apply_everywhere` does; one that names another scope or stage is
+  a revision, in a batch too (`bulk_rows._says_otherwise`), where each entry is settled
+  over what its key holds by then (`bulk_rows._row_tags`; its stage as `memory_stage`
+  reads it, a pin aside) and, when that moves it to another scope, judged again on the
+  peers there (`bulk_set._judge_again`). A capture and the write of `memory.move` say in
+  full where their row applies (`_states_scope`), so the same bytes with no scope apply
+  everywhere. Every version of a
+  key's life keeps `created_at`, the key's first write, so a row narrowed to a branch, or
+  replaced by another text for one, has ended when the branch merged after that write. The
+  caller names the key of a direct save, so reserved keys do not apply to it.
 - **Reserved keys.** A scoped fact never takes the key of a row of another scope its
   writer holds, since bulk_set would write it as a new version of that row
   (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,

@@ -11,35 +11,29 @@ authority, a memory's `evidence_count` / `recall_count` / `last_recalled_at`
 in `loom.memory_usage_counters`, beside the heads.
 
 Nothing here writes `loom.memory`. `memory.list` by score and the stack's
-recent section order a writer's rows by the totals copied onto
-`loom.memory_reinforcement`; every other reader of `loom.memory` takes the
-three counters from the totals themselves (`server.core.usage_counters`).
+recent section order a writer's rows by the count folded onto
+`loom.memory_reinforcement`; every reader of the three counters of
+`loom.memory` takes them from the totals themselves
+(`server.core.usage_counters`).
 
 Every target is an *absolute* value recomputed from the full totals,
 never an increment — so re-running the same totals is a fixed point and
 crashes/restarts/overlapping passes converge instead of double-counting:
 
-  - reinforcement_count := max(base, base + recall_total + evidence_total
-    + used_weight * used_total + used_cited_weight * used_cited_total
-    - harm_weight * harm_total), base being
-    memory.reinforcement_count, the write-time value (never written here),
-    which is what makes the absolute target derivable with no bookkeeping
-    table. Evidence (positive memory.outcome) is folded in too so outcome
-    drives the search-side reinforcement boost, not just the promote gate.
-    `used` (the agent relied on the row — run.complete / memory.outcome
-    outcome="used") is weighted by LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT: a
-    returned row is not a used row, and the boost should follow use, not
-    exposure. `used_cited` (memory.ask's own credit for a key
-    its answer cited) is weighted by
-    LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT (None = the `used` weight) and
-    is read from the events table beside the identity row, since the totals
-    view maps only `used`. `harm` (relied on, and the run ended badly)
-    is weighted by LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT and subtracts; the
-    floor at base means harm can cancel earned reinforcement but never
-    pushes a row below its cosine rank.
-  - last_reinforced_at := the later of the last recall and the newest credit
-    that still counts; for a memory with a compensation, its own last write
-    too. An absolute value, so a retraction moves it back.
+  - reinforcement_count := `usage_score.helped`: base (memory.reinforcement_count,
+    the write-time value, never written here, which is what makes the absolute
+    target derivable with no bookkeeping table) plus the reported use
+    (run.complete / memory.outcome outcome="used"), citations and evidence
+    (positive memory.outcome), less harm, never below base. A recall counts for
+    nothing: a returned row is not a used row, and a row that ranks because it
+    was shown is shown again. `used_cited` (memory.ask's own credit for a key
+    its answer cited) is read from the events table beside the identity row,
+    since the totals view maps only `used`.
+  - last_reinforced_at := the newest use, citation or evidence that still
+    counts; for a memory with a compensation, its own last write too. An
+    absolute value, so a retraction moves it back.
+  - a memory with nothing left to count goes back to its base and its own last
+    write, if a row was folded for it: one that was only ever recalled gets none.
   - the Postgres counters := evidence 1 + evidence_total, recall
     recall_total, the last recall's time (`_counters`); `pg_memory.fold_usage`
     only ever raises a counter row.
@@ -75,6 +69,13 @@ The totals' `bumped_at` is the time a usage event reached ClickHouse, not the
 `ts` it was recorded at, so an event that lands late (a flush requeued while
 ClickHouse refused inserts) still moves its memory past the watermark and is
 folded on the next pass.
+
+A build whose formula differs from the one the stored rows were folded by folds the
+totals once from the start, when every live process runs it
+(`usage_score.USAGE_FORMULA_MIGRATION`): an older build that leads would write its own
+values back. `usage_score.FORMULA_MARK` at the end of the saved cursor says that this
+has begun. An older build reads a marked cursor as none, so its lead takes the mark away
+and this build folds from the start again after it.
 """
 
 from __future__ import annotations
@@ -89,9 +90,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.auth.machines import fleet_at
 from server.core import ch_params, org_registry, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.repo_base import _CHClient
+from server.memory.domain.usage_score import FORMULA_MARK, USAGE_FORMULA_MIGRATION, helped
+from server.memory.store.rows import ZERO_UUID
 from server.memory.store.usage import (
     LABEL_KEPT,
     USAGE_WINDOW,
@@ -177,28 +181,6 @@ def _u32(n: int) -> int:
     return max(0, min(int(n), _UINT32_MAX))
 
 
-def _used_weight() -> int:
-    """How many recall-equivalents one `used` event is worth (settings)."""
-    return max(0, int(settings.memory_used_reinforcement_weight))
-
-
-def _used_cited_weight() -> int:
-    """How many recall-equivalents one `used_cited` event (memory.ask's own
-    credit for a key its answer cited) is worth. None (the
-    default) = the `used` weight, so the split changes nothing by default; an
-    explicit 0 records the self-credit without letting it rank."""
-    raw = settings.memory_used_cited_reinforcement_weight
-    return _used_weight() if raw is None else max(0, int(raw))
-
-
-def _harm_weight() -> int:
-    """How many recall-equivalents one `harm` event takes away (settings).
-    None (the default) = the `used` weight, so the loop is symmetric; an
-    explicit 0 counts harm without charging it."""
-    raw = settings.memory_harm_reinforcement_weight
-    return _used_weight() if raw is None else max(0, int(raw))
-
-
 def _visibility_lag() -> timedelta:
     """How long a totals row may take to show to the fold's read after its stamp."""
     return timedelta(seconds=int(settings.usage_fold_visibility_lag_seconds))
@@ -219,15 +201,15 @@ class _Target:
     agent: str
     user_id: str
     memory_key: str
-    reinforcement: int | None  # None: no reinforcing activity, embeddings untouched
+    reinforcement: int | None  # None: a reset dropped, the folded row stays
     last_activity: datetime
-    # The totals as read, which the reinforcement row carries for `memory.list` by score
-    # and the stack's recent section (`usage_counters.folded_join`).
+    # The totals as read, which the reinforcement row carries for the build before this one.
     evidence_total: int
     recall_total: int
     last_recalled: datetime
-    # The write-time base of a memory whose credits all left the usage window: it replaces
-    # only a row folded for this memory (`_keep_own_resets`).
+    # The write-time base of a memory with nothing to count: only ever recalled, or its
+    # credits all left the usage window. It replaces only a row folded for this memory
+    # (`_keep_own_resets`).
     resets: bool
 
 
@@ -286,16 +268,10 @@ def _targets(
     rows: list[dict[str, Any]], by_id: dict[tuple[str, str, str], list[dict[str, Any]]]
 ) -> list[_Target]:
     out: list[_Target] = []
-    used_w = _used_weight()
-    used_cited_w = _used_cited_weight()
-    harm_w = _harm_weight()
-    windowed = settings.retention_memory_usage_events_days > 0
     for row in rows:
-        recall_total = int(row.get("recall_total") or 0)
         evidence_total = int(row.get("evidence_total") or 0)
         used_total = int(row.get("used_total") or 0)
         harm_total = int(row.get("harm_total") or 0)
-        last_recalled = _utc(row.get("last_recalled"))
         # Every key holding the id in that namespace (one restored into itself under
         # another agent holds two): the totals cannot tell them apart.
         for ident in by_id.get(_fold_key(row["org"], row["namespace"], row["mid"]), []):
@@ -308,8 +284,7 @@ def _targets(
             # retraction does too, so a memory whose every credit it cancelled gets
             # its base back instead of keeping the last folded boost.
             reinforcing = (
-                recall_total > 0
-                or evidence_total > 0
+                evidence_total > 0
                 or used_total > 0
                 or used_cited_total > 0
                 or harm_total > 0
@@ -323,25 +298,15 @@ def _targets(
             credited = _utc(ident.get("last_credited"))
             if retracted:
                 credited = max(credited, _utc(ident.get("written_at")))
-            base_rc = int(ident.get("reinforcement_count") or 1)
-            reinforcement: int | None = None
-            resets = windowed and not reinforcing
+            base = int(ident.get("reinforcement_count") or 1)
             if reinforcing:
-                reinforcement = _u32(
-                    max(
-                        base_rc,
-                        base_rc
-                        + recall_total
-                        + evidence_total
-                        + used_w * used_total
-                        + used_cited_w * used_cited_total
-                        - harm_w * harm_total,
-                    )
+                reinforcement = helped(
+                    used_total, used_cited_total, evidence_total, harm_total, base
                 )
-            elif resets:
-                # Credits that left the usage window boost the memory no longer: its
+            else:
+                # Recalls and credits that left the usage window boost nothing: the memory's
                 # write-time base and own write, as a memory never credited reads.
-                reinforcement = base_rc
+                reinforcement = base
                 credited = _utc(ident.get("written_at"))
             out.append(
                 _Target(
@@ -351,19 +316,12 @@ def _targets(
                     agent=str(ident["agent"]),
                     user_id=str(ident["user_id"]),
                     memory_key=str(ident["memory_key"]),
-                    # Harm subtracts, floored at the write-time base: a memory the
-                    # agent relied on in failed runs loses the reinforcement it
-                    # earned, never its cosine rank, and is never deleted here.
                     reinforcement=reinforcement,
-                    # Both recall AND positive-outcome (evidence) feed the
-                    # search-side reinforcement signal; last_reinforced_at, which
-                    # the rank's efficacy-decay term reads, is the later of the
-                    # last recall and the memory's clock above.
-                    last_activity=max(last_recalled, credited),
+                    last_activity=credited,
                     evidence_total=_u32(evidence_total),
-                    recall_total=_u32(recall_total),
-                    last_recalled=last_recalled,
-                    resets=resets,
+                    recall_total=_u32(int(row.get("recall_total") or 0)),
+                    last_recalled=_utc(row.get("last_recalled")),
+                    resets=not reinforcing,
                 )
             )
     return out
@@ -386,10 +344,13 @@ def _identity(t: _Target) -> tuple[str, str, str, str, str]:
 
 
 async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
-    """Drop each reset whose identity another target of the batch folds with reinforcing
-    activity, or whose row was folded for another memory, or for none. A key written in
-    two sessions is two memories under one identity: the one with nothing left in the
-    window must not take the other's boost away."""
+    """Drop a reset in three cases: another target of the batch folds the same identity with
+    reinforcing activity, the identity's folded row names another memory, or the identity
+    has no folded row. A key written in two sessions is two memories under one identity: the
+    one with nothing to count must not take the other's boost away. A row that names no
+    memory (`ZERO_UUID`, as builds before the column folded it) may be this one's, so the
+    reset replaces it; when it was the other's, that memory's own fold writes its boost
+    again."""
     # The table does not hold the boosts this batch is about to write.
     folding = {_identity(t) for t in targets if t.reinforcement is not None and not t.resets}
     for t in targets:
@@ -406,7 +367,7 @@ async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
             )
             folded[(org, ns, agent, user, key)] = str(r["mid"])
     for t in targets:
-        if t.resets and folded.get(_identity(t)) != t.memory_id:
+        if t.resets and folded.get(_identity(t)) not in (t.memory_id, ZERO_UUID):
             t.reinforcement = None
 
 
@@ -426,7 +387,7 @@ async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> Non
 
 async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk: int) -> int:
     """loom.memory_reinforcement: one INSERT per chunk of the
-    targets that carry reinforcing activity, one row per fold identity (org,
+    targets with a value to write, one row per fold identity (org,
     namespace, agent, user_id, memory_key; every session's row of the key
     reads the same value). The row carries the ABSOLUTE target, so a re-fold collapses to
     itself under the table's ReplacingMergeTree(version). Nothing here
@@ -436,7 +397,7 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
 
     live = [t for t in targets if t.reinforcement is not None]
     if not live:
-        return 0  # no reinforcing activity of any kind — nothing to fold
+        return 0
     statements = 0
     for part in _chunks(live, chunk):
         # One key may carry several memory_ids (versions); all targets for a
@@ -465,9 +426,9 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
 # The identity read of a batch: each (org, namespace, memory_id)'s keys, fold identity
 # and write-time base. The totals view maps only `used` into used_count, so memory.ask's
 # `used_cited` credit is summed here, beside run.retract_credit's compensations: their
-# count, and the newest `credited_at` of a credit other than a recall that still counts,
-# the memory's last activity beside its last recall. These read the credits inside the
-# usage window (`usage.USAGE_WINDOW`); the totals keep their whole history.
+# count, and the newest `credited_at` of a credit that still counts, the memory's last
+# activity. These read the credits inside the usage window (`usage.USAGE_WINDOW`); the
+# totals keep their whole history.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
@@ -487,7 +448,10 @@ IDENTITY_STATEMENT = f"""
             SELECT org, namespace, memory_id,
                    sumIf(net, event_type = 'used_cited') AS used_cited_total,
                    sum(cancels) AS retractions,
-                   maxIf(newest, net > 0) AS last_credited
+                   -- Only what raises the score moves its clock; any cancelled label is a
+                   -- retraction all the same.
+                   maxIf(newest, net > 0 AND event_type IN ('used', 'used_cited', 'evidence'))
+                       AS last_credited
             FROM (
                 SELECT org, namespace, memory_id, event_type,
                        if((memory_id, event_type, credited_at)
@@ -500,8 +464,7 @@ IDENTITY_STATEMENT = f"""
                        max(credited_at) AS newest,
                        sum(event_count) AS net, countIf(event_count < 0) AS cancels
                 FROM loom.memory_usage_events
-                -- Recalls, most of the events, are neither a credit nor a compensation, and
-                -- their newest time is the totals' last_recalled, which the clock already takes.
+                -- Recalls, most of the events, are neither a credit nor a compensation.
                 PREWHERE event_type != 'recall'
                 WHERE {_FOLD_SCOPE} AND {USAGE_WINDOW}
                 -- A credit time a compensation or a put-back names (a row other than a
@@ -643,32 +606,69 @@ async def _fold_batch(
     return cursor
 
 
-def _resume_text(after: _Cursor | None) -> str:
+def _resume_text(after: _Cursor | None, *, marked: bool) -> str:
     """The cursor run_pass saves, which a new leader's cold start resumes from: `after`
     itself while the watermark is its boundary second (a second with more ties than one
     pass folds still moves on), else the watermark's next second, so the new leader
-    re-reads the visibility window this process would."""
+    re-reads the visibility window this process would. `marked` ends it with
+    `FORMULA_MARK`."""
+    cursor = (_watermark + timedelta(seconds=1), "", "", "")
     if after is not None and _watermark == after[0] - timedelta(seconds=1):
-        return json.dumps((after[0].isoformat(), *after[1:]))
-    return json.dumps(((_watermark + timedelta(seconds=1)).isoformat(), "", "", ""))
+        cursor = after
+    mark = (FORMULA_MARK,) if marked else ()
+    return json.dumps((cursor[0].isoformat(), *cursor[1:], *mark))
+
+
+def _saved_parts(text: str) -> list[str]:
+    """The strings of a saved cursor: its four, and the formula mark when it has one; none
+    for no cursor, or for a text cut short."""
+    try:
+        saved = json.loads(text or "[]")
+    except ValueError:
+        return []
+    whole = isinstance(saved, list) and len(saved) in (4, 5)
+    return saved if whole and all(isinstance(v, str) for v in saved) else []
 
 
 def parse_saved_cursor(text: str) -> _Cursor | None:
-    """The cursor a pass saved as `text`; None for none, or for a text cut short."""
+    """The cursor a pass saved as `text`, marked or not; None for none."""
+    parts = _saved_parts(text)
+    if not parts:
+        return None
+    at, org_hash, namespace_hash, mid = parts[:4]
     try:
-        saved = json.loads(text or "[]")
-        if isinstance(saved, list) and len(saved) == 4 and all(isinstance(v, str) for v in saved):
-            at, org_hash, namespace_hash, mid = saved
-            return _utc(datetime.fromisoformat(at)), org_hash, namespace_hash, mid
+        return _utc(datetime.fromisoformat(at)), org_hash, namespace_hash, mid
     except ValueError:
-        pass
-    return None
+        return None
 
 
-def _saved_cursor() -> _Cursor:
-    """The cursor the last pass saved; the start of the totals when there is none (a
-    truncated cursor restarts from the start)."""
-    return parse_saved_cursor(pass_context.resume_cursor()) or _START
+async def _resume(ch: _CHClient) -> tuple[_Cursor, bool]:
+    """Where this pass starts, with the watermark set to match, and whether its cursors
+    carry the formula mark.
+
+    The totals are folded from the start once, by the first pass that finds an unmarked
+    cursor and every live process on this formula. Otherwise a new leader starts where the
+    last pass's saved cursor left off, and a saved cursor behind this process's watermark
+    (another leader's that stopped short of it) takes the watermark back to it; a later one
+    is skipped. A cursor at the epoch (none saved, or N-1's over empty totals) saves no
+    watermark, so it keeps the one this process has."""
+    global _watermark, _watermark_resumed
+    text = pass_context.resume_cursor()
+    marked = _saved_parts(text)[4:] == [FORMULA_MARK]
+    # A pass cancelled at this read leaves the next one a cold start.
+    refolds = not marked and await fleet_at(ch, USAGE_FORMULA_MIGRATION)
+    resumed, _watermark_resumed = _watermark_resumed, True
+    if refolds:
+        _watermark = UNIX_EPOCH
+        log.info("usage fold: folding every memory again by the formula %s", FORMULA_MARK)
+        return _START, True
+    # A truncated cursor restarts from the start.
+    saved = parse_saved_cursor(text) or _START
+    if resumed and saved[0] - timedelta(seconds=1) > _watermark:
+        return _START, marked
+    if saved[0] > UNIX_EPOCH:
+        _watermark = saved[0] - timedelta(seconds=1)
+    return saved, marked
 
 
 # ---------------------------------------------------------------- acted
@@ -1000,7 +1000,6 @@ async def run_pass(
     ch: _CHClient | None = None,
 ) -> UsageFoldResult:
     """Fold batches from the saved cursor on, within the time budget."""
-    global _watermark, _watermark_resumed
     cfg = cfg or UsageFoldConfig()
     result = UsageFoldResult(watermark=_watermark)
     started = time.monotonic()
@@ -1031,26 +1030,14 @@ async def run_pass(
             log.warning("usage fold: acted pass failed (non-fatal): %s", e)
             pass_context.note_failure(e, "acted")
 
-        # A new leader starts where the last pass's saved cursor left off, and a saved
-        # cursor behind this process's watermark (another leader's that stopped short of
-        # it) takes the watermark back to it; a later one is skipped. A cursor at the
-        # epoch (none saved, or N-1's over empty totals) saves no watermark, so it keeps
-        # the one this process has.
-        saved = _saved_cursor()
-        if not _watermark_resumed or saved[0] - timedelta(seconds=1) <= _watermark:
-            after = saved
-            if saved[0] > UNIX_EPOCH:
-                _watermark = saved[0] - timedelta(seconds=1)
-        else:
-            after = _START
-        _watermark_resumed = True
+        after, marked = await _resume(ch)
         # Every cursor saved keeps the window: the supervisor writes the last one when
         # the pass ends, raises, is stopped or is cut at its deadline.
-        pass_context.set_cursor(_resume_text(after))
+        pass_context.set_cursor(_resume_text(after, marked=marked))
         while True:
             pass_context.check_stop()
             cursor = await _fold_batch(ch, cfg, result, after)
-            pass_context.set_cursor(_resume_text(cursor))
+            pass_context.set_cursor(_resume_text(cursor, marked=marked))
             if cursor is None:
                 break
             after = cursor

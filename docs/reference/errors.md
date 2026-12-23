@@ -234,6 +234,10 @@ names what to use instead). See [MCP](./mcp.md#errors). Over HTTP, a
 POST to `/v1/<name>` that names no operation answers `404 UNKNOWN_OP` with
 `did_you_mean`, the closest operation names.
 
+A code read of a repository Loom does not index, of a namespace that does not exist or
+of an unknown symbol is no error over MCP: the answer has `abstain: true` and its
+`abstain_code` ([code reads that find nothing](./mcp.md#code-reads-that-find-nothing)).
+
 ## Errors in the SDKs
 
 Both SDKs raise one exception type per family, chosen by `detail.code` and,
@@ -1401,6 +1405,10 @@ Raised in `server/memory/app/extract/handler.py`.
 
 HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound. Category `input`, retryable: no.
 
+#### `SCOPE_UNKNOWN`
+
+HTTP 422, raised as `server.core.errors.ScopeUnknownError`. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` `session` or `branch` and the call names none: a session is the `X-Loom-Lineage` header or the `session_id`, a branch the… Category `input`, retryable: no.
+
 #### `SECRET_REFUSED`
 
 HTTP 422, raised as `server.core.errors.SecretRefusedError`. 422 — a document write's text holds a credential-shaped value and the secret policy that applies to it (its source's, else `knowledge_secret_policy_default`) is `refuse`; nothing was stored. Category `input`, retryable: no.
@@ -1643,7 +1651,7 @@ Raised in `server/memory/domain/record_values.py`.
 
 #### `UNKNOWN_NAMESPACE`
 
-Raised in `server/transport/namespace_resolve.py`.
+Raised in `server/transport/mcp_call.py`, `server/transport/namespace_resolve.py`.
 
 #### `UNKNOWN_OP`
 

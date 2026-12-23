@@ -85,9 +85,12 @@ is recorded as given up to 4 KB of JSON, else by its SHA-256 and length (`text_f
 the erasure ledger and the pattern's row keep the whole text. An erasure's record has the
 id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga.
 It is also the id of the record `loom reconcile` writes before it runs an erasure again
-or requeues it.
-It is the id, too, of the record a run again of an abandoned erasure writes under the
-Postgres authority, before that run's first write (`loom erasure-re-verify --resume`).
+or requeues it. The record of a `memory.delete_version` that withdraws its version
+(`withdraw_version`) says so in its body (`withdrawn: true`), since that removal refuses
+no text; a delete's body holds no such key.
+A run again of an abandoned erasure under the Postgres authority
+(`loom erasure-re-verify --resume`) writes the erasure's record under the erasure's record
+id too, before the run's first write.
 
 `committed_at` is the store's clock, never the server's: ClickHouse's `now64(6)` or
 Postgres's `clock_timestamp()`.
@@ -450,9 +453,10 @@ deletes its earlier versions, and `--check-open` reads each.
 In Postgres, `loom.governance_journal` holds one row per note (`seq`, `record_id` unique,
 `kind`, `committed_at`, `appended_at`, `key_id`, the hashes and the note), appended in one
 transaction under a lock on `loom.governance_journal_head`; `loom.governance_journal_keys`
-holds the month data keys, which `loom secrets reseal` reseals with the other stored values.
-Triggers refuse every update, delete and truncate, and the server's role holds only `SELECT`
-and `INSERT` on the journal table once its ownership moves to another role
+holds the month data keys, which `loom secrets reseal` reseals with the other stored values
+and `loom backup run` deletes once no restorable backup needs them ([sealing](#sealing)).
+Triggers refuse every update, delete and truncate of the journal, and the server's role holds
+only `SELECT` and `INSERT` on the journal table once its ownership moves to another role
 ([setup](../operations/backup-and-recovery.md#governance-journal-store)). The chain ends at
 the journal's last row, never where the head row says, since the server's role may update
 that row: a head row that disagrees with the last row fails verification (`gap`), each
@@ -497,6 +501,20 @@ the record is appended in. `'-'`, empty values and the other fields stay plain. 
 is 32 random bytes, created on a month's first append and sealed under the sealing root.
 Destroying a month's key leaves its notes whole, so the chain still verifies, and its sealed
 values unreadable; a read then names the month (`DataKeyDestroyed`).
+
+`loom backup run` destroys a month's key once no restorable backup needs it
+(`server/core/governance_journal_keys.py`). A reconcile after a restore replays from the
+backup's replay start (its point, or the creation of the oldest mutation in flight while it
+was taken) less the write margin, and opens only the records appended after its anchor, the
+last record appended an hour before that. A month that ended before the oldest replay start
+of every completed backup in `loom.backup_points` younger than
+`governance_journal_object_lock_days`, less the margin and the hour, is never opened again
+by a restore of one of them. With no such backup no key is destroyed. Only the backups
+`loom backup run` recorded count: a restore from a backup taken another way and older than
+the oldest recorded one finds the sealed ids of the months already destroyed unreadable. A
+person's ids so stay readable in the journal for at most the age of the oldest restorable
+backup's replay start, the margin, the hour and the rest of the month their record was
+appended in.
 
 ## The drainer
 

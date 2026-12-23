@@ -1371,6 +1371,144 @@ def test_n_stores_provenance_only_once_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
 
 
+class _WithdrawalBuilds:
+    """N and N-1 as the withdrawal case meets them, over one key's head and the texts
+    refused. N-1 answers a `memory.delete_version` that carries `withdraw_version` with
+    `base`: 422, or 200 as a build that serves the key as a refusing delete. N refuses it
+    while N-1 serves unless `early`, and serves it from its `open_after`-th call past
+    N-1's stop, recording a refusal when `refusing`, as a build that drops the choice
+    would."""
+
+    def __init__(
+        self, *, base: int = 422, open_after: int = 3, early: bool = False, refusing: bool = False
+    ) -> None:
+        self.base, self.open_after, self.early, self.refusing = base, open_after, early, refusing
+        self.head: dict[str, Any] | None = None
+        self.refused: set[str] = set()
+        self.version, self.past_stop, self.serving = 0, 0, True
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.steps.append("stop")
+        self.serving = False
+
+    def start(self) -> None:
+        self.steps.append("start")
+        self.serving = True
+
+    def _remove(self, body: dict[str, Any], *, refuse: bool) -> tuple[int, dict[str, Any]]:
+        if self.head is not None and self.head["version"] == body["version"]:
+            if refuse:
+                self.refused.add(self.head["value"])
+            self.head = None
+        return 200, {}
+
+    def _delete(self, build: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        assert body["withdraw_version"] is True and body["agent"] == "gate"
+        if build == "N-1":
+            if self.base == 422:
+                return 422, {"code": "UNKNOWN_ARGUMENT"}
+            return self._remove(body, refuse=True)
+        if self.serving and not self.early:
+            return _ROLLOUT
+        if not self.serving:
+            self.past_stop += 1
+            if self.past_stop < self.open_after:
+                return _ROLLOUT
+        return self._remove(body, refuse=self.refusing)
+
+    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        self.steps.append(f"{build} {op}")
+        if op == "memory.delete_version":
+            return self._delete(build, body)
+        assert (build, op) == ("N", "memory.set")
+        if body["value"] in self.refused:
+            return 422, {"code": "VALIDATION_FAILED", "reason": "forgotten"}
+        self.version += 1
+        self.head = {"value": body["value"], "version": self.version}
+        return 200, {}
+
+    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        status, detail = self.answer(build, op, body)
+        assert status == 200, detail
+        return {}
+
+    def get(self, build: str, key: str) -> dict[str, Any]:
+        assert build == "N"
+        return {"found": True, **self.head} if self.head else {"found": False}
+
+
+@pytest.mark.parametrize(
+    ("carried", "given", "failed"),
+    [
+        # The first two calls past N-1's stop are still refused; the third withdraws.
+        pytest.param((), {}, [], id="waits-for-the-fleet"),
+        pytest.param(
+            (),
+            {"base": 200},
+            ["N-1 refuses", "stays live", "writes the withdrawn text again"],
+            id="n-1-serves-it-as-a-refusing-delete",
+        ),
+        pytest.param(
+            (), {"early": True}, ["while N-1 serves", "stays live"], id="withdrawn-beside-n-1"
+        ),
+        pytest.param(
+            (), {"open_after": 10_000}, ["N withdraws"], id="never-withdrawn-once-n-1-stops"
+        ),
+        pytest.param(
+            (),
+            {"refusing": True},
+            ["writes the withdrawn text again"],
+            id="the-withdrawal-refuses-its-text",
+        ),
+        pytest.param(("368_delete_check_refuse_value.sql",), {}, [], id="base-carries-it"),
+    ],
+)
+def test_a_withdrawal_is_refused_by_both_builds_until_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    given: dict[str, Any],
+    failed: list[str],
+) -> None:
+    """Fails when the withdrawal case passes a base build that serves `withdraw_version`
+    as a refusing delete, an N that withdraws beside N-1 or never within the wait after
+    N-1's stop, or a withdrawal after which the same text is refused. N-1 starts again
+    after, and nothing is asked beside a base build that carries the migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    builds = _WithdrawalBuilds(**given)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = builds.call  # type: ignore[method-assign]
+    scenario.answer = builds.answer  # type: ignore[method-assign]
+    scenario.get = builds.get  # type: ignore[method-assign]
+    scenario.delete_version_withdrawal_across()
+    assert len(scenario.failures) == len(failed), scenario.failures
+    for what, failure in zip(failed, scenario.failures, strict=True):
+        assert what in failure
+    if carried:
+        assert builds.steps == []
+        return
+    assert builds.steps[:4] == [
+        "N memory.set",
+        "N-1 memory.delete_version",
+        "N memory.delete_version",
+        "stop",
+    ]
+    assert builds.steps[-2:] == ["N memory.set", "start"]
+    if not failed:
+        assert builds.past_stop == 3 and builds.refused == set()
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
+
+
 _LISTING, _MODE = "outbound_hosts_implicit", "outbound_hosts_mode"
 _ALLOWLIST = "outbound_hosts_allowlist"
 _LISTING_OFF_PENDING = {

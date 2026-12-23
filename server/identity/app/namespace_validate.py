@@ -398,7 +398,7 @@ _CONTRACT: dict[str, RuleContract] = {
     # version too.
     "code_links_stale": RuleContract(
         "usage_heuristic",
-        1,
+        2,
         exceptions=(
             "Only repositories the caller may read, and links made from the current revision."
         ),
@@ -429,7 +429,7 @@ _CONTRACT: dict[str, RuleContract] = {
     # change to either raises this version.
     "event_stale": RuleContract(
         "usage_heuristic",
-        2,
+        3,
         exceptions=(
             "Only repositories the caller may read; only references made from the memory as "
             "it is now; an issue closed as a duplicate is not counted."
@@ -496,8 +496,9 @@ _CODE_LINKS_STALE = (
     "without a clear successor, or is gone (search "
     "leaves out one whose code is all gone, unless the namespace's code_change_policy "
     "is `flag` or a person holds it). Check it against the code and memory.update it, "
-    "or memory.delete it when it no longer holds. Only repositories you may read "
-    "are counted, and only links made from the memory as it is now.",
+    "memory.verify it when it still holds, or memory.delete it when it no longer holds. "
+    "Only repositories you may read are counted, and only links made from the memory as "
+    "it is now.",
 )
 
 

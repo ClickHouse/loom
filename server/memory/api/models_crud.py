@@ -52,7 +52,7 @@ from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.expire_reasons import caller_reason
-from server.memory.domain.fact_scope import FactScope, wire_of
+from server.memory.domain.fact_scope import FactScope, OnlyFor, wire_of
 from server.memory.domain.graph_quality import (
     MAX_ENTITY_CHARS,
     MAX_TRIPLES_PER_ROW,
@@ -166,6 +166,16 @@ class CodeLink(BaseModel):
     # link where it was written, and for code that was not found.
     was_path: Annotated[str, CONTENT] = ""
     was_symbol: Annotated[str, CONTENT] = ""
+    # Somebody said the memory is still true after this mark was made (`memory.verify`), so
+    # `code_state` counts the link as `fresh`. Left out when false.
+    confirmed: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_unconfirmed(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.confirmed:
+            data.pop("confirmed", None)
+        return data
 
 
 class CodeStateOptional(BaseModel):
@@ -408,7 +418,7 @@ class MemoryGetOutput(
     # Server-enforced char cap on `value` (NULL = no cap).
     char_limit: int | None = None
     # Recall credits: reads by a credited reader (memory.search with auto_touch, from a
-    # client that posts outcomes), folded from loom.memory_usage_* into the ranking signal.
+    # client that posts outcomes), folded from loom.memory_usage_*; no ranking reads it.
     # A context pack, a memory.ask or an uncredited search adds none: see served_count.
     recall_count: int = 0
     # When a credited read last returned the row; None = no credit yet.
@@ -550,6 +560,21 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Whether anyone decided it: `undecided` stores an idea nobody has settled, served with
+    # that label. A pin decides, so `undecided` with `pinned` is refused.
+    stage: MemoryStage = Field(
+        default="",
+        description="`undecided` for an idea nobody has settled ('maybe', 'what if we'); "
+        "default decided.",
+    )
+    # Where it applies: the session the call names (the `X-Loom-Lineage` header, else
+    # `session_id`) or its branch (`X-Loom-Branch` with `X-Loom-Repo`); a call that names
+    # none is refused (422 SCOPE_UNKNOWN). Never who can read it.
+    only_for: OnlyFor = Field(
+        default="",
+        description="Keep a one-off ('for now', 'on this branch') to this `session` or "
+        "`branch`; if refused, do not save it without. Default everywhere.",
+    )
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
@@ -572,8 +597,8 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
-    # `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are
-    # refused. Not in the MCP listing.
+    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`
+    # and `memory.set_aside:` are refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -669,6 +694,9 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # move marker, as memory.move does. The field's validator runs for a model the server
     # builds too, so the server's trace is no field.
     _trace: str = PrivateAttr(default="")
+    # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
+    # repeat of a scoped row's text that names no scope applies everywhere.
+    _states_scope: bool = PrivateAttr(default=False)
 
     @field_validator("expire_reason")
     @classmethod
@@ -736,8 +764,10 @@ class MemorySetOutput(AudienceEcho):
     # to fix on the agent's side (base64, JSON inside a string, an oversized value),
     # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
-    # proposal, and `ownerless_namespace: ...` when this first write registered the
-    # namespace with no owner. A line may begin with its code and a colon. The write
+    # proposal, `scope_kept: ...` when a restatement that names no scope kept the row's
+    # session, branch or person, `still_undecided: ...` when a decided write merged into a
+    # memory nobody decided, and `ownerless_namespace: ...` when this first write registered
+    # the namespace with no owner. A line may begin with its code and a colon. The write
     # succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
@@ -764,6 +794,13 @@ class MemoryDeleteVersionInput(_Identity):
     # decimal string is accepted: a nanosecond version is above 2^53, which a JavaScript
     # number rounds.
     version: int | str
+    # True withdraws the version: its tombstone, check, derived rows and removal record
+    # are written as for any delete, and no refusal is recorded, so the same text can be
+    # written again and the version restored. For a caller removing its own copy of a
+    # source. The name holds the word `version` on purpose: a server a release behind
+    # refuses the call as a misspelling of `version`, where it would serve any other name
+    # as a refusing delete.
+    withdraw_version: bool = False
 
     @field_validator("version")
     @classmethod
@@ -835,8 +872,10 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
-    An `agent` of `*` answers 422: name the agent the row was written under."""
+    """Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
+    A withdrawal is a version removed by `memory.delete_version` with `withdraw_version`;
+    a deletion or an erasure records the refusal. An `agent` of `*` answers 422: name the
+    agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str
@@ -1044,7 +1083,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
-    "recency" (created_at DESC) or "score" (evidence_count + recall_count*0.5 DESC).
+    "recency" (created_at DESC) or "score" (most helpful first: reported use,
+    citations and evidence count, being shown does not).
     `quotas` enforces per-memory_type slot counts when sort_by=score, e.g.
     {"observation": 8, "principle": 5} returns at most 13 rows.
 
@@ -1072,8 +1112,9 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # 2,048); `value_truncated` says when the row holds more. Hidden from the
     # MCP listing; agents keep the full preview.
     preview_chars: int = Field(default=2048, ge=40, le=2048)
-    # `recency` (newest first) or `score` (evidence_count + 0.5 × recall_count,
-    # highest first).
+    # `recency` (newest first) or `score` (the most helpful first, by what readers
+    # reported: use, citations and evidence, less harm; then the newest). Being shown
+    # does not count, and a pinned memory keeps the count it was written with.
     sort_by: Literal["recency", "score"] = "recency"
     # With `sort_by: score`, the most entries per memory type (`{"principle": 5}`);
     # a type not named, or at 0, is uncapped. Ignored for `recency`.
@@ -1942,9 +1983,10 @@ class MemoryVerifyOutput(BaseModel):
     # The row's key; '' when not found.
     memory_key: str = ""
     namespace: str = ""
-    # The attester now on the row; '' after a revoke. For a decision, the earliest person
-    # other than its writer whose confirmation stands at this content (else the writer);
-    # `verified_at` is the newest such confirmation, or your repeat of one.
+    # The attester now on the row; '' after a revoke. With `attestation_kept`, the person
+    # who attested before this call. For a decision, the earliest person other than its
+    # writer whose confirmation stands at this content (else the writer); `verified_at` is
+    # the newest such confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None
@@ -1954,3 +1996,11 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
+    # The memory's code showed as changed, unresolved or missing before this call, and every
+    # read now shows it as fresh until that code changes again. False when it showed no such
+    # mark, when its code links could not be read, and for a revoke.
+    marks_cleared: bool = False
+    # This was not a person's own call and a person's attestation binds this content: the
+    # attestation stays as it was, its time included, and the marks are cleared. False for a
+    # decision, whose review records decide its attestation.
+    attestation_kept: bool = False

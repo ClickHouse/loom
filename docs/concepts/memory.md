@@ -550,7 +550,7 @@ stateDiagram-v2
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
     active --> tombstoned: memory.delete, blacklist sweep, expiry
-    tombstoned --> active: memory.restore (automatic delete, no refusal), back at the status before the delete
+    tombstoned --> active: memory.restore (automatic delete or withdrawn version, no refusal), back at the status before the delete
 ```
 
 Every arrow is a new version; the old one stays in `loom.memory_versions`.
@@ -1020,6 +1020,10 @@ The links are read where the code is:
   where the deployment's default scope is `all_mine` and the call carries a `repo:`
   tag, also the rows the caller wrote in their other namespaces
   ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  It reads the links of the repository an `extra_namespaces` entry names, else of the
+  one the first `repo:` tag names, else of the addressed namespace when that is a code
+  namespace. A call that names no repository, or one that is not indexed, shows no link
+  state.
   A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);
@@ -1094,6 +1098,10 @@ The links are read where the code is:
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.
+- `memory.verify` says that a memory is still true and clears its `changed`, `unresolved`
+  and `missing` marks: every read, the ranking and `namespace.validate` then take those
+  links as `fresh`, until the code changes again
+  ([still true](../features/memory/history-and-provenance.md#still-true)).
 - A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or
   keeps it with `memory.verify`, and so is one that calls work on a branch unfinished once a
@@ -1538,8 +1546,9 @@ namespace owner or operator configured a retention window. One exception: a row 
 derived from a mined decision and written since it was mined is purged with that decision
 when a provider's terms remove the decision's source
 ([terms causes](../architecture/decision-lineage.md#terms-causes)).
-`memory.restore` reverses an automatic tombstone within 14 days when no permanent refusal
-exists.
+`memory.restore` reverses an automatic tombstone, or the tombstone of a version withdrawn
+by `memory.delete_version` with `withdraw_version`, within 14 days when no permanent
+refusal exists.
 [Retention and erasure](../features/memory/retention-and-erasure.md) covers the settings
 and the erasure saga.
 

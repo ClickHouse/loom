@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace as NS
 from typing import Any
 
+from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.app.bulk_verdicts import apply_bulk_verdicts
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 
@@ -35,29 +36,40 @@ def _stored(**keys: tuple[str, str]):
     return state
 
 
+def _said(key: str, **labels: Any) -> _BulkSetEntry:
+    return _BulkSetEntry(memory_key=key, value="v", **labels)
+
+
 def _entry(state, key: str, memory_id: str, sha: str, **labels: Any) -> None:
     """One entry (with row `labels` such as pinned or sensitivity) that passes the skip
     gate and builds a row."""
     from server.memory.api.models_bulk import _BulkSetResult
     from server.memory.app.bulk_rows import _bulk_skip_gate, _keep_row
 
-    entry = NS(memory_key=key, **labels)
+    entry = _said(key, **labels)
     assert not _bulk_skip_gate(entry, sha, state, None)
     result = _BulkSetResult(memory_key=key, version=1, memory_id=memory_id)
     state.entry_metas.append(None)
     state.n_updated += 1
-    row = {"memory_key": key, "memory_id": memory_id, "content_sha256": sha, "pinned": False}
+    row = {
+        "session_id": "s",
+        "tags": [],
+        "memory_key": key,
+        "memory_id": memory_id,
+        "content_sha256": sha,
+        "pinned": False,
+    }
     level = labels.get("sensitivity", "")
     _keep_row(state, {**row, **labels}, entry, result, own_level=level, base_tags=[])
 
 
-def _settle(state, verdicts: dict) -> set[int]:
+async def _settle(state, verdicts: dict) -> set[int]:
     """Replay the batch and fold its `verdicts`; the indexes of the built rows the
     replay kept out."""
     from server.memory.app.bulk_rows import StepOutcome
     from server.memory.app.bulk_set import _apply_verdicts
 
-    _apply_verdicts(state, [], verdicts)
+    await _apply_verdicts(None, state, [], verdicts)
     built = [s for s in state.steps if s.repeats is None]
     return {
         i
@@ -206,7 +218,7 @@ def test_only_the_version_a_key_keeps_settles_its_verdict() -> None:
         assert len(plan.conflict_marks) + len(plan.refines) == 1
 
 
-def test_a_merge_with_a_row_an_earlier_entry_rewrote_lands() -> None:
+async def test_a_merge_with_a_row_an_earlier_entry_rewrote_lands() -> None:
     # Row 0 rewrites id0; rows 1 and 2 matched id0's stored bytes, which are gone. A
     # target rewritten only after the entry still merges, as memory.set in that order would.
     from server.memory.app.bulk_set import _apply_verdicts
@@ -221,7 +233,7 @@ def test_a_merge_with_a_row_an_earlier_entry_rewrote_lands() -> None:
         1: NS(verdict="merge", existing_memory_id="id0", peers=[id0]),
         2: NS(verdict="duplicate", duplicate_of_id="id0", peers=[id0]),
     }
-    plan = _apply_verdicts(state, [], verdicts)
+    plan = await _apply_verdicts(None, state, [], verdicts)
     assert [x["memory_key"] for x in plan.memory_rows] == ["k0", "k1", "k2"]
     assert plan.merged == [] and plan.duplicates == [] and plan.reinforce_ids == []
     assert state.results[1].conflict_verdict == "clear" and state.results[1].version == 1
@@ -230,7 +242,9 @@ def test_a_merge_with_a_row_an_earlier_entry_rewrote_lands() -> None:
     state = _stored(k1=("id1", "s1"))
     _entry(state, "k0", "id0", "n0")
     _entry(state, "k1", "id1", "n1")
-    late = _apply_verdicts(state, [], {0: NS(verdict="merge", existing_memory_id="id1")})
+    late = await _apply_verdicts(
+        None, state, [], {0: NS(verdict="merge", existing_memory_id="id1")}
+    )
     assert late.merged == ["k0"]
 
 
@@ -287,46 +301,53 @@ def _batch(stored_sha: str, *entries: tuple[str, bool]):
     state = _BulkWriteState()
     state.existing_ids, state.existing_sha = {"k": "e1"}, {"k": stored_sha}
     for sha, pinned in entries:
-        if _bulk_skip_gate(NS(memory_key="k"), sha, state, None):
+        if _bulk_skip_gate(_said("k"), sha, state, None):
             continue
         result = _BulkSetResult(memory_key="k", version=1, memory_id="e1")
         state.entry_metas.append(None)  # type: ignore[arg-type]
         state.n_updated += 1
-        row = {"memory_key": "k", "memory_id": "e1", "content_sha256": sha, "pinned": pinned}
-        _keep_row(state, row, NS(memory_key="k"), result, own_level="", base_tags=[])
+        row = {
+            "session_id": "s",
+            "tags": [],
+            "memory_key": "k",
+            "memory_id": "e1",
+            "content_sha256": sha,
+            "pinned": pinned,
+        }
+        _keep_row(state, row, _said("k"), result, own_level="", base_tags=[])
     return state
 
 
-def test_a_pin_from_a_landed_bulk_row_refuses_a_later_value() -> None:
+async def test_a_pin_from_a_landed_bulk_row_refuses_a_later_value() -> None:
     state = _batch("s0", ("s1", True), ("s2", False))
-    assert _settle(state, {}) == {1}
+    assert await _settle(state, {}) == {1}
     assert state.skipped_pinned == ["k"]
     assert [r.conflict_verdict for r in state.results] == ["", "pinned"]
 
 
-def test_a_pinning_write_replaces_a_pinned_value() -> None:
+async def test_a_pinning_write_replaces_a_pinned_value() -> None:
     # memory.set lets a pinning write change a pinned value; so does a bulk, whether the
     # pin is stored or an earlier entry landed it.
     from server.memory.app.bulk_rows import _bulk_skip_gate
 
     state = _stored(k=("K1", "s0"))
     state.existing_pinned = {"k": True}
-    assert not _bulk_skip_gate(NS(memory_key="k", pinned=True), "s1", state, None)
+    assert not _bulk_skip_gate(_said("k", pinned=True), "s1", state, None)
     assert state.skipped_pinned == []
     state = _batch("s0", ("s1", True), ("s2", True))
-    assert _settle(state, {}) == set()
+    assert await _settle(state, {}) == set()
     assert state.skipped_pinned == []
 
 
-def test_returning_to_the_stored_value_after_a_rejected_row_is_unchanged() -> None:
+async def test_returning_to_the_stored_value_after_a_rejected_row_is_unchanged() -> None:
     # Serially the rejected value never lands, so "s0" again restates the stored row.
     state = _batch("s0", ("s1", False), ("s0", False))
-    assert _settle(state, {0: NS(verdict="rejected", peers=[])}) == {1}
+    assert await _settle(state, {0: NS(verdict="rejected", peers=[])}) == {1}
     assert state.results[1].version == 0
     assert state.skipped_unchanged == 1 and state.restated_ids == ["e1"]
 
 
-def test_a_merge_stays_a_merge_when_the_earlier_rewrite_of_its_target_did_not_land() -> None:
+async def test_a_merge_stays_a_merge_when_the_earlier_rewrite_of_its_target_did_not_land() -> None:
     # Stored: K (id X, value "x") and Y (id Y, value "y"). Entry 0 sets K to "y" and
     # merges into Y, so K keeps "x". Entry 1 sets L to "x": serially it merges into X.
     from server.memory.app.bulk_set import _apply_verdicts
@@ -338,13 +359,13 @@ def test_a_merge_stays_a_merge_when_the_earlier_rewrite_of_its_target_did_not_la
         0: NS(verdict="merge", existing_memory_id="Y", peers=[]),
         1: NS(verdict="merge", existing_memory_id="X", peers=[]),
     }
-    plan = _apply_verdicts(state, [], verdicts)
+    plan = await _apply_verdicts(None, state, [], verdicts)
     assert plan.memory_rows == [] and plan.merged == ["K", "L"]
     assert [(r.version, r.conflict_verdict) for r in state.results] == [(0, "merge")] * 2
     assert plan.reinforce_ids == ["Y", "X"]
 
 
-def test_a_restated_merge_or_rejection_is_listed_with_its_verdict() -> None:
+async def test_a_restated_merge_or_rejection_is_listed_with_its_verdict() -> None:
     # Entry 0 merges into M (or is refused by a pin); entry 1 repeats its bytes and gets
     # the same verdict, so the output lists both entries under it.
     from server.memory.app.bulk_rows import _bulk_skip_gate
@@ -353,15 +374,15 @@ def test_a_restated_merge_or_rejection_is_listed_with_its_verdict() -> None:
     for verdict in ("merge", "rejected"):
         state = _stored()
         _entry(state, "k", "id1", "s1")
-        assert _bulk_skip_gate(NS(memory_key="k"), "s1", state, None)
+        assert _bulk_skip_gate(_said("k"), "s1", state, None)
         verdicts = {0: NS(verdict=verdict, existing_memory_id="M", peers=[])}
-        plan = _apply_verdicts(state, [], verdicts)
+        plan = await _apply_verdicts(None, state, [], verdicts)
         assert [r.conflict_verdict for r in state.results] == [verdict] * 2
         listed = plan.merged if verdict == "merge" else plan.rejected_pinned
         assert listed == ["k", "k"] and state.skipped_unchanged == 0
 
 
-def test_a_restated_merge_before_its_target_is_rewritten_stays_a_merge() -> None:
+async def test_a_restated_merge_before_its_target_is_rewritten_stays_a_merge() -> None:
     # Stored: t (T, Berlin). Entries: a=Berlin (merges into T), a=Berlin, t=bicycle,
     # a=Berlin. Serially the second a merges into T again; only the last a meets the
     # bicycle and lands, as the first a's row.
@@ -370,10 +391,12 @@ def test_a_restated_merge_before_its_target_is_rewritten_stays_a_merge() -> None
 
     state = _stored(t=("T", "berlin"))
     _entry(state, "a", "A1", "berlin")
-    assert _bulk_skip_gate(NS(memory_key="a"), "berlin", state, None)
+    assert _bulk_skip_gate(_said("a"), "berlin", state, None)
     _entry(state, "t", "T", "bike")
-    assert _bulk_skip_gate(NS(memory_key="a"), "berlin", state, None)
-    plan = _apply_verdicts(state, [], {0: NS(verdict="merge", existing_memory_id="T", peers=[])})
+    assert _bulk_skip_gate(_said("a"), "berlin", state, None)
+    plan = await _apply_verdicts(
+        None, state, [], {0: NS(verdict="merge", existing_memory_id="T", peers=[])}
+    )
     got = [(r.conflict_verdict, r.version) for r in state.results]
     assert got == [("merge", 0), ("merge", 0), ("", 1), ("clear", 1)]
     assert plan.merged == ["a", "a"]
@@ -381,7 +404,7 @@ def test_a_restated_merge_before_its_target_is_rewritten_stays_a_merge() -> None
     assert [x["memory_key"] for x in plan.memory_rows] == ["a", "t"]
 
 
-def test_a_second_restatement_after_a_landing_one_is_unchanged() -> None:
+async def test_a_second_restatement_after_a_landing_one_is_unchanged() -> None:
     # a=Berlin merges into T, t=bicycle, then a=Berlin twice. The first restatement lands
     # the first a's row; the second meets that row as a's value, so it writes nothing.
     from server.memory.app.bulk_rows import _bulk_skip_gate
@@ -390,15 +413,17 @@ def test_a_second_restatement_after_a_landing_one_is_unchanged() -> None:
     state = _stored(t=("T", "berlin"))
     _entry(state, "a", "A1", "berlin")
     _entry(state, "t", "T", "bike")
-    assert _bulk_skip_gate(NS(memory_key="a"), "berlin", state, None)
-    assert _bulk_skip_gate(NS(memory_key="a"), "berlin", state, None)
-    plan = _apply_verdicts(state, [], {0: NS(verdict="merge", existing_memory_id="T", peers=[])})
+    assert _bulk_skip_gate(_said("a"), "berlin", state, None)
+    assert _bulk_skip_gate(_said("a"), "berlin", state, None)
+    plan = await _apply_verdicts(
+        None, state, [], {0: NS(verdict="merge", existing_memory_id="T", peers=[])}
+    )
     assert [r.version for r in state.results] == [0, 1, 1, 0]
     assert [x["memory_key"] for x in plan.memory_rows] == ["a", "t"]
     assert state.skipped_unchanged == 1 and state.restated_ids == ["A1"]
 
 
-def test_a_restated_landing_keeps_the_merge_peers_on_the_merging_entry() -> None:
+async def test_a_restated_landing_keeps_the_merge_peers_on_the_merging_entry() -> None:
     # a=Berlin merges into T, t is rewritten, a=Berlin again lands. The first a answers
     # a merge naming T, as memory.set does; the landing names no peer (T's old text).
     from server.memory.app.bulk_rows import _bulk_skip_gate
@@ -411,8 +436,8 @@ def test_a_restated_landing_keeps_the_merge_peers_on_the_merging_entry() -> None
     state = _stored(t=("T", "berlin"))
     _entry(state, "a", "A1", "berlin")
     _entry(state, "t", "T", "bike")
-    assert _bulk_skip_gate(NS(memory_key="a"), "berlin", state, None)
-    _apply_verdicts(state, [], {0: merge})
+    assert _bulk_skip_gate(_said("a"), "berlin", state, None)
+    await _apply_verdicts(None, state, [], {0: merge})
     first, last = state.results[0], state.results[2]
     assert first.conflict_verdict == "merge" and [p.memory_id for p in first.peers] == ["T"]
     assert last.conflict_verdict == "clear" and last.peers == [] and last.next == ""
@@ -427,7 +452,7 @@ def test_a_repeat_with_other_labels_is_not_a_restatement() -> None:
     for changed in ({"sensitivity": "high"}, {"pinned": True}, {"entities": ["Alice"]}):
         state = _stored()
         _entry(state, "a", "A1", "berlin")
-        assert not _bulk_skip_gate(NS(memory_key="a", **changed), "berlin", state, None)
+        assert not _bulk_skip_gate(_said("a", **changed), "berlin", state, None)
         assert [s.repeats for s in state.steps] == [None]
 
 
@@ -438,41 +463,41 @@ def test_a_stored_value_repeated_with_a_new_label_is_written() -> None:
     from server.memory.app.bulk_rows import _bulk_skip_gate
 
     for entry, skips in (
-        (NS(memory_key="k", value="v"), True),
-        (NS(memory_key="k", value="v", sensitivity="high"), False),
-        (NS(memory_key="k", value="v", pinned=True), False),
+        (_said("k"), True),
+        (_said("k", sensitivity="high"), False),
+        (_said("k", pinned=True), False),
     ):
         state = _stored(k=("K1", "s1"))
         assert _bulk_skip_gate(entry, "s1", state, None) is skips
     state = _stored(k=("K1", "s1"))
     state.existing_pinned = {"k": True}
-    assert not _bulk_skip_gate(NS(memory_key="k", value="v", sensitivity="high"), "s1", state, None)
+    assert not _bulk_skip_gate(_said("k", sensitivity="high"), "s1", state, None)
     assert state.skipped_pinned == []
 
 
-def test_a_repeat_that_relabels_a_landed_row_lands_and_keeps_its_pin() -> None:
+async def test_a_repeat_that_relabels_a_landed_row_lands_and_keeps_its_pin() -> None:
     # k=v lands pinned; k=v again as 'high' lands too, still pinned (the same bytes keep
     # the pin); a third with the same labels but another source is unchanged.
     state = _stored()
     _entry(state, "k", "id1", "s1", pinned=True)
     _entry(state, "k", "id1", "s1", sensitivity="high")
     _entry(state, "k", "id1", "s1", sensitivity="high", source_trace="again")
-    assert _settle(state, {}) == {2}
+    assert await _settle(state, {}) == {2}
     assert state.memory_rows[1]["pinned"] == 1
 
 
-def test_a_restatement_of_a_landed_entry_counts_once_as_unchanged() -> None:
+async def test_a_restatement_of_a_landed_entry_counts_once_as_unchanged() -> None:
     from server.memory.app.bulk_rows import _bulk_skip_gate
     from server.memory.app.bulk_set import _apply_verdicts
 
     state = _stored()
     _entry(state, "k", "id1", "s1")
-    assert _bulk_skip_gate(NS(memory_key="k"), "s1", state, None)
-    _apply_verdicts(state, [], {})
+    assert _bulk_skip_gate(_said("k"), "s1", state, None)
+    await _apply_verdicts(None, state, [], {})
     assert state.skipped_unchanged == 1 and state.restated_ids == ["id1"]
 
 
-def test_a_peer_rewritten_by_a_stale_merge_that_lands_is_not_marked() -> None:
+async def test_a_peer_rewritten_by_a_stale_merge_that_lands_is_not_marked() -> None:
     # Stored: k1 (X), k2 (Y, "b"), k3 (Z). Entry 0 rewrites X. Entry 1 sets k2 to "b2"
     # and merges into X, whose bytes entry 0 replaced, so it lands and rewrites Y.
     # Entry 2 contradicts or refines Y's old "b": marking Y would hit "b2".
@@ -490,7 +515,7 @@ def test_a_peer_rewritten_by_a_stale_merge_that_lands_is_not_marked() -> None:
             1: NS(verdict="merge", existing_memory_id="X", peers=[]),
             2: ConflictResult(verdict=verdict, peers=[peer_y], refined_peers=[peer_y]),
         }
-        plan = _apply_verdicts(state, [], verdicts)
+        plan = await _apply_verdicts(None, state, [], verdicts)
         assert [x["memory_key"] for x in plan.memory_rows] == ["k1", "k2", "k3"]
         assert plan.conflict_marks == [] and plan.refines == []
         assert state.results[2].conflict_verdict == "clear"
@@ -509,7 +534,7 @@ def test_a_refused_entry_names_its_pinned_blocker() -> None:
     assert r[0].conflict_verdict == "rejected" and r[0].pinned_blocker_id == "P"
     state = _stored(k=("K1", "s0"))
     state.existing_pinned = {"k": True}
-    assert _bulk_skip_gate(NS(memory_key="k"), "s1", state, None)
+    assert _bulk_skip_gate(_said("k"), "s1", state, None)
     assert state.results[0].pinned_blocker_id == "K1"
 
 

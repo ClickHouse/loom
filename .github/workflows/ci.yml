@@ -1950,6 +1950,7 @@ jobs:
           tests/integration/test_memory_by_id.py
           tests/integration/test_label_lapse_reads.py::test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads
           tests/integration/test_memory_bulk.py
+          tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
@@ -2024,6 +2025,7 @@ jobs:
           tests/integration/test_pg_key_rows_left.py
           tests/integration/test_memory_code_links_pg.py
           tests/integration/test_list_code_state.py
+          tests/integration/test_still_true_clears_code_marks.py
           tests/integration/test_memory_code_link_cursors_pg.py
           tests/integration/test_code_link_view_drop_pg.py
           tests/integration/test_pg_content_keys.py
@@ -2034,6 +2036,7 @@ jobs:
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_pg_refusal_hints.py
           tests/integration/test_pg_usage_reconcile.py
+          tests/integration/test_rank_by_use.py
           tests/integration/test_cell_unset_gate_pg.py
           tests/integration/test_cell_cli_unset_pg.py
           tests/integration/test_cell_probe_stores.py
@@ -2098,6 +2101,7 @@ jobs:
           tests/integration/test_pg_publish_jobs.py
           tests/integration/test_mode_steps_pg.py
           tests/integration/test_delete_checks_boot_pg.py
+          tests/integration/test_memory_refusal_policy.py::test_a_withdrawn_version_refuses_no_text_and_comes_back
           tests/integration/test_run_claims_pg.py
           tests/integration/test_knowledge_uploads_pg.py
           tests/integration/test_pg_threads_pg.py

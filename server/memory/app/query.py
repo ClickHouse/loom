@@ -49,7 +49,7 @@ from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals,
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
-from server.memory.domain import memory_stage
+from server.memory.domain import memory_stage, usage_score
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
@@ -70,8 +70,6 @@ def _wants_usage(keep: frozenset[str] | None) -> bool:
 
 # The length of the preview the store keeps of a value.
 VALUE_PREVIEW_BYTES = 2048
-# A recall's weight against one evidence in the score list's order.
-_RECALL_WEIGHT = 0.5
 
 
 def _preview_chars(input: MemoryListInput) -> int:
@@ -348,8 +346,8 @@ async def _handle_memory_list(
 ) -> MemoryListOutput:
     """List entries under an identity tuple.
 
-    sort_by="score" orders by `evidence_count + recall_count*0.5` DESC with an
-    optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
+    sort_by="score" orders by how much each memory helped (`usage_score`), most first, with
+    an optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
     tombstoned rows. `truncated` flags that more rows would have returned.
     """
     import server.memory.store as memory_repo
@@ -651,8 +649,8 @@ async def _list_by_score(
     *,
     code_states: bool = False,
 ) -> MemoryListOutput:
-    """sort_by="score": `evidence_count + recall_count*0.5` DESC with the optional
-    per-memory_type `quotas` cap; tags match in any case."""
+    """sort_by="score": the most helpful first (`usage_score.helped_sql`), then the newest,
+    with the optional per-memory_type `quotas` cap; tags match in any case."""
     import server.memory.store as memory_repo
 
     params: dict[str, Any] = {
@@ -717,10 +715,9 @@ async def _list_by_score(
         params["lim"] = sum(input.quotas.values()) * 4 + 1
     # Cap value preview at 2 KB so long documents-as-memories don't bloat
     # the response; callers needing full value round-trip via memory.get.
-    # The ORDER BY reads the counters as last folded, from the writer's rows of the fold's
+    # The ORDER BY reads the score as last folded, from the writer's rows of the fold's
     # table; the rows served are raised to their usage totals, or under Postgres take
     # their heads' counter rows.
-    score = f"{usage_counters.EVIDENCE_COUNT} + {usage_counters.RECALL_COUNT} * {_RECALL_WEIGHT}"
     sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
@@ -734,7 +731,7 @@ async def _list_by_score(
         FROM loom.memory FINAL
         {usage_counters.folded_join(" AND ".join(writer))}
         WHERE {" AND ".join(where)}
-        ORDER BY ({score}) DESC, created_at DESC
+        ORDER BY {usage_score.helped_sql()} DESC, created_at DESC
         LIMIT {{lim:UInt64}}
     """
     rows_dict = await get_client().query_all(sql, params=params)
@@ -781,24 +778,17 @@ async def _score_entries(
 
 
 async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The score list's page with the usage counters it serves. Under Postgres the head
-    read that checks each row is still served carries the counter row the same fold
-    wrote, so the page serves those counts and is ordered by them as its statement orders
-    rows, newest first on a tie. On ClickHouse each row is raised to its usage totals."""
+    """The score list's page, in its statement's order, with the usage counters it serves:
+    under Postgres those of the head read that checks each row is still served, on
+    ClickHouse the row's raised to its usage totals."""
     import server.memory.store as memory_repo
 
     if pg.enabled():
-        rows = await memory_repo.served_rows_counted(rows)
-        return sorted(rows, key=lambda r: (_score(r), r["created_at"]), reverse=True)
+        return await memory_repo.served_rows_counted(rows)
     totals = await memory_repo.usage_totals_by_id(
         input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
     )
     return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in rows]
-
-
-def _score(r: dict[str, Any]) -> float:
-    """A row's score, as the score list's statement computes it."""
-    return int(r["evidence_count"]) + int(r["recall_count"]) * _RECALL_WEIGHT
 
 
 def _within_quotas(

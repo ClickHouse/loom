@@ -419,7 +419,7 @@ async def _originals_kept(ch: Any, *, apply: bool, steps: list[StepTime]) -> boo
 
     if not settings.document_s3_bucket:
         return True
-    with _timed(steps, "originals_check") as step:
+    with timed(steps, "originals_check") as step:
         step.rows = unnamed = await originals_restore.unnamed_in_bucket(ch)
     if unnamed and apply:
         print(
@@ -444,7 +444,7 @@ async def _relink_originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> N
 
     if not settings.document_s3_bucket:
         return
-    with _timed(steps, "originals") as step:
+    with timed(steps, "originals") as step:
         step.rows = await originals_restore.relink(apply=apply, ch=ch)
     verb = "relinked" if apply else "to relink"
     print(f"  catalog rows {verb} to their moved originals: {step.rows}")
@@ -454,7 +454,7 @@ async def _forget_leases(steps: list[StepTime]) -> None:
     """No process holds a lease across a Postgres restore (`leases.RowLease`)."""
     from server.core import leases
 
-    with _timed(steps, "leases"):
+    with timed(steps, "leases"):
         await leases.forget_rows_after_restore()
     print("lease rows: emptied; tokens continue above any drawn before the restore")
 
@@ -464,7 +464,7 @@ async def _copy_source_states(ch: Any, steps: list[StepTime]) -> None:
     erases them: after a restore to before the copy ended, it runs again."""
     from server.knowledge.app import source_states_boot
 
-    with _timed(steps, "source_states") as step:
+    with timed(steps, "source_states") as step:
         step.rows = await source_states_boot.copy_at_boot(ch)
     print(f"source sync states: {step.rows} copied from ClickHouse")
 
@@ -476,7 +476,7 @@ async def _copy_source_registry(ch: Any, steps: list[StepTime]) -> None:
     from server.erasure.store import org_deletions
     from server.knowledge.app import sources_boot
 
-    with _timed(steps, "source_registry") as step:
+    with timed(steps, "source_registry") as step:
         step.rows = await sources_boot.copy_after_restore(ch, org_deletions.past_batches)
     print(f"source registry: {step.rows} rows copied from ClickHouse")
 
@@ -486,7 +486,7 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
     since `after`, whose full request the restore lost; the dry run counts them."""
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 
-    with _timed(steps, "source_requests") as step:
+    with timed(steps, "source_requests") as step:
         step.rows = await knowledge_reconcile.request_full_listings(after, apply=apply, ch=ch)
     verb = "full listings requested" if apply else "full listings to request"
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
@@ -497,7 +497,7 @@ async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTim
     over the keys written since `after`; the dry run counts them."""
     from server.memory.app import records_boot
 
-    with _timed(steps, "records") as step:
+    with timed(steps, "records") as step:
         sent, closed = await records_boot.reconcile_after_restore(after, apply=apply, ch=ch)
         step.rows = sent + closed
     verbs = ("sent again", "closed") if apply else ("to send again", "to close")
@@ -509,7 +509,7 @@ async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
     (`server.knowledge.app.latch_boot`)."""
     from server.knowledge.app import latch_boot
 
-    with _timed(steps, "mirror_latch"):
+    with timed(steps, "mirror_latch"):
         if await latch_boot.reassert_after_restore(ch):
             print("knowledge mirror latch: set, since a mirror's documents may remain")
         else:
@@ -521,7 +521,7 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
     namespace's rescan written first (`code_link_cursors.rewind_after_restore`)."""
     from server.memory.app import code_link_cursors
 
-    with _timed(steps, "link_cursors") as step:
+    with timed(steps, "link_cursors") as step:
         step.rows = await code_link_cursors.rewind_after_restore()
     print(f"code-link cursors above their restored generation: {step.rows} deleted, rescanned")
 
@@ -568,7 +568,7 @@ async def _reconcile(
     await _access_heads(ch, steps)
     if store == "clickhouse":
         # No rows: a head held both from `after` and as a head behind counts twice.
-        with _timed(steps, "hold"):
+        with timed(steps, "hold"):
             # Held first: nothing republished lands before the erasures it predates run.
             knowledge = await knowledge_reconcile.hold(after)
             behind = await knowledge_reconcile.hold_documents_behind(ch)
@@ -583,7 +583,7 @@ async def _reconcile(
                 print(line)
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
-    with _timed(steps, "source_cleanup"):
+    with timed(steps, "source_cleanup"):
         if await _private_sources(ch, apply=True, restored=store):
             return 1
     if store == "postgres":
@@ -602,7 +602,7 @@ async def _reconcile(
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(after, ch, steps, held=not unfinished)
     await _records(after, apply=True, ch=ch, steps=steps)
-    with _timed(steps, "redactions") as step:
+    with timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
@@ -690,7 +690,7 @@ async def _transfers(
         # A transfer queued under the comparison has its job before its index rows.
         print(TRANSFERS_NOT_ENDED_LIVE, file=sys.stderr)
         return 1
-    with _timed(steps, "transfers") as step:
+    with timed(steps, "transfers") as step:
         found = await _run_entry(_unindexed_transfers(ch, apply=apply))
         if found == "failed":
             state = "ended" if apply else "counted"
@@ -731,7 +731,7 @@ async def _dry_run(
     Postgres restore the sources to list in full again, the legal holds the restored
     store is behind on, the record heads and projection records to send again or close,
     and after a Postgres restore the instance transfers to end. Its exit code."""
-    with _timed(steps, "source_cleanup"):
+    with timed(steps, "source_cleanup"):
         failed = await _private_sources(ch, apply=False, restored=store)
     if store == "postgres" and not failed:
         await _source_requests(after, apply=False, ch=ch, steps=steps)
@@ -750,7 +750,7 @@ async def _republish(after: datetime, ch: Any, steps: list[StepTime], *, held: b
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
-    with _timed(steps, "republish") as step:
+    with timed(steps, "republish") as step:
         sent = await restore_reconcile.republish(after, ch)
         step.rows = sent.rows
         print(
@@ -760,7 +760,7 @@ async def _republish(after: datetime, ch: Any, steps: list[StepTime], *, held: b
     if not held:
         print("  published: no knowledge document, since an erasure did not complete")
         return
-    with _timed(steps, "publish") as step:
+    with timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()
         print(f"  published: {step.rows} knowledge documents")
 
@@ -774,7 +774,7 @@ async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
         return
     from server.erasure.store import org_deletions
 
-    with _timed(steps, "org_deletions") as step:
+    with timed(steps, "org_deletions") as step:
         reopened = await org_deletions.reopen_completed_since(point)
         step.rows = len(reopened)
         for org in reopened:
@@ -797,7 +797,7 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     from server.boot import COPY_NAMESPACES
     from server.core import mode_steps, pg_registry
 
-    with _timed(steps, "namespaces_mirror") as step:
+    with timed(steps, "namespaces_mirror") as step:
         await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
         step.rows = await pg_registry.rebuild_mirror(ch)
     print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
@@ -829,7 +829,7 @@ async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
     from server.core import mode_steps, pg_code_repos
     from server.erasure.store import org_deletions
 
-    with _timed(steps, "code_repos_mirror") as step:
+    with timed(steps, "code_repos_mirror") as step:
         if await mode_steps.open_steps([pg_code_repos.STEP]):
             copy = pg_code_repos.copy_step(ch, org_deletions.past_batches)
             step.rows = await mode_steps.run_once(pg_code_repos.STEP, copy)
@@ -852,7 +852,7 @@ async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[Ste
         print(SHARED_NOT_FOLLOWED_LIVE, file=sys.stderr)
         return 1
     with (
-        _timed(steps, "shared_heads") as step,
+        timed(steps, "shared_heads") as step,
         governance_journal.not_journalled("shared.reconcile"),
     ):
         enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
@@ -876,7 +876,7 @@ async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
         COPY_GROUPS: pg_groups.groups_copy_step(ch),
         COPY_COLLECTIONS: pg_groups.collections_copy_step(ch),
     }
-    with _timed(steps, "access_heads"):
+    with timed(steps, "access_heads"):
         for name, step in copies.items():
             await mode_steps.run_once(name, step)
 
@@ -901,7 +901,7 @@ async def _erasures(
 
     failed = 0
     # Every process is stopped, so no copy of the thread rows runs beside a replay.
-    with _timed(steps, "erasures") as step, threads_copy_unchecked():
+    with timed(steps, "erasures") as step, threads_copy_unchecked():
         step.rows = len(erasures)
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
@@ -909,7 +909,7 @@ async def _erasures(
             if status != "completed":
                 failed += 1
                 tally.failed += 1
-    with _timed(steps, "open_erasures") as step:
+    with timed(steps, "open_erasures") as step:
         step.rows = len(still_open)
         for entry in still_open:
             if await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed":
@@ -925,7 +925,7 @@ async def _index_reset(steps: list[StepTime]) -> int:
     did not complete."""
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 
-    with _timed(steps, "index_reset"):
+    with timed(steps, "index_reset"):
         if await _run_entry(knowledge_reconcile.reset_document_indexes()) == "failed":
             print("  document vector indexes: failed")
             return 1
@@ -946,7 +946,7 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
         # An erasure while the twin fills could bring an erased thread back into it.
         print(THREADS_NOT_REBUILT_LIVE, file=sys.stderr)
         return 1
-    with _timed(steps, "thread_projection") as step:
+    with timed(steps, "thread_projection") as step:
         try:
             rebuilt = await thread_rebuild.rebuild(ch)
         except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
@@ -984,7 +984,7 @@ async def _conversation_states(
 
     if not pg.enabled():
         return 0
-    with _timed(steps, "conversation_states") as step:
+    with timed(steps, "conversation_states") as step:
         try:
             with governance_journal.not_journalled("conversation.state_reconcile"):
                 done = await state_restore.reconcile(ch, store, since)
@@ -1010,7 +1010,7 @@ async def _context_offloads(ch: Any, store: Restored, *, live: bool, steps: list
         # its head.
         print(OFFLOADS_NOT_RECONCILED_LIVE, file=sys.stderr)
         return 1
-    with _timed(steps, "context_offloads") as step:
+    with timed(steps, "context_offloads") as step:
         try:
             with governance_journal.not_journalled("context_offload.reconcile"):
                 done = await offload_restore.reconcile(store, ch=ch)
@@ -1031,7 +1031,7 @@ async def _copy_refusals_back(
     printed, when they are not all back; then nothing else runs."""
     from server.erasure.app import replay as erasure_replay
 
-    with _timed(steps, "refusals") as step:
+    with timed(steps, "refusals") as step:
         copied = await _run_entry(erasure_replay.copy_refusals(entries, point))
         if copied == "failed":
             print("loom reconcile: refusals not copied back; run again", file=sys.stderr)
@@ -1051,7 +1051,7 @@ async def _legal_holds(ch: Any, store: Restored, *, apply: bool, steps: list[Ste
     from server.erasure.store import org_deletions
     from server.knowledge.app import legal_holds_boot
 
-    with _timed(steps, "legal_holds") as step:
+    with timed(steps, "legal_holds") as step:
         if store == "clickhouse":
             found = await _run_entry(legal_holds_boot.write_back(ch, apply=apply))
         else:
@@ -1083,7 +1083,7 @@ async def _listed(
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
-    with _timed(steps, "list") as step:
+    with timed(steps, "list") as step:
         erasures = await erasure_replay.completed_since(store, point)
         still_open = await erasure_replay.still_open(store)
         abandoned = await erasure_replay.abandoned_since(store, point)
@@ -1158,7 +1158,7 @@ class StepTime:
 
 
 @contextlib.contextmanager
-def _timed(steps: list[StepTime], name: str) -> Iterator[StepTime]:
+def timed(steps: list[StepTime], name: str) -> Iterator[StepTime]:
     """Adds step `name` to `steps` once the block ends; the block sets its `rows` where it
     counts them. A block that raises is not added."""
     step = StepTime(step=name, started=_utc_now())

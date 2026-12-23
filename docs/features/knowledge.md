@@ -3484,11 +3484,14 @@ A namespace admin pauses a source's sync with `knowledge.source.update` and `pau
 true`, sent alone, and resumes it with `paused: false`; a crawl source takes either from
 its current operator too. Beside another change of a source Loom syncs itself, `paused`
 is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
-change's own reason when that change is also one set alone (a card field, `rate_budget`,
-`discover_org_wide`, `recheck_after_s`). A pause is meant for a rollback or an incident:
-Loom starts no sync turn, probe or live read of the source, with the exceptions below,
-and what the source already stored is served as its clocks allow. While a source Loom
-syncs itself is paused:
+change's own refusal when that change is also one set alone: 422 `VALIDATION_FAILED`
+`screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
+and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
+`reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
+`recheck_after_s` and `rate_alone` beside `rate_budget`. A pause is meant for a rollback
+or an incident: Loom starts no sync turn, probe or live read of the source, with the
+exceptions below, and what the source already stored is served as its clocks allow.
+While a source Loom syncs itself is paused:
 
 - No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
   turn backfill reaches it, and its change notification channels are not renewed, so

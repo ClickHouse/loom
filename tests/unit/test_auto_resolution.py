@@ -585,9 +585,7 @@ async def test_a_bulk_mark_with_no_live_peer_left_answers_clear(monkeypatch) -> 
 async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list[str]:
     """Entry 0 writes `state`'s key with value sha "s2" (its verdict `verdict`); entry 1
     says s2 again. Returns the ids the write reinforced."""
-    from types import SimpleNamespace as NS
-
-    from server.memory.api.models_bulk import _BulkSetResult
+    from server.memory.api.models_bulk import _BulkSetEntry, _BulkSetResult
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _bulk_skip_gate, _keep_row, _row_id
     from server.memory.store import usage
@@ -598,12 +596,19 @@ async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list
         reinforced.append(kw["memory_id"])
 
     monkeypatch.setattr(usage, "record_usage_event", record)
-    row = {"memory_key": "k", "content_sha256": "s2", "pinned": False}
-    row["memory_id"] = _row_id(state, "k")
+    row = {
+        "memory_key": "k",
+        "memory_id": _row_id(state, "k"),
+        "session_id": "s",
+        "content_sha256": "s2",
+        "pinned": False,
+        "tags": [],
+    }
     result = _BulkSetResult(memory_key="k", version=1, memory_id=row["memory_id"])
-    _keep_row(state, row, NS(memory_key="k"), result, own_level="", base_tags=[])
-    assert _bulk_skip_gate(NS(memory_key="k"), "s2", state, {})
-    plan = bulk_set._apply_verdicts(state, [], {0: verdict})
+    entry = _BulkSetEntry(memory_key="k", value="v")
+    _keep_row(state, row, entry, result, own_level="", base_tags=[])
+    assert _bulk_skip_gate(entry, "s2", state, {})
+    plan = await bulk_set._apply_verdicts(None, state, [], {0: verdict})
     await bulk_set._bulk_settle_verdicts(None, _Input(), state, plan)
     return reinforced
 

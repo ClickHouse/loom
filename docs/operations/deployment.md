@@ -499,12 +499,15 @@ create MergeTree-family tables with replicated engines.
    the name of `LOOM_CH_DATABASE`. Loom reads every replica through this cluster, even
    when `LOOM_CH_CLUSTER` names a different cluster: a [view
    cutover](../development/migrations.md#runner-directives) checks for running refreshes,
-   and the [compaction
+   the [compaction
    pass](../features/memory/retention-and-erasure.md#the-compaction-pass) reads each
-   replica's parts and mutations. The user on each remote replica needs `SELECT` on
-   `system.view_refreshes`, `system.parts` and `system.mutations`, and permission to see
-   the tables of both Loom databases, such as `SHOW TABLES` on `loom.*` and
-   `loom_telemetry.*`. Every compaction pass fails (code 497) while a remote user lacks
+   replica's parts and mutations, and the `patch_fold` worker and
+   [`loom backup run`](./backup-and-recovery.md#native-backups) read each replica's patch
+   parts, mutations, part log, running queries and backups, and flush its part log. The
+   user on each remote replica needs `SELECT` on `system.view_refreshes`, `system.parts`,
+   `system.mutations`, `system.part_log`, `system.processes` and `system.backups`, and
+   permission to see the tables of both Loom databases, such as `SHOW TABLES` on `loom.*`
+   and `loom_telemetry.*`. Every compaction pass fails (code 497) while a remote user lacks
    `SELECT` on `system.parts` or `system.mutations`.
 
 Once the refreshable views exist, run this query as the migration user. Replace both

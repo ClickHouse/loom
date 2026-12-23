@@ -17,8 +17,8 @@ newer, say this copy is older and follow the server's guide (that reply's
 `text`) and `loom_op {op: "help"}` where they differ from this file.
 
 The thought "let me grep for that" or "let me read a few files" is the cue:
-pick a row below; `loom_code_grep` covers exact literals too. A `loom_code_search`
-that abstains on everything means the repository is not indexed: work locally,
+pick a row below; `loom_code_grep` covers exact literals too. An answer that says the
+repository is not indexed holds for every Loom code tool: work locally,
 or with no checkout (a chat client) say the index does not hold it.
 
 Loom indexes this codebase (symbols, call graph,
@@ -61,7 +61,9 @@ Pass `namespace` when you know the repository's code namespace
 ## Reading a result
 
 - `abstain: true` is an answer ("nothing relevant"); do not retry with
-  synonyms more than once — grep instead.
+  synonyms more than once — grep instead. `abstain_code` names two other cases.
+  `unknown_namespace`: send one of the names in `did_you_mean`; `repo_not_indexed`:
+  use grep and Read for the rest of the session.
 - `as_of` names the indexed commit. Line numbers are that commit's; when
   your checkout is at another commit, report them as the index's.
 - Caller and impact counts are floors: static evidence may miss dynamic calls.

@@ -14,7 +14,7 @@ from server.code.app.symbol.resolve import walk_ids
 from server.code.domain.diagram import DiagramGraph, Site, Symbol, calls_graph
 from server.code.store.index import CodeRepo
 from server.core.ch_params import chunks
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import ValidationError
 
 WALK_EDGES_MAX = 500  # not a setting: code.callers' own edge cap, its `max_nodes` bound
 SPAN_IDS = 500  # ids one `symbol_spans_by_ids` statement reads
@@ -50,7 +50,7 @@ async def build_calls(
     with code_span("diagram.calls.walk", depth=depth) as sp:
         seeds, overlay = await graph_seeds(repo, org, ns, walk_input, direction="callers")
         if not seeds:
-            raise NotFoundError(_not_found(walk_input, overlay))
+            raise _not_found(org, ns, walk_input, overlay)
         if distinct := ambiguous_seeds(seeds):
             raise ValidationError(_ambiguous(walk_input.name, distinct, seeds))
         walks = await asyncio.gather(

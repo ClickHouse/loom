@@ -5,11 +5,11 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import label_scope, pg, usage_counters
@@ -18,7 +18,7 @@ from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow, named, target_of
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -29,10 +29,15 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
-from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
+from server.memory.domain.delete_marks import (
+    DELETE_VERSION_TRACE,
+    TRACE_BODY_SQL,
+    WITHDRAW_VERSION_TRACE,
+)
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
+from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -64,6 +69,7 @@ from server.memory.store.sql import (
     PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
+    attested_sql,
     read_your_writes_enabled,
     with_label,
 )
@@ -1040,6 +1046,51 @@ async def served_key_rows(
         """,
         params=params,
     )
+
+
+# (agent, user_id, session_id, memory_key) of a memory in the namespaces read.
+HoldKey = tuple[str, str, str, str]
+
+
+class Hold(NamedTuple):
+    """What keeps a memory's rank from moving with its use or its age."""
+
+    pinned: bool
+    held: bool  # under a lock in force, or attested at its current text
+
+
+def hold_key(row: Mapping[str, Any]) -> HoldKey:
+    agent, user_id, session_id, memory_key = (
+        str(row.get(c) or "") for c in ("agent", "user_id", "session_id", "memory_key")
+    )
+    return agent, user_id, session_id, memory_key
+
+
+async def fetch_holds(
+    org: str,
+    label: LabelScope,
+    idents: Iterable[HoldKey],
+    *,
+    ch: _Reads,
+) -> dict[HoldKey, Hold]:
+    """The hold of the newest version at each of `idents` in `label`'s namespaces, read by
+    the table's sort key without FINAL."""
+    params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT agent, user_id, session_id, memory_key,
+               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
+        FROM loom.memory
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+          AND (agent, user_id, session_id, memory_key)
+              IN {{idents:Array(Tuple(String, String, String, String))}}
+        GROUP BY agent, user_id, session_id, memory_key
+        """,
+        params,
+        "idents",
+    )
+    return {hold_key(r): Hold(*map(bool, r["hold"])) for r in rows}
 
 
 async def key_heads_across_sessions(
@@ -2430,14 +2481,15 @@ async def versions_above(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str, bool]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
     above the lowest version among `rows`, newest first, with whether it is a delete's
     tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
-    version it removed (0 otherwise), and the content_sha256 of a live version ('' for
-    any tombstone). From loom.memory_versions, which keeps every version (a merge of
-    loom.memory keeps only the newest). Read with sequential consistency, since the answer
-    feeds the write."""
+    version it removed (0 otherwise), the content_sha256 of a live version ('' for any
+    tombstone), and whether that tombstone of memory.delete_version is a withdrawal's.
+    From loom.memory_versions, which keeps every version (a merge of loom.memory keeps
+    only the newest). Read with sequential consistency, since the answer feeds the
+    write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -2449,16 +2501,23 @@ async def versions_above(
         "v": min(int(r["version"]) for r in rows),
         "sweep": SWEEP_REASON_PREFIX,
         "dv": DELETE_VERSION_TRACE,
+        "wv": WITHDRAW_VERSION_TRACE,
     }
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((version, deleted, target, live_sha))) AS versions
+               arrayReverseSort(
+                   groupArray((version, deleted, target, live_sha, withdrawn))
+               ) AS versions
         FROM (
             SELECT agent, user_id, session_id, memory_key, version,
                    tombstoned_at IS NOT NULL
                        AND NOT startsWith(expire_reason, {{sweep:String}}) AS deleted,
-                   if(
+                   tombstoned_at IS NOT NULL
+                       AND startsWith(source_trace, {{wv:String}}) AS withdrawn,
+                   multiIf(
+                       withdrawn,
+                       toUInt64OrZero(substring(source_trace, length({{wv:String}}) + 1)),
                        tombstoned_at IS NOT NULL AND startsWith(source_trace, {{dv:String}}),
                        toUInt64OrZero(substring(source_trace, length({{dv:String}}) + 1)),
                        0
@@ -2477,7 +2536,7 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t), hash_text(sha)) for v, d, t, sha in f["versions"]
+            (int(v), bool(d), int(t), hash_text(sha), bool(w)) for v, d, t, sha, w in f["versions"]
         ]
         for f in found
     }
