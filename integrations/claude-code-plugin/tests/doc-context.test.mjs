@@ -791,7 +791,7 @@ test("while the repository lookup is unanswered, an answer with only the documen
   const docsOnly = { ...answerFor(box), total: 0, rendered: DOCS_RENDERED, printed: [] };
   const srv = await loom({ [FILE]: off, "src/other.ts": docsOnly });
   try {
-    // The checkout's last repository lookup is one the server did not answer, in as long as a read waits.
+    // Unanswered within the read's own bound: an entry with a lower one, or none, is looked up again (`standsFor`).
     const unanswered = { ts: Date.now(), indexed: false, unresolved: true, boundMs: READ_LOOKUP_TIMEOUT_MS };
     seedCache(box.dir, box.tmp, unanswered);
     placeCache(box.tmp, srv.url, TOKEN);
