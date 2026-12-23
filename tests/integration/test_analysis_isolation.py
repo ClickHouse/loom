@@ -610,11 +610,11 @@ def test_the_statement_text_stays_out_of_the_query_log(
 
 def test_the_scope_key_stays_out_of_the_query_log(seed: _Seed, ch_client, prefix: str) -> None:
     """The policies hold the key and its pads as `decrypt` arguments: no
-    logged statement text or error carries one. query_log and text_log are
-    searched whole, so the boot's entity writes, whose text holds the key, are
-    searched too. Each search first finds a refused read of the probe since the
-    start of this test in its log: an error that quotes the policies as they
-    are now."""
+    logged statement text or error carries one. Both logs are searched whole:
+    query_log's search covers the boot's entity writes, whose text holds the
+    key, and text_log's, which reads errors only, any error they raised. Each
+    search first finds a refused read of the probe since the start of this
+    test in its log: an error that quotes the policies as they are now."""
     start = ch_client.query("SELECT now()").result_rows[0][0]
     secrets = _key_spellings(ch_client)
 

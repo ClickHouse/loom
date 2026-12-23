@@ -1200,21 +1200,36 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
 
 
 @pytest.mark.parametrize(
-    "quoted",
+    ("quoted", "shown"),
     [
         # As ClickHouse 26.12 quotes a CREATE USER it cannot parse.
-        "PROFILEX IDENTIFIED BY 'S3cret-pw' SETTINGS PROFILE 'r'. Maybe you meant: PROFILES.",
-        "PROFILEX IDENTIFIED WITH sha256_password BY 'S3cret-pw', bcrypt_password BY 'S3cret2'",
-        "PROFILEX identified by 'S3cret\\'pw' SETTINGS PROFILE 'r'",
-        "PROFILEX IDENTIFIED BY 'S3cret-p... Expected one of: token",
+        (
+            "PROFILEX IDENTIFIED BY 'S3cret-pw' SETTINGS PROFILE 'r'. Maybe you meant: PROFILES.",
+            "PROFILEX IDENTIFIED BY '…' SETTINGS PROFILE 'r'. Maybe you meant: PROFILES.",
+        ),
+        (
+            "PROFILEX IDENTIFIED WITH sha256_password BY 'S3cret-pw', bcrypt_password BY 'S3c2'",
+            "PROFILEX IDENTIFIED WITH sha256_password BY '…', bcrypt_password BY '…'",
+        ),
+        # An escaped quote does not end the literal.
+        (
+            "PROFILEX identified by 'S3cret\\'pw' SETTINGS PROFILE 'r'",
+            "PROFILEX identified by '…' SETTINGS PROFILE 'r'",
+        ),
+        # ClickHouse's cut ends inside the literal: the rest of the line goes with it.
+        (
+            "PROFILEX IDENTIFIED BY 'S3cret-p... Expected one of: token",
+            "PROFILEX IDENTIFIED BY '…'",
+        ),
+        # No IDENTIFIED: a string after BY is no password.
+        ("PROFILEX ORDER BY 'x' LIMIT 1", "PROFILEX ORDER BY 'x' LIMIT 1"),
     ],
 )
-def test_a_driver_error_line_quotes_no_password(quoted: str) -> None:
+def test_a_driver_error_line_quotes_no_password(quoted: str, shown: str) -> None:
     from server.core.ch_errors import error_line
 
-    raw = f"Code: 62. DB::Exception: Syntax error: failed at position 28 (PROFILEX): {quoted}"
-    line = error_line(RuntimeError(raw))
-    assert line.startswith("Code: 62. DB::Exception: Syntax error") and "S3cr" not in line
+    head = "Code: 62. DB::Exception: Syntax error: failed at position 28 (PROFILEX): "
+    assert error_line(RuntimeError(head + quoted)) == head + shown
 
 
 def test_the_recreate_hint_follows_the_admin_sql_only_for_an_existing_reader(

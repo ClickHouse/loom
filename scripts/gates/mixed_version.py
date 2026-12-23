@@ -6678,8 +6678,9 @@ class Scenario:
 
     def logs_hold_no_key(self, since: str, needles: dict[str, str]) -> None:
         """No statement text or error in query_log, and no server log error,
-        holds a spelling of the key. Both logs are searched whole, so both
-        builds' entity writes, whose text holds the key, are searched too. Each
+        holds a spelling of the key. Both logs are searched whole: query_log's
+        search covers both builds' entity writes, whose text holds the key, and
+        the server log's, which reads errors only, any error they raised. Each
         search first shows that a refused read of the probe reached its log, in
         the server log one since `since`."""
         sql(self.ch_port, "SYSTEM FLUSH LOGS query_log")

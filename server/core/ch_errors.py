@@ -227,11 +227,11 @@ _CHDB_THROW_IF_START = re.compile(r"Code: 395\. DB::Exception: ")
 _THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
-# A password in a CREATE or ALTER USER that a message quotes: each `BY '…'` after its
-# IDENTIFIED. The closing quote is optional: a syntax error quotes the statement cut to
-# 160 characters, which can end inside the literal.
+# A password in a CREATE or ALTER USER that a message quotes: each `BY '<password>'`
+# after its IDENTIFIED, escaped quotes and all. The closing quote is optional: a syntax
+# error quotes the statement cut to 160 characters, which can end inside the literal.
 _IDENTIFIED = re.compile(r"\bIDENTIFIED\b", re.IGNORECASE)
-_BY_LITERAL = re.compile(r"\bBY\s+'(?:[^'\\]|\\.)*'?", re.IGNORECASE)
+_BY_LITERAL = re.compile(r"\b(BY\s+)'(?:[^'\\]|\\.)*'?", re.IGNORECASE)
 
 
 def error_line(e: BaseException, limit: int | None = 200) -> str:
@@ -244,7 +244,7 @@ def error_line(e: BaseException, limit: int | None = 200) -> str:
         return type(e).__name__
     line = _DRIVER_PREFIX.sub("", lines[0]).split(" (for url")[0]
     if found := _IDENTIFIED.search(line):
-        line = line[: found.end()] + _BY_LITERAL.sub("BY '…'", line[found.end() :])
+        line = line[: found.end()] + _BY_LITERAL.sub(r"\1'…'", line[found.end() :])
     return line[:limit]
 
 

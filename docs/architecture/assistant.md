@@ -1185,9 +1185,10 @@ changes it. It keeps the secrets out of what is logged instead:
   not reach. The printed SQL sets both first, for the session it runs in.
 - ClickHouse itself leaves the password out of a logged `IDENTIFIED BY` it parsed. A
   statement it cannot parse is quoted as sent in its syntax error, which
-  `system.query_log`'s `exception` column and the server log keep whatever the cut, so
-  Loom cuts every `BY '…'` after an `IDENTIFIED` out of its own copy of a ClickHouse
-  message (`error_line` in `server/core/ch_errors.py`).
+  `system.query_log`'s `exception` column and the server log keep whatever
+  `log_queries_cut_to_length` says. A line that quotes such a message through
+  `error_line` (`server/core/ch_errors.py`), as `loom ch-setup` and the analysis probe
+  do, has every `BY '<password>'` after an `IDENTIFIED` cut out.
 - With `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST` on, `log_comment` carries a statement's
   shape and first 200 characters; a statement that carries a secret, or one run as the
   analyst, carries the literal-masked shape alone.
