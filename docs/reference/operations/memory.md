@@ -1390,6 +1390,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `resolved_from` | `str \| None` | On an answer given by another row, the memory_key the caller asked for: a `follow: true` read that served a duplicate's canonical, or a memory.bulk_get chunk id answered by its parent fact. |
 | `tags` | `list[str]` | Surfaced so an in-place tag edit can preserve existing tags/entities rather than clobbering them. |
 | `entities` | `list[str]` | Entity names stored on the row (lowercased), internal sentinels left out. |
+| `files` | `list[str]` | The repo files this memory is about; left out when it names none. |
 | `content_sha256` | `str` | SHA-256 of the live value (canonical JSON); pass back as if_match_sha256 for a no-clobber update against the value THIS read saw. |
 | `char_limit` | `int \| None` | Server-enforced char cap on `value` (NULL = no cap). |
 | `recall_count` | `int` | Recall credits: reads by a credited reader (memory.search with auto_touch, from a client that posts outcomes), folded from loom.memory_usage_*; no ranking reads it. |

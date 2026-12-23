@@ -51,16 +51,18 @@ _RULES = {
     "loom_query": QUERY_ABSENCE_RULE,
 }
 _OPS = {OPERATIONS_BY_NAME[name].mcp_tool_name: name for name in _MCP_CONTEXT_OPS}
-# The live bounds each tool's LIMITS line names, in its order.
+# The live bounds each tool's LIMITS line names, in its order: the fetch's items, and its
+# items with `links`.
 _BOUNDS = {
     "loom_search": ("search_top_k_max",),
-    "loom_fetch": ("knowledge_fetch_max_items",),
+    "loom_fetch": ("knowledge_fetch_max_items", "knowledge_links_traverse_max_seeds"),
     "loom_query": ("live_query_max_calls", "live_result_max_bytes", "live_handle_ttl_s"),
 }
 # Raised bounds, each shown otherwise than its default; a byte bound is shown in MiB.
 _RAISED = {
     "search_top_k_max": 250,
     "knowledge_fetch_max_items": 7,
+    "knowledge_links_traverse_max_seeds": 60,
     "live_query_max_calls": 40,
     "live_result_max_bytes": 3 * 2**20,
     "live_handle_ttl_s": 120,
@@ -245,7 +247,8 @@ def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) ->
                     for name in _BOUNDS[tool]
                 ]
                 assert re.findall(r"\d+", "\n".join(lines)) == limits, (toolset, tool)
-                for limit in limits:
+                # every bound reads as a ceiling but the fetch's with links, named beside it
+                for limit in limits[: 1 if tool == "loom_fetch" else None]:
                     assert re.search(rf" at most {limit}\b", _line(text, "LIMITS")), tool
             served = json.dumps(tools)
             assert not [name for name in names if name in served], toolset

@@ -43,6 +43,7 @@ from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.scope import current_code_scope
 from server.code.domain.symbol_documentation import description_repeats_body
 from server.code.domain.units import estimate_json_tokens
+from server.core import request_work
 from server.core.invisible_chars import json_literal
 from server.settings import settings
 from server.transport.weak_search import weak_search_note
@@ -765,6 +766,9 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             places.pop()
             out["has_more"] = True
         out["results"] = places
+        if len(places) < len(rows):
+            # The ledger row counts the places the reply carries; the fit narrows them.
+            request_work.note_reply_carried("code.search", {"results": (0, len(places), len(rows))})
     if not paging:
         out.pop("next_cursor", None)
     as_of = out.get("as_of")

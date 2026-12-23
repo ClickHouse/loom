@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from bench.scale_load import _env, _pct, _pg_run, _save, ch_client, flush_logs, own_pg_stores
+from bench.scale_load import _pct, _pg_run, _save, ch_client, flush_logs, harness_env, own_pg_stores
 from bench.scale_load import own_stores as own_ch_stores
 
 # A cell's mean write rate, and its peak, in revisions a second (the cell sizing in
@@ -753,7 +753,7 @@ def drain(args: argparse.Namespace) -> None:
     from server.settings import settings
     from server.wiring import wire
 
-    env = _env(args.env)
+    env = harness_env(args.env)
     check_same_stores(env)
     apply_overrides(args)
     check_process()
