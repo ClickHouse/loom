@@ -44,7 +44,6 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
-| 1.5.0 | `LOOM_CODE_SCIP_PY_HEAP_MB` | `16384` | `12288` | The Python tier's heap is held to three quarters of code_sandbox_memory_mb (16384): a heap at the limit was never reached, since the kernel refused node's memory first and scip-python aborted with std::bad_alloc, naming neither setting. |
 | 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `604800` | `21600` | A mirrored source assigned to a worker trusts a copy's access list for at most 6 hours unless the cap is raised, so a permission removed upstream stops admitting a reader within hours. A source stored with a longer bound is read at the cap and keeps its own value, which applies again once the cap is raised above it. A sync interval above 3 hours needs the cap raised to at least twice the interval, or every bound is refused. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
@@ -597,12 +596,12 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_TYPESCRIPT_PATH` | `str` | `'scip-typescript'` |  | The scip-typescript binary: a name looked up on PATH, or a path. |
 | `LOOM_CODE_SCIP_TS_DELTA_TIMEOUT_SECONDS` | `int` | `3600` |  | Seconds the TypeScript delta harness may run before it is killed. |
 | `LOOM_CODE_SCIP_TS_PATHS` | `bool` | `True` |  | Rewrite consumers' tsconfig `paths` from workspace `exports` before indexing an unbuilt checkout; off for a built checkout. |
-| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | `int` | `8192` |  | Node heap size (MiB) given to scip-typescript, capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. |
+| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | `int` | `8192` |  | Node heap size (MiB) given to scip-typescript. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there. |
 | `LOOM_CODE_SCIP_PY_DELTA_ENABLED` | `bool` | `True` |  | Python compiler-tier deltas: scip-python over an entry with `scip_producer` "python", over the files the window touched (a first run indexes the tree). Needs node and scip-python. |
 | `LOOM_CODE_SCIP_PY_DELTA_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between Python delta passes. |
 | `LOOM_CODE_SCIP_PYTHON_PATH` | `str` | `'scip-python'` |  | The scip-python binary: a name looked up on PATH, or a path. |
 | `LOOM_CODE_SCIP_PY_DELTA_TIMEOUT_SECONDS` | `int` | `3600` |  | Seconds the Python delta harness may run before it is killed. |
-| `LOOM_CODE_SCIP_PY_HEAP_MB` | `int` | `12288` |  | Node heap size (MiB) given to scip-python, capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. A tree whose index needs more fails with node's "JavaScript heap out of memory": raise both. |
+| `LOOM_CODE_SCIP_PY_HEAP_MB` | `int` | `16384` |  | Node heap size (MiB) given to scip-python. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there. A tree whose index needs more fails with node's "JavaScript heap out of memory": raise it, inside the sandbox together with code_sandbox_memory_mb. |
 | `LOOM_CODE_SCIP_GO_DELTA_ENABLED` | `bool` | `True` |  | Go compiler-tier deltas: scip-go per touched module of an entry with `scip_producer` "go". Needs the Go toolchain and scip-go (`go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7`, the image's version). |
 | `LOOM_CODE_SCIP_GO_DELTA_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between Go delta passes. |
 | `LOOM_CODE_SCIP_GO_PATH` | `str` | `'scip-go'` |  | The scip-go binary, looked up on PATH or in `code_scip_go_bin_dir`. |
@@ -616,7 +615,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_JAVA_PATH` | `str` | `'scip-java'` |  | The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path. |
 | `LOOM_CODE_SCIP_JVM_BIN_DIR` | `str` | `''` |  | Directory holding java, javac, mvn, sbt and scip-java, searched before PATH; empty = PATH only. |
 | `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS` | `int` | `7200` |  | Seconds the JVM delta harness may run before it is killed; also the pass deadline. |
-| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets. |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Inside the sandbox capped at three quarters of code_sandbox_memory_mb, each process's data limit there. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets. |
 | `LOOM_CODE_SCIP_JVM_CACHE` | `str` | `'var/jvmcache'` |  | Root of the JVM build caches kept across passes: one directory per entry beneath it (&lt;root>/&lt;org>/&lt;namespace>), never shared between repositories, removed with the entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that holds HOME, the Loom install or the env file, nor one that is, holds or sits in code_repos_root, code_scip_checkout_dir, a tier checkout beside it (&lt;code_scip_checkout_dir>.&lt;tier>) or code_scip_go_modcache. |
 
 ### PR history

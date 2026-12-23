@@ -22,20 +22,38 @@ from server.code.domain.index import tier_health
 _T0 = datetime(2026, 1, 1, tzinfo=UTC)
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_python_delta.sh"
 
-# What node 22 prints when V8 reaches --max-old-space-size: its message, then a native
-# stack trace of about 1.6 kB.
-_V8_OUT_OF_HEAP = """echo "<--- JS stacktrace --->" >&2
-echo "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory" >&2
-echo "----- Native stack trace -----" >&2
-for i in $(seq 1 15); do
+
+def _frames(n: int) -> str:
+    """A native stack trace of `n` frames, as node prints below a fatal error."""
+    return f"""echo "----- Native stack trace -----" >&2
+for i in $(seq 1 {n}); do
   echo " $i: 0x13dfd98 v8::internal::HeapAllocator::AllocateRawWithRetryOrFailSlowPath(int, v8::internal::AllocationType) [node]" >&2
 done
-exit 134
+"""
+
+
+# What node 22 prints when V8 reaches --max-old-space-size: its message, then a native stack
+# trace of about 1.6 kB.
+_V8_OUT_OF_HEAP = f"""echo "<--- JS stacktrace --->" >&2
+echo "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory" >&2
+{_frames(15)}exit 134
+"""
+# What node prints when the kernel refuses an allocation outside the JS heap (a zone, the
+# parser, code space) at the data limit, with about 4 kB of frames.
+_PROCESS_OUT_OF_MEMORY = f"""echo "FATAL ERROR: Zone Allocation failed - process out of memory" >&2
+{_frames(36)}exit 134
 """
 # What node prints when the kernel refuses its memory below the heap limit.
 _BAD_ALLOC = """echo "terminate called after throwing an instance of 'std::bad_alloc'" >&2
 echo "  what():  std::bad_alloc" >&2
 exit 134
+"""
+# V8's trap on an allocation the kernel refused (SIGTRAP).
+_V8_CHECK_FAILED = f"""echo "#" >&2
+echo "# Fatal error in , line 0" >&2
+echo "# Check failed: (result.ptr) != nullptr." >&2
+echo "#" >&2
+{_frames(15)}exit 133
 """
 _OTHER_FAILURE = """echo "Error: Cannot read properties of undefined (reading 'kind')" >&2
 exit 1
@@ -81,12 +99,21 @@ def _record(done: subprocess.CompletedProcess[str]) -> tier_health.TierHealth:
     return tier_health.failed(None, "python", health_app.error_text(err), _T0, kind=err.kind)
 
 
-@pytest.mark.parametrize("indexer", [_V8_OUT_OF_HEAP, _BAD_ALLOC], ids=["heap", "bad_alloc"])
+@pytest.mark.parametrize(
+    ("indexer", "code"),
+    [
+        (_V8_OUT_OF_HEAP, 134),
+        (_PROCESS_OUT_OF_MEMORY, 134),
+        (_BAD_ALLOC, 134),
+        (_V8_CHECK_FAILED, 133),
+    ],
+    ids=["heap", "process", "bad_alloc", "check_failed"],
+)
 def test_an_indexer_out_of_memory_ends_on_a_line_that_names_the_heap(
-    tmp_path: Path, indexer: str
+    tmp_path: Path, indexer: str, code: int
 ) -> None:
     done = _harness(tmp_path, indexer)
-    assert done.returncode == 134
+    assert done.returncode == code
     assert (tmp_path / "node_options").read_text().strip() == "--max-old-space-size=6144"
     assert done.stderr.splitlines()[-1] == ">> scip-python ran out of memory: heap 6144 MiB"
     assert not (tmp_path / "delta.json").exists()

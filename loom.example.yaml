@@ -2187,8 +2187,9 @@ settings:
   # unbuilt checkout; off for a built checkout. [restart]
   # code_scip_ts_paths: true
 
-  # Node heap size (MiB) given to scip-typescript, capped at three quarters of
-  # code_sandbox_memory_mb, which bounds each process's data memory. [restart]
+  # Node heap size (MiB) given to scip-typescript. Inside the sandbox on Linux it is
+  # capped at three quarters of code_sandbox_memory_mb, each process's data limit there.
+  # [restart]
   # code_scip_ts_node_heap_mb: 8192
 
   # Python compiler-tier deltas: scip-python over an entry with `scip_producer`
@@ -2205,10 +2206,11 @@ settings:
   # Seconds the Python delta harness may run before it is killed. [restart]
   # code_scip_py_delta_timeout_seconds: 3600
 
-  # Node heap size (MiB) given to scip-python, capped at three quarters of
-  # code_sandbox_memory_mb, which bounds each process's data memory. A tree whose index
-  # needs more fails with node's "JavaScript heap out of memory": raise both. [restart]
-  # code_scip_py_heap_mb: 12288
+  # Node heap size (MiB) given to scip-python. Inside the sandbox on Linux it is capped
+  # at three quarters of code_sandbox_memory_mb, each process's data limit there. A tree
+  # whose index needs more fails with node's "JavaScript heap out of memory": raise it,
+  # inside the sandbox together with code_sandbox_memory_mb. [restart]
+  # code_scip_py_heap_mb: 16384
 
   # Go compiler-tier deltas: scip-go per touched module of an entry with `scip_producer`
   # "go". Needs the Go toolchain and scip-go (`go install
@@ -2272,9 +2274,9 @@ settings:
 
   # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's,
   # sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx.
-  # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data
-  # memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one
-  # that its .jvmopts, or a -J option of its .sbtopts, sets. [restart]
+  # Inside the sandbox capped at three quarters of code_sandbox_memory_mb, each
+  # process's data limit there. Maven keeps a -Xmx that the repository's .mvn/jvm.config
+  # sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets. [restart]
   # code_scip_jvm_heap_mb: 4096
 
   # Root of the JVM build caches kept across passes: one directory per entry beneath it

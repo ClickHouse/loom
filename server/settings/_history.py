@@ -350,15 +350,4 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "the interval, or every bound is refused."
         ),
     ),
-    DefaultChange(
-        version="1.5.0",
-        name="code_scip_py_heap_mb",
-        old=16384,
-        new=12288,
-        why=(
-            "The Python tier's heap is held to three quarters of code_sandbox_memory_mb "
-            "(16384): a heap at the limit was never reached, since the kernel refused node's "
-            "memory first and scip-python aborted with std::bad_alloc, naming neither setting."
-        ),
-    ),
 )

@@ -858,21 +858,6 @@ index does.
 An upload from the JVM harness run elsewhere moves the Java, Kotlin and Scala tier too, and yields
 to the worker where the worker runs ([JVM tier](#jvm-tier)).
 
-| Setting                          | Default | What it does                                                                           |
-| -------------------------------- | ------- | -------------------------------------------------------------------------------------- |
-| `LOOM_CODE_SCIP_PY_HEAP_MB`      | 12288   | scip-python's node heap, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`     |
-| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | 8192    | scip-typescript's node heap, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` |
-
-`LOOM_CODE_SANDBOX_MEMORY_MB` (16384) is the data limit of each process in the
-[repository-job sandbox](#repository-job-sandbox). A heap at that limit is never reached:
-the kernel refuses node's memory first, and node aborts with `std::bad_alloc`, which names
-neither setting. So the worker passes at most three quarters of the limit, leaving the rest
-for what node allocates beside its heap, and logs the cap once at info. A tree whose Python
-index needs more than the heap fails with node's `JavaScript heap out of memory`. The
-harness then ends its output with `>> scip-python ran out of memory: heap <n> MiB`, which
-the tier's record shows as the line that says why, and the record's fix is to raise both
-settings.
-
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
@@ -894,6 +879,25 @@ switched off is noted with the variable that turns it on, with or without a wate
 `code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
 switched-off tier with a watermark gets no note, and one without is noted as having no
 applied upload, with `code.scip_status` named for a batch already sent.
+
+**Node heaps.** The Python and TypeScript tiers run their indexer under node:
+
+| Setting                          | Default | What it does                |
+| -------------------------------- | ------- | --------------------------- |
+| `LOOM_CODE_SCIP_PY_HEAP_MB`      | 16384   | scip-python's node heap     |
+| `LOOM_CODE_SCIP_TS_NODE_HEAP_MB` | 8192    | scip-typescript's node heap |
+
+Inside the [repository-job sandbox](#repository-job-sandbox) on Linux,
+`LOOM_CODE_SANDBOX_MEMORY_MB` (16384) is the data limit of each process of a job. A heap at
+that limit is never reached: the kernel refuses node's memory first, and node aborts with a
+message that names neither setting. So there the worker passes at most three quarters of
+the limit, leaving the rest for what node allocates beside its heap, and logs the cap once
+at info: at the defaults the Python tier's heap is 12288. Without the sandbox, and under
+macOS's Seatbelt, which sets no memory limit, the heap is passed as set. When scip-python
+fails with one of node's or V8's out-of-memory messages, the harness ends its output with
+`>> scip-python ran out of memory: heap <n> MiB`, which the tier's record shows as the line
+that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and inside the
+sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
@@ -1444,15 +1448,15 @@ sbt never runs: run the [install script](#jvm-toolchain) again, or point
 root (_Notes_ below). Mill builds (`build.mill`, `build.sc`) are not built: their sources
 lie under no root and are retired.
 
-| Setting                                     | Default        | What it does                                                                                                 |
-| ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
-| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `true`         | runs the worker (`false` under Loom Lite)                                                                    |
-| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900            | seconds between passes                                                                                       |
-| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS`  | 7200           | how long one pass's job may run                                                                              |
-| `LOOM_CODE_SCIP_JAVA_PATH`                  | `scip-java`    | the launcher: a name is looked up in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; a path is used as written |
-| `LOOM_CODE_SCIP_JVM_BIN_DIR`                | empty          | a directory holding `java`, `javac`, `mvn`, `scip-java` and `sbt`, searched before `PATH`                    |
-| `LOOM_CODE_SCIP_JVM_HEAP_MB`                | 4096           | the heap of each JVM the build starts, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`             |
-| `LOOM_CODE_SCIP_JVM_CACHE`                  | `var/jvmcache` | the root of the tier's per-entry directories, which keep each entry's dependency caches                      |
+| Setting                                     | Default        | What it does                                                                                                        |
+| ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `true`         | runs the worker (`false` under Loom Lite)                                                                           |
+| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900            | seconds between passes                                                                                              |
+| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS`  | 7200           | how long one pass's job may run                                                                                     |
+| `LOOM_CODE_SCIP_JAVA_PATH`                  | `scip-java`    | the launcher: a name is looked up in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; a path is used as written        |
+| `LOOM_CODE_SCIP_JVM_BIN_DIR`                | empty          | a directory holding `java`, `javac`, `mvn`, `scip-java` and `sbt`, searched before `PATH`                           |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB`                | 4096           | the heap of each JVM the build starts, inside the sandbox capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` |
+| `LOOM_CODE_SCIP_JVM_CACHE`                  | `var/jvmcache` | the root of the tier's per-entry directories, which keep each entry's dependency caches                             |
 
 The worker runs on Linux only and skips the entry elsewhere. It needs a JDK 17 or later
 with `javac` beside its `java` (a JRE is a skip), Maven and scip-java, and for an sbt
@@ -1485,13 +1489,13 @@ through the worker's harness, moves and cleans the checkout to the next commit, 
 a one-file window. The smoke writes the Gradle build's wrapper from the distribution it
 downloads and checks against its published SHA-256.
 
-Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
-quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged once at info), except Maven's
-own JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build JVM in a root
-whose `org.gradle.jvmargs` sets it, and sbt's in a root whose `.jvmopts` sets `-Xmx` or
-whose `.sbtopts` sets `-J-Xmx`, which keep the repository's. Up to three JVMs run at once
-(Maven's, the javac it forks and scip-java's; under Gradle its client, its build JVM,
-which compiles Kotlin too, and scip-java's), so a pass
+Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped inside the
+sandbox at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged once at info),
+except Maven's own JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, Gradle's build
+JVM in a root whose `org.gradle.jvmargs` sets it, and sbt's in a root whose `.jvmopts` sets
+`-Xmx` or whose `.sbtopts` sets `-J-Xmx`, which keep the repository's. Up to three JVMs run
+at once (Maven's, the javac it forks and scip-java's; under Gradle its client, its build
+JVM, which compiles Kotlin too, and scip-java's), so a pass
 needs about three heaps plus each JVM's metaspace and code cache: about 14 GiB at the
 default 4 GiB heap. A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
 
@@ -1565,7 +1569,7 @@ pass, the last line is a download's, and the record's kind is `jvm_dependency`.
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `exit 152: …`, a process used its CPU time                                             | the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` (per process), or the tenant makes the build lighter                                                                                                                                                                                                                                                                             |
 | `exit 137: …`, killed, often out of memory                                             | the operator lowers `LOOM_CODE_SCIP_JVM_HEAP_MB` or gives the host more memory; a repository that sets its own heap (`-Xmx` in `.mvn/jvm.config`, `org.gradle.jvmargs`, or `.jvmopts` for sbt) lowers it there                                                                                                                                                                       |
-| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                                             |
+| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held inside the sandbox to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                          |
 | `a JVM could not reserve its memory`                                                   | the operator raises `LOOM_CODE_SANDBOX_MEMORY_MB` or lowers `LOOM_CODE_SCIP_JVM_HEAP_MB`; a repository whose own heap is above the limit lowers it                                                                                                                                                                                                                                   |
 | `a JVM the build started was killed`                                                   | a JVM such as a javac Maven forks or Gradle's build JVM ended without a message, most often at a sandbox limit: the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` or `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                                 |
 | `a thread could not start`                                                             | the operator raises `LOOM_CODE_SANDBOX_MAX_PIDS`: every process and thread of the job counts                                                                                                                                                                                                                                                                                         |
@@ -1602,9 +1606,9 @@ The rerun is a full run without the entry's kept list (`JVM_KEPT`), so it builds
 root that owns a source, including roots the entry's `path_prefixes` or denylist leave
 out, which the worker's pass never builds: read the log of the root that the record's
 `error_line` names. `<commit>` is the tier checkout's `HEAD`, where the failed pass moved
-it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped at three quarters of
-`LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is Loom's
-environment, which the converter needs; a source install runs
+it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped inside the sandbox at
+three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is
+Loom's environment, which the converter needs; a source install runs
 `<loom checkout>/scripts/scip_harness/run_jvm_delta.sh` with
 `PYTHON=<its virtual environment>/bin/python` and `PATH=<prefix>/bin:$PATH`. With
 `JVM_HEAP_MB` set, every JVM gets the worker's heap, `maxmem` and `java.io.tmpdir`, in

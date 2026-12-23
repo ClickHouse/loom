@@ -37,9 +37,9 @@ fi
 ORG_ARG=${3:-}
 NS_ARG=${4:-}
 SCIP_PYTHON=${SCIP_PYTHON:-scip-python}
-# The node heap scip-python runs under (MB): the worker passes code_scip_py_heap_mb,
-# held under the repository sandbox's data limit.
-SCIP_PYTHON_HEAP_MB=${SCIP_PYTHON_HEAP_MB:-12288}
+# The node heap scip-python runs under (MB): the worker passes code_scip_py_heap_mb, held
+# under the repository sandbox's data limit.
+SCIP_PYTHON_HEAP_MB=${SCIP_PYTHON_HEAP_MB:-16384}
 if [[ -n "${DELTA_OUT:-}" ]]; then
   BASE=${2:?base sha or --full}
   [[ "$BASE" == "--full" ]] && BASE=""
@@ -175,18 +175,23 @@ if [[ -n "$BASE" && ! -s "$WORK/changed.txt" ]]; then
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"
 else
-  # python_stubs/: packages imported by wildcard that no environment installs
-  # (pyright asserts on an unresolved `from x import *`; see its README).
-  # Its output is kept too: out of memory, node prints why above a native stack trace
-  # longer than the tier's record keeps, so the last line here names the heap.
+  # scip-python's output also goes to a log: out of memory, node prints its message above a
+  # native stack trace longer than the tier's record keeps, so the harness ends with a fixed
+  # line that names the heap.
   status=0
+  # python_stubs/: packages imported by wildcard that no environment installs
+  # (pyright asserts on an unresolved `from x import *`; see its README)
   PYTHONPATH="$PY_STUBS${PYTHONPATH:+:$PYTHONPATH}" \
     NODE_OPTIONS="--max-old-space-size=${SCIP_PYTHON_HEAP_MB}" \
     "$SCIP_PYTHON" index . --project-name clickhouse-py \
     --environment "$ENV_JSON" --output "$WORK/index.scip" 2>&1 \
     | tee "$WORK/scip-python.log" >&2 || status=$?
   if ((status != 0)); then
-    if grep -qE 'JavaScript heap out of memory|std::bad_alloc' "$WORK/scip-python.log"; then
+    # node's two out-of-memory messages, the C++ allocator's, and V8's check on an
+    # allocation the kernel refused
+    oom='Allocation failed - (JavaScript heap|process) out of memory|std::bad_alloc'
+    oom+='|Check failed: \(result\.ptr\) != nullptr'
+    if grep -qE "$oom" "$WORK/scip-python.log"; then
       echo ">> scip-python ran out of memory: heap ${SCIP_PYTHON_HEAP_MB} MiB" >&2
     fi
     exit "$status"

@@ -1025,12 +1025,13 @@ def test_harness_env_holds_no_secret(
 
 
 @pytest.mark.parametrize(
-    ("heap", "sandbox", "job", "logged"),
+    ("sandboxed", "heap", "limit", "job", "logged"),
     [
-        (8192, 8192, "6144", True),
-        (6144, 8192, "6144", False),
-        (4096, 16384, "4096", False),
-        (4096, 8192, "4096", False),
+        (True, 8192, 8192, "6144", True),
+        (True, 6144, 8192, "6144", False),
+        (True, 4096, 16384, "4096", False),
+        (True, 4096, 8192, "4096", False),
+        (False, 8192, 8192, "8192", False),
     ],
 )
 def test_heap_capped(
@@ -1038,14 +1039,21 @@ def test_heap_capped(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     tmp_path: Path,
+    sandboxed: bool,
     heap: int,
-    sandbox: int,
+    limit: int,
     job: str,
     logged: bool,
 ) -> None:
+    """Inside the sandbox capped at three quarters of each process's data limit; a plain
+    child process has no data limit and gets the heap as set."""
+    from server.code.app.index import sandbox
+
+    monkeypatch.setattr(sandbox, "_available", sandboxed)
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)
+    monkeypatch.setattr(compiler_tier, "_heap_caps_logged", set())
     monkeypatch.setattr(settings, "code_scip_jvm_heap_mb", heap)
-    monkeypatch.setattr(settings, "code_sandbox_memory_mb", sandbox)
-    compiler_tier._log_heap_cap.cache_clear()
+    monkeypatch.setattr(settings, "code_sandbox_memory_mb", limit)
     with caplog.at_level(logging.INFO, logger=compiler_tier.logger.name):
         env = w._harness_env(_dirs(tmp_path), host.tools, _cfg(), None)
     assert env["JVM_HEAP_MB"] == job
