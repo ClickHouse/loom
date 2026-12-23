@@ -199,6 +199,18 @@ def test_a_go_type_that_embeds_a_type_it_satisfied_has_one_row_of_it(
     assert [e[1:] for e in _edges(m)] == [(b, 10) for b in bases]
 
 
+@pytest.mark.parametrize(
+    "compiler", [[], [("example.com/m::A", "example.com/m::B", 3, "inherits")]]
+)
+def test_a_go_type_of_a_renamed_package_leaves_its_base_of_the_old_one(
+    compiler: list[_Row],
+) -> None:
+    was = "package jobs\n\ntype A struct{ B }\n\ntype B struct{}\n"
+    now = was.replace("jobs", "work")
+    m = _merge("m/a.go", was, now, [("m.jobs::A", "m.jobs::B", 3, "inherits")], compiler)
+    assert _edges(m) == [("m.work::A", "m.work::B", 3)]
+
+
 def test_a_go_interface_keeps_the_types_of_other_files_that_satisfy_it() -> None:
     """The index writes such a row in the file of the interface, on its line."""
     was = "package jobs\n\ntype Store interface{ Get() }\n"

@@ -752,9 +752,11 @@ class _Merge:
             for c in group.calls
             for r in c.rows
         ]
-        # the parser binds a base of the type's own package, which each tier spells its own way
-        own = [c for c in group.calls if _in_one_package(c.rows[0])]
-        self._answer(group, own, group.parsed)
+        # The parser binds a base of the type's own package, which each tier spells its own way.
+        # In a package that was renamed or moved, that base is another definition.
+        if self.was.scope == self.now.scope:
+            own = [c for c in group.calls if _in_one_package(c.rows[0])]
+            self._answer(group, own, group.parsed)
         embedded = was.embeds if isinstance(was, Definition) else frozenset()
         left = [e for e in embedded - caller.embeds if bare(e) == group.name]
         # an alias whose import left with the embedding names no row
