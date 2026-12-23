@@ -392,17 +392,61 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
-def _require_org_readable_admin(named: bool) -> None:
-    """`org_readable` is the deployment's to decide, as the operator's configuration treats
-    it: only a platform admin (`_is_platform_admin`) names it, whatever
-    LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else is refused naming it, before
-    any remote job."""
+def _require_reach_admin(named: Mapping[str, Any]) -> None:
+    """`org_readable`, `git_dir` and `scip_checkout_dir` are the deployment's to decide, as
+    the operator's configuration treats them: only a platform admin (`_is_platform_admin`)
+    names one, whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else is
+    refused naming the fields, before any remote job. `named`: the fields by value; a
+    value that is false, empty or None names nothing."""
+    fields = [field for field, value in named.items() if value]
     auth = current_auth()
-    if named and not _is_platform_admin(auth):
-        message = "org_readable: a platform admin's to set"
+    if fields and not _is_platform_admin(auth):
+        message = f"{', '.join(fields)}: a platform admin's to set"
         raise AuthInsufficientError(
             authz.unwielded_note(message, authz.wielding_admits(auth), auth)
         )
+
+
+async def _named_directories(
+    repo: str, git_remote: str, *, git_dir: str, scip_checkout_dir: str
+) -> dict[str, str]:
+    """The row columns of the directories an add names (`reg.named_directory`: resolved, a
+    mirror's or a checkout's name directly in the repositories root), BAD_DIRECTORY for
+    one that is not, or that another listed entry holds: a mirror another repository's
+    entry fetches into, compared as the operator's entries are (`_clone_keys`: the resolved
+    path, and the directory itself once it exists), or another entry's checkout, among
+    the entries as the registry reads now, in every org (the disk is the host's)."""
+    out: dict[str, str] = {}
+    for field, path in (("git_dir", git_dir), ("scip_checkout_dir", scip_checkout_dir)):
+        if path:
+            try:
+                out[field] = reg.named_directory(field, path)
+            except ValueError as e:
+                raise ValidationError(str(e), code="BAD_DIRECTORY") from None
+    if out:
+        await reg.refresh_db_repos(force=True)
+    want = repo_key(repo, git_remote)
+    for field, path in out.items():
+        keys = set(code_repos._clone_keys(path))
+        for c in code_repos.configured_repos():
+            held = c.git_dir if field == "git_dir" else c.scip_checkout_dir
+            if not held or not keys & set(code_repos._clone_keys(held)):
+                continue
+            if field == "scip_checkout_dir" or repo_key(c.repo, c.git_remote) != want:
+                raise ValidationError(
+                    f"{field}: another index here uses that directory", code="BAD_DIRECTORY"
+                )
+    return out
+
+
+async def _reuse_from(org: str, namespace: str) -> str:
+    """The namespace an add names for `embed_reuse_from`, once the caller may read it:
+    `authz.check_authorized` refuses one it may not, as any read of a namespace is
+    refused. '' names none."""
+    namespace = namespace.strip()
+    if namespace:
+        await authz.check_authorized(current_auth(), Role.VIEWER, org=org, namespace=namespace)
+    return namespace
 
 
 async def _namespace_taken(org: str, namespace: str) -> bool:
@@ -716,10 +760,14 @@ async def _add_extra_branches(
     classification: str,
     join_policy: str,
     by_path: bool,
+    git_dir: str = "",
+    reuse_from: str = "",
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """The other branches chosen at add time, each its own
-    index sharing the mirror, stored under the name the first was (`_stored_repo`).
-    Refusals are per branch and never undo the ones already registered."""
+    index sharing the mirror (`git_dir`, the one the add named), stored under the name the
+    first was (`_stored_repo`), copying vectors from `reuse_from`; each derives its own
+    checkout and none is marked the trunk. Refusals are per branch and never undo the ones
+    already registered."""
     stored = _stored_repo(input, repo, by_path=by_path)
     also: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
@@ -771,7 +819,8 @@ async def _add_extra_branches(
                 exclude_generated=bool(input.exclude_generated),
                 scip_producer=str(input.scip_producer or ""),
                 git_proxy_identity=input.git_proxy_identity,
-                columns=_indexing_columns(input),
+                base_namespace=reuse_from,
+                columns=_indexing_columns(input) | ({"git_dir": git_dir} if git_dir else {}),
                 name_stem=input.name,
                 by_path=by_path,
             )
@@ -829,8 +878,11 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     """The indexing fields an add names beyond its paths, as the row columns
     `repo_registry._indexing` reads: what the entry embeds, the `contrib/` paths it takes
     in, its ignore file, which the row leaves at its default when unset, where its pull
-    requests are read from, the namespaces it depends on, its further compiler tiers and
-    whether the whole org reads it."""
+    requests are read from, the namespaces it depends on, its further compiler tiers,
+    whether the whole org reads it, and the further branches and pull-request heads its
+    mirror carries."""
+    from server.code.app.index.gitrepo import branch_globs
+
     columns: dict[str, Any] = {
         "embed_exclude": _stripped(input.embed_exclude),
         "include_contrib": int(input.include_contrib),
@@ -840,6 +892,8 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
         "scip_extra_producers": list(input.scip_extra_producers),
         "scip_ts_projects": _stripped(input.scip_ts_projects),
         "org_readable": int(input.org_readable),
+        "git_extra_branches": ",".join(branch_globs(input.git_extra_branches)),
+        "git_fetch_pr_heads": int(input.git_fetch_pr_heads),
     }
     if input.ignore_file is not None:
         columns["ignore_file"] = input.ignore_file
@@ -847,9 +901,15 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
 
 
 def _require_reach(input: CodeRepoAddInput) -> None:
-    """What an add names of its reach, before any remote job: a platform admin's
-    (`_require_org_readable_admin`), never an org-readable restricted repository."""
-    _require_org_readable_admin(input.org_readable)
+    """What an add names of its reach and directories, before any remote job: a platform
+    admin's (`_require_reach_admin`), never an org-readable restricted repository."""
+    _require_reach_admin(
+        {
+            "org_readable": input.org_readable,
+            "git_dir": input.git_dir,
+            "scip_checkout_dir": input.scip_checkout_dir,
+        }
+    )
     if input.org_readable and input.classification == "restricted":
         raise ValidationError(
             "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
@@ -960,6 +1020,9 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             ("access_token", input.access_token),
             ("git_proxy_identity", input.git_proxy_identity),
             ("branches", input.branches),
+            ("git_dir", input.git_dir),
+            ("scip_checkout_dir", input.scip_checkout_dir),
+            ("git_extra_branches", input.git_extra_branches.strip()),
         )
         if value
     ]:
@@ -1006,9 +1069,10 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         remote_head="",
         exclude_generated=bool(input.exclude_generated),
         scip_producer=str(input.scip_producer or ""),
+        base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
         indexer="external",
         name_stem=input.name,
-        columns=_indexing_columns(input),
+        columns=_indexing_columns(input) | {"trunk": int(input.trunk)},
     )
 
 
@@ -1033,6 +1097,13 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     token, proxy_identity = input.access_token, input.git_proxy_identity
     repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
     stored = _stored_repo(input, repo, by_path=by_path)
+    directories = await _named_directories(
+        repo,
+        git_remote,
+        git_dir=input.git_dir,
+        scip_checkout_dir=input.scip_checkout_dir,
+    )
+    reuse_from = await _reuse_from(input.org, input.embed_reuse_from)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     await _require_repo_room(input.org)
@@ -1094,7 +1165,8 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         exclude_generated=bool(input.exclude_generated),
         scip_producer=str(input.scip_producer or ""),
         git_proxy_identity=proxy_identity,
-        columns=_indexing_columns(input),
+        base_namespace=reuse_from,
+        columns=_indexing_columns(input) | directories | {"trunk": int(input.trunk)},
         name_stem=input.name,
         by_path=by_path,
     )
@@ -1105,6 +1177,8 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             git_remote=git_remote,
             provider=provider,
             primary=branch,
+            git_dir=directories.get("git_dir", ""),
+            reuse_from=reuse_from,
             # As registered: a name taken back restricted makes the others restricted too.
             classification=out.classification,
             join_policy=out.join_policy,
@@ -1203,7 +1277,7 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
         raise ValidationError(
             f"send at least one of {', '.join(_UPDATABLE)}", reason="nothing_to_change"
         )
-    _require_org_readable_admin(input.org_readable is not None)
+    _require_reach_admin({"org_readable": input.org_readable is not None})
     await reg.refresh_db_repos(force=True)
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
@@ -1792,10 +1866,14 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> dict[str, Any]:
+def _branch_rules(
+    src: code_repos.RepoConfig, input: CodeRepoAddBranchInput, directories: Mapping[str, str]
+) -> dict[str, Any]:
     """`inherited_rules` of the index a branch is added from, with the fields the call names
-    in place of the index's own, and whether the whole org reads the branch (which a branch
-    never inherits)."""
+    in place of the index's own, whether the whole org reads the branch and whether it is
+    the trunk (neither of which a branch inherits), and its `directories`
+    (`_named_directories`): a branch that names no mirror shares the one a platform admin
+    named for a registry index it is added from, and none names the index's checkout."""
     rules = inherited_rules(src)
     columns = rules["columns"]
     for field in ("forge", "depends_on", "scip_extra_producers", "scip_ts_projects"):
@@ -1804,6 +1882,12 @@ def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> 
                 _stripped(value) if field in ("depends_on", "scip_ts_projects") else value
             )
     columns["org_readable"] = int(input.org_readable)
+    columns["trunk"] = int(input.trunk)
+    if src.source == "registry" and src.git_dir != reg.git_dir_for(
+        src.org, src.repo, src.git_remote
+    ):
+        columns["git_dir"] = src.git_dir
+    columns |= directories
     return rules
 
 
@@ -1850,8 +1934,25 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    _require_org_readable_admin(input.org_readable)
+    _require_reach_admin(
+        {
+            "org_readable": input.org_readable,
+            "git_dir": input.git_dir,
+            "scip_checkout_dir": input.scip_checkout_dir,
+        }
+    )
     src, stem = await _branch_source(input)
+    directories = await _named_directories(
+        src.repo,
+        src.git_remote,
+        git_dir=input.git_dir,
+        scip_checkout_dir=input.scip_checkout_dir,
+    )
+    reuse_from = (
+        src.namespace
+        if input.embed_reuse_from is None
+        else await _reuse_from(input.org, input.embed_reuse_from)
+    )
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
@@ -1929,10 +2030,10 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        **_branch_rules(src, input),
+        **_branch_rules(src, input, directories),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
-        base_namespace=src.namespace,
+        base_namespace=reuse_from,
         name_stem=stem,
         inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),
         by_path=by_path,

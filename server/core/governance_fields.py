@@ -133,7 +133,7 @@ _CONSENT_REDO = "delegation.grant"
 _CONSENTS_SINCE: Final = 335
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
-# schemas/migrations/346_code_repo_org_readable.sql, which adds a repository's `org_readable`.
+# schemas/migrations/346_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
 _ORG_READABLE_SINCE: Final = 346
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
@@ -766,7 +766,14 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.sso_links", _BOOK, "linked_by", "linked_at", "version"),
     **_ordinary("loom.code_repos", _KEY, "org", "namespace"),
     **_ordinary(
-        "loom.code_repos", _FIXED, "repo", "git_remote", "git_branch", "row_kind", "indexer"
+        "loom.code_repos",
+        _FIXED,
+        "repo",
+        "git_remote",
+        "git_branch",
+        "row_kind",
+        "indexer",
+        "trunk",
     ),
     **_ordinary(
         "loom.code_repos",
@@ -786,6 +793,10 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_contrib_paths",
         "ignore_file",
         "name_stem",
+        "git_dir",
+        "scip_checkout_dir",
+        "git_extra_branches",
+        "git_fetch_pr_heads",
     ),
     **_ordinary("loom.code_repos", _SECRET, "github_token_enc"),
     **_ordinary("loom.code_repos", _BOOK, "created_by", "created_at", "updated_at", "version"),

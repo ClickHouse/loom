@@ -130,6 +130,11 @@ module ClickHouse
       CODE = "BAD_CURSOR"
     end
 
+    # `BAD_DIRECTORY`: Server code
+    class BadDirectory < Error
+      CODE = "BAD_DIRECTORY"
+    end
+
     # `BAD_ENUM_FIELD`: Server code
     class BadEnumField < Error
       CODE = "BAD_ENUM_FIELD"
@@ -1607,6 +1612,7 @@ module ClickHouse
       "BAD_CONFIG" => BadConfig,
       "BAD_CONSTRAINT" => BadConstraint,
       "BAD_CURSOR" => BadCursor,
+      "BAD_DIRECTORY" => BadDirectory,
       "BAD_ENUM_FIELD" => BadEnumField,
       "BAD_FIELD_NAME" => BadFieldName,
       "BAD_FIELD_VALUE" => BadFieldValue,

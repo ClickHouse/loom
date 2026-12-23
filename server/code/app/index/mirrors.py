@@ -660,7 +660,7 @@ async def _named_paths() -> tuple[set[str], set[str]] | None:
         )
     }
     for r, _ in rows:
-        base = repo_registry.checkout_dir_for(str(r["org"]), str(r["namespace"]))
+        base = repo_registry.row_checkout_dir(r)
         checkouts |= {base, *(repos.sibling_checkout(base, p) for p in TIER_PRODUCERS)}
     return mirrors, checkouts
 

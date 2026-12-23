@@ -1,6 +1,8 @@
 """Per-repository settings on the registry row: `code.repo.add` and `code.repo.add_branch` take
 the fields only the operator's configuration set (forge, depends_on, further compiler tiers,
-and org_readable, a platform admin's), a registry row reads them into its `RepoConfig`, a row
+the mirror's further branches and PR heads, the trunk mark, the vector source, and
+org_readable and the directories, a platform admin's), a registry row reads them into its
+`RepoConfig`, a row
 written restricted is never org-readable, and `code.repo.update` refuses what it does not
 change before any write."""
 
@@ -267,3 +269,244 @@ async def test_a_rotated_token_is_read_against_the_remote_through_the_real_call(
         "refs": ("refs/heads/main",),
         "by_path": is_path_entry(cfg),
     }
+
+
+# -- what an operator's entry declares, on an add and a branch --------------------------
+
+
+async def test_an_add_stores_the_directories_a_platform_admin_names(
+    plane: Any,  # noqa: F811
+) -> None:
+    """Fails where an add drops `git_dir` or `scip_checkout_dir`, or stores a spelling the
+    sweep and `retire` would not compare as one: each is stored resolved, under the root,
+    and the other branches of the add share the mirror and derive their checkouts."""
+    from tests.unit.principals import acting_as
+
+    with acting_as(_platform_admin()):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG,
+                repo="acme/widgets",
+                branch="main",
+                branches=["release/1.2"],
+                git_dir=f"{ROOT}/x/../mine.git/",
+                scip_checkout_dir=f"{ROOT}/checkout-mine",
+            )
+        )
+    first, second = _registered(plane)
+    cfg = reg.row_to_config({**first, "active": True})
+    assert (cfg.git_dir, cfg.scip_checkout_dir) == (f"{ROOT}/mine.git", f"{ROOT}/checkout-mine")
+    other = reg.row_to_config({**second, "active": True})
+    assert other.git_dir == f"{ROOT}/mine.git"
+    assert other.scip_checkout_dir == reg.checkout_dir_for(ORG, other.namespace)
+
+
+@pytest.mark.parametrize(
+    ("field", "path"),
+    [
+        ("git_dir", "mine.git"),
+        ("git_dir", "/elsewhere/mine.git"),
+        ("git_dir", f"{ROOT}/mine"),
+        ("git_dir", f"{ROOT}/sub/mine.git"),
+        ("git_dir", ROOT),
+        ("scip_checkout_dir", f"{ROOT}/checkout-project.git"),
+        ("scip_checkout_dir", f"{ROOT}/checkout-project/go"),
+        ("scip_checkout_dir", f"{ROOT}/project"),
+    ],
+)
+async def test_a_directory_is_a_mirror_or_a_checkout_directly_in_the_root(
+    plane: Any,  # noqa: F811
+    field: str,
+    path: str,
+) -> None:
+    """Fails where an add takes a directory the mirror sweep could remove while an entry
+    uses it, or never remove once none does: a checkout named as a mirror, one nested in
+    another tree, a path outside the root or not under one of the two names."""
+    from tests.unit.principals import acting_as
+
+    with acting_as(_platform_admin()):
+        with pytest.raises(ValidationError) as refused:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **{field: path})
+            )
+    assert refused.value.to_detail()["code"] == "BAD_DIRECTORY"
+    assert _registered(plane) == []
+
+
+async def test_only_a_platform_admin_names_a_directory(plane: Any) -> None:  # noqa: F811
+    from tests.unit.principals import acting_as
+
+    with acting_as(_member()):
+        with pytest.raises(AuthInsufficientError, match="scip_checkout_dir"):
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(
+                    org=ORG,
+                    repo="acme/widgets",
+                    branch="main",
+                    scip_checkout_dir=f"{ROOT}/checkout-mine",
+                )
+            )
+    assert _registered(plane) == []
+
+
+async def test_a_mirror_is_one_repositorys_and_two_spellings_are_one(
+    plane: Any,  # noqa: F811
+) -> None:
+    """Fails where two spellings of one mirror are stored apart (removing one branch would
+    then remove the mirror the other still uses), or where another repository may name a
+    mirror one already uses."""
+    from server.code.app.index import retire
+    from server.code.domain.index.repos import configured_repos
+    from tests.unit.principals import acting_as
+
+    with acting_as(_platform_admin()):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", git_dir=f"{ROOT}/m.git/")
+        )
+        plane.ch.heads["code-widgets"] = "a" * 40
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(
+                org=ORG, namespace="code-widgets", branch="dev", git_dir=f"{ROOT}/./m.git"
+            )
+        )
+        with pytest.raises(ValidationError, match="another index") as refused:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo="acme/other", branch="main", git_dir=f"{ROOT}/m.git")
+            )
+    assert refused.value.to_detail()["code"] == "BAD_DIRECTORY"
+    first, branch = _registered(plane)
+    assert first["git_dir"] == branch["git_dir"] == f"{ROOT}/m.git"
+    await reg.refresh_db_repos(force=True)
+    cfg = next(c for c in configured_repos() if c.namespace == "code-widgets")
+    assert retire.mirror_still_used(cfg.git_dir, ORG, cfg.namespace, configured_repos())
+
+
+async def test_the_sweep_keeps_a_named_checkout_while_its_entry_is_active(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Fails where the sweep's named checkouts leave out the one a row names, which the
+    sweep then removes under a running entry; once no entry names it, it goes."""
+    import os
+    import time
+
+    from server.code.app.index import mirrors
+
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    row = _row(namespace="code-mine", scip_checkout_dir=f"{tmp_path}/checkout-mine")
+    tree = tmp_path / "checkout-mine"
+    tree.mkdir()
+    old = time.time() - 10 * 86400
+    os.utime(tree, (old, old))
+
+    async def active(_label: str) -> Any:
+        return [], [(row, reg.row_git_dir(row))]
+
+    monkeypatch.setattr(mirrors, "_active_entries", active)
+    named = await mirrors._named_paths()
+    assert named is not None
+    assert mirrors._sweep_root(str(tmp_path), *named) == []
+    assert mirrors._sweep_root(str(tmp_path), set(), set()) == [str(tree)]
+
+
+async def test_an_add_and_a_branch_carry_the_mirrors_branches_trunk_and_reuse(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails where an add drops `git_extra_branches`, `git_fetch_pr_heads`, `trunk` or
+    `embed_reuse_from`, or a branch takes the trunk mark or loses the mirror's fields."""
+    from tests.unit.principals import acting_as
+
+    read: list[str] = []
+    check = admin.authz.check_authorized
+
+    async def readable(auth: Any, *a: Any, **k: Any) -> None:
+        if k.get("namespace") != "code-zlib":
+            return await check(auth, *a, **k)
+        read.append(k["namespace"])
+
+    monkeypatch.setattr(admin.authz, "check_authorized", readable)
+    with acting_as(_platform_admin()):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG,
+                repo="acme/widgets",
+                branch="develop",
+                git_extra_branches=" release/*, ,hotfix/*",
+                git_fetch_pr_heads=False,
+                trunk=True,
+                embed_reuse_from="code-zlib",
+            )
+        )
+        plane.ch.heads["code-widgets-develop"] = "a" * 40
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets-develop", branch="main")
+        )
+    first, branch = _registered(plane)
+    assert read == ["code-zlib"]
+    assert (first["git_extra_branches"], first["git_fetch_pr_heads"]) == ("release/*,hotfix/*", 0)
+    assert (first["trunk"], first["base_namespace"]) == (1, "code-zlib")
+    cfg = reg.row_to_config({**first, "active": True})
+    assert (cfg.git_extra_branches, cfg.git_fetch_pr_heads, cfg.trunk) == (
+        "release/*,hotfix/*",
+        False,
+        True,
+    )
+    assert cfg.embed_reuse_from == "code-zlib"
+    assert (branch["git_extra_branches"], branch["git_fetch_pr_heads"]) == ("release/*,hotfix/*", 0)
+    assert (branch["trunk"], branch["base_namespace"]) == (0, "code-widgets-develop")
+
+
+async def test_embed_reuse_from_is_refused_where_the_caller_reads_no_namespace(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails where an add copies the vectors of a namespace its caller cannot read: the
+    read check refuses it as any read is refused, and nothing is stored."""
+    from tests.unit.principals import acting_as
+
+    check = admin.authz.check_authorized
+
+    async def unreadable(auth: Any, *a: Any, **k: Any) -> None:
+        if k.get("namespace") != "code-secret":
+            return await check(auth, *a, **k)
+        raise AuthInsufficientError("no read on code-secret")
+
+    monkeypatch.setattr(admin.authz, "check_authorized", unreadable)
+    with acting_as(_platform_admin()):
+        with pytest.raises(AuthInsufficientError, match="code-secret"):
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(
+                    org=ORG, repo="acme/widgets", branch="main", embed_reuse_from="code-secret"
+                )
+            )
+    assert _registered(plane) == []
+
+
+async def test_a_registry_trunk_mark_counts_as_main_does_and_never_over_an_operators() -> None:
+    """Fails where a page entry's `trunk` mark displaces an operator's trunk, or does not
+    make the page entry registered first the trunk of a repository with no operator
+    entry."""
+    from datetime import datetime
+
+    from server.code.domain.index.repos import RepoConfig, _repository_trunk
+
+    def entry(ns: str, branch: str, source: str, at: int, *, trunk: bool = False) -> Any:
+        return RepoConfig(
+            org=ORG,
+            namespace=ns,
+            repo="acme/widgets",
+            git_dir="",
+            git_remote="",
+            git_branch=branch,
+            path_prefixes=("",),
+            github_token="",
+            source=source,
+            trunk=trunk,
+            created_at=None if source == "config" else datetime(2026, 1, at),
+        )
+
+    develop = entry("code-widgets-develop", "develop", "registry", 1, trunk=True)
+    main = entry("code-widgets", "main", "registry", 2)
+    assert _repository_trunk([main, develop]) == (develop, False)
+    operator = entry("code-widgets-op", "main", "config", 0)
+    assert _repository_trunk([operator, develop]) == (operator, False)

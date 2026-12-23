@@ -170,7 +170,8 @@ class RepoConfig:
     # registry row's decided value, or the operator entry's key; None for an undecided row,
     # or an entry that sets no key.
     inherits_trunk_access: bool | None = None
-    # The operator marked the entry its repository's trunk (`trunk_entry`, `entry_index`).
+    # The entry is marked its repository's trunk (`trunk_entry`, `entry_index`): by the
+    # operator, or by the add of a registry row (`_repository_trunk`).
     trunk: bool = False
     # When the registry row was created; None for an operator entry. A registry trunk
     # counts only for the branches registered with or after it (`entry_index`).
@@ -604,15 +605,15 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
 def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:
     """The trunk of one repository's entries, chosen by who configured it and never by
     name order: the entry the operator marked `trunk`; else, when the repository has
-    operator entries, the operator's one on `master` or `main`; else the registry's one on
-    `master` or `main` registered first. A registry row, which a writer may add, so never
-    displaces an operator's trunk or one registered before it. With several candidates
-    the repository has no trunk, and the second value is True: its branches keep their
-    own readers until one is left."""
-    candidates = [c for c in members if c.trunk]
+    operator entries, the operator's one on `master` or `main`; else the registry's trunk
+    (`is_trunk`: on `master` or `main`, or added with `trunk`) registered first. A registry
+    row, which a writer may add, so never displaces an operator's trunk or one registered
+    before it. With several candidates the repository has no trunk, and the second value
+    is True: its branches keep their own readers until one is left."""
+    candidates = [c for c in members if c.trunk and c.source == "config"]
     if not candidates:
         operator = [c for c in members if c.source == "config"]
-        candidates = [c for c in operator or members if c.git_branch in TRUNK_BRANCHES]
+        candidates = [c for c in operator or members if is_trunk(c)]
         if not operator:
             candidates = _first_registered(candidates)
     if len(candidates) == 1:
@@ -1131,8 +1132,7 @@ TRUNK_BRANCHES: tuple[str, ...] = ("master", "main")
 
 
 def is_trunk(cfg: RepoConfig) -> bool:
-    """Whether the entry is a trunk: on `master` / `main`, or an operator entry marked
-    `trunk`."""
+    """Whether the entry is a trunk: on `master` / `main`, or marked `trunk`."""
     return cfg.trunk or cfg.git_branch in TRUNK_BRANCHES
 
 

@@ -1,11 +1,13 @@
 """Per-repository settings on the live registry of the authority the run is configured for
 (ClickHouse, or the Postgres head under LOOM_STORAGE_AUTHORITY): an add stores the fields
-only the configuration set, `code.repo.update` changes them in place and reseals a rotated
-token, refuses what the compiler tiers index, and a write over a row that changed since it
-was read writes nothing."""
+only the configuration set (the operator entry's directories, further branches, PR-heads
+switch, trunk mark and vector source among them), `code.repo.update` changes them in place
+and reseals a rotated token, refuses what the compiler tiers index, and a write over a row
+that changed since it was read writes nothing."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -239,3 +241,72 @@ async def test_an_update_refuses_what_the_compiler_tiers_index(
     assert now is not None and now["scip_producer"] == "typescript"
     assert (list(now["scip_extra_producers"]), list(now["scip_ts_projects"])) == ([], ["web"])
     assert await store.get_state(org, added.namespace, scip_ts_delta.WATERMARK) == "a" * 40
+
+
+async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Fails where `code.repo.add` or `code.repo.add_branch` drops what an operator's entry
+    declares: the mirror and checkout a platform admin names (stored resolved), the further
+    branches, the pull-request heads switch, the trunk mark and the namespace whose vectors
+    the first index copies, each read back from the registry of the run's authority."""
+    from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import (
+        configured_repos,
+        repo_for_namespace,
+        repository_trunk,
+    )
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    org, root = admin_of, str(tmp_path)
+    monkeypatch.setattr(settings, "code_repos_root", root)
+    lib = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/lib", branch="main")
+    )
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=org,
+            repo="team-a/api",
+            branch="develop",
+            git_dir=f"{root}/sub/../api.git/",
+            scip_checkout_dir=f"{root}/checkout-api",
+            git_extra_branches=" release/*, hotfix/* ",
+            git_fetch_pr_heads=False,
+            trunk=True,
+            embed_reuse_from=lib.namespace,
+        )
+    )
+    await CodeRepo().set_state(org, added.namespace, "git_head", "b" * 40)
+    # Rows store their time to the second, and two trunks registered in one second leave
+    # the repository with none.
+    await asyncio.sleep(1.1)
+    branch = await repo_admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=org,
+            namespace=added.namespace,
+            branch="main",
+            scip_checkout_dir=f"{root}/checkout-api-main",
+            embed_reuse_from="",
+        )
+    )
+    await reg.refresh_db_repos(force=True)  # read back from the registry, as a restart does
+    cfg = repo_for_namespace(org, added.namespace)
+    assert cfg is not None
+    assert (cfg.git_dir, cfg.scip_checkout_dir) == (f"{root}/api.git", f"{root}/checkout-api")
+    assert (cfg.git_extra_branches, cfg.git_fetch_pr_heads) == ("release/*,hotfix/*", False)
+    assert (cfg.trunk, cfg.embed_reuse_from) == (True, lib.namespace)
+    main = repo_for_namespace(org, branch.namespace)
+    assert main is not None
+    # The branch shares the named mirror, keeps its own checkout and takes no trunk mark.
+    assert (main.git_dir, main.scip_checkout_dir) == (
+        f"{root}/api.git",
+        f"{root}/checkout-api-main",
+    )
+    assert (main.git_extra_branches, main.git_fetch_pr_heads) == ("release/*,hotfix/*", False)
+    assert (main.trunk, main.embed_reuse_from) == (False, "")
+    # The marked entry, registered first, is the trunk, not the later one on `main`.
+    trunk = repository_trunk(main, configured_repos())
+    assert trunk is not None and trunk.namespace == added.namespace

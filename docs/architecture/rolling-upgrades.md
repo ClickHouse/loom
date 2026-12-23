@@ -14961,15 +14961,23 @@ in ClickHouse as before.
      serves `insights.query` only once it opens the analyst secrets N sealed
      (`Scenario.analysis_across`).
 
-659. **Per-repository settings on the registry row** (`346_code_repo_org_readable.sql`
-     for ClickHouse, `150_code_repo_org_readable.sql` for the Postgres head; the op
-     `code.repo.update`). The column `org_readable` of `loom.code_repos` is additive: N-1
-     reads the table by column name, ignores it and copies a row whole, so it keeps what N
-     wrote, and reads every entry as not org-readable (narrower, never wider). The new
-     parameters of `code.repo.add` and `code.repo.add_branch` are named in N-1's
-     `ignored_args`, and N-1 has no `code.repo.update`: an SDK of N calling it on N-1 gets an
-     unknown operation. A rollback keeps the column and its values. The mixed-version gate
-     does not check this rule.
+659. **Per-repository settings on the registry row** (`346_code_repo_entry_settings.sql`
+     for ClickHouse, `150_code_repo_entry_settings.sql` for the Postgres head; the op
+     `code.repo.update`). The columns `org_readable`, `git_dir`, `scip_checkout_dir`,
+     `git_extra_branches`, `git_fetch_pr_heads` and `trunk` of `loom.code_repos` are
+     additive: N-1 reads the table by column name, ignores them and copies a row whole, so
+     it keeps what N wrote. N-1 reads every entry as not org-readable (narrower, never
+     wider), fetches no further branch and every entry's pull-request heads, and derives
+     every entry's mirror and checkout: until the last N-1 process is gone, an N-1 worker
+     may clone an entry with a named mirror into the derived one, and an N-1 sweep may
+     remove a named mirror or checkout as one no entry names, which an N worker clones or
+     checks out again at its next pass. N-1 does not read a `trunk` mark, so on N-1 a
+     repository added from the page whose marked trunk was registered before its `main` or
+     `master` entry takes that entry as its trunk, and a branch registered after it reads
+     that entry's readers there. The new parameters of `code.repo.add` and
+     `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1 has no
+     `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation. A rollback
+     keeps the columns and their values. The mixed-version gate does not check this rule.
 
 ## What checks them
 

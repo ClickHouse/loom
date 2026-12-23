@@ -1342,7 +1342,12 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `indexer` LowCardinality(String) DEFAULT 'local',
     `name_stem` LowCardinality(String) DEFAULT '',
     `inherits_trunk_access` UInt8 DEFAULT 2,
-    `org_readable` UInt8 DEFAULT 0
+    `org_readable` UInt8 DEFAULT 0,
+    `git_dir` String DEFAULT '',
+    `scip_checkout_dir` String DEFAULT '',
+    `git_extra_branches` String DEFAULT '',
+    `git_fetch_pr_heads` UInt8 DEFAULT 1,
+    `trunk` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)

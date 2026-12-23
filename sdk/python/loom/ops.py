@@ -12716,6 +12716,12 @@ class CodeRepoAddInput(TypedDict, total=False):
     scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
     scip_ts_projects: NotRequired[list[str]]
     org_readable: NotRequired[bool]
+    git_dir: NotRequired[str]
+    scip_checkout_dir: NotRequired[str]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -12746,6 +12752,12 @@ class CodeRepoAddBody(TypedDict, total=False):
     scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
     scip_ts_projects: NotRequired[list[str]]
     org_readable: NotRequired[bool]
+    git_dir: NotRequired[str]
+    scip_checkout_dir: NotRequired[str]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -12781,6 +12793,10 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     ]
     scip_ts_projects: NotRequired[Optional[list[str]]]
     org_readable: NotRequired[bool]
+    git_dir: NotRequired[str]
+    scip_checkout_dir: NotRequired[str]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[Optional[str]]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -12797,6 +12813,10 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     ]
     scip_ts_projects: NotRequired[Optional[list[str]]]
     org_readable: NotRequired[bool]
+    git_dir: NotRequired[str]
+    scip_checkout_dir: NotRequired[str]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[Optional[str]]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):

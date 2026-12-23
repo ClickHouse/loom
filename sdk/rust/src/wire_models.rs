@@ -26631,6 +26631,42 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub git_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scip_checkout_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub git_extra_branches: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub git_fetch_pr_heads: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub trunk: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub embed_reuse_from: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub branches: Option<Vec<String>>,
     #[serde(
         default,
@@ -26670,6 +26706,12 @@ impl CodeRepoAddInput {
             scip_extra_producers: None,
             scip_ts_projects: None,
             org_readable: None,
+            git_dir: None,
+            scip_checkout_dir: None,
+            git_extra_branches: None,
+            git_fetch_pr_heads: None,
+            trunk: None,
+            embed_reuse_from: None,
             branches: None,
             indexer: None,
             index_namespace: None,
@@ -26779,6 +26821,30 @@ impl CodeRepoAddInput {
         self.org_readable = Some(org_readable);
         self
     }
+    pub fn git_dir(mut self, git_dir: impl Into<String>) -> Self {
+        self.git_dir = Some(git_dir.into());
+        self
+    }
+    pub fn scip_checkout_dir(mut self, scip_checkout_dir: impl Into<String>) -> Self {
+        self.scip_checkout_dir = Some(scip_checkout_dir.into());
+        self
+    }
+    pub fn git_extra_branches(mut self, git_extra_branches: impl Into<String>) -> Self {
+        self.git_extra_branches = Some(git_extra_branches.into());
+        self
+    }
+    pub fn git_fetch_pr_heads(mut self, git_fetch_pr_heads: bool) -> Self {
+        self.git_fetch_pr_heads = Some(git_fetch_pr_heads);
+        self
+    }
+    pub fn trunk(mut self, trunk: bool) -> Self {
+        self.trunk = Some(trunk);
+        self
+    }
+    pub fn embed_reuse_from(mut self, embed_reuse_from: impl Into<String>) -> Self {
+        self.embed_reuse_from = Some(embed_reuse_from.into());
+        self
+    }
     pub fn branches(mut self, branches: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.branches = Some(branches.into_iter().map(Into::into).collect());
         self
@@ -26878,6 +26944,30 @@ pub struct CodeRepoAddBranchInput {
         deserialize_with = "present_value"
     )]
     pub org_readable: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub git_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scip_checkout_dir: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub trunk: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub embed_reuse_from: Option<Option<String>>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -26891,6 +26981,10 @@ impl CodeRepoAddBranchInput {
             scip_extra_producers: None,
             scip_ts_projects: None,
             org_readable: None,
+            git_dir: None,
+            scip_checkout_dir: None,
+            trunk: None,
+            embed_reuse_from: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -26945,6 +27039,26 @@ impl CodeRepoAddBranchInput {
     }
     pub fn org_readable(mut self, org_readable: bool) -> Self {
         self.org_readable = Some(org_readable);
+        self
+    }
+    pub fn git_dir(mut self, git_dir: impl Into<String>) -> Self {
+        self.git_dir = Some(git_dir.into());
+        self
+    }
+    pub fn scip_checkout_dir(mut self, scip_checkout_dir: impl Into<String>) -> Self {
+        self.scip_checkout_dir = Some(scip_checkout_dir.into());
+        self
+    }
+    pub fn trunk(mut self, trunk: bool) -> Self {
+        self.trunk = Some(trunk);
+        self
+    }
+    pub fn embed_reuse_from(mut self, embed_reuse_from: impl Into<String>) -> Self {
+        self.embed_reuse_from = Some(Some(embed_reuse_from.into()));
+        self
+    }
+    pub fn embed_reuse_from_null(mut self) -> Self {
+        self.embed_reuse_from = Some(None);
         self
     }
     pub async fn send(

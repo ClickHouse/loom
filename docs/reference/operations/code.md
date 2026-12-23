@@ -1842,6 +1842,12 @@ Add a repository's branch as a new read-only index.
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']]` | *(computed)* | Further compiler tiers over the same tree, beside `scip_producer`. |
 | `scip_ts_projects` | `list[str]` | *(computed)* | The TypeScript projects (directories) when the tree's root is not one. |
 | `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
+| `git_dir` | `str` | `''` | The directory of the entry's bare mirror (a `<name>.git` directly in the repositories root) and of its compiler-tier checkout (a `checkout-<name>` there, with no dot), in place of the ones derived from the org, repository and namespace. |
+| `scip_checkout_dir` | `str` | `''` |  |
+| `git_extra_branches` | `str` | `''` | Globs of the remote's branches the mirror carries besides the indexed one (`release/*`), comma-separated; fetched at each pass, never indexed by this entry. |
+| `git_fetch_pr_heads` | `bool` | `True` | Whether the mirror carries the heads of the open pull requests (the PR overlay). |
+| `trunk` | `bool` | `False` | The entry is its repository's trunk, as one on `main` or `master` is: the first registered of the repository's trunks counts, never in place of an operator's trunk. |
+| `embed_reuse_from` | `str` | `''` | The namespace whose vectors the first index copies where the content is the same (a namespace the caller reads). |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
@@ -1879,6 +1885,10 @@ Index another branch of a repository the caller maintains.
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
 | `scip_ts_projects` | `list[str] \| None` | `None` |  |
 | `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index. |
+| `git_dir` | `str` | `''` | The branch's own mirror and checkout, as `code.repo.add` takes them (a platform admin's); '' shares the index's mirror and derives the checkout. |
+| `scip_checkout_dir` | `str` | `''` |  |
+| `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`. |
+| `embed_reuse_from` | `str \| None` | `None` | The namespace whose vectors the branch's first index copies (one the caller reads); None: the index it is added from. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -363,13 +363,35 @@ The answer names each branch's namespace. Branches it could not add come back in
   it off. A platform admin alone may name it, whatever
   `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says.
 
-`git_dir` and `scip_checkout_dir` stay fields of `LOOM_CODE_REPOS_JSON` alone: an entry
-added here uses the mirror and checkout directories derived from its org, repository and
-namespace.
+- `git_dir` and `scip_checkout_dir` name the entry's bare mirror and compiler-tier
+  checkout in place of the ones derived from its org, repository and namespace, from a
+  platform admin only. Each is resolved and must then be a directory directly in
+  `LOOM_CODE_REPOS_ROOT`: a mirror named `<name>.git`, a checkout named `checkout-<name>`
+  with no dot, the names the mirror sweep and `code.repo.remove` already handle for the
+  derived ones, so a removed entry's directories go as theirs do. Any other path, and a
+  directory another index here already uses (a mirror of another repository, or another
+  index's checkout), is refused (`BAD_DIRECTORY`).
+- `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
+  of the remote the entry's mirror carries, fetched at each pass, never indexed by the
+  entry itself.
+- `git_fetch_pr_heads` (default true) says whether the mirror carries the heads of the
+  open pull requests that the pull-request overlay reads.
+- `trunk` marks the entry its repository's trunk, as an entry on `main` or `master` is
+  ([branches take their trunk's readers](#branches-take-their-trunks-readers)).
+- `embed_reuse_from` names a namespace the caller reads whose vectors the entry's first
+  index copies where the content is the same; a namespace the caller cannot read is
+  refused as any read of it is.
+- `exclude_generated` defaults to true here; an operator's entry that leaves it out
+  defaults to false.
 
-`embed_exclude` is a field of the add as well. A branch added with `code.repo.add_branch`
-takes the index's `forge`, `depends_on` and tier fields unless the call names them; it
-takes no `org_readable` from the index.
+`embed_exclude` is a field of the add as well. The other branches chosen with an add
+share its mirror, its further branches and its `embed_reuse_from`, and derive their own
+checkouts; none is marked the trunk. A branch added with `code.repo.add_branch` takes
+the index's `forge`, `depends_on` and tier fields unless the call names them, and the
+index's `git_extra_branches` and `git_fetch_pr_heads`. It shares the mirror a platform
+admin named for the index unless it names its own `git_dir`, and copies the index's
+vectors unless it names `embed_reuse_from`. It takes no `org_readable`, `trunk` or
+`scip_checkout_dir` from the index.
 
 ### A repository's name
 
@@ -1234,8 +1256,8 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 A branch is read by whoever reads its repository's trunk. A repository with operator
 entries takes its trunk only from them: the entry with `"trunk": true`, else the operator's
 entry on `master` or `main`; with neither, it has no trunk, whatever was added from the
-page. A repository added from the page takes its entry on `master` or `main` registered
-first. A repository with two entries marked `trunk`, two operator entries on `master` and
+page. A repository added from the page takes its entry on `master` or `main`, or added
+with `trunk`, registered first. A repository with two entries marked `trunk`, two operator entries on `master` and
 `main`, or two page entries on those branches registered in the same second has no trunk,
 and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
 A branch added before a trunk added from the page takes none of that trunk's readers
