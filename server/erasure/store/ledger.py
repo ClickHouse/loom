@@ -654,8 +654,8 @@ async def stopped_since(point: datetime, *, ch: _CHClient | None = None) -> list
 
 async def abandoned_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The erasures abandoned (out of attempts) since `point`, by `stopped_since`'s rule
-    for an abandoned row, oldest first: those a Postgres restore's reconcile lists for the
-    operator to run again."""
+    for an abandoned row, from the point's whole second, oldest request first: those a
+    Postgres restore's reconcile lists for the operator to run again."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         _LEDGER_ROW + "WHERE status = 'failed' AND startsWith(failure_reason, {abandoned:String}) "

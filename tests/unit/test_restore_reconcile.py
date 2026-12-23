@@ -1866,8 +1866,8 @@ def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
 ) -> None:
     """A user's scope, and each namespace of a namespace scope with its mirrors and its
     derived shadow, as the saga's captures ran over them; a session erasure captures nothing. An erasure abandoned
-    since the point or left pending by a replay is copied too: this reconcile neither lists
-    nor runs it, and its captures may have recorded refusals after the point."""
+    since the point or left pending by a replay is copied too: this reconcile's erasure
+    steps do not run it, and its captures may have recorded refusals after the point."""
     from server.erasure.store import ledger, refusals
 
     copied: list[tuple[str, str, str]] = []
@@ -5141,19 +5141,38 @@ def test_the_erasures_stopped_since_the_point_are_those_abandoned_since_and_any_
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_erasures_abandoned_since_the_point_are_those_out_of_attempts_after_it() -> None:
-    """The list a Postgres restore's reconcile prints: of the six rows, the one abandoned
-    (out of attempts) since the point, with the fields its line names. One abandoned
-    before the point, one a replay left pending and a completed, failed or running one
-    are not in it."""
+    """The list a Postgres restore's reconcile prints: the rows abandoned (out of attempts)
+    since the point, from the point's whole second, oldest request first, with the fields
+    a line names. One abandoned before the point, one a replay left pending and a
+    completed, failed or running one are not in it."""
+    from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
+
     setup, point = _ledger_around_a_point()
-    # The real read: the autouse fixture stubs `ledger.abandoned_since`.
-    (row,) = asyncio.run(_abandoned_since(point, ch=clickhouse_local.LocalCH(*setup)))
-    assert (row["org"], row["scope_type"], row["scope_value"]) == (
-        "o",
-        "namespace",
-        "abandoned after",
+    # Two more abandoned rows, requested before the six, written as one part: a part keeps
+    # its rows in the order of their ids, and the older request holds the higher id.
+    more = (
+        (1, "abandoned later", "2026-01-02 14:00:00", "1 HOUR"),
+        (2, "abandoned in the second of the point", "2026-01-02 12:00:00", "1 DAY"),
     )
-    assert row["id"]
+    setup.append(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, "
+        "failure_reason, requested_at, last_checkpoint_at, version) VALUES "
+        + ", ".join(
+            f"('00000000-0000-0000-0000-00000000000{n}', 'o', 'namespace', '{value}', "
+            f"'failed', '{ABANDONED_REASON_PREFIX}5) exceeded', now() - INTERVAL {age}, "
+            f"'{at}', 1)"
+            for n, value, at, age in more
+        )
+    )
+    # The real read: the autouse fixture stubs `ledger.abandoned_since`.
+    rows = asyncio.run(_abandoned_since(point, ch=clickhouse_local.LocalCH(*setup)))
+    assert [r["scope_value"] for r in rows] == [
+        "abandoned in the second of the point",
+        "abandoned later",
+        "abandoned after",
+    ]
+    assert {(r["org"], r["scope_type"]) for r in rows} == {("o", "namespace")}
+    assert all(r["id"] for r in rows)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

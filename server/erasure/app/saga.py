@@ -353,9 +353,10 @@ def _erasure_change(
 async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, actor: str) -> None:
     """Write the record of erasure `erasure_id` for a run outside its saga (`loom
     reconcile` running or requeuing it) or a run again of its abandoned saga under the
-    Postgres authority (`_run_steps`), before that run's first write: the record
-    `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
-    its one row. GovernanceOutboxUnavailable when it cannot be written."""
+    Postgres authority (`_run_steps`), before that run's first write: the erasure's
+    record under the record id `begin_erasure` used, with the scope value of the run's
+    input, so an outbox that holds it keeps its one row. GovernanceOutboxUnavailable when
+    it cannot be written."""
     await governance_journal.record(_erasure_change(input, erasure_id, actor))
 
 
@@ -727,8 +728,9 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
     if run.resumes_abandoned and pg.enabled():
         # The erasure's record before this run's first write. Then the marks: a Postgres
-        # step commits its mark with its writes, before a checkpoint names it, so one the
-        # ledger row does not record runs in this run, as do the two that mark nothing.
+        # step commits its mark with its writes or after its last one, before a checkpoint
+        # names it, so one the ledger row does not record runs in this run, as do the two
+        # that mark nothing.
         await record_erasure_again(input, erasure_id, row["actor"])
         run.completed -= PG_STEPS - await erasure_pg_ledger.pg_steps(input.org, erasure_id)
     if pg.enabled():

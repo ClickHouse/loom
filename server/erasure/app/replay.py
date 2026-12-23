@@ -226,8 +226,9 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
 
 async def abandoned_since(restored: Restored, point: datetime) -> list[dict[str, Any]]:
     """The erasures ClickHouse records as abandoned (out of attempts) since `point`,
-    oldest first, which the reconcile lists after a Postgres restore and does not run.
-    None after a ClickHouse restore, which reads no such list."""
+    oldest first, which the reconcile lists after a Postgres restore and its erasure
+    steps do not run; the replay of a governance journal makes again the record of one
+    it selects. None after a ClickHouse restore, which reads no such list."""
     if restored == "clickhouse":
         return []
     return await erasure_ledger.abandoned_since(point)
