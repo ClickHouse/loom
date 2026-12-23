@@ -17,7 +17,7 @@ import logging
 from typing import Any, Final
 
 from server.auth.directory import ClassificationUnavailable
-from server.auth.grant_claims import account_change
+from server.auth.grant_claims import accounts_change
 from server.code.domain import inheritance
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
@@ -103,11 +103,14 @@ async def run(ch: Any | None = None) -> int:
 
 async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any | None) -> int:
     """1 once `cfg`'s row is decided, 0 when it is left for a later pass: another writer
-    holds its account claim, the row was decided or removed meanwhile, or a directory row
-    is no code namespace's now."""
+    holds its account claim or its trunk's, the row was decided or removed meanwhile, or a
+    directory row is no code namespace's now."""
     try:
-        # A writer that holds the claim is not waited for: the next pass decides the row.
-        async with account_change(cfg.org, cfg.namespace, wait_s=0):
+        # The trunk's claim with the branch's: every access change of the repository holds
+        # the trunk's, so the trunk's row read here stands until the value is written, and
+        # no restriction of the trunk lands beside a yes. A writer that holds either claim
+        # is not waited for: the next pass decides the row.
+        async with accounts_change(cfg.org, [trunk.namespace, cfg.namespace], wait_s=0):
             # The copy reads the row as the check did: a lagging replica's older version,
             # written anew, would undo a writer's change. Decision statements: the rows
             # read here decide whether the branch takes its trunk's readers.

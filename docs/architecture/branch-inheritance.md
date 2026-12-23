@@ -105,11 +105,13 @@ registry reads, never before the process serves, and one replica decides at a ti
 a cluster lease. A pass decides at most 32 branches and leaves the rest for the next one,
 so the refresher's other steps never wait on every branch of an upgrade.
 
-Each decision reads the registry row again under the account claim every whole-row writer
-holds and writes only a row still undecided, so a value a maintainer wrote meanwhile is
-kept; a branch whose claim another writer holds is left for the next pass. The value is
-decided on the branch's registry row and directory row as read under that claim, and the
-trunk's directory row read then, not on the snapshot: a branch restricted, or given a
+Each decision holds the branch's account claim, which every whole-row writer holds, and
+its trunk's, which every access change of the repository holds. It reads the registry row
+again under them and writes only a row still undecided, so a value a maintainer wrote
+meanwhile is kept, and no restriction of the trunk lands beside a 1; a branch whose claim
+or whose trunk's claim another writer holds is left for the next pass. The value is
+decided on the branch's registry row and directory row and the trunk's directory row as
+read under those claims, not on the snapshot: a branch restricted, or given a
 stricter join rule, since the snapshot was read gets 0. A branch is left undecided, with no
 lease taken for it, while its repository has no trunk, when its trunk was registered after
 it, and while either join rule is not in the org's snapshot: a directory row not registered
@@ -132,7 +134,8 @@ the fleet at each registry read, the first before the process serves, and the ga
 the answer with no I/O. A fleet that cannot be read turns inheritance off, and so does a
 process without the migration that joins after a rollback. The decider runs before the
 gate opens too, but it decides at most 32 branches a pass and leaves a branch whose claim
-another writer holds, so a branch can still be undecided when the gate opens. It then takes
+or whose trunk's another writer holds, so a branch can still be undecided when the gate
+opens. It then takes
 its trunk's readers once it is decided 1, without having been listed as `from_upgrade`:
 the [upgrade steps](../operations/upgrades.md#branches-take-their-trunks-readers) wait for
 `code.repos` to list no branch `undecided` before the last old process stops.

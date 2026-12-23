@@ -86,7 +86,7 @@ class _World:
         self.busy = False
         self.events: list[tuple[str, str, Any]] = []
         self.actors: set[str] = set()  # the audit events' actors
-        self.claims: list[tuple[str, Any]] = []
+        self.claims: list[tuple[list[str], Any]] = []
         self.held: set[str] = set()  # account claims another writer holds
         # Directory rows as they read now, where they differ from the snapshot's.
         self.now: dict[str, dict[str, Any] | None] = {}
@@ -96,7 +96,7 @@ class _World:
         monkeypatch.setattr(inheritance_decide, "namespace_row", self._directory_row)
         monkeypatch.setattr(inheritance_decide, "CodeRepo", lambda _ch=None: self.store)
         monkeypatch.setattr(inheritance_decide.leases, "cluster_lease", self._lease)
-        monkeypatch.setattr(inheritance_decide, "account_change", self._claim)
+        monkeypatch.setattr(inheritance_decide, "accounts_change", self._claim)
         monkeypatch.setattr(inheritance_decide.audit, "emit", self._emit)
 
     def branches(self, *entries: RepoConfig) -> None:
@@ -140,10 +140,10 @@ class _World:
         yield
 
     @contextlib.asynccontextmanager
-    async def _claim(self, org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
-        if namespace in self.held:
+    async def _claim(self, org: str, namespaces: list[str], **kw: Any) -> AsyncIterator[None]:
+        if self.held & set(namespaces):
             raise GrantBusyError("another change to the account is running")
-        self.claims.append((namespace, kw.get("wait_s")))
+        self.claims.append((sorted(namespaces), kw.get("wait_s")))
         yield
 
     async def _emit(self, event: str, **kw: Any) -> str:
@@ -170,7 +170,8 @@ async def test_a_standard_branch_with_an_equal_join_takes_its_trunks_readers(
     assert await inheritance_decide.run() == 1
     assert world.store.decided == [(BRANCH, inheritance.YES)]
     # A writer holding the claim is not waited for (`wait_s=0`).
-    assert world.leases == [inheritance_decide.LEASE] and world.claims == [(BRANCH, 0)]
+    # The trunk's claim with the branch's, neither waited for.
+    assert world.leases == [inheritance_decide.LEASE] and world.claims == [([TRUNK, BRANCH], 0)]
     assert world.events == [
         ("code.repo.inheritance_decided", BRANCH, {"inherits_trunk_access": True})
     ]
@@ -291,6 +292,19 @@ async def test_a_branch_whose_claim_another_writer_holds_is_left_for_the_next_pa
     # The snapshot, not read again here, still reads both undecided; the store holds one.
     assert await inheritance_decide.run() == 1
     assert world.store.decided == [(other, inheritance.YES), (BRANCH, inheritance.YES)]
+
+
+async def test_a_branch_whose_trunks_claim_another_writer_holds_is_left_for_the_next_pass(
+    world: _World,
+) -> None:
+    """An access change of the repository holds the trunk's claim: no value is decided
+    beside it."""
+    world.branches(_trunk(), _registry())
+    world.held = {TRUNK}
+    assert await inheritance_decide.run() == 0 and world.store.decided == []
+    world.held = set()
+    assert await inheritance_decide.run() == 1
+    assert world.store.decided == [(BRANCH, inheritance.YES)]
 
 
 async def test_a_trunk_a_decided_branch_and_a_branch_with_no_trunk_take_no_lease(
