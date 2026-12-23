@@ -905,7 +905,8 @@ class _MemorySearchHit(
     # `version`, `status` and `source_class` describe the version served.
     # How the hit's similarity was measured: `vector`, by the stored vector of its text
     # (unchanged since), whichever leg returned it; `words`, not at all (the text has no
-    # stored vector, or the search ranked no vector), the hit found by its words.
+    # stored vector, a shared copy has none at its version, or the search ranked no
+    # vector), the hit found by its words.
     matched_on: Literal["vector", "words"] | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None

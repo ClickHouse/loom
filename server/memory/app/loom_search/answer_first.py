@@ -160,10 +160,11 @@ def precision_floor() -> float:
 
 def similarity_unmeasured(hit: dict[str, Any]) -> bool:
     """Whether a hit of a search at another time has no measured similarity
-    (`matched_on: words`): its text has no stored vector, or the search ranked no vector
-    (`lexical`, or a query that could not be embedded). Its `similarity` of 0 judges
-    nothing. A hit measured by its text's stored vector is `vector`, whichever leg
-    returned it, and can read 0 too, at a distance of 1 or more."""
+    (`matched_on: words`): its text has no stored vector, a shared copy has none at its
+    version (the embedding worker or `loom reembed` wrote it at a later one), or the
+    search ranked no vector (`lexical`, or a query that could not be embedded). Its
+    `similarity` of 0 judges nothing. A hit measured by its text's stored vector is
+    `vector`, whichever leg returned it, and can read 0 too, at a distance of 1 or more."""
     return hit.get("matched_on") == "words"
 
 

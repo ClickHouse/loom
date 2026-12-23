@@ -325,11 +325,14 @@ def shared_stored_vectors(
     label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
     """The shared vector leg's statement for the served copies `pairs` alone, each a shared
-    key with its version at the bound: the distance of each whose text still has its
-    stored vector, under `label` as the leg reads (`shared_vector_leg`). The namespace
+    key with its version at the bound: the distance of each whose stored vector is still
+    at that version, under `label` as the leg reads (`shared_vector_leg`). The namespace
     names, the copies' identity, model and keys narrow the read in `PREWHERE`, a prefix of
     the table's order; the namespace condition and the version are tested after `FINAL`,
-    as the leg tests them. A served copy passed the search's type filter already."""
+    as the leg tests them. A served copy passed the search's type filter already. A copy
+    answers once: the read matches it by key and version, whose vector one promotion
+    writes once, so it needs no `LIMIT 1 BY` (`stored_vectors` matches a text's hash,
+    which a namespace and its shadow can share)."""
     agent, user_id, session_id = SHARED_IDENTITY
     params: dict[str, Any] = {
         "org": org,
