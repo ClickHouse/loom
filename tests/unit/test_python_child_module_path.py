@@ -59,10 +59,12 @@ def _launches(source: str) -> list[tuple[int, list[str | None]]]:
       a stored command is checked against as well.
 
     What neither rule sees: a `-m` joined to its module ("-mpackage.module"), a combined
-    flag such as `-Bm`, a "-m" or a module name that is no string constant, a command
-    line held in one string, and a command put together from parts where `-m` and the
-    module end up in different literals. A launch of one of those forms needs a test of
-    its own."""
+    flag such as `-Bm`, a "-m" that is no string constant, and a command line held in one
+    string. Where `sys.executable` is not written in the sequence that holds "-m" (an
+    interpreter bound to another name, one in another literal), the module rule alone
+    reads, so three more forms are missed there: a module name that is no string
+    constant, a module in another literal than "-m", and a module outside the shipped
+    packages. A launch of one of those forms needs a test of its own."""
     found = []
     for line, elements in _sequences(source):
         words = [
