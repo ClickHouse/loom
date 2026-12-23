@@ -20,7 +20,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
-from server.knowledge.store import chunk_terms
+from server.knowledge.store import chunk_terms, vector_recentre
 
 # A retired version's key in the side table: (org, namespace, embedding model, address,
 # ingestion stamp). The walk's cursor is the last key it read.
@@ -57,11 +57,10 @@ WHERE org = {org:String} AND namespace = {namespace:String}
 # A target of a kind this build does not know fails the statement.
 _NOT_HELD = "  AND (namespace, source_uri) NOT IN (" + HELD_DOCUMENTS_SQL + ")\n"
 
-_OF_VERSIONS = (
-    "WHERE org = {org:String} AND namespace = {namespace:String} "
-    "AND (embedding_model, source_uri, doc_version) "
-    "IN {rows:Array(Tuple(String, String, UInt64))}"
+_VERSIONS = (
+    "(embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}"
 )
+_OF_VERSIONS = f"WHERE org = {{org:String}} AND namespace = {{namespace:String}} AND {_VERSIONS}"
 # The statement returns once every replica holds the mask, so the supersession rows
 # leave only after no replica serves the version's chunks.
 _DELETE_SETTINGS = {"lightweight_deletes_sync": 2}
@@ -154,11 +153,20 @@ async def delete_copies(
     ch: _CHClient, org: str, namespace: str, versions: Sequence[Version]
 ) -> None:
     """Delete the vector copy rows of these versions, whose chunks `delete_chunks`
-    masked first. `versions` fits one bound parameter."""
-    await ch.execute(
-        f"DELETE FROM loom.chunk_ivf {_OF_VERSIONS}",
-        params={"org": org, "namespace": namespace, "rows": [tuple(v) for v in versions]},
-        settings=_DELETE_SETTINGS,
+    masked first, with the clusters that hold one recorded for a re-centre
+    (`vector_recentre.delete_recorded`). `versions` fits one bound parameter."""
+    rows = {"rows": [tuple(v) for v in versions]}
+    await vector_recentre.delete_recorded(
+        org,
+        namespace,
+        lambda: ch.execute(
+            f"DELETE FROM loom.chunk_ivf {_OF_VERSIONS}",
+            params={"org": org, "namespace": namespace, **rows},
+            settings=_DELETE_SETTINGS,
+        ),
+        where=_VERSIONS,
+        params=rows,
+        ch=ch,
     )
 
 

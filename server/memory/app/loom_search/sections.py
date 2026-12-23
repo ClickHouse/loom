@@ -218,9 +218,12 @@ def filter_skip(
 ) -> LegCoverage | None:
     """The skipped leg of section `name` when the request sets a literal or document
     filter outside `honours`, the ones the section applies, or a source filter the
-    section does not honour (`sources`): it serves no hit the filter leaves out. None
-    when it honours every one the request sets."""
-    if plan.filters - honours or (plan.selection is not None and not sources):
+    section does not honour: with `sources` it honours a filter's names and source kinds,
+    never its key kinds, which keep the knowledge chunks that hold a key. It serves no
+    hit the filter leaves out. None when it honours every one the request sets."""
+    selection = plan.selection
+    unsourced = selection is not None and (not sources or bool(selection.key_kinds))
+    if plan.filters - honours or unsourced:
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     return None
 

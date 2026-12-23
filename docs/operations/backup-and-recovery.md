@@ -1661,6 +1661,10 @@ The run lists for the operator (`re-issue`):
 - without the Postgres authority, a redaction of a version that is the restored live head
   again, since the write that replaced it was lost: a redaction refuses a live head, and no
   other store holds it redacted. Rewrite or delete the key, then redact the version again;
+- a `memory.clear` whose scope holds a
+  [protected memory](../features/memory/conflicts-and-refusal.md#protected-memories): the
+  run tombstones the rest and leaves it, since the record does not say whether a person
+  cleared. If a person did, they clear again;
 - a value the record holds by its digest, a row it deleted whole, and a lowered runtime
   override the restored store lacks or holds cleared: no override is the default, wider
   than the limit;

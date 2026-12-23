@@ -451,7 +451,7 @@ def _write_analyst() -> None:
     """Write insights.query's analyst user under this deployment's key, for a
     deployment whose server user cannot (one with access management writes it
     at boot)."""
-    from server.insights.app.analysis import SetupRefused, rewrite, shown_cause
+    from server.insights.app.analysis import SetupRefused, quoted_line, rewrite, shown_cause
 
     try:
         run_connected(
@@ -467,11 +467,12 @@ def _write_analyst() -> None:
         if unfinished(e):
             raise  # `_dispatch` prints it
         if isinstance(e, SetupRefused):
-            # Loom's own refusal, whole (error_line's cut is for a driver's text); it
+            # Loom's own refusal, whole (quoted_line's cut is for a driver's text); it
             # names its own next step.
             line, advice = str(e), ""
         else:
-            line = error_line(e)
+            # A refused entity statement can quote a policy, key literals and all.
+            line = quoted_line(e)
             # Prefer a specific native fix before the guarded administrative command.
             _, fix = shown_cause(e)
             advice = (

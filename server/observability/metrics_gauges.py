@@ -511,6 +511,27 @@ def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) 
     )
 
 
+def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """Each search leg's searches of the last ten minutes and the median and 95th
+    percentile of their ClickHouse CPU seconds. No probe, no gauges. Cached one minute."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.search.leg_cpu_seconds",
+        callbacks=[_cached_series(cache, "search_leg_cpu_seconds")],
+        description="ClickHouse CPU seconds one search spent in a leg over the last 10 "
+        "minutes, by leg and quantile (0.5|0.95), from every replica's query log",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.search.leg_searches",
+        callbacks=[_cached_series(cache, "search_leg_searches")],
+        description="Searches whose statements read in a leg over the last 10 minutes, by leg",
+        unit="{search}",
+    )
+
+
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
     """A gauge callback reading one attributed series out of a TTL cache."""
 
@@ -1130,6 +1151,19 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         "the last pass: waiting for the upgrade gate, queued for a build slot, backfilling, "
         "or ready, when searches rescore from the copy",
         unit="{namespace}",
+    )
+
+    def _fresh_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import fresh_rows
+
+        return [Observation(n, attributes={"class": k}) for k, n in fresh_rows().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_ivf.fresh_rows",
+        callbacks=[_fresh_cb],
+        description="The largest fresh tier of a clustered coded copy at the last count: rows "
+        "of no cluster, which every search of the namespace reads, by vector class",
+        unit="{row}",
     )
 
 
@@ -2035,6 +2069,7 @@ def register_state_gauges(
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
     backup_probe: Callable[[], CodeSeries] | None = None,
+    search_leg_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -2056,6 +2091,9 @@ def register_state_gauges(
 
     `backup_probe` feeds each table group's backup age and recovery point, from one read
     of `loom.backup_points` on the lease holder.
+
+    `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
+    one `system.query_log` read over every replica on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -2072,6 +2110,7 @@ def register_state_gauges(
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backup_gauges(meter, backup_probe)
+        _register_search_leg_gauges(meter, search_leg_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)

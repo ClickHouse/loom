@@ -119,6 +119,9 @@ _CALLERS = {
     "the served revision and version, never content, and may name a revision a failover "
     "loses; a document review's row names the head's version and hash, never content, "
     "and may name a revision a failover loses",
+    "server/knowledge/store/legal_holds.py": "the source names of the heads committed at an "
+    "address widen which documents a legal hold keeps from a purge or an erasure; sends "
+    "nothing",
     "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
     "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",
@@ -180,6 +183,8 @@ _CALLERS = {
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/code_links.py": "the code-link worker's heads and linkable ids "
     "are read durably before it writes or deletes ClickHouse links",
+    "server/memory/store/conflict_candidates.py": "the pinned heads a write is judged on: "
+    "a refusal before its commit, or the write, which commits",
     "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "
     "texts an allowed pair records before `conflicts.resolve` writes the pair again",
     "server/memory/store/dedup.py": "the canonicals, successors and ids a read names; sends "

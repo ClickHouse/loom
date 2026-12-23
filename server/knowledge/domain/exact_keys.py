@@ -12,11 +12,19 @@ TOML bare key may hold one) and nothing else, so prose like `well-known` stays o
 
 Keys are stored as their source spells them. Each term is looked up as written and
 lowercased, so `Events` also finds a key `events`; `events` does not find `Events`.
+
+A search that names a key kind a source extractor declares (`kinds`) also looks each
+term of the query up as the key `<kind>:<term>` (`kind_keys`), digits alone included,
+lowercased: a key output stores its value case-folded. Within the bound, the terms that
+hold a digit go first, then those that hold a mark, then plain words, so a long question
+keeps the code it ends with.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from itertools import islice
 
 # A dotted path whose segments may hold dashes (a qualified table, a TOML key path),
 # or a single identifier; the term is group 1 or group 2. A dotted path is tried
@@ -26,6 +34,12 @@ _TERM = re.compile(
     r"(?<![A-Za-z0-9_$-])[0-9$-]*+([A-Za-z_][A-Za-z0-9_$-]*+(?:\.[A-Za-z0-9_$-]+)+)"
     r"|([A-Za-z_][A-Za-z0-9_$]*)"
 )
+# A term of a query that names a key kind: a run of letters, digits and `_.:/-` that
+# starts with a letter or digit and ends with one or `_`, so a sentence's last `.` is
+# left out.
+_KIND_TERM = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.:/-]*[A-Za-z0-9_])?")
+# What ranks a key kind's term first.
+_DIGIT = re.compile(r"[0-9]")
 # What a plain word or an acronym has none of.
 _IDENTIFIER_MARK = re.compile(r"[_.$0-9]|[a-z][A-Z]")
 # Terms shorter than this name too many keys to narrow anything.
@@ -45,3 +59,26 @@ def query_keys(query: str) -> list[str]:
             out.setdefault(term, None)
             out.setdefault(term.lower(), None)
     return list(out)[:MAX_QUERY_KEYS]
+
+
+def kind_keys(query: str, kinds: Sequence[str]) -> list[str]:
+    """`<kind>:<term>` for each term of the query and each key kind of `kinds`, the term
+    lowercased, as a key output stores its value case-folded, each once, at most
+    MAX_QUERY_KEYS: the terms that hold a digit first, then those that hold a mark
+    (`_.:/-`), then plain words, each group in the order written, so the bound cuts a
+    long question's words before its codes. Unlike `query_keys`, a term of digits alone
+    counts: a key kind says the term is an identifier, such as error code 62."""
+    if not kinds:
+        return []
+    terms = dict.fromkeys(_KIND_TERM.findall((query or "").lower()))
+    # A term holds letters, digits and marks alone, so one with no digit that is not all
+    # letters holds a mark; the sort is stable, so each group keeps the order written.
+    ranked = sorted(terms, key=lambda t: (_DIGIT.search(t) is None, t.isalpha()))
+    return list(islice((f"{kind}:{term}" for term in ranked for kind in kinds), MAX_QUERY_KEYS))
+
+
+def leg_keys(query: str, kind_keys: Sequence[str] = ()) -> list[str]:
+    """The keys the exact-key leg ranks by: `kind_keys` (`kind_keys` of a search's key
+    kinds) first, then the query's own (`query_keys`), each once, at most MAX_QUERY_KEYS,
+    so the bound never cuts a kind key."""
+    return list(dict.fromkeys([*kind_keys, *query_keys(query)]))[:MAX_QUERY_KEYS]

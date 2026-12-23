@@ -13,10 +13,13 @@ from server.code.store.index.base import CodeRepoBase
 def _candidate_sql(k: int) -> str:
     from server.core.vectors.search_settings import vector_search_settings
 
-    # question_embedding carries the same codec as code_chunks.embedding; the settings
-    # fragment turns the scan codes-first. No key filter on purpose: a close entry under
-    # another key is reported as key_mismatch, not as a plain miss.
-    codes = vector_search_settings(limit=k, table="loom.code_answers", column="question_embedding")
+    # question_embedding carries the same codec as code_chunks.embedding. The settings
+    # fragment holds the scan's concurrent-read threshold and, where it applies, the
+    # codes-first read. No key filter on purpose: a close entry under another key is
+    # reported as key_mismatch, not as a plain miss.
+    scan_settings = vector_search_settings(
+        limit=k, table="loom.code_answers", column="question_embedding"
+    )
     return (
         """
         SELECT org, namespace, question_id, question, embedding_model, answer,
@@ -34,7 +37,7 @@ def _candidate_sql(k: int) -> str:
         ORDER BY distance ASC
         LIMIT {k:UInt32}
         """
-        + codes
+        + scan_settings
     )
 
 

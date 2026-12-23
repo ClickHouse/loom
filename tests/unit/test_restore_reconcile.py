@@ -1110,7 +1110,12 @@ def test_later_writes_counts_a_session_s_postgres_rows(monkeypatch: pytest.Monke
     monkeypatch.setattr(replay, "completed_since", completed_since)
     monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
     monkeypatch.setattr(steps_pg, "pg_session_written_after", session_written_after)
-    steps = {"pg_cell_jobs.delete", "pg_threads.delete", "pg_conversation_states.delete"}
+    steps = {
+        "pg_cell_jobs.delete",
+        "pg_threads.delete",
+        "pg_conversation_states.delete",
+        "pg_run_reads.delete",
+    }
     after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
     assert asked == [("o", "n", "s", after, steps)]
@@ -1350,8 +1355,47 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
     )
     assert asyncio.run(count("o", "n", "s", after, set(PG_ONLY_STEPS))) == 2
     sql, _ = asked.pop()
-    assert sql.count("SELECT count(*)") == 3 and "loom.conversation_threads" in sql
+    assert sql.count("SELECT count(*)") == 4 and "loom.conversation_threads" in sql
+    assert (
+        "loom.run_reads WHERE org = $1 AND session_namespace = $2 AND session_id = $3 "
+        "AND first_read_at > $4"
+    ) in sql
     assert asyncio.run(count("o", "n", "s", after, {"pg_memory.delete"})) == 0 and not asked
+
+
+def test_pg_written_after_counts_a_user_s_run_reads_by_every_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's run reads count as the step deletes them: by any of the user's spellings,
+    lower-cased, held in `subjects`, which the GIN index serves."""
+    import contextlib
+
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            asked.append((sql, args))
+            return 3
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    after = _now()
+    steps = {"pg_run_reads.delete"}
+    spellings = ["Ana@Example.com"]
+    count = steps_pg.pg_written_after("o", "user_id", "ana", after, steps, spellings=spellings)
+    assert asyncio.run(count) == 3
+    [(sql, args)] = asked
+    assert sql == (
+        "SELECT count(*) FROM loom.run_reads WHERE org = $1 "
+        "AND subjects && $2::text[] AND first_read_at > $3"
+    )
+    assert args == ("o", ["ana", "ana@example.com"], after)
 
 
 def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3906,6 +3950,24 @@ def test_a_replayed_step_runs_inside_the_erasure_request_path_as_quorum_writes(
     assert entered == ["erasure.request"]
 
 
+@pytest.mark.parametrize("scope_type", ["user_id", "speaker"])
+def test_a_replayed_step_takes_a_protected_memory(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when a step that passed in the saga is refused for a memory only a person may
+    change when a reconcile runs it again."""
+    from server.memory.domain import protection
+
+    exempt: list[bool] = []
+
+    async def step(*a: Any, **k: Any) -> int:
+        exempt.append(protection.exempt_now())
+        return 0
+
+    _run_steps_of(monkeypatch, scope_type, step)
+    assert exempt == [True]
+
+
 class _Sent:
     """A ClickHouse client whose statements land nowhere; `census_guard` makes it hand
     each one to the governance guard first."""
@@ -6132,7 +6194,12 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     from server.erasure.app.saga_steps import SESSION_STEPS
     from server.erasure.store import ledger
 
-    pg_steps = ("pg_cell_jobs.delete", "pg_threads.delete", "pg_conversation_states.delete")
+    pg_steps = (
+        "pg_cell_jobs.delete",
+        "pg_threads.delete",
+        "pg_conversation_states.delete",
+        "pg_run_reads.delete",
+    )
     replayed = [s for s in SESSION_STEPS if s[0] not in pg_steps]
     assert replay._replayed("session", "clickhouse") == replayed
     seen: list[tuple[str, tuple[str, ...]]] = []
@@ -6164,10 +6231,15 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
 
 def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
     """A session's raw turns are ClickHouse's, which a Postgres restore leaves, but for its
-    extraction jobs; those, its thread head and its message heads are in Postgres, and the
-    restore can bring them back."""
+    extraction jobs; those, its thread head, its message heads and its run reads are in
+    Postgres, and the restore can bring them back."""
     replayed = [n for n, _ in replay._replayed("session", "postgres")]
-    assert replayed == ["pg_cell_jobs.delete", "pg_threads.delete", "pg_conversation_states.delete"]
+    assert replayed == [
+        "pg_cell_jobs.delete",
+        "pg_threads.delete",
+        "pg_conversation_states.delete",
+        "pg_run_reads.delete",
+    ]
 
 
 # -- the shared copies' projection follows their heads -------------------------------------

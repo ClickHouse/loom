@@ -125,7 +125,11 @@ SESSION_TABLES: dict[str, str] = {
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",
     "loom.code_run_links": "session_id",
+    "loom.run_reads": "session_id",
 }
+# The column that names a session's namespace where `namespace` names another: a run's
+# reads hold the namespace read there, and the namespace the request named as its own.
+SESSION_NAMESPACE_COLUMNS: dict[str, str] = {"loom.run_reads": "session_namespace"}
 _SESSION_KEYS = frozenset({"namespace", "session_id"})
 
 

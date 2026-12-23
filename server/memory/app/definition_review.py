@@ -32,6 +32,7 @@ from server.memory.domain.definitions import (
     writer_fence,
 )
 from server.memory.domain.delete_marks import correction_of
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -129,9 +130,9 @@ async def promote_candidate(
                     ),
                 )
             )
-        except ChecksRequiredError:
-            # A required suite refuses before any insert: nothing is on its way, the
-            # draft stays pending and the writer fence is released now.
+        except (ChecksRequiredError, MemoryProtectedError):
+            # A required suite and the memory protection refuse before any insert: nothing is
+            # on its way, the draft stays pending and the writer fence is released now.
             uncertain(False)
             raise
         uncertain(False)

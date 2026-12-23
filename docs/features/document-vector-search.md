@@ -309,29 +309,54 @@ A namespace whose method row says `ivf` is read through its coded copy, which th
 
 The status's `ivf` block holds the serving `generation` (0 while the copy is read as one
 cluster), `clusters`, `clusters_capped_by` (`router` or `sample_memory` when the
-clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`,
-`checked_recall` and `checked_recall_strict` (ties not counted) as the check of the
-serving generation, or of a build under way or failed, measured them (null while a ready
-build serves no generation, as after a user erasure), the build's `phase` and a `detail`
-sentence when the copy is read as one cluster, when the build failed, or while it waits
-for ClickHouse to apply the deletes of the rows it moved. The command names the method
-`ivf` and prints the block on one line in place of the index's state:
+clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`
+(the last hourly count taken since the generation was served, or the count at its serve
+before the first one), `recentre_due` (a split under way, a cluster past
+twice the target rows, a generation below the serving one not deleted yet, or a cluster
+a purge took rows from not re-centred yet), `checked_recall` and `checked_recall_strict`
+(ties not counted) as the check of the serving generation, or of a build under way or
+failed, measured them (null while a ready build serves no generation), the build's
+`phase` and a `detail` sentence when the copy is read as one cluster, when the build
+failed, or while it waits for ClickHouse to apply the deletes of the rows it moved. The
+command names the method `ivf` and prints the block on one line in place of the index's
+state, with `upkeep due` while `recentre_due` holds:
 
 ```text
 Method: ivf (Clusters of the coded copy)
 ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.
 ```
 
-An erasure of a user deletes the centroids of each namespace it touched, as they can
-hold the erased vectors. Those namespaces' searches scan the coded copy as one cluster
-until the centroids are trained again from the rows left; past the threshold such a read
-mostly passes its time limit, so the searches are answered by the scan of the chunks
-until then. The centroids the copy back-fill trained for a namespace whose method is not
-`ivf` go the same way, and its copy is read as one cluster from then on. An erasure of a
-namespace deletes its centroids. Under a legal hold, the erasure and the release of the
-held documents delete the namespace's centroids too, and its build trains again from
-the documents the hold keeps
+An hourly pass moves the rows of no cluster into their nearest one once they reach
+`LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`, and splits a cluster past twice that in two, with
+no read missing a row meanwhile. An erasure moves each cluster an erased row was in to
+the mean of the rows left before it deletes them, and the other clusters keep theirs. A
+purge of document versions, or a write's delete of its own chunks, records the clusters
+it takes rows from, which the next erasure or hourly pass re-centres, so no centroid
+keeps an erased vector. An erasure also deletes the centroids the copy back-fill trained
+and no search uses yet for any other namespace it touched, whose copy is then read as
+one cluster; an erasure of a namespace deletes its centroids
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
+
+## Warm and cold reads
+
+The documents leg of a `knowledge.search` or `search.query` answer names how its vector
+reads ran in `coverage.legs[].tier`: `cold` when one of the statements that ranked it took
+`LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, `warm` when none did. The
+field is absent when the search ran no vector read, as in `search_mode: "lexical"`. A read
+whose vectors are not in the page cache or the vector index cache reads them from disk,
+and a warm read of a large scan can take as long; set the setting above the warm reads'
+slowest time on your largest namespaces.
+
+```json
+{ "leg": "knowledge", "state": "searched", "hits": 10, "tier": "warm" }
+```
+
+Every vector-ranked read sends `merge_tree_min_rows_for_concurrent_read` from
+`LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS` (1024), so a scan of a namespace or a scope
+smaller than ClickHouse's default of 163,840 rows reads on several threads. It returns
+the same rows, except among rows tied on distance at its cut, where the split between the
+threads decides which it keeps ([where there is a vector
+index](../architecture/clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)).
 
 ## Settings
 
@@ -352,6 +377,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |
+| `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                 |
+| `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector leg makes the leg's `tier` `cold`.                                                                                            |
 
 With the budget at `0`, no server writes an index row or reads an index, `hnsw` is
 refused, and the index builds drop every index's storage about 90 seconds after they

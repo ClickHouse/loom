@@ -52,6 +52,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
 from tests.unit.fusion_fake import DEFAULT_FUSION
@@ -82,6 +83,8 @@ class _World:
         self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
         # The namespace's `generation` row, as `index_state.read_slots` reads it.
         self.generation: list[dict[str, Any]] = []
+        # The oldest generation of centroids the namespace stores (0 for none).
+        self.oldest = 0
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -160,9 +163,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def read_slots(spec: vi.IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
         return [r for r in w.generation if r["slot"] in slots]
 
+    async def generation_span(org: str, namespace: str, cls: str, scope: str) -> tuple[int, int]:
+        return w.oldest, w.oldest
+
     monkeypatch.setattr(index_state, "build_state", build_state)
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(index_state, "write_method", write_method)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
@@ -868,7 +875,34 @@ async def test_an_ivf_namespace_reports_its_serving_generation(world: _World) ->
         100,
     )
     assert (block.fresh_rows, block.checked_recall, block.checked_recall_strict) == (12, 0.97, 0.96)
-    assert block.detail == ""
+    assert block.detail == "" and block.recentre_due is False
+
+
+async def test_an_ivf_namespace_reports_its_last_count_and_when_its_upkeep_is_due(
+    world: _World,
+) -> None:
+    """The fresh tier is the hourly count's once it ran since the generation was named;
+    the upkeep is due with a split under way, an oversized cluster, or a generation below
+    the serving one still stored."""
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    served = {"clusters": 4, "fresh_rows": 12, "trained_at": "2026-05-01 00:00:00.000"}
+    counted = {"fresh_rows": 40, "oversized": 0, "counted_at": "2026-05-01 01:00:00.000"}
+    upkeep = {"slot": "maintenance", "value": "", "detail": counted}
+    world.generation = [{"slot": "generation", "value": "3", "detail": served}, upkeep]
+    world.oldest = 3
+
+    block = (await _status()).ivf
+    assert block is not None and (block.fresh_rows, block.recentre_due) == (40, False)
+
+    # a count older than the generation is not the generation's
+    served["trained_at"] = "2026-05-01 02:00:00.000"
+    assert (await _status()).ivf.fresh_rows == 12
+    counted["oversized"] = 1
+    assert (await _status()).ivf.recentre_due is True
+    counted["oversized"], upkeep["value"] = 0, "split"
+    assert (await _status()).ivf.recentre_due is True
+    upkeep["value"], world.oldest = "", 2
+    assert (await _status()).ivf.recentre_due is True
 
 
 async def test_an_ivf_namespace_a_user_erasure_emptied_reports_no_recall(

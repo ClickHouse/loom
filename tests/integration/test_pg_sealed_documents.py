@@ -806,6 +806,7 @@ async def test_a_marker_written_over_a_reused_row_keeps_none_of_its_columns(
         "response_headers": {},
         "row_namespace": None,
         "handler_checks": None,
+        "served_namespaces": None,
     }
     assert 0 < lived <= 60
     assert await idempotency.read_marker(owner) == marker

@@ -543,12 +543,34 @@ def copy_counts() -> dict[str, int]:
     return dict(held[1])
 
 
+# When this process's last pass counted the fresh tiers of the clustered copies, and the
+# largest by class (`vector_ivf_maintenance`).
+_fresh_rows: tuple[float, dict[str, int]] | None = None
+
+
+def record_fresh_rows(largest: Mapping[str, int]) -> None:
+    global _fresh_rows
+    with _LEVELS_LOCK:
+        _fresh_rows = (time.monotonic(), dict(largest))
+
+
+def fresh_rows() -> dict[str, int]:
+    """The largest fresh tier of a clustered copy by class, as a pass here counted them
+    lately; none when no pass ran here within `LEVELS_FRESH_SECONDS`."""
+    with _LEVELS_LOCK:
+        held = _fresh_rows
+    if held is None or time.monotonic() - held[0] >= LEVELS_FRESH_SECONDS:
+        return {}
+    return dict(held[1])
+
+
 def reset_levels() -> None:
     """Tests only."""
-    global _copy_counts, _managed
+    global _copy_counts, _fresh_rows, _managed
     with _LEVELS_LOCK:
         _LEVELS.clear()
         _copy_counts = None
+        _fresh_rows = None
     with _DISAGREED_LOCK:
         _DISAGREED.clear()
     _managed = None

@@ -3,14 +3,16 @@
 `server/knowledge/store/vector_index.py`, with the erasure steps, the embedder and the
 worker's pass context as its hooks, then the `ivf` build of each namespace whose method
 is `ivf` (`vector_ivf_build`), then the back-fill of every namespace's coded copy
-(`vector_copy_backfill`)."""
+(`vector_copy_backfill`), then the upkeep of every clustered copy
+(`vector_ivf_maintenance`)."""
 
 from __future__ import annotations
 
+from server.core import governance_journal
 from server.core.vectors.index import build
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
-from server.knowledge.app import vector_copy_backfill, vector_ivf_build
+from server.knowledge.app import vector_copy_backfill, vector_ivf_build, vector_ivf_maintenance
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.store import vector_index as repo
 from server.memory.domain.vector_index import INDEX_SPECS
@@ -24,11 +26,17 @@ def _model() -> str:
 
 
 async def _after_pass(after: build.AfterPass) -> dict[str, int]:
-    """The `ivf` builds, then the copy back-fill, over the `hnsw` pass's state read,
-    inside its budget and taking their slots from the builds in flight it left: a slot
-    the `ivf` turns take is one the back-fill finds taken."""
-    outcome = await vector_ivf_build.run_once(after)
-    return outcome | await vector_copy_backfill.run_once(after)
+    """The `ivf` builds, then the copy back-fill, then the upkeep of the clustered copies,
+    over the `hnsw` pass's state read, inside its budget, of which the first two leave
+    the upkeep its end; they take their slots from the builds in flight it left: a slot
+    the `ivf` turns take is one the back-fill finds taken. The deletes the build and the
+    back-fill name a journal path for are theirs (`vector_index.ivf_build`); the others,
+    copy rows moved into another cluster and centroid generations no read routes by, are
+    the upkeep's housekeeping (`knowledge.vector_upkeep`)."""
+    with governance_journal.not_journalled("knowledge.vector_upkeep"):
+        outcome = await vector_ivf_build.run_once(after)
+        outcome |= await vector_copy_backfill.run_once(after)
+        return outcome | await vector_ivf_maintenance.run_once(after)
 
 
 HOOKS = build.BuildHooks(

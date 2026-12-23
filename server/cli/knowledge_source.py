@@ -3414,22 +3414,34 @@ def _counted(counts: Mapping[str, Any]) -> str:
     return ", ".join(f"{reason} {n}" for reason, n in sorted(counts.items()))
 
 
+def _span(entry: Mapping[str, Any]) -> str:
+    """A preview entry's characters in the stored text as `start-end`; `?-?` without."""
+    span = entry.get("span")
+    start, end = span if isinstance(span, list) and len(span) == 2 else ("?", "?")
+    return f"{start}-{end}"
+
+
 def _match_line(match: Mapping[str, Any]) -> str:
     """A reference extractor's match in a preview: the extractor, the span, the matched
     text on one line, the address it resolved to and its outcome."""
-    span = match.get("span")
-    start, end = span if isinstance(span, list) and len(span) == 2 else ("?", "?")
     text = json.dumps(str(match.get("text") or ""), ensure_ascii=False)
     return _one_line(
-        f"    * {match.get('extractor')} {start}-{end} {text} -> "
+        f"    * {match.get('extractor')} {_span(match)} {text} -> "
         f"{match.get('address') or '-'} {match.get('outcome')}"
     )
+
+
+def _key_line(key: Mapping[str, Any]) -> str:
+    """One exact key a write under the previewed profile gives an item's chunks, and the
+    characters of the stored text it was matched at."""
+    return _one_line(f"    key {key.get('kind')}:{key.get('value')} {_span(key)}")
 
 
 def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     """A profile preview in words: how many items it read, the rule changes, the totals,
     then each listed item with its added (+), rewritten (~) and removed (-) links, what
-    it dropped and its reference extractors' matches (*)."""
+    it dropped, its reference extractors' matches (*) and the exact keys its chunks
+    would get (key)."""
     sampled = int(preview.get("sampled") or 0)
     lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
     for key, changes in sorted((preview.get("rules") or {}).items()):
@@ -3451,8 +3463,12 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         lines += [_match_line(m) for m in matches]
         if (more := int(item.get("matches_total") or 0) - len(matches)) > 0:
             lines.append(f"    {more} more match{'' if more == 1 else 'es'}")
+        keys = item.get("keys") or ()
+        lines += [_key_line(k) for k in keys]
+        if (more := int(item.get("keys_total") or 0) - len(keys)) > 0:
+            lines.append(f"    {more} more key{'' if more == 1 else 's'}")
     if preview.get("truncated"):
-        lines.append("  more items or links than listed")
+        lines.append("  more items, links or keys than listed")
     return lines
 
 

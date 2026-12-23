@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry } from "../api";
 import { axeViolations } from "../test/axe";
+import { PROTECTED_TIP } from "../lib/format";
 import { MemoryCard, valuePairs } from "./MemoryCard";
 
 const getMemory = vi.hoisted(() => vi.fn());
@@ -188,6 +189,23 @@ describe("MemoryCard", () => {
     );
     expect(screen.getByText("Sensitive: open it to read")).toBeTruthy();
     expect(getMemory).not.toHaveBeenCalled();
+  });
+});
+
+describe("MemoryCard protection", () => {
+  afterEach(() => cleanup());
+
+  it("Protected only where the rule covers it", () => {
+    const card = (row: MemoryListEntry) => (
+      <MemoryCard identity={identity} entry={row} onSelect={() => {}} active={false} value="oat milk" />
+    );
+    const { rerender } = render(card(entry));
+    expect(screen.queryByText("Protected")).toBeNull();
+    rerender(card({ ...entry, protected: true }));
+    expect(screen.getByText("Protected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /prefs\/coffee/ })).toHaveAccessibleDescription(
+      expect.stringContaining(`Protected (${PROTECTED_TIP})`),
+    );
   });
 });
 
