@@ -370,6 +370,31 @@ def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.Monke
         assert len(t.walls) == 3 and not t.statements
 
 
+def test_a_refused_request_stops_the_run_with_the_server_s_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server that refuses a request stops the run on that request, and the error carries
+    the reason the server gave; nothing is resent."""
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"build_commit": "b"})
+        sent.append(request.url.host)
+        return httpx.Response(422, json={"detail": {"code": "unknown_field"}})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        search_speed.httpx,
+        "Client",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+
+    with pytest.raises(httpx.HTTPStatusError, match="unknown_field"):
+        search_speed._measure(_measure_args(env=""))
+    assert len(sent) == 1
+
+
 def test_measure_counts_each_request_s_statements_from_the_query_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

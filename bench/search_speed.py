@@ -20,14 +20,15 @@ and on a new connection after 29 to 31 ms. Through the proxy, a local server tha
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \\
         --target 127.0.0.1:18471
 
-`measure` sends `--warm` requests (5) to each server and drops them, then sends the same
-requests to each `--base-url` in turn, in a shuffled order per request, as the measurement
-reader `latency-bench`, which no served row or recall credit follows. It prints, per server:
-the build that answered (`LOOM_BUILD_COMMIT`), the client wall, its paired difference from
-the first server with the 95% interval of that difference's median, each stage
-`retrieval_work.stage_ms` reports, and the ClickHouse statements each request sent
-(`system.query_log` of the ClickHouse `--env` names, joined by the `x-request-id` its answer
-carries) with the longest chain of them that ran one after another:
+`measure` sends `--warm` requests (5) to each server and drops them, then sends `--n`
+further requests, each with the same body to every `--base-url`, in a shuffled order per
+request, as the measurement reader `latency-bench`, which no served row or recall credit
+follows. It prints, per server: the build that answered (`LOOM_BUILD_COMMIT`), the client
+wall, its paired difference from the first server with the 95% interval of that difference's
+median, each stage `retrieval_work.stage_ms` reports, and the ClickHouse statements each
+request sent (`system.query_log` of the ClickHouse `--env` names, joined by the
+`x-request-id` its answer carries) with the longest chain of them that ran one after
+another:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \\
         --namespace speed-80000 --n 60 \\
@@ -54,6 +55,7 @@ from typing import Any
 
 import httpx
 
+from bench import _http
 from bench._gate import measurement_fields
 from bench.scale_load import (
     EMBED_DIM,
@@ -108,9 +110,8 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
     )
 
 
-# Each row's key vector is drawn apart from its value vector, as a written memory's key
-# embedding differs from its value's: the expression differs from `RANDOM_VECTOR`'s, so
-# ClickHouse does not reuse the value vector for it.
+# Each row's key vector is drawn apart from its value vector (`RANDOM_VECTOR`), as a written
+# memory's key embedding differs from its value's.
 KEY_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j, 'key'))), range({EMBED_DIM}))"
 
 
@@ -273,9 +274,9 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
             body = payload(args.op, args, query, rnd)
             for url in rnd.sample(args.base_url, len(args.base_url)):
                 t0 = time.perf_counter()
-                answer = client.post(f"{url}/v1/{args.op}", json=body)
+                # a refusal stops the run with the server's reason; nothing is resent
+                answer = _http.post(client, f"{url}/v1/{args.op}", body, timeout_s=120, waits_429=0)
                 wall = (time.perf_counter() - t0) * 1000
-                answer.raise_for_status()
                 if i < args.warm:
                     continue
                 t = out[url]
