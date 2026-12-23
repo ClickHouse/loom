@@ -65,7 +65,7 @@ from server.memory.store import (
     refusals,
 )
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
-from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, KeyInNamespace
+from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, KeyInNamespace, MemoryRow
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -372,16 +372,7 @@ async def _purge_group(
     await _prune_names(org, namespace, names, read)
     if not await _fenced(org, namespace, rows, deletes, waiting="the group"):
         return []
-    live = [row for ident, row in heads.items() if row.tombstoned_at is None]
-    for key in group:
-        try:
-            await downgrade_consolidated_dependents(org, namespace, key)
-        except Exception as e:  # noqa: BLE001 — a summary's downgrade must not keep the purge back
-            log.warning("decision purge: summaries of a purged key kept: %s", type(e).__name__)
-    if live:
-        await webhooks.announce(
-            [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
-        )
+    await _downgrade_and_announce(org, namespace, group, heads.values())
     if names:
         # Again once the rows are gone: a purge of other keys beside this one, whose prune
         # ran while these rows held its names, left them to this one.
@@ -398,6 +389,23 @@ async def _purge_group(
         )
         return []
     return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
+
+
+async def _downgrade_and_announce(
+    org: str, namespace: str, group: Sequence[str], heads: Iterable[MemoryRow]
+) -> None:
+    """Once the group's rows are deleted: the summaries consolidated from each key
+    downgraded, and a `memory.tombstoned` event for each head that was live."""
+    live = [row for row in heads if row.tombstoned_at is None]
+    for key in group:
+        try:
+            await downgrade_consolidated_dependents(org, namespace, key)
+        except Exception as e:  # noqa: BLE001 — a summary's downgrade must not keep the purge back
+            log.warning("decision purge: summaries of a purged key kept: %s", type(e).__name__)
+    if live:
+        await webhooks.announce(
+            [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
+        )
 
 
 async def _focus_resting(org: str, namespace: str, keys: list[str]) -> None:

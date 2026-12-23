@@ -905,7 +905,9 @@ async def policy(
 
     The call is kept with the pair asked here and those labels: a handler that finds the
     namespace of the row the call acts on asks the gate for that namespace with them
-    (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` the agent is noted and nothing
+    (`policy_gate.gate_row`), and binds a `breadth_within` leaf to the ledger row's agent
+    and user and the session the call sent (`sent_identity`): no exposure row carries a
+    session its client only declared. With `LOOM_POLICY_MODE=off` the agent is noted and nothing
     else is computed, kept or asked."""
     from server.identity.app import policy_gate
 
@@ -916,11 +918,12 @@ async def policy(
         return
     from server.auth.context import current_auth
     from server.identity.domain.read_scope import pinned_user
-    from server.transport._common import ledger_identity
+    from server.transport._common import sent_identity, with_declared_session
 
     user, session = (str(getattr(input_obj, k, None) or "-") for k in ("user_id", "session_id"))
     asked = (target.org or "-", target.namespace or "-")
-    filed = ledger_identity(op.name, raw_args)
+    sent = sent_identity(op.name, raw_args)
+    filed = with_declared_session(sent)
     labels = {k: filed[k] for k in ("agent", "user_id", "session_id")}
     identity: dict[str, Any] = {
         "org": asked[0],
@@ -928,7 +931,14 @@ async def policy(
         **labels,
         "exposed_as": (agent, pinned_user(current_auth()) or user, session),
     }
-    policy_gate.keep_call(op, labels, raw_args, request_id=request_id, asked=asked)
+    policy_gate.keep_call(
+        op,
+        labels,
+        raw_args,
+        request_id=request_id,
+        asked=asked,
+        exposed_as=(sent["agent"], sent["user_id"], sent["session_id"]),
+    )
     with request_work.gate_wait():
         await policy_gate.gate(op, identity, raw_args, request_id=request_id)
 

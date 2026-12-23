@@ -2427,8 +2427,9 @@ erasure deletes every revision of its guide.
 ## The mentor
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
-the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
-leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
+the planes the namespace offers, and each hint with the counts that fired it. The calls, the exact-key read counts,
+the counts by session and `adoption` leave out
+a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.

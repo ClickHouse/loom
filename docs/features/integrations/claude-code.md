@@ -1546,7 +1546,9 @@ than its working directory. It sends:
   server records the client on each code call.
 - `X-Loom-Conversation-Id: <session id>`, the session SessionStart published for the
   project, unless `LOOM_SHUNT_REPORT=off`: the server ties the session's code calls to
-  the code hook's events of the same session.
+  the code hook's events of the same session, and files each MCP call that names no
+  session under it, in the [ledger](../observability/telemetry.md#the-ledger) and on its
+  read receipts.
 - `X-Loom-Run-Id: cc-<session id>`, the run the hooks open for that session, whatever
   `LOOM_SHUNT_REPORT` says. Over MCP `run.intent` and `question.ask` take it as their
   run when they name none, and a `decision.record` that names no run takes it when it is
