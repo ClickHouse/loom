@@ -16055,7 +16055,34 @@ in ClickHouse as before.
      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
      check this rule.
 
-702. **Receipts of the history, grep, live, code, decision, timeline, related and inspect
+702. **A call that names no session is filed under the conversation its client declared**
+     (no migration, no stored form): where a call names no session, or sends an empty
+     one, and its token pins none, N takes the `X-Loom-Conversation-Id` header, or
+     `conversation_id` in an MCP call's `_meta.loom`, as the session of its ledger row,
+     its read receipts, its spans and its `policy.decisions` rows, and binds the
+     `formerly`, `count_within` and `not_since` leaves of a history rule to it. N-1 files
+     `-` there, or the empty session as it was sent, and the connection's id on the
+     receipts and spans of an MCP call. N keeps the declared `hook_event`,
+     `recall_trigger` and `recall_cause` in the `args` of the ledger row; N-1 leaves them
+     out. N's erasure of a user or a speaker writes `<erased>` over `recall_cause`. N-1's
+     leaves it, and no later erasure finds the row, which then names no person. So a
+     client sends `X-Loom-Recall-Cause` only once every replica runs N; the plugins do
+     not send it. Each build writes its own rows and none is rewritten. So while both
+     serve, the usage pages show a part of a session's calls under it, and a history rule
+     keyed on session misses the calls the other build filed: a `count_within` counts
+     low, and a `require` of an earlier call can refuse a call whose earlier one the
+     other build served, until every replica runs N and the leaf's window has passed. A
+     `breadth_within` leaf reads what it read on N-1, except that N also reads the marked
+     calls filed under the conversation. N-1 reads the rows N wrote as rows of a session
+     those calls named, so a rollback needs no step where no client sent a cause. Where
+     one did, remove `recall_cause` from the `args` of `loom.agent_events` and
+     `loom.agent_events_private` before N-1 runs an erasure.
+     `tests/unit/test_transport_ledger_identity.py`, `tests/unit/test_policy_gate.py`,
+     `tests/unit/test_policy_row_namespace.py` and
+     `tests/unit/test_ledger_row_admitted_tenant.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+703. **Receipts of the history, grep, live, code, decision, timeline, related and inspect
      reads and of a write's conflict check** (rows of `loom.read_receipts` and
      `loom.read_receipts_private`; migration 364 holds no statement): N writes a
      `memory` receipt for each version `memory.history` lists, each event, related row

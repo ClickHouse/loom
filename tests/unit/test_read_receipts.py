@@ -567,6 +567,48 @@ def test_a_document_read_names_the_reader_the_request_named(
     assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", "carol", "s1")
 
 
+@pytest.mark.parametrize("name", ["knowledge.get", "memory.get"])
+def test_an_mcp_read_is_receipted_under_the_declared_session(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """Fails when the receipt of an MCP read that names no session, on an op whose input
+    has a session and on one whose input has none, names another than the conversation the
+    client declared, or the connection's id."""
+    from server.observability import invocation
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import serve_probe
+
+    op = OPERATIONS_BY_NAME[name]
+    probe = serve_probe(monkeypatch)
+
+    async def _read(_input: Any) -> Any:
+        rr.note_document("n", "doc://a", revision=1)
+        rr.note_memory("n", "k", version=1, sha256=SHA)
+        return op.output_model.model_construct(found=True)
+
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _read)
+    named = {"source_uri": "doc://a"} if name == "knowledge.get" else {"memory_key": "k"}
+    arguments = {"org": "acme", "namespace": "n", "agent": "planner", **named}
+
+    async def _go() -> dict[str, Any]:
+        with invocation.mcp_call(
+            {"_meta": {"loom": {"conversation_id": "conv-7"}}}, {}, op.name, toolset="coding"
+        ):
+            out = await mcp_call._call_tool(
+                1,
+                {"name": op.mcp_tool_name, "arguments": arguments},
+                auth=probe["tokens"]["alice"],
+                mcp_session_id="conn-9",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    assert {row["session_id"] for rows in written for row in rows} == {"conv-7"}
+
+
 @pytest.mark.parametrize("private", [False, True])
 def test_a_receipt_made_under_private_work_names_the_reader_the_request_named(
     written: list[list[dict[str, Any]]],
