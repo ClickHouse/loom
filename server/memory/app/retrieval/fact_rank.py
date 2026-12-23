@@ -267,13 +267,13 @@ def no_priors(q: SearchQuery) -> bool:
     return q.personalization == "none" or q.search_mode == "semantic"
 
 
-def eligible_sql(q: SearchQuery, params: dict[str, Any], expr: str) -> str:
-    """The user-derived term `expr` of a row `e`, 0 when the row's `source_class` may earn
-    none (`source_class_boost_eligible`)."""
+def eligible_sql(q: SearchQuery, params: dict[str, Any], expr: str, otherwise: str = "0.0") -> str:
+    """The user-derived term `expr` of a row `e`, `otherwise` when the row's `source_class`
+    may earn none (`source_class_boost_eligible`)."""
     if q.source_class_boost_eligible is None:
         return expr
     params["sc_eligible"] = q.source_class_boost_eligible
-    return f"if(has({{sc_eligible:Array(String)}}, e.source_class), {expr}, 0.0)"
+    return f"if(has({{sc_eligible:Array(String)}}, e.source_class), {expr}, {otherwise})"
 
 
 def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -> None:

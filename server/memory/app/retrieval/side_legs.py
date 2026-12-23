@@ -423,7 +423,7 @@ async def _fetch_unmatched_candidates(
     downstream rerank/evidence packing. Rows are not required to clear lexical
     or vector relevance; they are bounded by the same identity filters and
     sorted by reinforcement/mention/creation signals, without the first when the
-    query takes no priors or the row's class may earn none.
+    query takes no priors. A row whose class may earn none sorts as an unused one.
     """
 
     if limit <= 0:
@@ -434,7 +434,8 @@ async def _fetch_unmatched_candidates(
     exclude_pooled(where, params, pooled)
     by_use = not no_priors(q)
     order = "reinforcement_count DESC, " if by_use else ""
-    use = eligible_sql(q, params, "e.reinforcement_count")
+    # 1 is the count a row is written with.
+    use = eligible_sql(q, params, "e.reinforcement_count", otherwise="1")
 
     where_sql = " WHERE " + " AND ".join(where)
     sql = f"""

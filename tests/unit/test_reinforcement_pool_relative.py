@@ -100,13 +100,14 @@ def test_pinned_row_moves_no_other() -> None:
     assert with_pinned == {"generic": 0.0, **alone}
 
 
-def test_a_row_whose_class_may_earn_no_boost_gets_none_and_moves_no_other() -> None:
-    """The SQL gave the extracted row no boost; the step after the fetch adds none."""
+def test_a_row_whose_class_may_earn_no_boost_counts_as_an_unused_one() -> None:
+    """The extracted row, the most used, ties with the unused statement: the step after the
+    fetch lifts it neither above the used statement nor above the unused one."""
     rows, now = _rows()
     for r, source_class in zip(rows, ("extracted", "asserted", "observed"), strict=True):
         r["source_class"] = source_class
-    rows[0]["reinforcement_sql"] = 0.0
     boosts = _boosts(rows, {}, now, eligible=["asserted", "observed"])
-    alone = _boosts(_rows()[0][1:], {}, now)
-    assert boosts == {"generic": 0.0, **alone}
-    assert rows[0]["rank_score"] == 0.60 and boosts["specific"] > 0 > boosts["fresh"]
+    unused = _rows()[0]
+    unused[0]["reinforcement_base"] = 1
+    assert boosts == _boosts(unused, {}, now)
+    assert boosts["generic"] == boosts["fresh"] < 0 < boosts["specific"]

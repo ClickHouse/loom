@@ -250,20 +250,14 @@ def apply_folded_reinforcement(
     net. The SQL's own boost is replaced. Rows carrying `plane="chunk"` join
     through `parent_memory_key`. `holds` names the pinned rows, which
     get no boost, and the held ones, which do not decay. A row whose
-    `source_class` is not in `eligible` gets no boost either (None: every class may).
-    Returns the number of rows re-scored."""
+    `source_class` is not in `eligible` counts as unused (None: every class may earn a
+    boost). Returns the number of rows re-scored."""
     if weight <= 0.0:
         return 0
     plan = _plan_rows(rows, folded, holds or {})
-    # The pool is centred on its mean: in it, a row that takes no boost, at a share of 0,
-    # would be pushed down and move the others.
-    pool: list[_Plan] = []
-    boosted: list[tuple[dict[str, Any], float]] = []
-    for p in plan:
-        if p.hold.pinned or (eligible is not None and p.row.get("source_class") not in eligible):
-            boosted.append((p.row, 0.0))
-        else:
-            pool.append(p)
+    # The pool is centred on its mean: in it, a pinned row at a share of 0 would be pushed
+    # down and move the others.
+    pool = [p for p in plan if not p.hold.pinned]
     raws = [
         _raw_reinforcement(
             p.n,
@@ -274,8 +268,11 @@ def apply_folded_reinforcement(
             held=p.hold.held,
             now=now,
         )
+        if eligible is None or p.row.get("source_class") in eligible
+        else 0.0
         for p in pool
     ]
+    boosted = [(p.row, 0.0) for p in plan if p.hold.pinned]
     boosted += zip((p.row for p in pool), _pool_boosts(raws, weight=weight), strict=True)
     changed = 0
     for r, new_boost in boosted:
