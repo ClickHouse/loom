@@ -31579,6 +31579,7 @@ class MemoryGetOutput(TypedDict, total=False):
     withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
     next: NotRequired[str]
+    searched: NotRequired[str]
     namespace: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
@@ -31962,24 +31963,29 @@ class MemoryChangeRequestDecideOutput(TypedDict, total=False):
 class MemoryChangeRequestsInput(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangeRequestsBody(TypedDict, total=False):
     "What agents ask a person to change on the namespace's pinned and protected memories:"
 
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryChangeRequestsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     cards: NotRequired[list["ChangeRequestCard"]]
     total: NotRequired[int]
     next_cursor: NotRequired[str]
@@ -36284,6 +36290,7 @@ class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
     taken_up_results: NotRequired[list["MemorySearchHit"]]
     private_results: NotRequired[list["MemorySearchHit"]]
+    searched: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]
@@ -43189,6 +43196,7 @@ class SearchQueryOutput(TypedDict, total=False):
     namespaces_unread_count: NotRequired[Optional[int]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
+    searched: NotRequired[str]
     applied: NotRequired[list["Applied"]]
     abstain_code: NotRequired[Optional[str]]
     set_changed: NotRequired[Optional[bool]]

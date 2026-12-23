@@ -110,6 +110,9 @@ def _memory_mirror_row() -> dict[str, Any]:
         "source_class": "extracted",
         "invalid_at": t,
         "verified": 1,
+        # A reindex may not widen who reads a row: its copy keeps the row's label columns.
+        "label_set_id": 2**63 + 5,
+        "reach_removed": ["hr#3:declassified"],
         "created_at": t,
         "version": 5,
     }

@@ -23,12 +23,14 @@ from pydantic import ValidationError as InvalidValue
 from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
+from server.auth.delegation import ceiling_role
 from server.auth.jwt import AuthInfo
 from server.auth.machines import fleet_at_cached
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
     PersonalNamespaceBusy,
+    derive_personal_slug,
     ensure_personal_namespace,
 )
 from server.auth.sharing import PERSONAL_ALIAS
@@ -194,21 +196,42 @@ async def allowed(auth: AuthInfo | None, role: Role, org: str, namespace: str) -
     return True
 
 
-async def reach(org: str, team: str, *, if_room: bool = False) -> PrivateReach | None:
-    """Where the current caller's private notes about `team` are, None for a caller who has
-    none to be shown: a token that is not a person's, or that reads less than the person
-    does, a reply more people read, and a home the token does not reach. A failed read
-    raises, and so does one the pool has no room for under `if_room`."""
+async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
+    """The person whose private notes about `team` the current caller may be shown, and
+    their home, None while they have none. None for a token that is not a person's, or that
+    reads less than the person does, a reply more people read, and a home the token does not
+    reach. A failed read raises, and so does one the pool has no room for under `if_room`."""
     if not settings.auth_actually_required() or request_narrowed() or audience.narrowed():
         return None
     auth = current_auth()
     person = person_behind(auth)
-    if not person or not await ready():
+    if auth is None or not person or not await ready():
         return None
     home = await home_of(org, person, if_room=if_room)
-    if home is None or home == team or not await allowed(auth, Role.VIEWER, org, home):
+    if home is None:
+        # Judged on the home they would be given: a token that does not reach it reads the
+        # same before and after there is one.
+        reached = ceiling_role(auth, org, derive_personal_slug(person)) is not None
+    else:
+        reached = home != team and await allowed(auth, Role.VIEWER, org, home)
+    return (person, home) if reached else None
+
+
+async def reach(org: str, team: str, *, if_room: bool = False) -> PrivateReach | None:
+    """Where the current caller's private notes about `team` are, None for a caller who has
+    none to be shown (`_asker`)."""
+    asker = await _asker(org, team, if_room=if_room)
+    if asker is None:
         return None
-    return PrivateReach(home, team, person, org)
+    person, home = asker
+    return None if home is None else PrivateReach(home, team, person, org)
+
+
+async def searched(org: str, team: str) -> bool:
+    """Whether a read of `team` looks among the caller's private notes: `reach`'s tests, but
+    true for a person with no home yet too, so the answer does not say whether there is one.
+    Asked beside a team's answer, so `NoRoom` where it would have to ask under a full pool."""
+    return await _asker(org, team, if_room=True) is not None
 
 
 async def holds(to: PrivateReach) -> bool:

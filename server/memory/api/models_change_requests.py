@@ -11,9 +11,11 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import version_number
 from server.memory.domain.change_requests import MAX_REASON, encodes
 from server.memory.domain.protection import Action
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 
 _Value = dict[str, Any] | list[Any] | str | int | float | bool
@@ -81,7 +83,7 @@ class SuggestChangeOutput(BaseModel):
     rejected_on: date | None = None
 
 
-class ChangeRequestsInput(BaseModel):
+class ChangeRequestsInput(PerItemInput, AudienceInput):
     """What agents ask a person to change on the namespace's pinned and protected memories:
     one card a memory, the one asked about last first."""
 
@@ -148,7 +150,7 @@ class ChangeRequestCard(BaseModel):
     may_decide: bool = False
 
 
-class ChangeRequestsOutput(BaseModel):
+class ChangeRequestsOutput(AudienceEcho):
     cards: list[ChangeRequestCard] = Field(default_factory=list)
     # The cards waiting whose memory the caller may read.
     total: int = 0

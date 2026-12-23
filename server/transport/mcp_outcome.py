@@ -459,7 +459,8 @@ async def _success_response(
         return request_work.flag_response(_ok(req_id, await _search_answer(call, result)))
 
     # content[0].text is raw JSON — some clients parse it for display — except that
-    # an answer about another time starts with its coverage sentence (`tool_text`).
+    # an answer about another time starts with its coverage sentence, and a read that
+    # found nothing with where it looked (`tool_text`).
     # structuredContent mirrors the JSON for clients that prefer typed access. Both carry the
     # lean shape (hits and content, not ranking) unless the call said
     # explain=true; the ledger and idempotency store above keep the full one.

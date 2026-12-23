@@ -39,8 +39,8 @@ unreadable key history, which without a store is read only while a checkpoint it
 carries a note, a journal store that cannot be read, holds no genesis yet or is not
 configured, the last refused before the range is read).
 
-`server.cli.app.main` routes `loom compliance verify-chain` here before the SDK's
-commands, so the route holds if the SDK comes to name `compliance` too.
+`server.cli.app.main` routes `loom compliance verify-chain` here: `runs_sdk_command`
+leaves it out of the `compliance` family the SDK names.
 """
 
 from __future__ import annotations
