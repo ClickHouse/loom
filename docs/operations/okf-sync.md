@@ -70,9 +70,9 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   job's token and flags, but without `--prune`, which refuses an edited bundle. A
   `memory.set` on the copy with `files: []` clears them too, but replaces the `okf:`
   trace, and `--prune` then leaves that row when its source is deleted.
-- **A memory's source resource, and its removal.** The first `sources:` entry sets the
-  copy's source resource when it names a `resource`, and a memory that stops naming one is
-  sent once, after which its copy holds none.
+- **A memory's source resource, and its removal.** The first mapping in `sources:` sets
+  the copy's source resource when it names a `resource`, and a memory that stops naming one
+  is sent once, after which its copy holds none.
 - **One `memory.delete_version` per pruned row.** `--prune` deletes only rows under the
   import's `--agent`, written by its token, whose `source_trace` starts with `okf:` and
   whose key is no longer in the bundle, a pending proposal among them: it is withdrawn
