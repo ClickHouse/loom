@@ -2181,13 +2181,12 @@ def sources_moved_for(
     (`_compiled_extends`), whatever file a lookup by the entry's path finds; where they
     are unknown, any module the window adds or deletes below a package the config takes
     moves the import, through an alias or a link. The configs read are those of
-    `projects`, or without them the
-    ones the indexer builds with no member list: the checkout's `tsconfig.json`, where
-    discovery reads it as one project, whether a `package.json` lies beside it or not,
-    and each package's, which a workspace's listing gives it. The rewrite patches the
-    config of each of `projects`, or without them each package's `tsconfig.json`, so a
-    package no other config takes the aliases of, such as the one package of a checkout,
-    moves no alias. It reads the packages with the stub
+    `projects`, or without them the ones the indexer builds with no member list: the
+    checkout's `tsconfig.json`, where discovery reads it as one project, whether a
+    `package.json` lies beside it or not, and each package's, which a workspace's listing
+    gives it. The rewrite patches the config of each of `projects`, or without them each
+    package's `tsconfig.json`, so a package no other config takes the aliases of, such as
+    the one package of a checkout, moves no alias. It reads the packages with the stub
     `package.json` the harness writes into a member that holds neither a `tsconfig.json`
     nor a `package.json` (`_stubbed`), which owns its generated config then: such a
     member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
@@ -2286,15 +2285,16 @@ def sources_moved_for(
         if config_file in visited:
             continue
         visited.add(config_file)
-        # the options as the rewrite reads them, each `extends` entry found by its path,
-        # which it writes its aliases over, and as the compiler reads them, which it builds
-        # the project under (`_compiled_extends`)
-        options = rewrite.in_effect(config_file)
+        # the options as the compiler reads them, which it builds the project under
+        # (`_compiled_extends`)
         compiled = rewrite.in_effect(config_file, extended)
         own = None if compiled is None else compiled.tried
         todo += [(ref.parent, ref, project) for ref in _references(config_file)]
-        # a config the rewrite cannot read it leaves as it is (`in_effect`)
-        left = not paths or config_file not in patched or options is None
+        # and, for a config the rewrite patches, as the rewrite reads them, each `extends`
+        # entry found by its path, which it writes its aliases over; one it cannot read it
+        # leaves as it is (`in_effect`)
+        options = rewrite.in_effect(config_file) if paths and config_file in patched else None
+        left = options is None
         if not left:
             if compiled is not None:  # the compiler tries its own suffixes on the aliases
                 options = options._replace(suffixes=compiled.suffixes)

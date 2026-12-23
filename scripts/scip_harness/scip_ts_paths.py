@@ -682,8 +682,9 @@ def in_effect(
     that does not exist, such as the one the harness generates for a member with none,
     sets none but `nodenext` resolution, as the harness writes it
     (`run_typescript_delta.sh`). None where `config`, or a config of its chain, cannot be
-    read (`_read`), which `_patch` then leaves as it is: its suffixes and aliases are
-    unknown."""
+    read (`_read`): its suffixes and aliases are unknown. Under the default lookup, by
+    which `_patch` reads the chain, `_patch` then leaves the config as it is; under
+    another, such as the compiler's, it can patch the config all the same."""
     if not os.path.isfile(config):
         return InEffect(None, config.parent, None, None, "nodenext", "nodenext", False)
     try:
