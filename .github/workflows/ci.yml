@@ -2475,8 +2475,8 @@ jobs:
             echo "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS=1"
             echo "LOOM_PG_ACQUIRE_WAIT_MS=5000"
           } >> "$GITHUB_ENV"
-      # pg_repack's client, which an erasure runs under the Postgres authority, of the build
-      # the container's extension is (integration-postgres's step).
+      # pg_repack's client, which an erasure runs under the Postgres authority, at the
+      # container extension's build, as integration-postgres installs it.
       - name: Install pg_repack of the server's major
         if: matrix.postgres
         env:

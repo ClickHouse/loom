@@ -747,7 +747,7 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
         tuple(r)
         for r in ch_client.query(
             """
-            SELECT user_id, content, is_saved, tombstoned_at IS NULL
+            SELECT user_id, content
             FROM loom.conversations
             WHERE org = {org:String} AND namespace = {ns:String}
               AND thread_id = {tid:String} AND msg_id = {mid:String}
@@ -760,21 +760,9 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
             },
         ).result_rows
     ]
-    said = f"{seed.entity} saved the vault code {seed.nonce_v}"
-    if pg.enabled():
-        # Under Postgres the saved state is the message's Postgres head; ClickHouse keeps
-        # the message under its writer.
-        from server.knowledge.store import pg_conversation_states
-
-        assert [(user, content) for user, content, _saved, _live in rows] == [(V, said)], rows
-        key = (seed.org, seed.ns, (seed.conversation_id, "a", msg["message_id"]))
-        head = _in_process.run(lambda: pg_conversation_states.read_by_keys([key])).get(key)
-        rows = (
-            []
-            if head is None
-            else [(head.user_id, said, head.is_saved, head.tombstoned_at is None)]
-        )
-    assert rows == [(V, said, True, True)], rows
+    # Either authority keeps the message here under its writer. Its saved state is V's
+    # `saved_status` above, which reads it where the authority holds it.
+    assert rows == [(V, f"{seed.entity} saved the vault code {seed.nonce_v}")], rows
 
 
 @pytest.mark.parametrize("other_user", ["*", V])
