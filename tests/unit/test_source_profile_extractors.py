@@ -118,6 +118,21 @@ def test_extractors_are_stored_one_row_each_in_profile_order() -> None:
     assert back.profile == p and back.version == 2
 
 
+def test_the_profile_row_holds_the_key_kinds_its_extractors_declare() -> None:
+    """A search's source filter reads them from the row. Fails when a key kind is left
+    out, repeated or out of order, a link or mention output is listed, or a decode keeps
+    them as a later build's key, which an apply would write back stale."""
+    keys = {**TICKET, "id": "ticket_keys", "output": [MENTION_OUTPUT, KEY_OUTPUT]}
+    codes = {**keys, "id": "codes", "output": [{**KEY_OUTPUT, "kind": "error_code"}]}
+    again = {**keys, "id": "ticket_keys_again"}
+    p = _profile(extractors=[TICKET, keys, codes, again])
+    rows = _rows(p)
+    profile_row = json.loads(next(r["value"] for r in rows if r["rule_id"] == "p_profile"))
+    assert profile_row["key_kinds"] == ["error_code", "ticket"] == profiles.key_kinds(p)
+    assert profiles.decode(rows).extra == {}
+    assert profiles.key_kinds(_profile(extractors=[TICKET])) == []
+
+
 def test_a_reference_row_that_does_not_decode_names_its_kind() -> None:
     rows = _rows(_profile(extractors=[TICKET]))
     for value in ("{}", '{"rule": "not json"}', '{"rule": "{\\"id\\": \\"x\\"}"}'):

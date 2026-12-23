@@ -797,7 +797,8 @@ its relation alone made strong.
 
 **Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
 registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
-switches, the field rules, the container rule, the version and the digest), `trust`
+switches, the field rules, the container rule, the version, the digest and the key kinds
+its extractors declare, `key_kinds`, which a search's source filter reads), `trust`
 (one row per entry, its position kept) and `reference` (one row per extractor, its
 canonical JSON and position), all in `PROFILE_RULE_KINDS`, which the exclusion reader
 skips. A source with no row of its id runs the defaults at version 0. A reader takes the
@@ -815,6 +816,17 @@ it cannot decode refuses an apply and a dry run (409 `profile_unreadable`, namin
 row), since a change merged over the defaults would drop what that row holds. A
 governance drop of the source writes its profile rows removed with its rules.
 
+**Search by key kind.** A kind in a search's `kinds` that the `key_kinds` of a readable
+active source's profile row hold is a key kind (`source_filter.resolve`): it keeps the
+sources that declare it, and every leg keeps the chunks whose `keys` hold one of
+`<kind>:<term>` for the query's terms (`exact_keys.kind_keys`, bound as `kind_keys`),
+which the exact-key leg ranks first. A filter of kinds Loom registers as source kinds
+reads no profile, since a key kind never takes their names. The declared kinds of a set
+of sources are read in one statement and kept 60 s (`key_outputs.declared_key_kinds`);
+an apply drops this replica's entries of the org. A key kind declared only where the
+caller cannot read selects nothing, as an unknown kind does, so no answer tells it
+exists, and a key kind with no term in the query is refused (`key_kind_needs_query`).
+
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,
 kept for the sync pass), and each derivation record keeps the profile version and a
@@ -827,19 +839,19 @@ no key output) is a write-path class (`WRITE_PATH_CLASSES`): only a write whose 
 row keeps the sync as its author keys an item's chunks, so a derive stamps it from the
 write that stored new chunks (`WriteContext.keys_digest`, empty when no key output keyed
 them) or from a check that compared them (`catch_up`'s `keys_checked`, for a head still
-at the revision checked), and otherwise keeps the record's own `keys` part. A copied part never forces a new
-record version, and a failed wave's `pending` record keeps the part its repair then
-copies: the failed write's digest, or for a write that stored no new chunks and for a
-catch-up, which rewrites none, the record's own. A change to an extractor whose outputs
-are all keys moves the `keys` digest alone, so it derives no stored copy again. `behind`
-marks a copy whose record's digest differs from the stored profile's for the classes
-this build derives (`derive_classes`), so a profile change derives unchanged copies
-again from their stored text; a class another build runs is not compared, nor the `keys`
-class, which a derive from stored text cannot bring current (`applied_classes` holds
-both), and a build that runs no class marks none behind. A profile row that does not
-decode, or a read of the profiles that fails, fails the wave, as a failed derive does; a
-store that cannot answer stops the turn's catch-up, and a row that does not decode
-defers that wave alone.
+at the revision checked), and otherwise keeps the record's own `keys` part. A copied
+part never forces a new record version, and a failed wave's `pending` record keeps the
+part its repair then copies: the failed write's digest, or for a write that stored no
+new chunks and for a catch-up, which rewrites none, the record's own. A change to an
+extractor whose outputs are all keys moves the `keys` digest alone, so it derives no
+stored copy again. `behind` marks a copy whose record's digest differs from the stored
+profile's for the classes this build derives (`derive_classes`), so a profile change
+derives unchanged copies again from their stored text; a class another build runs is not
+compared, nor the `keys` class, which a derive from stored text cannot bring current
+(`applied_classes` holds both), and a build that runs no class marks none behind. A
+profile row that does not decode, or a read of the profiles that fails, fails the wave,
+as a failed derive does; a store that cannot answer stops the turn's catch-up, and a row
+that does not decode defers that wave alone.
 
 A record a build before the profile writers wrote holds no digest, and the defaults'
 `links` digest is not empty, so the first turns after the upgrade mark every stored copy

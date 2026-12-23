@@ -209,7 +209,10 @@ An item whose text says `failed with error 62` gets a `mentions` link to
 `entity:error_code/62`, and the chunk that holds the match gets the key
 `error_code:62`. A match that spans two chunks keys the chunk it starts in, and one in
 the overlap of two chunks keys both. A value the text repeats is one match, so only the
-chunk where it first appears outside a hidden passage gets its key.
+chunk where it first appears outside a hidden passage gets its key. A search that sends
+the key kind in `kinds` looks the query's terms up as its keys, so `search.query` for
+`62` with `kinds: ["error_code"]` finds that item
+([searching by key kind](../features/knowledge.md#searching-by-key-kind)).
 
 - **Kinds.** A key kind is lowercase letters, digits and `_`, starting with a letter,
   as the profile's schema checks every kind, and at most 32 characters
@@ -223,9 +226,10 @@ chunk where it first appears outside a hidden passage gets its key.
   budget among themselves, in profile order, apart from the link and mention outputs,
   and your own rules among them read at most 8,192 characters of each item, as they do
   for links. A match past the limit, or past the budget or the characters read, gives
-  no key, and a match in a hidden passage takes none of the limit. An extractor whose outputs are all keys runs only in
-  a write that keys the item's chunks (see **When**), never in the derive, so it takes
-  none of the links' limit and `knowledge.source.list` counts no match of it.
+  no key, and a match in a hidden passage takes none of the limit. An extractor whose
+  outputs are all keys runs only in a write that keys the item's chunks (see **When**),
+  never in the derive, so it takes none of the links' limit and `knowledge.source.list`
+  counts no match of it.
 - **When.** An item's chunks are keyed, with the profile stored at that moment, by
   every write that leaves the sync as the item's author: the sync's own write, and a
   write that sends a synced item's text again unchanged, such as `loom rechunk` or

@@ -62,8 +62,9 @@ EXTRACTORS_MAX: Final = 512
 # row a trust entry and one row an extractor.
 PROFILE_ROWS_MAX: Final = 1 + TRUST_ENTRIES_MAX + EXTRACTORS_MAX
 FIELD_VALUES_MAX: Final = 100  # not a setting: the values one field rule reads of one item
-# The keys of the profile row beside the profile's own: its version and digest.
-_ROW_KEYS: Final = ("profile_version", "digest")
+# The keys of the profile row beside the profile's own: its version, its digest and the
+# key kinds its extractors declare (`key_kinds`), which a search's source filter reads.
+_ROW_KEYS: Final = ("profile_version", "digest", "key_kinds")
 # The profile fields each digest class covers; `trust` joins every class but `keys`.
 # The `extractors` class covers the effective extractors with a link or mention output
 # and the container rule (`_extractors_covered`), the `keys` class those with a key
@@ -357,6 +358,13 @@ def _keys_covered(p: SourceProfile, dump: Mapping[str, Any]) -> dict[str, Any] |
     return {"keys": keyed, "container": dump["container"]} if keyed else None
 
 
+def key_kinds(p: SourceProfile) -> list[str]:
+    """The key kinds the effective extractors of `p` declare in their key outputs,
+    sorted, each once: what the profile row holds for a search that names one in `kinds`."""
+    specs = extractor_specs(p.extractors, reference_rules.default_rules())
+    return sorted({o.kind for s in specs for o in s.rule.output if o.type == "key"})
+
+
 def digest_text(classes: Mapping[str, str]) -> str:
     """`class=hex;class=hex`, sorted by class, '' parts left out: a derivation record's."""
     return ";".join(f"{c}={d}" for c, d in sorted(classes.items()) if d)
@@ -442,10 +450,11 @@ def encode(
     p: SourceProfile, version: int, *, extra: Mapping[str, Any]
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """The rows of `p` at `version`, as (kind, rule id, value): the profile row, with the
-    keys of `extra` a later build wrote kept, then one trust row per entry, whose
-    `position` keeps the policy's order, which `decide` reads first match first, then one
-    reference row per extractor, its entry's canonical JSON under `rule` and its
-    `position` keeping the profile's order, which the per-item cap reads first first."""
+    keys of `extra` a later build wrote kept and the key kinds of its extractors
+    (`key_kinds`), then one trust row per entry, whose `position` keeps the policy's
+    order, which `decide` reads first match first, then one reference row per extractor,
+    its entry's canonical JSON under `rule` and its `position` keeping the profile's
+    order, which the per-item cap reads first first."""
     dump = p.model_dump(mode="json")
     row = {
         **extra,
@@ -455,6 +464,7 @@ def encode(
         "links": dump["links"],
         "container": dump["container"],
         "digest": digest(p),
+        "key_kinds": key_kinds(p),
     }
     trust = [
         (TRUST_KIND, trust_row_id(entry["id"]), {**entry, "position": i})

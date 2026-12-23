@@ -718,11 +718,13 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     row first (each rule's kind, id, version, hash and length before and after; never a
     rule's text), then the rows of the kinds this build runs at one version, the trust
     rows dropped from the policy and the rows another source of the name left written
-    removed (`_rows`). A merged profile equal to the stored one writes nothing, and a
-    stored row this build cannot read refuses it (`_stored`). Each item takes it when it
-    is derived again: at its next write, or at a sync turn that compares its stored copy
-    (`item_links_write.behind`)."""
-    # Imported here: the sources handlers import this module.
+    removed (`_rows`), and this replica's declared key kinds of the org dropped
+    (`key_outputs.forget_declared`). A merged profile equal to the stored one writes
+    nothing, and a stored row this build cannot read refuses it (`_stored`). Each item
+    takes it when it is derived again: at its next write, or at a sync turn that compares
+    its stored copy (`item_links_write.behind`)."""
+    # Imported here: the sources handlers and the key outputs module import this module.
+    from server.knowledge.app import key_outputs
     from server.knowledge.app import sources as source_ops
 
     await source_ops.require_source_admin(src.org, src.namespace, ADMIN_REASON)
@@ -754,6 +756,7 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             )
             row_version = await source_rules.rules_next_version(src.org, src.namespace, src.name)
             await source_rules.insert(_rows(src, rows, p, version, before, actor, row_version))
+    key_outputs.forget_declared(src.org)
     log.info(
         "source profile applied: source=%s version=%d digest=%s",
         src.source_id,
@@ -835,7 +838,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         specs = profiles.extractor_specs(candidate.extractors, reference_rules.default_rules())
         loaded = (
             await asyncio.to_thread(compiled_extractors, candidate)
-            if candidate.link_edges and candidate.extractors or any(s.emits_keys for s in specs)
+            if (candidate.link_edges and candidate.extractors) or any(s.emits_keys for s in specs)
             else NOT_LOADED
         )
         extractors = loaded.compiled

@@ -5,19 +5,23 @@ claim (`keyed`), through the one matcher (`key_spans`) the dry run (`rows_matche
 and a check of stored chunk keys (`document_keys`) read too.
 
 Keys never enter the embedding input, so a write that changes only keys reuses every
-stored vector.
+stored vector. A search that names a key kind in `kinds` keeps the sources whose
+profiles declare it (`declared_key_kinds`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from server.core.ch import query_step_tag
+from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import item_links_write, source_profile
-from server.knowledge.domain import extraction, hidden_text, item_keys
+from server.knowledge.domain import extraction, hidden_text, item_keys, reference_rules
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.extraction import CompiledExtractor
 from server.knowledge.domain.item_keys import KeyRun
@@ -25,18 +29,29 @@ from server.knowledge.domain.item_links import DeriveInput, ItemRef
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
     ProfileUnreadable,
+    SourceProfile,
     StoredProfile,
     class_digests,
+    extractor_specs,
 )
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, json_object
+from server.knowledge.store import source_rules
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
+
+# The key kinds each source's live profile declares, by (registration namespace, name),
+# for a set of sources: (org, their sorted (namespace, name, source id)).
+type _Declared = Mapping[tuple[str, str], frozenset[str]]
+_DECLARED: TtlCache[tuple[str, tuple[tuple[str, str, str], ...]], _Declared] = TtlCache(
+    60, name="knowledge.declared_key_kinds", maxsize=1_024
+)
 
 
 @dataclass(frozen=True, slots=True)
 class Keyed:
     """A write's chunks with the keys of its item's profile, and the `keys` digest of that
-    profile; '' for chunks no key output keyed, so the record names no `keys` part."""
+    profile; '' for chunks no key output keyed, or keyed without a key rule this build
+    does not run, so the record names no `keys` part."""
 
     chunks: list[Chunk]
     digest: str
@@ -116,11 +131,13 @@ async def keyed(
     """`chunks` with the key outputs of the item's source profile (`key_profile`;
     `item_keys.assign`), the passages `hidden` holds giving none, and the profile's
     `keys` digest, which the write's derive stamps on the item's record; with no
-    profile, `chunks` as they are, digest ''. A range check of a key output reads the
-    highest number stored in the item's container (`source_profile.known_numbers`, which
-    reads none when no key output checks a range). The extractors compile and match in
-    worker threads however short the text, as the derive's do, since a deployment's
-    rule may scan even a short text slowly."""
+    profile, `chunks` as they are, digest ''. The digest is '' too when this build does
+    not run an extractor of the profile with a key output (`_runs_every_key_rule`): the
+    record then reads behind on `keys`, so a build that runs it keys the item again. A
+    range check of a key output reads the highest number stored in the item's container
+    (`source_profile.known_numbers`, which reads none when no key output checks a
+    range). The extractors compile and match in worker threads however short the text,
+    as the derive's do, since a deployment's rule may scan even a short text slowly."""
     if profile is None:
         return Keyed(chunks, "")
     item, stored = profile.item, profile.stored
@@ -141,7 +158,18 @@ async def keyed(
         metadata=metadata,
     )
     spans, _ = await asyncio.to_thread(key_spans, stored, inp, hidden)
-    return Keyed(item_keys.assign(chunks, spans) if spans else chunks, profile.digest)
+    digest = profile.digest if _runs_every_key_rule(stored.profile, loaded) else ""
+    return Keyed(item_keys.assign(chunks, spans) if spans else chunks, digest)
+
+
+def _runs_every_key_rule(p: SourceProfile, loaded: source_profile.Loaded) -> bool:
+    """Whether this build runs every extractor of `p` with a key output: none of them is
+    `loaded.unloaded`, as a stored rule it cannot compile is."""
+    if not loaded.unloaded:
+        return True
+    unloaded = set(loaded.unloaded)
+    specs = extractor_specs(p.extractors, reference_rules.default_rules())
+    return not any(s.emits_keys and (s.origin, s.rule.id) in unloaded for s in specs)
 
 
 def _key_input(
@@ -199,7 +227,7 @@ def document_keys(
     stored `row` when a write keys them as the sync's, its hidden passages left out:
     the key outputs' keys its chunks hold once written under that profile, since each
     key reaches a chunk the insert keeps it on, none of a held value's
-    (`item_keys.assign`). None for an ingested file's row (`row.format`), whose chunks
+    (`item_keys.assign`). No key for an ingested file's row (`row.format`), whose chunks
     follow its blocks and hold only its artifact's keys, which these leave out. Pure:
     `extractors` is `source_profile.compiled_extractors(stored.profile).compiled` and
     `known_numbers` the highest numbers a range check reads (`source_profile.known_numbers`
@@ -219,3 +247,36 @@ def document_keys(
     )
     spans, _ = key_spans(stored, inp, hidden_text.row_ranges(row))
     return frozenset(s.key for s in spans)
+
+
+async def declared_key_kinds(org: str, sources: Iterable[KnowledgeSource]) -> _Declared:
+    """The key kinds the live profile of each of `sources` declares, by (registration
+    namespace, name), from the rows its own id wrote; a source that declares none is left
+    out. One statement for the set (`source_rules.declared_key_kinds`), kept 60 s, so a
+    search's source filter reads it at most once a minute for the sources it reads. A
+    profile applied on this replica drops the org's entries (`forget_declared`), and
+    another replica reads a new key kind within 60 s. A failed read raises and keeps
+    nothing."""
+    ids = tuple(sorted({(s.namespace, s.name, s.source_id) for s in sources}))
+    if not ids:
+        return {}
+    key = (org, ids)
+    found = _DECLARED.get(key, MISS)
+    if found is not MISS:
+        return found
+    generation, started = _DECLARED.generation, time.monotonic()
+    with query_step_tag("knowledge.source.key_kinds"):
+        rows = await source_rules.declared_key_kinds(org, [(ns, name) for ns, name, _ in ids])
+    owners = {(ns, name): source_id for ns, name, source_id in ids}
+    found = {
+        (ns, name): frozenset(kinds)
+        for ns, name, source_id, kinds in rows
+        if owners.get((ns, name)) == source_id
+    }
+    _DECLARED.put(key, found, generation=generation, started=started)
+    return found
+
+
+def forget_declared(org: str) -> None:
+    """Drop the org's declared key kinds (`declared_key_kinds`), after a profile apply."""
+    _DECLARED.pop_where(lambda key, _: key[0] == org)

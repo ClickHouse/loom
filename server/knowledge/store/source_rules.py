@@ -16,7 +16,12 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.source_profile import PROFILE_ROWS_MAX, PROFILE_RULE_KINDS
+from server.knowledge.domain.source_profile import (
+    PROFILE_KIND,
+    PROFILE_ROW_ID,
+    PROFILE_ROWS_MAX,
+    PROFILE_RULE_KINDS,
+)
 from server.knowledge.domain.source_rules import MAX_RULES, Rule
 from server.knowledge.domain.sources import KnowledgeSource
 
@@ -95,6 +100,38 @@ async def profile_rows(
             params={"org": org, "ns": namespace, "names": list(part), "kinds": list(kinds)},
         )
         out += [dict(r) for r in rows]
+    return out
+
+
+async def declared_key_kinds(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, list[str]]]:
+    """(namespace, name, source_id, key kinds) of each source among `keys` (namespace,
+    name) whose live profile row declares a key kind (`key_kinds`), with the source id
+    that wrote the row, over any number of namespaces: one statement for each list of
+    keys a parameter carries, which reads one row per source."""
+    client = ch or _default_client()
+    out: list[tuple[str, str, str, list[str]]] = []
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows = await client.query_all(
+            "SELECT namespace, source_name, toString(source_id) AS source_id, "
+            "JSONExtract(value, 'key_kinds', 'Array(String)') AS key_kinds "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND (namespace, source_name) IN {keys:Array(Tuple(String, String))} "
+            "AND kind = {kind:String} AND rule_id = {rule_id:String} AND state = 'active' "
+            "AND notEmpty(key_kinds) LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "keys": part,
+                "kind": PROFILE_KIND,
+                "rule_id": PROFILE_ROW_ID,
+                "limit": len(part),
+            },
+        )
+        out += [
+            (str(r["namespace"]), str(r["source_name"]), str(r["source_id"]), list(r["key_kinds"]))
+            for r in rows
+        ]
     return out
 
 

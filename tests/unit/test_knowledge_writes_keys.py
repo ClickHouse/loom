@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from server.cli.ops import _rewrite_body
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeBulkAddInput
 from server.knowledge.app import (
     document_effects,
@@ -37,7 +37,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import writes as kh
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.domain import hidden_text
+from server.knowledge.domain import hidden_text, reference_rules
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.item_links import ItemRef
 from server.knowledge.domain.source_profile import (
@@ -511,6 +511,31 @@ async def test_a_sync_write_keyed_by_no_profile_names_an_empty_digest(
         monkeypatch.setattr(source_profile, "for_item", reader)
         got = await _keyed("error 62")
         assert got.chunks == [Chunk(idx=0, text="error 62")] and got.digest == ""
+
+
+async def test_a_key_rule_this_build_cannot_compile_names_an_empty_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored key rule this build cannot compile, a later build's, keys nothing: the
+    rules it runs still key their matches, and the write names an empty `keys` digest,
+    so the record reads behind on `keys` for a build that runs the rule; a defect: the
+    profile's digest, which marks the record current on a rule the write never applied."""
+    later = {**ERROR_KEYS, "id": "later_codes", "pattern": r"\bcode (?P<code>[0-9]{1,4})\b"}
+    profile = SourceProfile.model_validate({"extractors": [ERROR_KEYS, later]})
+    _governed(monkeypatch, profile)
+    both = await _keyed("error 62 and code 7")
+    assert both.chunks[0].keys == ("error_code:62", "error_code:7")
+    assert both.digest == class_digests(profile, (KEYS_CLASS,))[KEYS_CLASS]
+    real = reference_rules.compiled_json
+
+    def compiled(rule_json: str, fields: frozenset[str]) -> Any:
+        if '"later_codes"' in rule_json:
+            raise ValidationError("a later release's rule")
+        return real(rule_json, fields)
+
+    monkeypatch.setattr(reference_rules, "compiled_json", compiled)
+    got = await _keyed("error 62 and code 7")
+    assert got.chunks[0].keys == ("error_code:62",) and got.digest == ""
 
 
 RANGED: dict[str, Any] = {

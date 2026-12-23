@@ -5167,9 +5167,10 @@ loom call knowledge.search query="deploy window" exclude_tags:='["draft","deprec
 `sources` on `knowledge.search` and `search.query` keeps the documents of the
 [sources](#document-sources) it names, by name, in every namespace the search reads,
 their [mirrored copies](#who-reads-a-sources-copies) included. `kinds` keeps those of the
-sources of these kinds (a source's `kind`); sent with `sources`, a source must be named and
-of a listed kind. A source a worker paused is still selected: pausing stops its syncs,
-not its documents.
+sources of these kinds (a source's `kind`), or the chunks that hold a term of the query
+under a [key kind](#searching-by-key-kind); sent with `sources`, a source must be named
+and of a listed kind. A source a worker paused is still selected: pausing stops its
+syncs, not its documents.
 
 ```bash
 loom call knowledge.search query="deploy window" sources:='["team-wiki"]'
@@ -5202,6 +5203,33 @@ A filtered search records no [knowledge gap](#knowledge-gaps), and `live_sources
 refused beside it. A server a release behind names `sources`, `kinds` and `date` in
 `ignored_args` and searches every source
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+#### Searching by key kind
+
+A kind in `kinds` that the profile of a readable source declares in an extractor's
+[key output](../guides/source-profiles.md#key-outputs), such as `error_code`, is a key
+kind: the search keeps the chunks of the sources that declare it which hold a term of
+the query as the key `<kind>:<term>`, and the exact-key leg ranks them. Each term is
+looked up lowercased, as a key stores its value, digits alone included, so a search for
+`62` under `error_code` finds the items whose text the extractor matched as error code
+62, and no item that only mentions 62 or holds error 621.
+
+```bash
+loom call search.query query=62 kinds:='["error_code"]'
+```
+
+- **A term is needed.** A key kind with a query that holds no term is refused with 422
+  `VALIDATION_FAILED`, `reason` `key_kind_needs_query` and `field` `kinds`.
+- **With other kinds and names.** A source kind sent beside a key kind keeps the
+  sources of that kind, and `sources` keeps the sources it names: a source must hold
+  each, and a kept chunk must hold one key of the key kinds sent.
+- **Who declares it.** A kind is a key kind when a profile of an active source of a
+  namespace the search reads declares it. A key kind declared only where the caller
+  cannot read is treated as a kind no source has: the search answers an empty page and
+  refuses nothing. A replica reads the declared key kinds at most once a minute, so a
+  new key kind reaches another replica within a minute of its apply.
+- **Sections.** On `search.query` the catalogue cards and the live sources are skipped
+  (`filtered_out`): neither holds keys to match.
 
 ### Link filters
 

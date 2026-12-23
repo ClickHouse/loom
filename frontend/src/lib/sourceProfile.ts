@@ -103,7 +103,7 @@ export interface ProfilePreview {
   items: PreviewItem[];
   totals: Record<string, number>;
   rules: Record<string, RuleChanges>;
-  /** An item, a link list, the matches or an item's keys were cut at their bound. */
+  /** An item, a link list or an item's keys were cut at their bound. */
   truncated: boolean;
 }
 
