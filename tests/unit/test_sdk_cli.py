@@ -413,8 +413,9 @@ def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire
 def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
     """Fails when the option changes standard output, when the id is printed without
     the option, when the printed id is not the response's, when a /path whose response
-    carries none prints one, when a refused call does not end with its id, or when
-    `--list` prints one."""
+    carries none prints one, when a refused call does not end with its id, when a
+    failure that carries no id prints one, when an id reaches the terminal with a control
+    character, or when `--list` prints one."""
     wire.request_id = "srv-7f3a"
     search = ["call", "memory.search", "query=deploy window", "--org", "acme"]
     path = ["call", "/v1/me/service_accounts"]
@@ -446,6 +447,19 @@ def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
         shown = capsys.readouterr()
         assert "request-id:" not in plain.err and plain.err.startswith("loom call: ")
         assert (shown.out, shown.err) == (plain.out, plain.err + "request-id: srv-7f3a\n")
+    # An id reaches the terminal with its control characters escaped.
+    wire.request_id = "srv\x1b[2J"
+    assert cli.main([*search, "--show-request-id"]) == 1
+    assert capsys.readouterr().err.endswith("request-id: srv\\x1b[2J\n")
+    # A refusal whose response carries no id ends with the id the call was sent with.
+    wire.request_id = None
+    for call in (search, path):
+        assert cli.main([*call, "--show-request-id"]) == 1
+        assert capsys.readouterr().err.endswith(f"request-id: {wire.headers[-1]['x-request-id']}\n")
+    # A failure before any request carries no id and prints none.
+    asked = len(wire.seen)
+    assert cli.main(["call", "//x", "--show-request-id"]) == 1
+    assert "request-id:" not in capsys.readouterr().err and len(wire.seen) == asked
     # `--list` reads the server's operations, here refused, and prints no request id.
     sent = len(wire.seen)
     assert cli.main(["call", "--list", "--show-request-id"]) == 0

@@ -564,8 +564,8 @@ against the audience; `--audience ''` calls it without one.
 
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
-`request-id: <id>` on standard error after the answer, or after the lines of a call
-that failed: the id a report of the failure names.
+`request-id: <id>` on standard error after the answer, and after the lines of a call
+that failed when the failure carries one: the id a report of the failure names.
 
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.
