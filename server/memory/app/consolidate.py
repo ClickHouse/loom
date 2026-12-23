@@ -24,6 +24,7 @@ from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import ChecksRequiredError, ValidationError, stored_caller_text
 from server.core.hashing import hash_text, sha256_value
+from server.core.naming import named
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
@@ -55,6 +56,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
+from server.memory.store import consolidation_runs
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -474,7 +476,7 @@ async def candidates(
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
     or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
     is naive UTC."""
-    named = sorted(set(keys))
+    asked_keys = sorted(set(keys))
     rows = await ch.query_all(
         _CONSOLIDATION_CANDIDATES_SQL,
         params={
@@ -486,7 +488,7 @@ async def candidates(
             "ids": list(ids),
             # The keys only narrow the read; `ids` selects the rows. Past one form field,
             # read by id.
-            "keys": named if fits(named) else [],
+            "keys": asked_keys if fits(asked_keys) else [],
             "limit": int(limit),
             "model": model,
             "unmerged": sorted(JUDGED_ALONE_TYPES),
@@ -1348,42 +1350,14 @@ async def handle_memory_consolidate(
 async def handle_consolidations_list(
     input: ConsolidationsListInput,
 ) -> ConsolidationsListOutput:
-    from server.core.ch import get_client
-
-    ch = get_client()
-    rows = await ch.query_all(
-        """
-        SELECT
-            toString(run_id)             AS run_id,
-            memory_type,
-            arrayMap(x -> toString(x), source_memory_ids) AS source_memory_ids,
-            source_memory_keys,
-            cluster_size,
-            cluster_cohesion,
-            toString(coalesce(
-                output_memory_id,
-                toUUID('00000000-0000-0000-0000-000000000000')
-            )) AS output_memory_id,
-            output_memory_key,
-            llm_provider,
-            llm_model,
-            tokens_in,
-            tokens_out,
-            duration_ms,
-            CAST(status AS String)       AS status,
-            failure_reason,
-            toString(ran_at)             AS ran_at
-        FROM loom.consolidation_runs
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-        ORDER BY ran_at DESC
-        LIMIT {lim:UInt32}
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "lim": int(input.limit),
-        },
+    """The namespace's runs, newest first, kept to `agent` and `user_id` where they name
+    one: `*`, `-` and '' name none."""
+    rows = await consolidation_runs.runs(
+        input.org,
+        input.namespace,
+        agent=named(input.agent, wildcard=True),
+        user_id=named(input.user_id, wildcard=True),
+        limit=input.limit,
     )
     out = [
         ConsolidationRunRow(**{**r, "failure_reason": _shown_failure(str(r["failure_reason"]))})

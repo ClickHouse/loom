@@ -1549,7 +1549,7 @@ class CodeSettings(BaseModel):
     # (one per entry).
     code_repos_root: str = "var/code_repos/self"
     # Numeric gid of the prepared var/code_repos: mirror and checkout directories in it 2770,
-    # locks 0660, server and `loom code` umask 007. Unset: 0700, 0600, the caller's umask.
+    # locks 0640, server and `loom code` umask 007. Unset: 0700, 0600, the caller's umask.
     code_repos_shared_gid: int | None = Field(default=None, ge=0)
     # Active self-service entries per org (branches count); past it the add
     # refuses with a message.
@@ -8451,10 +8451,11 @@ class StorageSettings(BaseModel):
     # commit queued behind a migration's ALTER waits. A memory with more revisions is a
     # page of its own, and a user page also scans the consolidated heads of those
     # namespaces. It also bounds a page of a user erasure's principal rewrite
-    # (`pg_memory_principals.scrub`): the heads of any writer, and as many commits, that one
-    # transaction rewrites while holding those heads' locks, so a commit of one of them
-    # waits for that page, and each page is followed by a wait for the publishers that
-    # may still send a row it rewrote.
+    # (`pg_memory_principals.scrub`) and of its rewrite of the user's name on documents
+    # (`document_people.scrub`): the heads of any writer, and as many commits or owed
+    # document rows, that one transaction rewrites while holding those heads' locks, so a
+    # commit of one of them waits for that page, and each page is followed by a wait for
+    # the publishers that may still send a row it rewrote.
     pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----

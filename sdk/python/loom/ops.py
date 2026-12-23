@@ -2455,6 +2455,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "context.fetch": OpSpec(
         "context.fetch",
@@ -8663,6 +8664,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
     "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
+    "memory.import": {"entries[].valid_to": "valid_to_written"},
     "memory.search": {
         "exclude_tags": "",
         "since": "",
@@ -16103,7 +16105,7 @@ class ConnectionEntry(TypedDict, total=False):
 
 
 class ConsolidationsListInput(TypedDict, total=False):
-    "Namespace-scoped consolidation-run history. agent + user_id are"
+    "A namespace's consolidation runs, newest first."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -16119,7 +16121,7 @@ class ConsolidationsListInput(TypedDict, total=False):
 
 
 class ConsolidationsListBody(TypedDict, total=False):
-    "Namespace-scoped consolidation-run history. agent + user_id are"
+    "A namespace's consolidation runs, newest first."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -33034,6 +33036,7 @@ class MemoryImportEntry(TypedDict, total=False):
     value: Required[str]
     tags: NotRequired[list[str]]
     valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
     source_trace: NotRequired[str]
     category: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
@@ -33056,6 +33059,7 @@ class MemoryImportOutput(TypedDict, total=False):
     totals: Required["MemoryImportTotals"]
     results: Required[list["MemoryImportResult"]]
     dry_run: NotRequired[bool]
+    valid_to_written: NotRequired[Optional[int]]
 
 
 class MemoryImportTotals(TypedDict, total=False):
@@ -33088,6 +33092,7 @@ class MemoryImportResult(TypedDict, total=False):
             "proposed",
             "revised",
             "sensitivity_kept",
+            "valid_to_kept",
             "repeated",
             "unknown",
             "duplicate",

@@ -676,6 +676,7 @@ module ClickHouse
         "memory.demonstrate" => { "page" => "", "audience" => "audience" }.freeze,
         "memory.for_file" => { "include_documents" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.get" => { "include_embedding_models" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
+        "memory.import" => { "entries[].valid_to" => "valid_to_written" }.freeze,
         "memory.search" => { "exclude_tags" => "", "since" => "", "tags_every" => "", "until" => "", "audience" => "audience" }.freeze,
         "memory.search_trace" => { "exclude_tags" => "", "tags_every" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,
@@ -1036,6 +1037,7 @@ module ClickHouse
       # The reads whose agent defaults to every agent's rows: Client#call sends "*"
       # there, not the bound agent, unless the input names one.
       EVERY_AGENT_OPS = [
+        "consolidations.list",
         "conversation.threads",
         "decision.precedents",
         "memory.ask",
@@ -1707,7 +1709,7 @@ module ClickHouse
       # The `consolidations.*` operations.
       class ConsolidationsOps < OpGroup
         # `consolidations.list` (viewer, read-only, experimental).
-        # Namespace-scoped consolidation-run history. agent + user_id are
+        # A namespace's consolidation runs, newest first.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("consolidations.list", body, fields, request_options)

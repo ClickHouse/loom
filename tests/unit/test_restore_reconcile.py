@@ -49,6 +49,7 @@ from server.memory.app import code_link_cursors, offload_restore
 from server.memory.store import restore_backlog
 from server.settings import settings
 from tests.unit import clickhouse_local
+from tests.unit._document_people_conn import HEADS, OWED, DocumentPeopleConn
 from tests.unit.clock_fake import ManualClock
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
@@ -3017,52 +3018,6 @@ def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_t
     assert bounds and not any(bounds.values())
 
 
-class _DocumentHeads:
-    """The Postgres authority's document heads and owed rows, as the connection
-    `scrub_pg_document_people` writes through: the locking read answers the heads that
-    name the user, and each `UPDATE` stands its third argument in for the name its
-    statement names, in the rows whose name was set before its fourth argument when
-    the statement carries that bound."""
-
-    def __init__(self, rows: dict[str, list[dict[str, Any]]]) -> None:
-        self.rows = rows
-
-    @contextlib.asynccontextmanager
-    async def transaction(self) -> AsyncIterator[None]:
-        yield
-
-    @staticmethod
-    def _named(row: dict[str, Any], key: str, spellings: list[str]) -> bool:
-        from server.erasure.store.predicates import PRINCIPAL_KINDS
-
-        return re.sub(PRINCIPAL_KINDS, "", str(row.get(key) or "")).lower() in spellings
-
-    async def fetch(self, sql: str, org: str, spellings: list[str], *args: Any) -> list[Any]:
-        if sql.startswith("SELECT namespace, source_uri FROM loom.knowledge_heads"):
-            heads = self.rows["loom.knowledge_heads"]
-            return [h for h in heads if any(self._named(h, k, spellings) for k in PERSON_COLUMNS)]
-        self._update(sql, spellings, *args)
-        return []
-
-    async def fetchval(self, sql: str, org: str, spellings: list[str], *args: Any) -> int:
-        return self._update(sql, spellings, *args)
-
-    def _update(self, sql: str, spellings: list[str], erased: str, *bound: datetime) -> int:
-        table = next(t for t in self.rows if f"UPDATE {t} " in sql)
-        (key,) = re.findall(r"jsonb_set\(row, '\{(\w+)\}'", sql)
-        set_at = re.findall(r"\(row->>'(\w+)'\)::timestamp < \$4", sql)
-        assert len(set_at) == len(bound)  # the bound and its argument go together
-        rewritten = 0
-        for row in self.rows[table]:
-            if not self._named(row, key, spellings):
-                continue
-            if bound and datetime.fromisoformat(row[set_at[0]]) >= bound[0]:
-                continue
-            row[key] = erased
-            rewritten += 1
-        return rewritten
-
-
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("column, set_at", PERSON_COLUMNS.items())
 def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_completed_in(
@@ -3074,8 +3029,8 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
     cover. A name set earlier is rewritten in both stores, and so is one set in that
     second, which the ledger's whole seconds cannot tell from one set before the
     completion. The step is the saga's own, over a kept local ClickHouse and the heads
-    above; the restored checkpoint names every other step, so the replay runs the name
-    rewrite alone."""
+    and owed rows of a `DocumentPeopleConn`; the restored checkpoint names every other
+    step, so the replay runs the name rewrite alone."""
     from server.auth import aliases
     from server.erasure.app import saga_steps
     from server.erasure.store import ledger, steps_pg
@@ -3105,21 +3060,21 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
         )
         return documents_repo.build_document_row(row)
 
-    def head(uri: str, at: datetime) -> dict[str, Any]:
+    def head(uri: str, at: datetime, **key: Any) -> dict[str, Any]:
         text = at.replace(microsecond=0).isoformat()  # whole seconds, as `encode_row` keeps a head
-        return {"namespace": "docs", "source_uri": uri, column: ana, set_at: text}
+        return {"namespace": "docs", "source_uri": uri, **key, column: ana, set_at: text}
 
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
     asyncio.run(ch.insert("loom.documents", [version(uri, at) for uri, at in stored.items()]))
-    heads = _DocumentHeads(
+    heads = DocumentPeopleConn(
         {
-            "loom.knowledge_heads": [head(uri, at) for uri, at in stored.items()],
-            "loom.knowledge_deliveries": [head(uri, at) for uri, at in stored.items()],
+            HEADS: [head(uri, at) for uri, at in stored.items()],
+            OWED: [head(uri, at, version=1) for uri, at in stored.items()],
         }
     )
 
     @contextlib.asynccontextmanager
-    async def dedicated(**kw: Any) -> AsyncIterator[_DocumentHeads]:
+    async def dedicated(**kw: Any) -> AsyncIterator[DocumentPeopleConn]:
         yield heads
 
     async def nothing(*a: Any, **kw: Any) -> None:

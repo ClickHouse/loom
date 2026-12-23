@@ -313,6 +313,10 @@ in ClickHouse as before.
     reads that list, as `loom memory-search --reviewed-only` does. A page parked by such
     a search carries the key `reviewed_only`; N-1 serves that page without reading the
     key and checks no review on it.
+    `consolidations.list`'s `agent` and `user_id` do not hold on an N-1 replica, which
+    lists the runs of every agent and user in the namespace and, since it declares both
+    fields, names neither in `ignored_args`: a caller cannot tell that answer from N's.
+    Nothing is stored, so a rollback leaves nothing behind.
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.
@@ -395,6 +399,16 @@ in ClickHouse as before.
     and Health → Sources says the server does not filter by state yet. N-1 refuses the
     cursor of a filtered page N wrote, so a client paging a filtered list across replicas
     starts again; N reads N-1's, which binds no filter. Nothing is stored.
+    `memory.import`'s `valid_to` is a field of each entry, which an N-1 replica drops
+    without naming it in `ignored_args`: it writes the entry with no end, so searches and
+    the context served to a session keep serving it, and its answer carries no
+    `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
+    raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
+    `stored` reads true, as it does for every op that is not read-only, and the error is
+    not retryable, since `retryable` follows `not stored`. A re-run on N
+    answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
+    the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
+    rollback leaves nothing N-1 cannot read.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -15821,7 +15835,26 @@ in ClickHouse as before.
      `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
      fields; the mixed-version gate does not check this rule.
 
-693. **`memory.get` names the embedding models holding a vector of the row**
+693. **A user erasure's rewrite of the user's name on documents keeps an owed row's
+     lease in its `fenced_until`** (`document_people.scrub` under the Postgres
+     authority; no migration, no step name): N rewrites the heads and owed rows in pages
+     of `pg_erasure_page_rows`, sets the `fenced_until` of each `loom.knowledge_deliveries`
+     row it rewrites to the lease it read (a parked row keeps its own), and before its
+     first page waits out the latest `fenced_until` of the org's knowledge deliveries.
+     N-1 writes no such value. It reads the column only where a removal of the delivery
+     (an erasure, a purge, a writer's take-back) waits out its publishers
+     (`pg.LEASE_LEFT_S`), which then waits no longer than the lease the rewrite read, and
+     where a hold keeps the later of it and now; a claim, a park and a publication of the
+     row are the same on both builds, and a park sets the column again. N-1's rewrite is
+     one transaction that reads no fence: an erasure whose step N stopped between a page
+     and its wait and N-1 resumes does not wait out that page's publishers, as before N,
+     and a version such a publisher lands is counted by the census and rewritten by the
+     next attempt. A rollback needs no step: each fence lies inside a lease that ends.
+     `tests/unit/test_erasure_document_people_pages.py` and
+     `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+696. **`memory.get` names the embedding models holding a vector of the row**
      (`include_embedding_models` in, `embedding_models` out; no migration, no stored
      form): N answers `embedding_models` on a read that sends `include_embedding_models`,
      from one keyed read of the row's `loom.memory_embeddings` rows under either
