@@ -9,8 +9,9 @@ stored text. One the store no longer has, or that renders other text now, reads
 `section`; so does one whose read failed on MAX_ATTEMPTS passes. A Meet export is
 mapped from its stored text: its time markers, or `section` when the text is not one
 Loom recognizes. A map never names a person a speaker erasure kept out of the namespace
-(`_suppressed_maps`), and its participants are stamped with their person identities
-before the insert (`discussion_writes.stamp`).
+or a meeting attendee on its attribution opt-out list (`_suppressed_maps`), and its
+participants are stamped with their person identities before the insert
+(`discussion_writes.stamp`).
 
 Each source is handled under its sync turn's lease, so the sync and the backfill never
 write one source at once, and its maps go in one insert. Its state (a cursor, the failed
@@ -53,7 +54,9 @@ from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain import recording_scope
+from server.knowledge.domain.attribution_optout import relabel
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
+from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -350,20 +353,23 @@ async def _suppressed_maps(
     src: KnowledgeSource, namespace: str, maps: list[tuple[PendingDoc, TurnMap]]
 ) -> _Suppressed:
     """`maps` after the speaker suppression of `src.namespace`
-    (docs/architecture/speaker-erasure.md). The backfill never changes a stored text, so a
-    map an entry changes is kept only when the text is the same without the person's turns
-    (their participant entry dropped); else it reads `section` and names no one. A held
-    document keeps its map as built, and a wait row has the release erase the turns. The
-    holds are those of `namespace`, for a mirrored source its mirror, which reads its
-    namespace's source targets. A document gone or written again since its map was built
-    stays pending. SuppressionUnreadable, HoldsUnreadable: the source fails the pass and
-    its maps stay pending."""
+    (docs/architecture/speaker-erasure.md), then its attribution opt-out list
+    (`discussion_writes.turn_optout`), as a sync write applies them. The backfill never
+    changes a stored text, so a map either changes is kept only when the text stays the
+    same (a person who never spoke loses only their participant entry); else it reads
+    `section` and names no one. A held document keeps its map as built for the
+    suppression, and a wait row has the release erase the turns. The holds are those of
+    `namespace`, for a mirrored source its mirror, which reads its namespace's source
+    targets. A document gone or written again since its map was built stays pending.
+    SuppressionUnreadable, HoldsUnreadable, OptOutUnreadable: the source fails the pass
+    and its maps stay pending."""
     # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
+    optout = await discussion_writes.turn_optout(src)
     out = _Suppressed(maps, suppression.applied_ids(suppress), [])
-    if not suppress.entries:
+    if not suppress.entries and optout.empty():
         return out
-    held = await legal_holds.held_set(src.org, namespace)
+    held = await legal_holds.held_set(src.org, namespace) if suppress.entries else EMPTY_HOLDS
     out.maps = []
     for start in range(0, len(maps), TEXT_BATCH):
         pass_context.check_stop()
@@ -394,12 +400,10 @@ async def _suppressed_maps(
             )
             if hold_ids:
                 out.held.append((row.source_uri, result, hold_ids))
-            if not result.entries or hold_ids:
-                out.maps.append((row, tm))
-            elif result.item.text == doc.content:
-                out.maps.append((row, result.item.turn_map))
-            else:
-                out.maps.append((row, _section(row)))
+            elif result.entries:
+                item = result.item
+            item, _ = relabel(item, optout)
+            out.maps.append((row, item.turn_map if item.text == doc.content else _section(row)))
     return out
 
 

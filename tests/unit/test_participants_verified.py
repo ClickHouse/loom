@@ -56,6 +56,22 @@ def test_a_meeting_store_row_is_verified_only_with_the_stores_user_id() -> None:
     ]
 
 
+def test_a_signed_in_row_is_kept_over_a_guest_row_of_the_same_email() -> None:
+    people = _participants_of(
+        [
+            {"id": "", "name": "Ana (guest)", "user_email": "ana@example.com"},
+            {"id": "", "name": "Ben Ode", "user_email": ""},
+            {"id": "u1", "name": "Ana Lima", "user_email": "ana@example.com"},
+            {"id": "u2", "name": "ben ode", "user_email": ""},
+            {"id": "u3", "name": "Ana L.", "user_email": "ana@example.com"},
+        ]
+    )
+    assert [(p.name, p.store_id, p.email_verified) for p in people] == [
+        ("Ana Lima", "u1", True),
+        ("ben ode", "u2", False),
+    ]
+
+
 def test_an_uploaded_transcripts_emails_stay_unverified() -> None:
     doc = {
         "participants": [{"name": "Ana Lima", "email": "ana@example.com"}],

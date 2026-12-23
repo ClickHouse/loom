@@ -37,17 +37,24 @@ BEN = replace(sw.BEN, email_verified=True)
 
 
 class Identified:
-    """Each `identify` call (its refs and scope), answering a verified email's key, and
-    the maps `write_item` handed to the document write."""
+    """Each `identify` call (its refs and scope) and the records map it was handed,
+    answering a verified email's key, and the maps `write_item` handed to the document
+    write."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[list[ParticipantRef], IdentityScope | None]] = []
+        self.linked: list[dict[str, tuple[str, ...]] | None] = []
         self.written: list[TurnMap] = []
 
         async def identify(
-            org: str, refs: Sequence[ParticipantRef], *, scope: IdentityScope | None
+            org: str,
+            refs: Sequence[ParticipantRef],
+            *,
+            scope: IdentityScope | None,
+            linked: dict[str, tuple[str, ...]] | None = None,
         ) -> list[PersonIdentity]:
             self.calls.append((list(refs), scope))
+            self.linked.append(linked)
             return [
                 PersonIdentity((f"key-{r.email}",), frozenset({"email"}))
                 if r.email_verified
@@ -67,8 +74,8 @@ class Identified:
 
         monkeypatch.setattr(source_sync, "write_document", write_document)
 
-    def names(self) -> list[list[str]]:
-        return [[r.name for r in refs] for refs, _ in self.calls]
+    def emails(self) -> list[list[str]]:
+        return [[r.email for r in refs] for refs, _ in self.calls]
 
 
 def _item(*people: Participant) -> DiscussionItem:
@@ -88,7 +95,7 @@ async def test_a_write_stamps_after_the_suppression_in_the_sources_scope(
     await discussion_writes.write_item(SPEAKER_SRC, F, _item(ANA, BEN), ingested_format="t")
     [(refs, scope)] = ident.calls
     assert scope == IdentityScope("eng", "calls")
-    assert refs == [ParticipantRef("Ben Ode", "ben@acme.com", True, "", "")]
+    assert refs == [ParticipantRef("ben@acme.com", email_verified=True)]
     [tm] = ident.written
     assert [(p.name, p.person_keys) for p in tm.participants] == [
         ("Ben Ode", ("key-ben@acme.com",))
@@ -109,7 +116,7 @@ async def test_a_person_on_the_opt_out_list_is_never_identified(
     monkeypatch.setattr(source_sync, "write_document", write_document)
     ident.capture(monkeypatch)
     await discussion_writes.write_item(SPEAKER_SRC, F, _item(ANA, BEN), ingested_format="t")
-    assert ident.names() == [["Ben Ode"]]
+    assert ident.emails() == [["ben@acme.com"]]
     [tm] = ident.written
     assert [(p.name, p.person_keys) for p in tm.participants] == [
         ("Ben Ode", ("key-ben@acme.com",))
@@ -136,7 +143,7 @@ async def test_a_held_items_participants_are_stamped_like_any_other(
     ident.capture(monkeypatch)
     with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"other://doc": (9,)})):
         await discussion_writes.write_item(SPEAKER_SRC, F, _item(ANA, BEN), ingested_format="t")
-    assert ident.names() == [["Ana Ruiz", "Ben Ode"]]
+    assert ident.emails() == [["ana@acme.com", "ben@acme.com"]]
     [tm] = ident.written
     assert [p.person_keys for p in tm.participants] == [
         ("key-ana@acme.com",),
@@ -162,6 +169,37 @@ async def test_stamp_keeps_each_map_and_batches_the_participants(
     assert [replace(tm, participants=()) for tm in out] == [
         replace(tm, participants=()) for tm in maps
     ]
+
+
+async def test_only_an_upstream_author_id_may_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat member's id may link its record; a meeting store's user id never does, as
+    `Participant.upstream_id` says."""
+    ident = Identified(monkeypatch)
+    member = Participant("Ada", "", "U01ADA", store_kind="slack")
+    attendee = Participant("Ana Ruiz", "", "u1")
+    tm = replace(sw.meeting("zoom://m/1", []).turn_map, participants=(member, attendee))
+    await discussion_writes.stamp(SPEAKER_SRC, [tm])
+    [(refs, _)] = ident.calls
+    assert refs == [
+        ParticipantRef(store_id="U01ADA", linkable=True),
+        ParticipantRef(store_id="u1", linkable=False),
+    ]
+
+
+async def test_a_turns_writes_share_the_records_they_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every stamp of one sync turn hands identification the turn's records map, so a
+    member of many items is read once; a stamp outside a turn gets a map of its own."""
+    ident = Identified(monkeypatch)
+    tm = sw.meeting("zoom://m/1", [], (ANA,)).turn_map
+    with discussion_writes.turn_reads():
+        await discussion_writes.stamp(SPEAKER_SRC, [tm])
+        await discussion_writes.stamp(SPEAKER_SRC, [tm])
+    await discussion_writes.stamp(SPEAKER_SRC, [tm])
+    first, second, outside = ident.linked
+    assert first is second and outside is not first
+    assert first is not None and outside is not None
 
 
 async def test_a_recorded_map_keeps_its_keys_and_identifies_no_one(

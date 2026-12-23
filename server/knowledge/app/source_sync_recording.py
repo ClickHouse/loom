@@ -320,19 +320,18 @@ def _transcript_files(found: Mapping[str, Any] | None) -> list[Mapping[str, Any]
 
 def _participants_of(rows: Sequence[Mapping[str, Any]]) -> tuple[Participant, ...]:
     """The store's participant rows as people: an email lower-cased, deduplicated by
-    email, else by name (`normalize_name`); a row with neither is dropped. An email is
-    verified only on a row that carries the store's user id, an account the store
-    authenticated; any other row's email is unattested."""
+    email, else by name (`normalize_name`), the first row that carries the store's user id
+    kept, else the first row; a row with neither is dropped. An email is verified only on
+    a row that carries the store's user id, an account the store authenticated; any other
+    row's email is unattested."""
     people: dict[tuple[str, str], Participant] = {}
     for row in rows:
         name = str(row.get("name") or "").strip()[:NAME_CHARS]
         email = str(row.get("user_email") or "").strip().lower()
         user_id = str(row.get("id") or "")
         key = ("email", email) if email else ("name", normalize_name(name))
-        if key[1]:
-            people.setdefault(
-                key, Participant(name, email, user_id, email_verified=bool(email and user_id))
-            )
+        if key[1] and (key not in people or (user_id and not people[key].store_id)):
+            people[key] = Participant(name, email, user_id, email_verified=bool(email and user_id))
     return tuple(people.values())
 
 

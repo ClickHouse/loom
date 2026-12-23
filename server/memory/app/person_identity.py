@@ -48,14 +48,21 @@ async def identities_open() -> bool:
 
 
 async def identify(
-    org: str, refs: Sequence[ParticipantRef], *, scope: IdentityScope | None
+    org: str,
+    refs: Sequence[ParticipantRef],
+    *,
+    scope: IdentityScope | None,
+    linked: dict[str, tuple[str, ...]] | None = None,
 ) -> list[PersonIdentity]:
     """Each participant's person identity, in order: the key of its email when
     `email_verified`, then, with a `scope`, the keys of the record its own upstream id
     names in the scope's identity stream, at most PERSON_KEYS_MAX. A participant with
     neither is `()` and reads nothing. Every identity is `()` until the fleet runs
     PERSON_IDENTITY_MIGRATION, or while the entity key cannot load; a failed record read
-    leaves the emails' keys. ValueError past IDENTITIES_MAX refs: callers batch."""
+    leaves the emails' keys. `linked` is the store id -> record keys of the scope its
+    caller keeps across calls (a sync turn's): an id it holds is not read again, and each
+    id read is added, () for one no record links. ValueError past IDENTITIES_MAX refs:
+    callers batch."""
     if len(refs) > IDENTITIES_MAX:
         raise ValueError(f"identify takes at most {IDENTITIES_MAX} participants, not {len(refs)}")
     asked = [
@@ -69,17 +76,22 @@ async def identify(
     if held:
         counts[held] += len(asked)
     elif asked:
-        linked, unread = await _linked(org, scope, [refs[i] for i in asked if refs[i].linkable])
+        linked = {} if linked is None else linked
+        unread: set[str] = set()
+        if scope is not None:
+            ids = {refs[i].store_id for i in asked if refs[i].linkable}
+            unread = await _link(org, scope, ids, linked)
         for i in asked:
             r = refs[i]
+            links = r.linkable and scope is not None
             own = email_keys(org, [r.email]) if r.email_verified else []
-            found = linked.get(r.store_id, ()) if r.linkable else ()
+            found = linked.get(r.store_id, ()) if links else ()
             keys, cut = identity_keys(own, found)
             basis = frozenset(b for b, by in (("email", own), ("upstream_id", found)) if by)
             out[i] = PersonIdentity(keys, basis)
             counts.update(basis)
             counts["keys_cut"] += cut
-            if unread and r.linkable:
+            if links and r.store_id in unread:
                 counts["unavailable"] += 1
             elif not basis:
                 counts["none"] += 1
@@ -106,27 +118,27 @@ async def _held_back() -> str:
     return ""
 
 
-async def _linked(
-    org: str, scope: IdentityScope | None, refs: Sequence[ParticipantRef]
-) -> tuple[Mapping[str, tuple[str, ...]], bool]:
-    """Store id -> the keys of the person record the scope's identity stream keyed by it,
-    for `refs`' store ids, and whether that read failed. A namespace with no person kind
-    reads no record."""
-    if scope is None or not refs:
-        return {}, False
+async def _link(
+    org: str, scope: IdentityScope, store_ids: set[str], linked: dict[str, tuple[str, ...]]
+) -> set[str]:
+    """Reads into `linked` the keys of the person record the scope's identity stream keyed
+    by each of `store_ids` it lacks, () for one no record links; the ids whose read
+    failed, which it leaves out. A namespace with no person kind reads no record."""
+    wanted = sorted(store_ids - linked.keys())
+    if not wanted:
+        return set()
+    found: Mapping[str, tuple[str, ...]] = {}
     try:
         kinds = await load_entity_kinds(org, scope.namespace)
-        people = sorted(name for name, spec in kinds.items() if spec.person)
-        if not people:
-            return {}, False
-        found = await entity_records.store_id_records(
-            org,
-            scope.namespace,
-            people,
-            [r.store_id for r in refs],
-            origin=scope.origin,
-            history_days=settings.knowledge_entity_catalog_history_days,
-        )
+        if people := sorted(name for name, spec in kinds.items() if spec.person):
+            found = await entity_records.store_id_records(
+                org,
+                scope.namespace,
+                people,
+                wanted,
+                origin=scope.origin,
+                history_days=settings.knowledge_entity_catalog_history_days,
+            )
     except Exception as e:  # noqa: BLE001 — a record read must not fail a turn-map write
         log.warning(
             "person identities: the records of %s/%s unread: %s",
@@ -134,8 +146,9 @@ async def _linked(
             scope.namespace,
             error_summary(e),
         )
-        return {}, True
-    return found, False
+        return set(wanted)
+    linked.update((i, found.get(i, ())) for i in wanted)
+    return set()
 
 
 async def identify_principal(

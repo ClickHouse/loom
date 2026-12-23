@@ -265,17 +265,18 @@ A sync write identifies each participant by its own identifiers alone
   source's registration namespace (a mirrored source's too), live or retired within
   `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS`. A store id names an account only inside its
   store, so no other origin's record is read, and a record with names and no contact key
-  links nothing: a display name never identifies anyone.
+  links nothing: a display name never identifies anyone. A sync turn reads each store
+  id's record once, however many of its items the member is in.
 
 A participant keeps at most 16 keys, its email's first, and stores them sorted. A name, a
 turn label, an unverified email and a directory alias are never read, so a participant
 with no verified email and no linked record keeps its quoted name and no key.
 
-Only the writes that hold their source stamp identities: `discussion_writes.write_item`,
-after the speaker suppression and the attribution opt-out and before the document write,
-and the turn backfill, after its suppression and before its insert. A move's copy, a
-carried rewrite of the same text and an upload store the keys their map holds, so a moved
-copy never links through its new namespace's identity streams. Nothing is stamped until
+Only the writes that hold their source stamp identities, after the speaker suppression
+and the attribution opt-out: `discussion_writes.write_item`, before the document write,
+and the turn backfill, before its insert. A move's copy, a carried rewrite of the same
+text and an upload store the keys their map holds, so a moved copy never links through
+its new namespace's identity streams. Nothing is stamped until
 every live replica runs migration 395 (`person_identity.identities_open`), so every
 replica that may answer a speaker preview finds the keys. A map written before then holds
 no keys until its item is written again: nothing stamps stored maps afresh. A map is never

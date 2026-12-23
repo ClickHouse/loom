@@ -126,14 +126,13 @@ def _key(email: str) -> str:
 
 
 def ana(**over: Any) -> ParticipantRef:
-    fields: dict[str, Any] = {"name": "Ana Lima", "email": "ana@example.com"}
-    return ParticipantRef(**(fields | over))
+    return ParticipantRef(**({"email": "ana@example.com"} | over))
 
 
 def member(store_id: str, **over: Any) -> ParticipantRef:
-    return ParticipantRef(
-        **({"name": "Ada Ruiz", "store_id": store_id, "store_kind": "slack"} | over)
-    )
+    """A chat member: its store id an upstream author id."""
+    fields: dict[str, Any] = {"store_id": store_id, "linkable": True}
+    return ParticipantRef(**(fields | over))
 
 
 async def test_a_verified_email_gives_its_key_and_an_unverified_one_none(world: World) -> None:
@@ -180,7 +179,8 @@ async def test_an_email_and_a_linked_record_give_both_keys_counted_once_each(
     assert world.counter.by_basis() == {"email": 1, "upstream_id": 1}
 
 
-async def test_a_meeting_stores_user_id_links_nothing(world: World) -> None:
+async def test_a_store_id_that_is_no_upstream_author_id_links_nothing(world: World) -> None:
+    """A meeting store's user id: the speaker erasure does not match a participant by it."""
     world.records["u1"] = (_key("ana@example.com"),)
     [meeting] = await person_identity.identify(
         ORG, [ana(store_id="u1", email="", email_verified=False)], scope=SCOPE
@@ -190,12 +190,13 @@ async def test_a_meeting_stores_user_id_links_nothing(world: World) -> None:
 
 
 async def test_a_name_never_identifies_anyone(world: World) -> None:
-    """A store id whose record holds only the name `Ada Ruiz` links nothing, though
-    another record named `Ada Ruiz` holds a verified email; the store answers no keys for
-    a record with names only, and no name is ever sent to it."""
+    """A participant known only by the name `Ada Ruiz` hands identification no
+    identifier, and a store id whose record holds only that name links nothing, though
+    another record named `Ada Ruiz` holds a verified email: the store answers no keys for
+    a record with names only."""
     world.records["U02ADA"] = (_key("ada@example.com"),)
     by_name, named_only = await person_identity.identify(
-        ORG, [ParticipantRef("Ada Ruiz"), member("U01ADA")], scope=SCOPE
+        ORG, [ParticipantRef(), member("U01ADA")], scope=SCOPE
     )
     assert by_name == named_only == PersonIdentity()
     assert [r["store_ids"] for r in world.reads] == [["U01ADA"]]
@@ -244,7 +245,7 @@ async def test_before_the_fleet_runs_the_mark_nothing_is_identified_or_read(
     monkeypatch.setattr(entity_key, "ensure", no_key)
     world.records["U01ADA"] = (_key("ada@example.com"),)
     found = await person_identity.identify(
-        ORG, [ana(email_verified=True), member("U01ADA"), ParticipantRef("Bo")], scope=SCOPE
+        ORG, [ana(email_verified=True), member("U01ADA"), ParticipantRef()], scope=SCOPE
     )
     assert found == [PersonIdentity()] * 3
     assert world.reads == []
@@ -279,8 +280,37 @@ async def test_a_failed_record_read_keeps_the_own_emails_key(world: World) -> No
     assert world.counter.by_basis() == {"email": 1, "unavailable": 2}
 
 
+async def test_calls_that_share_their_records_read_each_store_id_once(world: World) -> None:
+    """A sync turn keeps what its writes read: an id it holds, linked or not, is not read
+    again."""
+    world.records["U01ADA"] = (_key("ada@example.com"),)
+    linked: dict[str, tuple[str, ...]] = {}
+    [first] = await person_identity.identify(ORG, [member("U01ADA")], scope=SCOPE, linked=linked)
+    again, bo = await person_identity.identify(
+        ORG, [member("U01ADA"), member("U02BO")], scope=SCOPE, linked=linked
+    )
+    assert first == again == PersonIdentity((_key("ada@example.com"),), frozenset({"upstream_id"}))
+    assert bo == PersonIdentity()
+    assert [r["store_ids"] for r in world.reads] == [["U01ADA"], ["U02BO"]]
+    assert linked == {"U01ADA": (_key("ada@example.com"),), "U02BO": ()}
+
+
+async def test_a_failed_record_read_is_not_kept(world: World) -> None:
+    world.records["U01ADA"] = (_key("ada@example.com"),)
+    world.fail_read = True
+    linked: dict[str, tuple[str, ...]] = {}
+    assert await person_identity.identify(ORG, [member("U01ADA")], scope=SCOPE, linked=linked) == [
+        PersonIdentity()
+    ]
+    assert linked == {}
+    world.fail_read = False
+    [ada] = await person_identity.identify(ORG, [member("U01ADA")], scope=SCOPE, linked=linked)
+    assert ada.keys == (_key("ada@example.com"),)
+    assert len(world.reads) == 2
+
+
 async def test_one_call_takes_at_most_its_bound(world: World) -> None:
-    refs = [ParticipantRef(f"p{i}") for i in range(IDENTITIES_MAX + 1)]
+    refs = [ParticipantRef()] * (IDENTITIES_MAX + 1)
     with pytest.raises(ValueError, match=str(IDENTITIES_MAX)):
         await person_identity.identify(ORG, refs, scope=SCOPE)
     assert len(await person_identity.identify(ORG, refs[:IDENTITIES_MAX], scope=SCOPE)) == (

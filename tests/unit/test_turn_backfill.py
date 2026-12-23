@@ -722,7 +722,9 @@ def test_a_maps_participants_are_stamped_after_the_suppression_and_before_the_in
         order.append("suppressed")
         return await suppressed(*args)
 
-    async def identify(org: str, refs: Any, *, scope: IdentityScope | None) -> Any:
+    async def identify(
+        org: str, refs: Any, *, scope: IdentityScope | None, linked: Any = None
+    ) -> Any:
         order.append(f"identify {scope} after {len(world.inserts)} inserts")
         return [PersonIdentity(("key-1",)) if r.email_verified else PersonIdentity() for r in refs]
 
@@ -1234,6 +1236,49 @@ async def test_a_mirrored_sources_unheld_copy_reads_section(
     src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
     out = await bf._suppressed_maps(src, MIRROR, [spoke])
     assert s.hold_reads == [MIRROR] and out.maps[0][1].time_precision == "section"
+
+
+def _stored(monkeypatch: pytest.MonkeyPatch, *docs: Any) -> list[tuple[PendingDoc, TurnMap]]:
+    """`docs` as the stored heads a check reads, and the walk's maps of them."""
+    by_uri = {d.source_uri: d for d in docs}
+
+    async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
+        return [by_uri[u].row for u in uris if u in by_uri]
+
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", get_many_by_uris)
+    return [(_pending(d), d.turn_map) for d in docs]
+
+
+async def test_the_opt_out_list_drops_a_silent_attendee_and_a_listed_speakers_map_reads_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace's attribution opt-out list applies as at a sync write, so no listed
+    person is stamped: an attendee who never spoke loses their participant entry, and a
+    map whose turns the list would relabel names no one, since the stored text stays."""
+    from tests.unit import speaker_world as sw
+    from tests.unit.test_discussion_writes import OptOuts
+
+    lists = OptOuts(monkeypatch)
+    silent = sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)])
+    spoke = sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    out = await bf._suppressed_maps(_speaker_src(), sw.NS, _stored(monkeypatch, silent, spoke))
+    [(_, kept), (_, section)] = out.maps
+    assert kept.time_precision == "turn" and kept.participants == (sw.BEN,)
+    assert section.time_precision == "section" and section.participants == ()
+    assert lists.reads == 1 and out.held == []
+
+
+async def test_an_unreadable_opt_out_list_fails_the_sources_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import attribution_optout
+    from tests.unit import speaker_world as sw
+    from tests.unit.test_discussion_writes import OptOuts
+
+    OptOuts(monkeypatch, unreadable=True)
+    maps = _stored(monkeypatch, sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)]))
+    with pytest.raises(attribution_optout.OptOutUnreadable):
+        await bf._suppressed_maps(_speaker_src(), sw.NS, maps)
 
 
 def test_an_erasure_registered_after_the_maps_were_built_writes_nothing_this_pass(

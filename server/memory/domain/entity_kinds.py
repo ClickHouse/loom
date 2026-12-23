@@ -337,11 +337,10 @@ def record_input(
         raise RecordRefused("key_invalid", "key")
     if contains_contact(k):
         raise RecordRefused("contact_in_clear", "key")
-    try:
-        own = address_of(kind, k)
-    except ValueError:
-        raise RecordRefused("key_invalid", "key") from None
-    k = own.removeprefix(f"{ENTITY_SCHEME}{kind}/")  # as its address holds it: a person's folded
+    stored = record_key(kind, k)
+    if stored is None:
+        raise RecordRefused("key_invalid", "key")
+    k, own = stored, f"{ENTITY_SCHEME}{kind}/{stored}"  # as its address holds it
     if _key_matcher(spec.key_pattern).fullmatch(k) is None:
         raise RecordRefused("key_invalid", "key")
     if len(partition) > PARTITION_CHARS_MAX:

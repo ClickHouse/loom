@@ -21,7 +21,6 @@ from typing import Final
 
 from server.core import keyed_hash
 from server.erasure.domain.person_hash import person_hash
-from server.knowledge.domain.discussion import UID_KINDS
 
 # schemas/migrations/395_person_identities.sql: no participant's identity is written
 # until every live replica runs it, and so finds the participants that hold the person's
@@ -38,22 +37,17 @@ IDENTITIES_MAX: Final = 500
 
 @dataclass(frozen=True, slots=True)
 class ParticipantRef:
-    """One participant as identification reads it: its own identifiers."""
+    """One participant as identification reads it: its own identifiers, never its name."""
 
-    name: str  # the quoted name; never read to identify
     email: str = ""  # lower-cased; '' when none
     # The composer's word that the upstream attests the address (a member directory, an
     # account the store authenticated), never what a file or a header claims.
     email_verified: bool = False
     store_id: str = ""  # the upstream account id; '' when none
-    store_kind: str = ""  # the source kind `store_id` is an upstream author id of
-
-    @property
-    def linkable(self) -> bool:
-        """Whether the store id may link the participant to a person record: an upstream
-        author id (its kind one of UID_KINDS), by which the speaker erasure matches the
-        participant, so every key it links goes with the participant."""
-        return bool(self.store_id) and self.store_kind in UID_KINDS
+    # Whether `store_id` may link the participant to a person record: an upstream author
+    # id (`Participant.upstream_id`), by which the speaker erasure matches the
+    # participant, so every key it links goes with the participant.
+    linkable: bool = False
 
 
 @dataclass(frozen=True, slots=True)

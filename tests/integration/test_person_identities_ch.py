@@ -1,107 +1,202 @@
-"""Person identities drawn on the real schema, in this process: a chat member whose own
-upstream id keys a person record of the source's identity stream gets that record's
-person keys, with its verified email's; a record holding names only, a record another
-origin keyed by the same id and a participant with a name alone give nothing.
+"""Person identities stamped at a sync write on the real schema, in this process
+(tests/fixtures/person_identities.json): a chat thread rendered from the workspace's
+member directory and a meeting map store the person key of the email they share, in the
+participants and in the row's `person_keys` column. The chat member whose own id keys a
+person record of the source's identity stream also gets that record's keys; a record
+holding names only, a record another origin keyed by the same id, an unverified email
+and a name alone give nothing. Nothing is stamped while a live replica runs a build
+before PERSON_IDENTITY_MIGRATION.
+
+The gate reads heartbeat rows the test gives `instances.read_live`: a stale replica's row
+written to the shared table would close every fleet gate of the deployment for its live
+window.
 
 A defect these fail on: a bind the server refuses (the kinds, the keys), a store id read
-that leaves out the origin, the namespace or the history window, and person keys that
-differ from the ones the record writer stores for the same email.
+that leaves out the origin, the namespace or the history window, person keys that differ
+from the ones the record writer stores for the same email, keys the participants JSON or
+the `person_keys` column drops, and a gate that stamps before every replica runs the
+migration.
 
 Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable, Iterator
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.auth import machines
-from server.core import keyed_hash
+from server.core import instances, keyed_hash
 from server.knowledge.app import item_links_write
+from server.knowledge.domain import slack
+from server.knowledge.domain.discussion import Participant, TurnMap
+from server.knowledge.store import discussion_turns, documents
 from server.memory.app import entity_records, person_identity
-from server.memory.domain.entity_kinds import EntitySpec, MatchKeySpec, record_input
-from server.memory.domain.person_identity import (
-    IdentityScope,
-    ParticipantRef,
-    PersonIdentity,
-    email_keys,
-)
+from server.memory.domain.entity_kinds import EntitySpec, record_input
+from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION, email_keys
 from server.memory.domain.provenance import cli_actor
-from tests.integration import _in_process
+from tests.integration import _in_process, _speakers
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
-NS = "people"
-KIND = "member"
-MEMBER = EntitySpec(
-    key_pattern="[A-Z0-9]{2,20}",
-    names=["name"],
-    match_keys=[MatchKeySpec(name="email", contact=True)],
-    person=True,
+FIXTURE = json.loads(
+    (Path(__file__).resolve().parents[1] / "fixtures" / "person_identities.json").read_text()
 )
+NS, KIND = FIXTURE["namespace"], FIXTURE["kind"]
+SPEC = EntitySpec.model_validate(FIXTURE["spec"])
 ACTOR = cli_actor("entity-import")
-SCOPE = IdentityScope(NS, "chat")
+Beat = Callable[..., None]
 
 
 @pytest.fixture
-def writable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fleet's and the link writers' gates open (their own tests check them) and a
-    test entity hash key, so no case draws the deployment's."""
+def heartbeats(monkeypatch: pytest.MonkeyPatch) -> Iterator[Beat]:
+    """Call it with each live replica's schema version: the heartbeat rows the fleet gate
+    reads, its kept answers dropped. The link writers' gate stays open (its own tests
+    check it), and a test entity hash key is set, so no case draws the deployment's."""
+    rows: list[dict[str, Any]] = []
+
+    async def read_live(_ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        return list(rows)
 
     async def opened(*_: Any) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    def beat(*versions: int) -> None:
+        rows[:] = [
+            {"instance_id": f"replica-{n}", "schema_version": v} for n, v in enumerate(versions)
+        ]
+        machines._fleet.clear()
+
+    monkeypatch.setattr(instances, "read_live", read_live)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    beat(instances.schema_version())
+    yield beat
+    machines._fleet.clear()
 
 
-async def _put(org: str, origin: str, key: str, **values: list[str]) -> None:
-    record = record_input(org, KIND, MEMBER, key=key, names=["Ada"], match_values=values)
-    out = await entity_records.put_records(
-        org, NS, KIND, origin, [record], actor=ACTOR, source_class="external"
-    )
-    assert out.written == 1, out
-
-
-def _member(store_id: str, email: str = "") -> ParticipantRef:
-    return ParticipantRef(
-        "Ada", email=email, email_verified=bool(email), store_id=store_id, store_kind="slack"
-    )
-
-
-@pytest.mark.usefixtures("writable")
-async def test_a_member_is_keyed_by_its_own_record_and_email_never_by_a_name(
-    ch_client: Any,
-) -> None:
-    org = unique_org("person-identities")
+def _register(ch_client: Any, org: str) -> None:
     ch_client.insert(
         "loom.namespace_ontology",
-        [[org, NS, "entity_type", KIND, "accepted", MEMBER.model_dump_json()]],
+        [[org, NS, "entity_type", KIND, "accepted", SPEC.model_dump_json()]],
         column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
     )
-    async with _in_process.stores():
-        await _put(org, SCOPE.origin, "U01ADA", email=["ada@example.com"])
-        await _put(org, SCOPE.origin, "U02NAMES")
-        await _put(org, "catalog:hr/list", "U03HR", email=["bea@example.com"])
-        got = await person_identity.identify(
-            org,
-            [
-                _member("U01ADA", "ada.l@example.org"),
-                _member("U02NAMES"),
-                _member("U03HR"),
-                ParticipantRef("Ada"),
-            ],
-            scope=SCOPE,
+
+
+async def _put_records(org: str) -> None:
+    for r in FIXTURE["records"]:
+        record = record_input(
+            org, KIND, SPEC, key=r["key"], names=r["names"], match_values=r.get("match_values")
         )
-    own = email_keys(org, ["ada.l@example.org"])
-    record = email_keys(org, ["ada@example.com"])
-    assert got == [
-        PersonIdentity(tuple(sorted({*own, *record})), frozenset({"email", "upstream_id"})),
-        PersonIdentity(),
-        PersonIdentity(),
-        PersonIdentity(),
+        out = await entity_records.put_records(
+            org, NS, KIND, r["origin"], [record], actor=ACTOR, source_class="external"
+        )
+        assert out.written == 1, out
+
+
+async def _chat_thread(org: str) -> str:
+    """A thread with one message of each member, rendered and written as the chat sync
+    writes one; its address."""
+    people = {
+        m["store_id"]: slack.Person(m["store_id"], m["name"], m["email"])
+        for m in FIXTURE["chat_members"]
+    }
+    ts = slack.ts_of(_speakers.START)
+    messages = [
+        {
+            "type": "message",
+            "ts": slack.ts_of(_speakers.START + timedelta(minutes=n)),
+            "thread_ts": ts,
+            "user": member,
+            "text": f"note {n} on the launch checklist",
+        }
+        for n, member in enumerate(people)
     ]
+    return await _speakers.rendered_thread(
+        _speakers.source(org, NS, "chat", "slack"),
+        messages,
+        people,
+        team="T0123ABCD",
+        channel="C0123ABCD",
+        channel_name="launch",
+    )
+
+
+async def _meeting(org: str) -> str:
+    src = _speakers.source(org, NS, "calls", "recording")
+    participants = [
+        Participant(p["name"], p["email"], p["store_id"], email_verified=p["email_verified"])
+        for p in FIXTURE["meeting_participants"]
+    ]
+    lines = [(p.name, f"point {n} of the review") for n, p in enumerate(participants)]
+    return await _speakers.meeting(src, "Launch review", lines, participants)
+
+
+async def _stored(ch_client: Any, org: str, uri: str) -> tuple[TurnMap, list[str]]:
+    """The map stored at the document's live revision, and its row's `person_keys`."""
+    doc = await documents.get_one(org, NS, uri)
+    assert doc is not None
+    key = (NS, uri, doc.revision)
+    tm = (await discussion_turns.turn_maps_many(org, [key], with_turns=False))[key]
+    [(keys,)] = ch_client.query(
+        "SELECT person_keys FROM loom.discussion_turns FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String} AND revision = {rev:UInt64}",
+        parameters={"org": org, "ns": NS, "uri": uri, "rev": doc.revision},
+    ).result_rows
+    return tm, list(keys)
+
+
+def _keys(p: Participant) -> tuple[str, bool, tuple[str, ...]]:
+    return p.store_id, p.email_verified, p.person_keys
+
+
+async def test_a_chat_thread_and_a_meeting_store_the_keys_of_the_email_they_share(
+    ch_client: Any, heartbeats: Beat
+) -> None:
+    org = unique_org("person-identities")
+    _register(ch_client, org)
+    async with _in_process.stores():
+        await _put_records(org)
+        chat, chat_keys = await _stored(ch_client, org, await _chat_thread(org))
+        meeting, meeting_keys = await _stored(ch_client, org, await _meeting(org))
+    [shared] = email_keys(org, ["ada@example.com"])
+    ada = tuple(email_keys(org, ["ada@example.com", "ada.ruiz@example.org"]))
+    # The directory's email and the member's own stream record; a record with names only
+    # and another origin's record of the same id give nothing.
+    assert [_keys(p) for p in chat.participants] == [
+        ("U01ADA", True, ada),
+        ("U02NAMES", False, ()),
+        ("U03BEA", False, ()),
+    ]
+    assert chat_keys == list(ada)
+    # A meeting store's user id links nothing; a guest's email is unverified.
+    assert [_keys(p) for p in meeting.participants] == [
+        ("meeting-user-1", True, (shared,)),
+        ("", False, ()),
+        ("", False, ()),
+    ]
+    assert meeting_keys == [shared]
+    assert shared in chat_keys
+
+
+async def test_nothing_is_stamped_while_a_replica_runs_an_older_build(
+    ch_client: Any, heartbeats: Beat
+) -> None:
+    org = unique_org("person-identities-gate")
+    _register(ch_client, org)
+    heartbeats(instances.schema_version(), PERSON_IDENTITY_MIGRATION - 1)
+    async with _in_process.stores():
+        await _put_records(org)
+        assert await person_identity.identities_open() is False
+        chat, chat_keys = await _stored(ch_client, org, await _chat_thread(org))
+        heartbeats(instances.schema_version(), PERSON_IDENTITY_MIGRATION)
+        assert await person_identity.identities_open() is True
+    assert [p.person_keys for p in chat.participants] == [(), (), ()]
+    assert chat.participants[0].email_verified and chat_keys == []
