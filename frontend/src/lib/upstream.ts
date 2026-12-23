@@ -562,9 +562,8 @@ export function rememberRow(memoryId: string, row: HitRow, by: RowSettle, server
   changed();
 }
 
-/** Forget the row's attestation: a revoke brings back the notes it settled. What an edit
- *  settled stays settled. */
-export function forgetRow(memoryId: string, row: HitRow): void {
+/** A revoke brings back the notes the attestation settled. What an edit settled stays settled. */
+export function forgetAttestation(memoryId: string, row: HitRow): void {
   wholeRows.attestation.delete(byId(memoryId));
   wholeRows.attestation.delete(byRow(row));
   changed();

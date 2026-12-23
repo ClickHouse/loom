@@ -181,7 +181,7 @@ import {
   editAlert,
   editLine,
   editNotSaved,
-  forgetRow,
+  forgetAttestation,
   lineNames,
   noLongerRestsOn,
   refusalLine,
@@ -1052,7 +1052,7 @@ export function MemoryInspector({
       // The settle memory follows, for a read that lags: a verify settles the row's upstream
       // notes, and a revoke brings back those it settled.
       if (detail.memory_id && hitRow) {
-        if (live) forgetRow(detail.memory_id, hitRow);
+        if (live) forgetAttestation(detail.memory_id, hitRow);
         else if (detail.upstream_changes?.length)
           rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       }
