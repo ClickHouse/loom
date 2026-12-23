@@ -3,9 +3,10 @@
 # uploaded through the same code.scip_ingest path as the C++ tier.
 #
 # A delta with a base indexes the window's changed .py files and the files
-# they import: a scip-pyrightconfig.json (pyright_window.py) includes only
-# them, and the converter's --changed-files filter bounds the upload to them.
-# A first run (no base) indexes the whole tree. Watermark: scip_commit_py
+# they import, directly or through other files: a scip-pyrightconfig.json
+# (pyright_window.py) includes only the changed files, and the converter's
+# --changed-files filter bounds the upload to them. A first run (no base)
+# indexes the whole tree. Watermark: scip_commit_py
 # (producer-scoped on apply; never touches the C++ scip_commit).
 #
 # Usage: run_python_delta.sh <checkout> <loom_url>

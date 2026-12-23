@@ -2,8 +2,8 @@
 scip-pyrightconfig.json that is the checkout's pyrightconfig.json with `include` set to
 the window's changed .py files, and the file is gone when the pass ends, failed or not. A
 first run reads the whole tree, as does a delta whose checkout has a config that selects
-the files itself. A window config a killed pass left behind is removed before the next
-pass indexes."""
+the files itself or excludes a changed file. A window config a killed pass left behind is
+removed before the next pass indexes."""
 
 from __future__ import annotations
 
@@ -157,16 +157,20 @@ def test_a_window_config_a_killed_pass_left_is_removed_before_indexing(
 
 
 @pytest.mark.parametrize(
-    ("name", "text"),
+    ("name", "text", "said"),
     [
-        (_WINDOW_CONFIG, '{"exclude": ["build"]}\n'),
-        ("pyrightconfig.json", '{"include": ["src"]}\n'),
-        ("pyrightconfig.json", '// the checkout\'s settings\n{"exclude": ["build"]}\n'),
+        (_WINDOW_CONFIG, '{"exclude": ["build"]}\n', f"has its own {_WINDOW_CONFIG}"),
+        ("pyrightconfig.json", '{"include": ["src"]}\n', "names an include"),
+        (
+            "pyrightconfig.json",
+            '// the checkout\'s settings\n{"exclude": ["build"]}\n',
+            "is not a plain JSON object",
+        ),
     ],
     ids=["own scip-pyrightconfig", "own include", "not plain JSON"],
 )
 def test_a_delta_whose_checkout_selects_its_files_reads_the_whole_tree(
-    tmp_path: Path, name: str, text: str
+    tmp_path: Path, name: str, text: str, said: str
 ) -> None:
     """A list of changed files cannot stand in for what the checkout's config selects:
     the pass reads its config untouched, as a first run does."""
@@ -174,12 +178,69 @@ def test_a_delta_whose_checkout_selects_its_files_reads_the_whole_tree(
     (t.repo / "src" / "a.py").write_text("x_a = 2\n")
     done = t.run(t.base, _commit(t.repo, "edit a"))
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "indexing the whole tree" in done.stdout
+    assert f"{said}: indexing the whole tree" in done.stdout
     assert t.indexed and (t.repo / name).read_text() == text
     if name == _WINDOW_CONFIG:
         assert t.seen.read_text() == text
     else:
         assert not t.seen.exists() and not t.left_behind
+
+
+@pytest.mark.parametrize(
+    ("config", "changed", "excluded"),
+    [
+        (None, "build_tools/helpers.py", True),
+        ('{"exclude": ["vendor"]}', "vendor/pkg/mod.py", True),
+        ('{"exclude": ["./src/**/gen?"]}', "src/deep/er/gen1/mod.py", True),
+        ('{"extraPaths": ["lib"]}', ".github/scripts/release.py", True),
+        ('{"exclude": ["vendor"]}', "vendored/mod.py", False),
+    ],
+    ids=["harness's exclude", "own exclude", "wildcards", "pyright's default", "beside one"],
+)
+def test_a_delta_that_changes_an_excluded_file_reads_the_whole_tree(
+    tmp_path: Path, config: str | None, changed: str, excluded: bool
+) -> None:
+    """scip-python leaves an excluded file out of `include`, while a whole-tree pass
+    indexes it when a file it indexes imports it: the window would keep the file's old
+    rows. A config that names no exclude gets pyright's defaults."""
+    t = _Tree(tmp_path, {"pyrightconfig.json": config} if config else None)
+    path = t.repo / changed
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x = 2\n")
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    done = t.run(t.base, _commit(t.repo, f"edit a and {changed}"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert t.indexed and not t.left_behind
+    if excluded:
+        assert f"{changed} lies under an exclude entry: indexing the whole tree" in done.stdout
+        assert not t.seen.exists()
+    else:
+        assert _window_config(t.seen.read_text())["include"] == ["src/a.py", changed]
+
+
+def test_a_linked_pyrightconfig_reads_the_whole_tree_and_says_why(tmp_path: Path) -> None:
+    t = _Tree(tmp_path, {"pyright.json": '{"exclude": ["build"]}\n'})
+    (t.repo / "pyrightconfig.json").symlink_to("pyright.json")
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    done = t.run(t.base, _commit(t.repo, "link the config, edit a"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "pyrightconfig.json is a link, unreadable or too large" in done.stdout
+    assert t.indexed and not t.seen.exists() and not t.left_behind
+
+
+def test_an_unknown_action_is_refused_and_removes_nothing(tmp_path: Path) -> None:
+    t = _Tree(tmp_path)
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    assert t.run(t.base, _commit(t.repo, "edit a")).returncode == 0
+    (t.repo / _WINDOW_CONFIG).write_text(t.seen.read_text())
+    done = subprocess.run(
+        [sys.executable, str(_HARNESS / "pyright_window.py"), "wrte", str(t.repo), str(t.seen)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 2 and "usage" in done.stderr
+    assert t.left_behind
 
 
 def test_a_delete_only_window_writes_the_empty_index_and_no_config(tmp_path: Path) -> None:

@@ -2359,6 +2359,13 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
+Before rolling back to a build whose Python tier indexes every delta over the whole
+tree, stop every process of the newer build and delete from each Python tier checkout a
+`scip-pyrightconfig.json` whose first line is
+`// written by run_python_delta.sh for one window and removed when the pass ends`: a
+pass killed by its timeout leaves one, and the older build reads it and indexes only
+that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rule 715).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set
