@@ -463,12 +463,37 @@ def test_a_text_delta_never_writes_into_a_reasoning_block() -> None:
         )
 
 
-def test_a_turn_sent_back_as_its_blocks_is_measured_by_them() -> None:
-    call = model.ToolCall("toolu-1", "loom_memory_get", json.dumps(TOOL_USE["input"]))
-    turn = {"role": "assistant", "content": "", "provider_blocks": [THINKING, TOOL_USE]}
-    # The blocks hold the call; its `tool_calls` copy, which the route does not send, is
-    # not counted again.
-    assert agent._size([{**turn, "tool_calls": [call.wire()]}], []) == agent._size([turn], [])
+@pytest.mark.parametrize("reasoned", [False, True])
+def test_a_call_outside_the_plan_ends_the_answer_as_one_before_its_arguments_are_read(
+    monkeypatch: pytest.MonkeyPatch, reasoned: bool
+) -> None:
+    """With or without reasoning before it, a call of a tool the answer was not offered
+    ends it as `tool_outside_plan`, the sign that text a tool returned chose the call, even
+    when its arguments do not parse."""
+    thinking = (
+        {"type": "thinking", "thinking": ""},
+        [{"type": "signature_delta", "signature": THINKING["signature"]}],
+    )
+    call = (
+        {**TOOL_USE, "name": "loom_memory_delete", "input": {}},
+        [{"type": "input_json_delta", "partial_json": '{"memory_key": '}],
+    )
+    wire = Wire(_anthropic(*([thinking] if reasoned else []), call, stop="tool_use"))
+    _, events = _stream(monkeypatch, wire)
+    assert events[-1]["error"]["reason"] == "tool_outside_plan"
+
+
+def test_a_turn_sent_back_is_measured_with_its_reasoning_and_each_call_once() -> None:
+    call = model.ToolCall(TOOL_USE["id"], TOOL_USE["name"], json.dumps(TOOL_USE["input"]))
+    plain = {"role": "assistant", "content": "", "tool_calls": [call.wire()]}
+    reasoned = {**plain, "provider_blocks": [THINKING, {"type": "tool_use", "id": call.id}]}
+    # Never less than the route sends for it, and its call is counted once whole: the
+    # blocks keep only its place.
+    sent = agent_http.anthropic_messages([reasoned])
+    assert sent == [{"role": "assistant", "content": [THINKING, TOOL_USE]}]
+    assert agent._size([reasoned], []) >= len(json.dumps(sent).encode())
+    grown = agent._size([reasoned], []) - agent._size([plain], [])
+    assert len(json.dumps(THINKING)) < grown < len(json.dumps([THINKING, TOOL_USE]))
 
 
 # ---- reasoning tokens

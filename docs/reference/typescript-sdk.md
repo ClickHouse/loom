@@ -332,9 +332,9 @@ reported one
 `effortApplied`, whether a model turn was sent with a reasoning effort and false from a
 server that does not send it, and `turnKeyChecked`;
 [how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
-server), and `historyUsed`, what the server did with `history` to
-fit its budget (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the
-turns that hold text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
+server), and `historyUsed`, what the server did with `history` to fit its budget
+(`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the turns that hold
+text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
 server). Each `history` turn (`AssistantTurn`) may carry a display `name` (at most 64
 characters) and a `speaker` (`asker`, `person`, `bot` or `assistant`), labels the model
 reads as data, never identity. The server fits `history` into a budget counted in UTF-8
@@ -343,12 +343,11 @@ characters, a hint the model is told, and `effort` for how hard the model reason
 (`"low"`, `"medium"` or `"high"`, where the provider takes an effort; absent takes the
 deployment's [reasoning effort](../architecture/assistant.md#reasoning-effort)). All three
 are sent in the body's `loom` object, and `ignoredArgs` names the options the server did
-not read. `turnKey` names the question (1
-to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat with the same key while that
-answer runs, or after it completed, throws `AnswerAlreadyStarted` with `reason`
-(`running` or `completed`) and the first answer's `runId`
-([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
-sends no completion, so with `completion` null they may not have been read. The live
+not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`):
+a repeat with the same key while that answer runs, or after it completed, throws
+`AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
+`runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
+options sends no completion, so with `completion` null they may not have been read. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same

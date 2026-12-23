@@ -1,9 +1,10 @@
 """`assistant_provider_compaction` lets the anthropic provider clear old tool results from
 its context; every other route sends its requests as they are. Citations still verify
 against Loom's own receipts, a provider citation counted over the search results the
-clearing left names the result with its address whose cited blocks hold its quote, and a
-repeat of a call from an earlier turn carries that call's result, which the model may no
-longer see (docs/architecture/assistant.md#provider-side-clearing)."""
+clearing left names the result with its address whose cited blocks hold its quote (with
+clearing off, the result at its index), and a repeat of a call from an earlier turn
+carries that call's result, which the model may no longer see
+(docs/architecture/assistant.md#provider-side-clearing)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,13 @@ from tests.unit._assistant_script import Turn, run_answer
 MESSAGES = [{"role": "system", "content": "rules"}, {"role": "user", "content": "question"}]
 BETA = "context-management-2025-06-27"
 SEARCH = "loom_memory_search"
+# The route that clears (`CLEARING_PROVIDERS`), priced for the answer's reservations.
+ANTHROPIC = {
+    "assistant_provider": "anthropic",
+    "assistant_model": "claude-haiku-4-5",
+    "assistant_price_model": "claude-haiku-4-5",
+    "assistant_answer_ceiling_usd": 5.0,
+}
 FREEZE = {"memory_key": "policy/deploy/freeze", "version": 12, "value": "Fridays"}
 CITATIONS = json.loads(
     (Path(__file__).parent / "fixtures" / "assistant_citation_streams.json").read_text("utf-8")
@@ -147,10 +155,7 @@ def _cited(monkeypatch: pytest.MonkeyPatch, *, clearing: bool) -> Any:
             "Deploys freeze on Fridays [memory:policy/deploy/freeze@v12].",
         ],
         tools_answer=answer,
-        assistant_provider="anthropic",
-        assistant_model="claude-haiku-4-5",
-        assistant_price_model="claude-haiku-4-5",
-        assistant_answer_ceiling_usd=5.0,
+        **ANTHROPIC,
         assistant_provider_compaction=clearing,
     )
 
@@ -165,6 +170,26 @@ def test_with_clearing_on_a_citation_still_verifies_against_loom_s_receipts(
     repeat = answer.state.calls[-1]
     assert (repeat.outcome, repeat.receipt) == ("repeat", None)
     assert repeat.result == {"repeat_of": "call-1-0", "result": {"results": [FREEZE]}}
+
+
+def test_a_repeat_of_a_call_of_the_same_turn_names_the_call_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call it repeats is not yet kept when the turn's calls are checked, and its
+    result goes to the model in the same turn as the repeat."""
+    answer, _ = run_answer(
+        monkeypatch,
+        "hi",
+        turns=[
+            Turn(calls=[(SEARCH, {"query": "freeze"}), (SEARCH, {"query": "Freeze"})]),
+            "Nothing stored in Loom answers this.",
+        ],
+        **ANTHROPIC,
+        assistant_provider_compaction=True,
+    )
+    first, repeat = answer.state.calls[-2:]
+    assert (first.call_id, first.outcome) == ("call-1-0", "ok")
+    assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": "call-1-0"})
 
 
 @pytest.mark.parametrize(("clearing", "provider"), [(False, "anthropic"), (True, "openai")])
@@ -212,9 +237,16 @@ def _result(name: str) -> model.SearchResult:
 
 
 def _parsed(
-    results: list[model.SearchResult], index: int, source: str, cited: str = "shipping text"
+    results: list[model.SearchResult],
+    index: int,
+    source: str,
+    cited: str = "shipping text",
+    *,
+    clearing: bool = True,
 ) -> model.Turn:
-    turn = model.Turn()
+    """A text turn citing as `_citing` says, parsed against `results` on a request that
+    let the provider clear old tool results unless `clearing` is off."""
+    turn = model.Turn(clear_tool_results=clearing)
     parser = agent_http.AnthropicStream(turn, results)
     for frame in _citing(index, source, cited):
         turn.text += parser.feed(frame)
@@ -243,22 +275,36 @@ def test_a_span_never_names_a_result_before_its_index() -> None:
     assert span.result is results[1]
 
 
+# A search hit of the shipping page and a later read of the whole page, one address.
+HIT = model.SearchResult("kb://shipping.md", "shipping", ("ships in two days",), "[hit]")
+PAGE = model.SearchResult("kb://shipping.md", "shipping", ("whole page text",), "[page]")
+
+
 def test_a_span_names_the_result_of_its_address_whose_blocks_hold_its_quote() -> None:
     """A cleared read of the span's address can stand at its index: of the results with
     that address, the span names the one that holds what it quotes."""
-    hit = model.SearchResult("kb://shipping.md", "shipping", ("ships in two days",), "[hit]")
-    page = model.SearchResult("kb://shipping.md", "shipping", ("whole page text",), "[page]")
-    turn = _parsed([hit, page], 0, "kb://shipping.md", "Whole  PAGE text")
+    turn = _parsed([HIT, PAGE], 0, "kb://shipping.md", "Whole  PAGE text")
     (span,) = turn.citations
-    assert span.result is page
+    assert span.result is PAGE
     assert turn.text.endswith(" [page]")
 
 
 def test_a_span_whose_quote_no_result_holds_names_the_first_of_its_address() -> None:
-    hit = model.SearchResult("kb://shipping.md", "shipping", ("ships in two days",), "[hit]")
-    page = model.SearchResult("kb://shipping.md", "shipping", ("whole page text",), "[page]")
-    (span,) = _parsed([hit, page], 0, "kb://shipping.md", "returns text").citations
-    assert span.result is hit
+    (span,) = _parsed([HIT, PAGE], 0, "kb://shipping.md", "returns text").citations
+    assert span.result is HIT
+
+
+def test_without_clearing_a_span_names_the_result_at_its_index() -> None:
+    """The provider counts the request's search results: neither a later read of the
+    span's address that holds its quote nor a later result with its address is named, and
+    the result at its index then fails the check."""
+    (span,) = _parsed(
+        [HIT, PAGE], 0, "kb://shipping.md", "whole page text", clearing=False
+    ).citations
+    assert span.result is HIT
+    results = [_result("refunds"), _result("shipping")]
+    (span,) = _parsed(results, 0, "kb://shipping.md", clearing=False).citations
+    assert span.result is results[0]
 
 
 def test_a_citation_the_provider_numbered_after_a_clear_still_verifies(
@@ -281,20 +327,30 @@ def test_a_citation_the_provider_numbered_after_a_clear_still_verifies(
             Turn(frames=_citing(0, SHIPPING_HIT["source_uri"], SHIPPING_HIT["content"])),
         ],
         tools_answer=found,
-        search_results=True,
         assistant_provider_compaction=True,
+        **ANTHROPIC,
     )
     (cited,) = answer.citations
     assert (cited.text, cited.verified) == ("[doc:kb://shipping.md § Delivery times]", True)
     assert answer.support == "supported"
 
 
-def test_a_read_cited_after_a_clear_of_a_search_hit_of_its_address_verifies(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("clearing", "index", "marker", "verified"),
+    [
+        (True, 0, "[doc:kb://shipping.md]", True),
+        (False, 1, "[doc:kb://shipping.md]", True),
+        (False, 0, "[doc:kb://shipping.md § Delivery times]", False),
+    ],
+    ids=["numbered-after-the-clear", "numbered-over-the-request", "the-hit-without-clearing"],
+)
+def test_a_read_cited_after_a_search_hit_of_its_address_verifies_where_its_index_is_its_own(
+    monkeypatch: pytest.MonkeyPatch, clearing: bool, index: int, marker: str, verified: bool
 ) -> None:
     """The host's search found the shipping page's delivery times and the model read the
-    whole page; once the provider cleared the host's result, it numbers the read 0, where
-    the hit stood. The citation names the read, whose text holds the quote."""
+    whole page. Once the provider cleared the host's result, it numbers the read 0, where
+    the hit stood, and the citation names the read, whose text holds the quote. With no
+    clearing the read is 1 and 0 is the hit, which does not hold it."""
 
     def found(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "loom_fetch":
@@ -306,12 +362,12 @@ def test_a_read_cited_after_a_clear_of_a_search_hit_of_its_address_verifies(
         "How long does shipping take?",
         turns=[
             Turn(calls=[("loom_fetch", {"source_uri": SHIPPING_HIT["source_uri"]})]),
-            Turn(frames=_citing(0, SHIPPING_HIT["source_uri"], INTERNATIONAL)),
+            Turn(frames=_citing(index, SHIPPING_HIT["source_uri"], INTERNATIONAL)),
         ],
         tools_answer=found,
-        search_results=True,
-        assistant_provider_compaction=True,
+        assistant_provider_compaction=clearing,
+        **ANTHROPIC,
     )
     (cited,) = answer.citations
-    assert (cited.text, cited.verified) == ("[doc:kb://shipping.md]", True)
-    assert answer.support == "supported"
+    assert (cited.text, cited.verified) == (marker, verified)
+    assert answer.support == ("supported" if verified else "unsupported")

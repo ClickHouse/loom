@@ -99,8 +99,9 @@ class Turn:
     effort_sent: str = ""
     # Ask the provider to clear old tool results from its context (`CLEARING_PROVIDERS`).
     clear_tool_results: bool = False
-    # A turn that reasoned: its reasoning and tool-use blocks as the provider sent them, in
-    # order, which the next request sends back unchanged. Never shown, stored or logged.
+    # A turn that reasoned: its reasoning blocks as the provider sent them and the place of
+    # each tool call among them (`{"type": "tool_use", "id": ...}`), in order, which the
+    # next request sends back with the reasoning unchanged. Never shown, stored or logged.
     provider_blocks: list[dict[str, Any]] | None = field(default=None, repr=False)
     # Called once, when the provider begins this turn's response (`streaming`).
     on_stream: Callable[[], None] | None = field(default=None, repr=False)

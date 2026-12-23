@@ -125,8 +125,6 @@ def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
 # What a route with search results sends in place of a tool message's `content`, which
 # holds the same text.
 _RESULT_KEYS = frozenset({"search_results", "details"})
-# What a turn sent back as its `provider_blocks` holds again: the blocks carry its calls.
-_REPLAYED_KEYS = frozenset({"tool_calls"})
 # The ops whose calls an answer sends one at a time, beside its other calls: each refuses
 # a call past its org's few slots on the replica rather than queue it, with a rate refusal
 # that ends the answer (`insights.query`, `ch_analysis_max_concurrent_per_org`).
@@ -134,16 +132,12 @@ _ONE_AT_A_TIME: Final = frozenset({"insights.query"})
 
 
 def _size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
-    """The request's size in UTF-8 bytes: a tool message measured by its `content`, and a
-    turn sent back as its `provider_blocks` by those blocks."""
+    """The request's size in UTF-8 bytes, a tool message measured by its `content`."""
     sized = [
-        _without(m, _REPLAYED_KEYS if "provider_blocks" in m else _RESULT_KEYS) for m in messages
+        {k: v for k, v in m.items() if k not in _RESULT_KEYS} if _RESULT_KEYS & m.keys() else m
+        for m in messages
     ]
     return len(json.dumps([sized, tools], ensure_ascii=False).encode())
-
-
-def _without(message: dict[str, Any], keys: frozenset[str]) -> dict[str, Any]:
-    return {k: v for k, v in message.items() if k not in keys} if keys & message.keys() else message
 
 
 def _reservation(size: int, definition: service.Definition) -> float:
@@ -367,7 +361,7 @@ def _append(
     """The model's tool calls and their results, the text of each item copied from outside
     Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
     A turn's provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning
-    with its calls) ride on its message, for its route to send back unchanged.
+    and the place of each call in it) ride on its message, for its route to send back.
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
     rest of its result as `details`, both built from the fenced result; its `content`

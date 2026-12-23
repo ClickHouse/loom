@@ -192,13 +192,15 @@ into blocks of about 300 to 2,000 characters that join back to it exactly, and t
 of the result follows as a text block with each sent document's text replaced by its
 index. A document whose citation would not parse back to its address and section keeps
 its text in that block. Each citation span the provider returns names a result of the
-request, a block range and the text it quotes. Loom checks the span against that result
-before the answer shows it: the address must be the result's, the range inside it, and
-the quoted text in those blocks once markup, runs of whitespace and case are folded
-away. The answer text carries no string of the provider's: where a span cites, Loom
-writes the result's own document citation, built from the read, which the receipt check
-verifies as any other. A span that holds gives that citation the read text of the blocks
-it cites as `snippet`, never the provider's quote, which only has to match once folded.
+request by its index, a block range and the text it quotes (a request sent with
+[provider-side clearing](#provider-side-clearing) on matches the result as that section
+says). Loom checks the span against that result before the answer shows it: the address
+must be the result's, the range inside it, and the quoted text in those blocks once
+markup, runs of whitespace and case are folded away. The answer text carries no string
+of the provider's: where a span cites, Loom writes the result's own document citation,
+built from the read, which the receipt check verifies as any other. A span that holds
+gives that citation the read text of the blocks it cites as `snippet`, never the
+provider's quote, which only has to match once folded.
 One that fails marks that citation unverified with the reason
 `the cited text is not in what this answer read`, and one that names no result of the
 request adds an unverified `[doc:]` citation; either leaves the answer `unsupported`
@@ -1679,9 +1681,10 @@ them. Citations still verify, since the check reads Loom's own receipts of what 
 returned, never the provider's context. The provider may count a citation's
 `search_result_index` over the search results its clearing left rather than over the
 request's, which moves a later result's index down past the cleared ones, where a cleared
-read of the same document can stand. A citation is therefore matched, among the search
-results from its index on with the citation's `source`, to the first whose cited blocks
-hold its quote, else to the first of them, and checked against that result as any other.
+read of the same document can stand. A citation of a request sent with the switch on is
+therefore matched, among the search results from its index on with the citation's
+`source`, to the first whose cited blocks hold its quote, else to the first of them, and
+checked against that result as any other.
 A [repeat](#repeats) of a call from an earlier turn carries that call's result, which the
 model may no longer see. A clear changes the conversation the provider cached after the
 prefix, so the turn after it writes that part again and reads less from the cache; the

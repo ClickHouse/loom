@@ -61,8 +61,8 @@ def anthropic_messages(
     results in request order: the provider's `search_result_index` counts the search-result
     blocks of the whole request in that order, or those its clearing of old tool results
     left (`AnthropicStream._result`). Every other tool result goes as text. An
-    assistant turn that reasoned goes back as its `provider_blocks`, unchanged and in
-    order, as the provider requires of its reasoning blocks."""
+    assistant turn that reasoned goes back as its `provider_blocks`: its reasoning blocks
+    unchanged and each tool call in its place, in order, as the provider requires."""
     out: list[dict[str, Any]] = []
     for message in messages:
         role = message["role"]
@@ -71,7 +71,9 @@ def anthropic_messages(
             continue
         if replayed := message.get("provider_blocks"):
             # Copies: a cache marker set on the request never reaches the turn's own blocks.
-            blocks = [dict(block) for block in replayed]
+            # Each tool call goes where its block stood, built from `tool_calls` as any turn's.
+            uses = {call["id"]: _tool_use(call) for call in message["tool_calls"]}
+            blocks = [uses[b["id"]] if b["type"] == "tool_use" else dict(b) for b in replayed]
         elif role == "tool":
             call_id = message["tool_call_id"]
             sent = message.get("search_results")
@@ -94,16 +96,7 @@ def anthropic_messages(
             blocks = (
                 [{"type": "text", "text": message["content"]}] if message.get("content") else []
             )
-            for call in message.get("tool_calls", []):
-                fn = call["function"]
-                blocks.append(
-                    {
-                        "type": "tool_use",
-                        "id": call["id"],
-                        "name": fn["name"],
-                        "input": json.loads(fn["arguments"]),
-                    }
-                )
+            blocks += [_tool_use(call) for call in message.get("tool_calls", [])]
         if out and out[-1]["role"] == role:
             out[-1]["content"].extend(blocks)
         else:
@@ -114,6 +107,16 @@ def anthropic_messages(
             # follow every result of the message. The sort is stable.
             turn["content"].sort(key=lambda block: block["type"] != "tool_result")
     return out
+
+
+def _tool_use(call: dict[str, Any]) -> dict[str, Any]:
+    fn = call["function"]
+    return {
+        "type": "tool_use",
+        "id": call["id"],
+        "name": fn["name"],
+        "input": json.loads(fn["arguments"]),
+    }
 
 
 def _search_result(result: SearchResult) -> dict[str, Any]:
@@ -770,13 +773,16 @@ class AnthropicStream:
     def _result(
         self, index: int, source: str, quote: str, start: int, end: int
     ) -> SearchResult | None:
-        """The result a span names: among those from `index` on with its `source`, the
-        first whose blocks `start` to `end` hold its `quote`, else the first of them; else
-        the one at `index`, which then fails the caller's check; else None. Once the
-        provider cleared old tool results it may count `index` over the search results it
-        left, which drops the oldest: the result cited is then the one at `index` or a later
-        one, and a cleared read of the same address may come before it, which the quote
-        tells apart."""
+        """The result a span names: the one at `index`, else None. A turn whose request let
+        the provider clear old tool results (`Turn.clear_tool_results`) may count `index`
+        over the search results its clearing left, which drops the oldest: the result cited
+        is then the one at `index` or a later one, and a cleared read of the same address
+        may come before it, which the quote tells apart. Its span names, among the results
+        from `index` on with its `source`, the first whose blocks `start` to `end` hold its
+        `quote`, else the first of them; else the one at `index`. A result that does not
+        hold the quote fails the caller's check."""
+        if not self.turn.clear_tool_results:
+            return self.results[index] if index < len(self.results) else None
         later = self.results[index:]
         named = [r for r in later if r.source == source] or later[:1]
         held = (r for r in named if r.quoted(start, end, quote) is not None)
@@ -813,21 +819,11 @@ class AnthropicStream:
         self.turn.check()
         if any(isinstance(b, dict) for b in self.blocks.values()):
             # A turn that is sent back holds no answer text (text beside tool calls fails
-            # its answer), so its text blocks are left out; the rest go back in order.
+            # its answer), so its text blocks are left out. A tool call keeps only its place:
+            # `anthropic_messages` builds it from the turn's `tool_calls`, whose arguments
+            # the answer checks before anything is sent.
             self.turn.provider_blocks = [
-                _sent_back(b) for _, b in sorted(self.blocks.items()) if b is not None
+                b if isinstance(b, dict) else {"type": "tool_use", "id": b.id}
+                for _, b in sorted(self.blocks.items())
+                if b is not None
             ]
-
-
-def _sent_back(block: ToolCall | dict[str, Any]) -> dict[str, Any]:
-    """A block of a turn that reasoned as the next request sends it back: a reasoning block
-    as it came, a tool call as the provider's `tool_use` block."""
-    if isinstance(block, dict):
-        return block
-    try:
-        arguments = json.loads(block.arguments)
-    except ValueError as e:
-        raise AssistantUpstreamError(
-            "the model returned malformed tool arguments", reason="model_failed"
-        ) from e
-    return {"type": "tool_use", "id": block.id, "name": block.name, "input": arguments}

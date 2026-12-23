@@ -453,18 +453,19 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `tool_calls`, `run_id`, `model`, `request_id`, `outcome`, `effort_applied` (whether a
 model turn was sent with a reasoning effort, False from a server that does not send it)
 and `turn_key_checked` ([how an answer ran](../architecture/assistant.md#how-an-answer-ran);
-None from an older server), and `history_used`, what the server did with `history` to fit its budget: an
-`AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over the messages
-that hold text ([caller history](../architecture/assistant.md#caller-history); None from an older
-server). Each `history` item is a mapping with `role` and `content`, and may carry a
-display `name` (at most 64 characters) and a `speaker` (`asker`, `person`, `bot` or
-`assistant`), labels the model reads as data, never identity. The server fits `history`
-into a budget counted in UTF-8 bytes; `history_budget_chars` lowers it, in bytes.
-`answer_chars` asks for about that many characters, a hint the model is told, and
-`effort` for how hard the model reasons (`"low"`, `"medium"` or `"high"`, where the
-provider takes an effort; `""`, the default, takes the deployment's
+None from an older server), and `history_used`, what the server did with `history` to
+fit its budget: an `AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over
+the messages that hold text ([caller history](../architecture/assistant.md#caller-history);
+None from an older server). Each `history` item is a mapping with `role` and `content`,
+and may carry a display `name` (at most 64 characters) and a `speaker` (`asker`,
+`person`, `bot` or `assistant`), labels the model reads as data, never identity. The
+server fits `history` into a budget counted in UTF-8 bytes; `history_budget_chars`
+lowers it, in bytes. `answer_chars` asks for about that many characters, a hint the
+model is told, and `effort` for how hard the model reasons (`"low"`, `"medium"` or
+`"high"`, where the provider takes an effort; `""`, the default, takes the deployment's
 [reasoning effort](../architecture/assistant.md#reasoning-effort)). All three are sent in
-the body's `loom` object, and `ignored_args` names the options the server did not read. `turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
+the body's `loom` object, and `ignored_args` names the options the server did not read.
+`turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
 repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
 `.run_id`, so a client that may send a question twice uses the first answer
