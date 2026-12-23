@@ -309,6 +309,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.document_links",  # its own predicate: a page's edges, by either namespace
         "loom.document_link_targets",  # the same edges, ordered by their target
         "loom.decision_proposals",  # its own predicate: proposed versions, by either namespace
+        "loom.delegation_consents",  # its own predicate: a consent, by any namespace in ns_roles
         "loom.ontology_code_refs",  # its own predicate: vocabulary refs, by code namespace
         "loom.item_link_ends",  # beside loom.item_links rows, ordered by end
         "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
