@@ -267,11 +267,11 @@ def answer_first(
     (see the module docstring), and put that fact first whether or not anything was
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
     `home_margin`, a hit at another time with no measured similarity
-    (`similarity_unmeasured`), and the first `keep_conversations` past-session turns
-    (all of them for None). The rows kept are the same dict objects (`search_sections` maps each
-    back to its search model by id); `HELD_BACK` is added only when something was
-    withheld. Under `explain` nothing is withheld: the same lead goes first and every other
-    row keeps its place."""
+    (`similarity_unmeasured`), and the first `keep_conversations` past-session turns (all
+    of them for None). The rows kept are the same dict objects (`search_sections` maps
+    each back to its search model by id); `HELD_BACK` is added only when something was
+    withheld. Under `explain` nothing is withheld: the same lead goes first and every
+    other row keeps its place."""
     if explain:
         mem = payload.get("memory")
         if not isinstance(mem, dict):

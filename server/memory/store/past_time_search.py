@@ -10,8 +10,8 @@ The vector leg ranks the stored vectors of `loom.memory_embeddings` whose conten
 is the head's: a vector is used only for text unchanged since the bound. The words leg
 scores the first 2,048 characters of each head (`value_preview`) in
 `loom.memory_versions`, so it reaches text that changed since. Each returns the key and
-the content hash of the version it matched; a hit's text, version, writer and validity
-are read afterwards from the version row.
+the content hash of the version it matched; every field of a hit that describes the
+version is read afterwards from the version row.
 
 The shared copies at the bound are ranked by two legs of their own
 (`shared_vector_leg`, `shared_words_leg`) over the pairs (key, version) the caller

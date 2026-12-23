@@ -9,9 +9,9 @@ consolidation). Two legs rank it: the stored vectors whose text is unchanged sin
 bound, and the words of each head's text. Their orders are fused by reciprocal rank,
 and the candidates then pass the guards of a read of each key
 (`server.memory.app.past_time.read_ranked`): the head check, the retention window, the
-erasure fence, the rule and the refusal probe. A hit's text, version, writer and
-validity come from the version row. A served hit only the words leg returned whose
-text has its stored vector is given that vector's similarity (`_stored_vectors`).
+erasure fence, the rule and the refusal probe. Every field of a hit that describes the
+version served comes from the version row. A served hit only the words leg returned
+whose text has its stored vector is given that vector's similarity (`_stored_vectors`).
 
 The namespace's shared copies at the record time asked
 (`server.memory.app.past_time.shared_at`) are ranked by the same two legs over
@@ -339,11 +339,11 @@ def seats(
 def _hit(
     input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
-    """One hit, its text, version, writer and validity from the version served and what
+    """One hit: every field that describes the version served from its row (`row`), what
     happened to the key since from `answer`, scored as the place it holds (`seat`). A
-    refused text is a hit with no text. A key only the words leg returned
-    has no vector distance: it carries the distance of no similarity until
-    `_stored_vectors` finds the stored vector of its text."""
+    refused text is a hit with no text. A key only the words leg returned has no vector
+    distance: it carries the distance of no similarity until `_stored_vectors` finds the
+    stored vector of its text."""
     decision = answer.decision
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0
@@ -479,11 +479,12 @@ async def _shared_legs(
 
 
 def _shared_hit(input: MemorySearchInput, served: SharedServed, c: _Fused) -> _MemorySearchHit:
-    """One hit for a shared copy, every field from the row of the history of shared
-    copies: the identity a shared row carries with no time field, the version that was
-    current at the time asked and who promoted it. A refused text is a hit with no
-    text; a copy only the words leg returned carries the distance of no similarity until
-    `_stored_vectors` finds the stored vector of its text."""
+    """One hit for a shared copy: its text, type and promoter from the row of the history
+    of shared copies, its version and what happened to it since from `served.copy`, under
+    the identity a shared row carries with no time field, scored by the fusion (`c`). A
+    refused text is a hit with no text; a copy only the words leg returned carries the
+    distance of no similarity until `_stored_vectors` finds the stored vector of its
+    text."""
     copy, row = served.copy, served.row
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0

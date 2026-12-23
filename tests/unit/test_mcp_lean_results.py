@@ -919,8 +919,8 @@ def _past_search() -> dict:
 def test_lean_search_keeps_past_time_fields() -> None:
     """On an answer that has `coverage` a memory hit keeps the version served, when it
     was recorded, what happened to the key since, how its similarity was measured and why
-    it has no text; the block passes through whole. A hit that lost `version` or `withheld` reads
-    as today's row."""
+    it has no text; the block passes through whole. A hit that lost `version` or
+    `withheld` reads as today's row."""
     full = _past_search()
     out = lean_search_result(copy.deepcopy(full), {"query": "plan"}, "team")
     assert out["coverage"] == full["coverage"] and out["coverage"]["gaps"] == []

@@ -429,9 +429,10 @@ The search reads the version history of the addressed namespace and nothing else
    the history) takes none of the `top_k` places: the next kept candidates are served
    in its place, from one further read of at most `top_k` of them. A hit served that
    only the words leg returned, whose text has its stored vector (the vector leg ranked
-   it past its limit, or its [codes-first](../../architecture/clickhouse.md#vector-storage) shortlist left it out), is then given that
-   vector's distance from one more read of each kind among the hits served, a statement
-   per form field's worth of them, and keeps its place.
+   it past its limit, or its
+   [codes-first](../../architecture/clickhouse.md#vector-storage) shortlist left it
+   out), is then given that vector's distance from one more read of each kind among the
+   hits served, a statement per form field's worth of them, and keeps its place.
 5. **A key whose history is behind its row** is no candidate, since the legs rank
    versions of the history. One statement reads the rows in the request's scope that the
    history holds no version of, at most 1,000 of them, and the coverage lists `pending`
@@ -448,9 +449,11 @@ Each hit carries, beside the fields of a hit of today's search:
 | `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                                                                                                                                                                             |
 | `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.                                                                                                                                                                 |
 
-A hit's text, `version`, `recorded_at`, `actor` and validity fields come from the
-version row, never from today's row; a measured similarity is that of today's stored
-vector of a text unchanged since (`todays` names `vectors`).
+Every field that describes the version served (its text, `memory_type`, `status`,
+`source_class`, tags, `version`, `recorded_at`, `actor` and validity) comes from the
+version row, never from today's row; `since` and `superseded_at` say what happened to the
+key afterwards, and a measured similarity is that of today's stored vector of a text
+unchanged since (`todays` names `vectors`).
 
 The answer's `coverage` has the shape described above, and three things are particular
 to a search:

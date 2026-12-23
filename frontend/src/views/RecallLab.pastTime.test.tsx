@@ -7,8 +7,9 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { RecallLab } from "./RecallLab";
 
 // Recall with a time in the address: the search carries the time fields and makes no
-// read of today's text, each hit says how its similarity was measured and what happened to its key since,
-// and an answer without `coverage` is an error, never shown as the hits of then.
+// read of today's text, each hit says how its similarity was measured and what happened
+// to its key since, and an answer without `coverage` is an error, never shown as the
+// hits of then.
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
