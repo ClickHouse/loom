@@ -376,6 +376,56 @@ async def find_history_target(
         return await _delivered_target(org, memory_id, version, ch)
 
 
+async def copy_traces(
+    key: IdentityKey, memory_id: str, first: int, last: int, *, ch: _CHClient | None = None
+) -> set[str]:
+    """The source traces of the versions of `memory_id` on `key` from `first` to `last`: a
+    redaction's later copies (`redaction_lineage.later_copies`), a contiguous run of the
+    key's versions, in one read per store whatever their number. Read as
+    `find_history_target` reads a version: under the Postgres authority from the journal and
+    from ClickHouse."""
+    ch = ch or _default_client()
+    if pg.enabled():
+        journal = await pg_memory.copy_traces(key, memory_id, first, last)
+        return journal | await _delivered_traces(key, memory_id, first, last, ch)
+    with sequential_reads():
+        return await _delivered_traces(key, memory_id, first, last, ch)
+
+
+async def _delivered_traces(
+    key: IdentityKey, memory_id: str, first: int, last: int, ch: _CHClient
+) -> set[str]:
+    """`copy_traces` over ClickHouse's rows."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    at = (
+        "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}"
+        " AND user_id = {u:String} AND session_id = {sid:String}"
+        " AND memory_key = {key:String} AND memory_id = {mid:UUID}"
+        " AND version BETWEEN {first:UInt64} AND {last:UInt64}"
+    )
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT source_trace FROM (
+            SELECT source_trace FROM loom.memory_versions WHERE {at}
+            UNION ALL
+            SELECT source_trace FROM loom.memory WHERE {at}
+        )
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "agent": agent,
+            "u": user_id,
+            "sid": session_id,
+            "key": memory_key,
+            "mid": memory_id,
+            "first": first,
+            "last": last,
+        },
+    )
+    return {str(r["source_trace"] or "") for r in rows}
+
+
 async def _delivered_target(
     org: str, memory_id: str, version: int, ch: _CHClient
 ) -> HistoryTarget | None:

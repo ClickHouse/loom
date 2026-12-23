@@ -166,6 +166,7 @@ _embed_reuse: Any = None
 _embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
+_mining_held: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
@@ -249,20 +250,9 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
-        _init_anchor_instruments(meter)
-        _init_governance_instruments(meter)
-        _init_access_instruments(meter)
-        _init_catalog_instruments(meter)
-        _init_source_field_instruments(meter)
-        _init_revalidation_instruments(meter)
-        _init_hidden_text_instruments(meter)
-        _init_screen_instruments(meter)
-        _init_document_purge_instruments(meter)
-        _init_rolling_instruments(meter)
+        _init_document_instruments(meter)
         _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
-        _init_discussion_instruments(meter)
-        _init_stt_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
@@ -270,7 +260,6 @@ def init_domain_metrics(meter: Any) -> None:
         _init_tracker_check_instruments(meter)
         _init_embed_input_instruments(meter)
         _init_embed_reuse_instruments(meter)
-        _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_audit_instruments(meter)
         _init_auth_instruments(meter)
@@ -535,6 +524,25 @@ def _init_memory_instruments(meter: Any) -> None:
         )
         for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
+
+
+def _init_document_instruments(meter: Any) -> None:
+    """The instruments of documents and of the sources that write them, which the knowledge
+    plane records."""
+    _init_anchor_instruments(meter)
+    _init_governance_instruments(meter)
+    _init_access_instruments(meter)
+    _init_catalog_instruments(meter)
+    _init_source_field_instruments(meter)
+    _init_revalidation_instruments(meter)
+    _init_hidden_text_instruments(meter)
+    _init_screen_instruments(meter)
+    _init_document_purge_instruments(meter)
+    _init_rolling_instruments(meter)
+    _init_discussion_instruments(meter)
+    _init_stt_instruments(meter)
+    _init_knowledge_window_instruments(meter)
+    _init_mining_held_instruments(meter)
 
 
 def _init_anchor_instruments(meter: Any) -> None:
@@ -1011,6 +1019,19 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
     _knowledge_windows = meter.create_counter(
         name="loom.knowledge.windows",
         description="Document windows of each stored document version, by content class",
+        unit="1",
+    )
+
+
+def _init_mining_held_instruments(meter: Any) -> None:
+    """Unmined chat documents the source sync's extraction leg holds back, by why."""
+    global _mining_held
+    # A level, set by each sync pass that reached the extraction leg; 0 on a process that
+    # stops running the sync.
+    _mining_held = meter.create_gauge(
+        name="loom.knowledge.source.mining_held",
+        description="Unmined chat documents the last sync pass's extraction leg held back, "
+        "by reason (notice, no_entry)",
         unit="1",
     )
 
@@ -3574,6 +3595,26 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_mining_held(*, notice: int, no_entry: int) -> None:
+    """`loom.knowledge.source.mining_held` from a sync pass: the unmined documents of the
+    chat sources it mined that its extraction leg held back, by reason: `notice` (their
+    channel's members were not told that a model reads it) or `no_entry` (the source
+    records no entry for their channel). Never raises."""
+    if _mining_held is None:
+        return
+    try:
+        _mining_held.set(notice, attributes={"reason": "notice"})
+        _mining_held.set(no_entry, attributes={"reason": "no_entry"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_mining_held() -> None:
+    """`loom.knowledge.source.mining_held` at 0: this process runs no more sync passes, and
+    a gauge keeps exporting its last value. Never raises."""
+    set_mining_held(notice=0, no_entry=0)
 
 
 @public_only

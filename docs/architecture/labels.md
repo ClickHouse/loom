@@ -202,6 +202,28 @@ a catalogue card, counts only rows that carry no entry. Write paths read every r
 each rewrite carries the row's label columns; so do a write's draft limits and its check
 that a row every reader of the namespace reads cites no one user's document.
 
+A memory search computes the scope of each namespace it reads once
+(`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one
+scope: `search_sql.names_sql` where the leg resolves versions, `search_sql.names_key_sql`
+in a `PREWHERE` and in a statement that serves no row of its own: a key set (the parent
+keys a date join reads, key match's pre-check) or an idf count. A leg given a query whose
+scope was never loaded raises while the loader is installed, so a caller that skips
+`labelled` fails instead of reading the plain filter; a leg given a scope loaded for
+another namespace raises too. The chunk leg's first stage reads `memory_chunks` without
+`FINAL` and carries the condition; its second stage re-reads each candidate under `FINAL`
+with it, so a chunk whose newest version is hidden is not served. A chunk whose parent
+memory the condition hides is left out with the parent. The query-spelling roll-up counts
+every row of a namespace, so a search reads it only while its scope leaves no row of the
+namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
+
+A read that skips `FINAL` (the agent list) does so only while the condition names the
+namespaces alone; once it reads a label column (`LabelScope.reads_labels`) the read merges
+versions first. A cache of a read's answer keys on the scope beside the read's arguments
+(`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and their
+namespace version as they were, so one reader's `memory.list` counts, query spellings or
+code search directories are never served to another. A search document carries its memory
+row's label set and removals, which the search legs test on the document.
+
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
 reason, and for a converted read that keeps a namespace term of its own.

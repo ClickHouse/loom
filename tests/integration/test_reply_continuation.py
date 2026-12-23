@@ -16,7 +16,8 @@ continues from the hits its cut parked and runs no search (`memory.search`,
 `conversation.search`), and a write between its pages is not served. So do the reads
 that may ask a model: `decision.precedents`, `memory.demonstrate` and `procedure.match`
 from the memories their cut parked, `code.bisect_candidates` from its candidates parked
-by PR number, and `code.search` from its ranked pool, by cursor.
+by PR number, `code.search` from its ranked pool, by cursor, and a `code.context_pack` task
+briefing from the search hits its cut parked.
 """
 
 from __future__ import annotations
@@ -1184,6 +1185,57 @@ def test_a_cut_code_search_continues_in_its_ranked_pool(tenant: Tenant) -> None:
     # walk may serve past the answer's last unit.
     served = [unit["unit_id"] for unit in _items(pages, "results")]
     assert served[: len(units(full))] == units(full), served
+
+
+def test_a_cut_task_briefing_is_built_again_from_its_parked_hits(tenant: Tenant) -> None:
+    """Fails when a `code.context_pack` task briefing cut by its budget names no
+    continuation, when a continuation names no page of the search hits its cut parked, or
+    when following them serves a character of the briefing twice or never."""
+    from server.code.app.index.ingest import ingest_file
+    from server.code.store.index import CodeRepo
+    from server.embedding.fake import FakeNGramEmbedder
+
+    health = httpx.get(f"{tenant.base}/v1/health", timeout=10).json()
+    embedder = FakeNGramEmbedder(dim=int(health["embedding_dim_configured"]))
+    if embedder.model_name != health.get("embedding_model"):
+        pytest.skip("the server embeds with a model the test cannot index code with")
+    sha = hashlib.sha1(tenant.ns.encode()).hexdigest()
+
+    async def index() -> None:
+        code = CodeRepo()
+        for n in range(6):
+            await ingest_file(
+                code,
+                tenant.org,
+                tenant.ns,
+                path=f"src/ledgers_{n}.py",
+                source=_ledger_module(4),
+                commit_sha=sha,
+                embedding_model=embedder.model_name,
+                embedder=embedder,
+            )
+        await code.set_state(tenant.org, tenant.ns, "git_head", sha)
+
+    run(index)
+    body = {"task": "reconcile the harbor ledger entries", "include_lessons": False}
+
+    def briefing(out: dict[str, Any]) -> list[str]:
+        return str(out["context"]).splitlines() if out["source"] == "task" else []
+
+    full = _settled(tenant, "code.context_pack", body, briefing, 3)
+    _, budget = _budget(tenant, "code.context_pack", body, full)
+
+    def expired(out: dict[str, Any]) -> bool:
+        # A cut parks the hits by an unwaited insert; a page read before it lands says so.
+        notes = out.get("degraded") or []
+        return any(str(note).startswith("code.context_pack: page_expired") for note in notes)
+
+    pages = _walk(tenant, "code.context_pack", body, budget, expired=expired)
+    assert len(pages) >= 3
+    handles = {page["cut"]["next"]["arguments"]["page"] for page in pages[:-1]}
+    assert len(handles) == 1 and all(handles), handles
+    assert "".join(page["context"] for page in pages) == full["context"]
+    assert all(page["source"] == "task" for page in pages)
 
 
 # -------------------------------------------------------------------------------- over MCP

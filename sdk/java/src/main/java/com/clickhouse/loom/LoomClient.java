@@ -63,6 +63,7 @@ public final class LoomClient {
    */
   private static final Set<String> EVERY_AGENT_OPS =
       Set.of(
+          "consolidations.list",
           "conversation.threads",
           "decision.precedents",
           "memory.ask",

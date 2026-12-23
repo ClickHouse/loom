@@ -1234,10 +1234,15 @@ def unread_remote_refusal(job: Mapping[str, object]) -> str:
     from a remote that rule takes. A job that reads a path on this host names no network
     remote (`gitrepo.remote_access` sorts the two by `gitrepo.is_local_remote`) and is
     not asked: `local_paths.path_entry_skip` and the mount decide an entry added by
-    path. A fixed sentence that holds no part of the remote."""
+    path. A remote that holds a character that does not print is refused before the
+    parse. A fixed sentence that holds no part of the remote."""
     named: str = getattr(job.get("network_git"), "remote", "")
     if not named:
         return ""
+    # git is handed the text as the entry holds it, and the parse reads another: it
+    # strips the ends of a value and its URL split drops a tab.
+    if not named.isprintable():
+        return UNREAD_REMOTE_REFUSAL
     try:
         parse_remote(named)
     except CredentialInUrl:

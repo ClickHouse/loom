@@ -17,11 +17,20 @@ takes `ReplyResume`: a server a release behind serves a continuation from the st
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
-    # each were about the document; it names the fields in `ignored_args`.
-    "audit.list": {"document": "", "document_day": "", "document_source": ""},
+    # each were about the document or the term; it names the fields in `ignored_args`.
+    "audit.list": {
+        "document": "",
+        "document_day": "",
+        "document_source": "",
+        "term_kind": "",
+        "term_name": "",
+    },
     # A server a release behind refuses a `page` call, which names no symbol, path, issue,
     # fix or text, as it refuses any such bisect: it runs none.
     "code.bisect_candidates": {"page": ""},
+    # A server a release behind builds a task briefing's `page` by searching again, and
+    # names `page` in `ignored_args`: the answer is the first page of another briefing.
+    "code.context_pack": {"page": ""},
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
@@ -316,6 +325,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.demonstrate": {"page": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind writes each entry with no end, so reads keep serving it,
+    # and answers no `valid_to_written`.
+    "memory.import": {"entries[].valid_to": "valid_to_written"},
     # A server a release behind answers every hit, whatever its date, any one of `tags`
     # enough and no tag left out, and names the date window and the tag fields in
     # `ignored_args`.

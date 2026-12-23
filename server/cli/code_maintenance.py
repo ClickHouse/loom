@@ -74,7 +74,7 @@ async def _init(args: argparse.Namespace) -> int:
         await _require_remote_read(cfg)
         _require_token(cfg, "cloned")
         print(
-            f"cloning {cfg.git_remote} -> {git_dir} (bare; waits for a clone already running, "
+            f"cloning {cfg.label} -> {git_dir} (bare; waits for a clone already running, "
             f"then at most {settings.code_bootstrap_clone_timeout_s:.0f}s, "
             "code_bootstrap_clone_timeout_s)…"
         )

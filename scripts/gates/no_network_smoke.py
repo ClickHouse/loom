@@ -144,9 +144,11 @@ def call(url: str, name: str, /, **body: Any) -> tuple[int, str]:
     in this run's org. A 5xx the server calls retryable is sent again after the wait it
     names: a server that is starting can be too busy for one statement of its store. A
     second send of a write changes no answer the check reads: a memory and a document
-    are written by a key, a checkout added twice is refused, and a webhook the outbound
-    host check refuses is answered 422 at once, so a send answered 5xx was not refused
-    and wrote no row."""
+    are written by a key, and a webhook the outbound host check refuses is answered 422
+    at once, so a send answered 5xx was not refused and wrote no row. The path add is
+    the one op here that is not idempotent. The server calls a handler's 5xx on such an
+    op retryable only where it was raised before any write (`handler_failure_detail`,
+    server/core/errors.py), so a send of the add that is sent again added nothing."""
     for left in reversed(range(SENDS)):
         status, said = answer(f"{url}/v1/{name}", {"org": ORG, **body})
         detail = None
@@ -178,15 +180,22 @@ class Launch(NamedTuple):
 
 
 def source() -> Launch:
-    """This checkout's server on a free loopback port, on the caller's ClickHouse."""
+    """This checkout's server on a free loopback port, on the caller's ClickHouse. It
+    serves once Health answers from the started process."""
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
 
     def serving(server: subprocess.Popen[bytes]) -> tuple[str, int] | None:
-        with contextlib.suppress(OSError):
-            if answer(f"{url}/v1/health")[0] == 200:
+        # The port was free when it was picked, and the server binds it only when its
+        # start has ended: another server can take it in between. Health names its
+        # process (`instance` is hostname:pid), so an answer from another one is not
+        # this server's, whose start then fails on the port. Nor is one that is no HTTP.
+        with contextlib.suppress(OSError, ValueError, AttributeError, http.client.HTTPException):
+            status, said = answer(f"{url}/v1/health")
+            process = str(json.loads(said).get("instance", "")).rpartition(":")[2]
+            if status == 200 and process == str(server.pid):
                 return url, server.pid
         return None
 
@@ -194,7 +203,10 @@ def source() -> Launch:
     clickhouse = {k: v for k, v in os.environ.items() if k.startswith("LOOM_CH_")}
     # Left unset, the scheme follows the port, TLS on 8443, and `ledger` reads over http.
     settings = {**SOURCE_SETTINGS, **clickhouse, "LOOM_CH_SECURE": "false"}
-    return Launch([*uvicorn, "--host", "127.0.0.1", "--port", str(port)], settings, serving)
+    # One process, the started one, whatever `WEB_CONCURRENCY` the caller has: with more,
+    # Health answers from a worker, which is another process.
+    address = ["--workers", "1", "--host", "127.0.0.1", "--port", str(port)]
+    return Launch([*uvicorn, *address], settings, serving)
 
 
 def lite(ready: Path) -> Launch:
@@ -263,9 +275,11 @@ def served(launch: Launch, work: Path, models: Path) -> Iterator[tuple[str, int]
     finally:
         # A server from source and what it started are one group. Loom Lite's supervisor
         # stops its own children, each the leader of a session: asked to stop, it asks
-        # them, and kills them 30 s later. A supervisor that did not end in time is
-        # killed, and its server with it, by the process id the ready file gave; nothing
-        # names its extractor to this script.
+        # them, and kills them 30 s later. The kill follows every stop, whether or not
+        # the wait ended: a process that ended can leave a child in its group, a
+        # supervisor may not have ended, and a group that is gone is no error. Loom
+        # Lite's server is killed by the process id the ready file gave; nothing names
+        # its extractor to this script.
         server.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
             server.wait(STOP_WAIT_S)

@@ -21,12 +21,12 @@ without one, as in the CLI and unit tests, a scope is the plain namespace filter
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from server.core import naming, readiness
+from server.core import ch_params, naming, readiness
 
 # The migration that adds the columns and the label state tables
 # (schemas/migrations/350_label_state.sql). A default label is written only once every live
@@ -230,6 +230,29 @@ class LabelScope:
         vector index read, which filters only the rows its graph returned, scans it."""
         return self.summary_unread or bool(self.unheld.get(target))
 
+    @property
+    def reads_labels(self) -> bool:
+        """Whether the condition reads a label column of the row (a removal, or the label
+        set of a readable shadow), so it holds of one version of a key and not another: a
+        read that applies it merges versions first (`FINAL`)."""
+        return self.narrows or bool(_readable_shadows(self, self.targets or ()))
+
+    @property
+    def cache_key(self) -> tuple[Any, ...]:
+        """The scope as one hashable value, the same whatever order its mappings were built
+        in: what a cache of a read's answer keys on beside the read's own arguments, since a
+        grant change moves the scope and leaves the rows as they were. Two scopes with one
+        key render one condition. Two that render one condition can still differ in key (an
+        `allowed` set the condition does not read), which costs a cache entry, never another
+        reader's answer."""
+        return (
+            self.targets,
+            tuple(sorted(self.unheld.items())),
+            self.summary_unread,
+            tuple(sorted(self.shadows.items())),
+            tuple(sorted(self.allowed)),
+        )
+
 
 def _column(column: str, alias: str) -> tuple[str, str]:
     """The namespace column and the prefix of the label columns, under `alias`."""
@@ -339,6 +362,19 @@ def key_sql(
     shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
     params[f"{prefix}_n"] = [*scope.targets, *shadows]
     return f"{col} IN {{{prefix}_n:Array(String)}}"
+
+
+def pieces(targets: Iterable[str]) -> Iterator[list[str]]:
+    """`targets`, sorted and once each, in pieces whose scope binds each of its lists in
+    one ClickHouse form field (`ch_params`). `key_sql` binds a target beside its shadow,
+    which the scope may read, so a target counts for both. A read over more targets than
+    one piece runs once per piece, under that piece's scope."""
+    return ch_params.chunks_multi(sorted(set(targets)), widths=_key_width)
+
+
+def _key_width(target: str) -> tuple[int]:
+    """What `target` and its shadow add to `key_sql`'s list."""
+    return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
 
 
 def pg_namespaces(
@@ -541,7 +577,7 @@ _SOURCE_STATE = (
 )
 _CONFIG = (
     "the registry and configuration of namespaces, sources, grants, rules and live "
-    "registrations, which an admin or the sync writes"
+    "registrations, which an admin, the operator's configuration or the sync writes"
 )
 _ADMIN_TEXT = (
     "text a namespace's writers or admins write about it (guides, schema checks, suites, "
@@ -772,6 +808,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         **dict.fromkeys(
             (
                 "loom.chunk_vector_state",
+                "loom.code_repo_audience",
                 "loom.collections",
                 "loom.document_rules",
                 "loom.knowledge_source_cards",

@@ -213,7 +213,9 @@ async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceEx
     )
 
 
-PackFailure = Literal["pack_too_large", "section_failed", "lease_lost", "audit_failed"]
+PackFailure = Literal[
+    "pack_too_large", "section_failed", "lease_lost", "audit_failed", "evidence_unavailable"
+]
 
 
 class PackAborted(Exception):
