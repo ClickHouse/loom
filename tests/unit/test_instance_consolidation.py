@@ -940,6 +940,9 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
     parts: list[tuple[str, list[str]]] = []
 
     async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        if "revoked_tokens" in sql and "keys" in params:  # the revocations in one org
+            parts.append(("in_org", params["keys"]))
+            return []
         if "keys" in params:  # a held-key read: its namespace, and a part of the keys
             parts.append(("keys", params["keys"]))
             key = params["keys"][0]
@@ -953,6 +956,7 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
                 "reason": "",
                 "id": first,
                 "email": first,
+                "org": "o",
                 "namespace": "",
                 "owner_email": "",
                 "active": 1,
@@ -3688,9 +3692,9 @@ async def test_the_dry_run_names_the_refusals_the_target_cannot_take(
 async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A revocation spans orgs: an account claimed under a handle the target revoked
-    outright would land with no token that signs in. One the source revoked lands with none
-    either way, and still takes no handle that holds access there."""
+    """An account claimed under a handle the target revoked outright in every org would land
+    with no token that signs in. One the source revoked lands with none either way, and
+    still takes no handle that holds access there."""
     from types import SimpleNamespace
 
     from fastapi import HTTPException
@@ -3700,6 +3704,8 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
     from server.cli.instance_plan import Plan
 
     async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        if "keys" in params:  # the revocations in one org: none
+            return []
         return [{"subject": s, "reason": "operator"} for s in ("alice", "carol")]
 
     async def empowered(ch: Any, org: str, name: str) -> None:
@@ -3762,7 +3768,7 @@ async def test_a_handle_an_orgs_own_scim_revoked_counts_on_either_side(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(imp, "revoked_among", no_revocations)
-    monkeypatch.setattr(pg_revocation, "org_scim_outright_among", org_scim)
+    monkeypatch.setattr(pg_revocation, "org_outright_among", org_scim)
     monkeypatch.setattr(self_signup, "refuse_empowered", nothing)
     _in_use(monkeypatch)
     w = BundleWriter(tmp_path / "b")
@@ -3783,11 +3789,114 @@ async def test_a_handle_an_orgs_own_scim_revoked_counts_on_either_side(
     )
     await imp._name_problems(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY, "beta": EMPTY})
     assert p.problems == [
-        "acme: account 'erin': 'erin' is revoked in the target org by its own SCIM token: no "
-        "token for it would sign in there"
+        "acme: account 'erin': 'erin' is revoked in the target org, by an operator or its own "
+        "SCIM token: no token for it would sign in there"
     ]
     # Each handle is asked about in its own org alone, ivan of acme not at all.
     assert asked == [[("acme", "erin"), ("beta", "erin"), ("beta", "ivan")]]
+
+
+async def test_a_handle_revoked_in_the_target_org_alone_is_refused_there_under_clickhouse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ClickHouse alone a handle revoked in one target org (`revocation.in_org_key`),
+    in any case, is refused there, and the same handle in another org lands."""
+    from types import SimpleNamespace
+
+    from server.auth import self_signup
+    from server.auth.revocation import in_org_key
+    from server.cli import instance_import as imp
+    from server.cli.instance_plan import Plan
+    from server.core import pg
+
+    held = {in_org_key("acme", "erin"): "left"}
+    reads: list[list[str]] = []
+
+    async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        if "keys" not in params:  # the revocations in every org: none
+            return []
+        reads.append(params["keys"])
+        return [{"key": k, "reason": held[k]} for k in params["keys"] if k in held]
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(self_signup, "refuse_empowered", nothing)
+    _in_use(monkeypatch)
+    w = BundleWriter(tmp_path / "b")
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme", "beta": "beta"},
+        namespaces=[
+            NsDecision(org, "Erin", org, "Erin", "create", account="claim")
+            for org in ("acme", "beta")
+        ],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    ch: Any = SimpleNamespace(query_all=query_all)
+    await imp._name_problems(ch, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY, "beta": EMPTY})
+    assert p.problems == [
+        "acme: account 'Erin': 'Erin' is revoked in the target org, by an operator or its own "
+        "SCIM token: no token for it would sign in there"
+    ]
+    assert reads == [[in_org_key("acme", "erin"), in_org_key("beta", "erin")]]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_address_revoked_in_its_org_alone_is_refused_there_under_clickhouse() -> None:
+    """Under ClickHouse alone the address of an account revoked in its org alone is refused in
+    that org, as its single sign-on refuses it there. Fails when a registry row read from
+    ClickHouse carries no org, so the address is refused nowhere, or when the same handle's
+    account in another org is refused."""
+    from server.cli import instance_export as exp
+
+    setup = [
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active) "
+        "VALUES ('acme', 'u-lee', 'u-lee', 'Lee@acme.io', true), "
+        "('beta', 'u-lee', 'u-lee', 'lee@beta.io', true)",
+        ddl("revoked_tokens"),
+        "INSERT INTO loom.revoked_tokens (jti, reason, expires_at) "
+        "VALUES ('\\0in_org:acme/u-lee', 'left', now() + 3600)",
+        ddl("scim_users"),
+    ]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+    named = [(org, k) for org in ("acme", "beta") for k in ("u-lee", f"lee@{org}.io")]
+    assert await exp.revocations(Local(), named) == [
+        {"org": "acme", "subject": "lee@acme.io", "reason": "the contact of a revoked row"},
+        {"org": "acme", "subject": "u-lee", "reason": "left"},
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_revocation_in_one_org_holds_in_no_org_spelt_with_other_capitals() -> None:
+    """Org names are case-sensitive, so an org named with capitals before the DNS-label rule
+    and a label org of the same letters each keep their own revocations. Fails when the
+    export refuses the other org's account of that name, or names the revoked org under the
+    other spelling, so the revoked account lands with its access."""
+    from server.cli import instance_export as exp
+
+    setup = [
+        ddl("revoked_tokens"),
+        "INSERT INTO loom.revoked_tokens (jti, reason, expires_at) "
+        "VALUES ('\\0in_org:Acme/Ida', 'left', now() + 3600)",
+    ]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return run(setup, sql, params)
+
+    named = [("Acme", "ida"), ("acme", "ida")]
+    assert await exp.org_revoked(Local(), named) == {("Acme", "ida"): "left"}
+    assert await exp.org_revoked(Local(), [("acme", "ida")]) == {}
 
 
 async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(

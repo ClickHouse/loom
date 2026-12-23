@@ -19,7 +19,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.code.domain.index.repo_documents import KIND_TAG
-from server.core import label_scope
+from server.core import label_scope, leg_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.read_envelope import CoverageNotes
@@ -219,6 +219,8 @@ class RepoSearch:
             )
             # A repository ranking that read a sample leaves the merged answer incomplete.
             output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # A cold repository read makes the merged answer's reads cold.
+            output._tier = leg_work.colder([output._tier, self.extra.output._tier])
             # Both searches take the same literal fields: they differ only when one's
             # literal leg failed.
             if self.extra.output._literal == "dropped":

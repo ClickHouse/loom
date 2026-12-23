@@ -321,9 +321,10 @@ docker exec loom-server loom mint-token --subject oz@example.com --org acme \
 loom mint-token --subject triage --org acme \
   --namespace-role priv=admin --namespace-role pub=viewer --json
 
-# Retire one token, or every token of a subject issued before an instant
+# Retire one token, or every token of a subject in an org issued before an instant
 docker exec loom-server loom revoke-token --jti <jti> --reason "leaked"
-docker exec loom-server loom revoke-token --subject my-bot --issued-before 2030-01-01T00:00:00Z
+docker exec loom-server loom revoke-token --subject lee --org acme \
+  --issued-before 2030-01-01T00:00:00Z
 ```
 
 A permanent revocation cannot be given an expiry or narrowed to restore tokens
@@ -667,7 +668,7 @@ python scripts/codegen/docs_reference.py
 | `loom compliance` | Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access. |  |
 | `loom compliance export` | write the org's evidence pack for a window to a file | `--from`, `--to`, `--sections`, `--read-rows`, `--out`, `--check`, `--json`, `--org`, `--server`, `--profile` |
 | `loom compliance verify` | check a pack offline: its signature, manifest and every file | `<PACK>`, `--trusted-key` |
-| `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json` |
+| `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json`, `--journal` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
 | `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile`, `--server`, `--on-behalf-of`, `--audience` |
@@ -876,6 +877,11 @@ python scripts/codegen/docs_reference.py
 | `loom ontology restore` | bring a retired or rejected term back; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--kind`, `--apply`, `--dry-run` |
 | `loom ontology closure` | what one transitive relation reaches from an entity, with the facts behind each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<RELATION>`, `--from`, `--direction`, `--max-hops`, `--max-nodes`, `--as-of` |
 | `loom ontology try` | what agents are told for a prompt, then a file read | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<PROMPT>`, `--file`, `--repo` |
+| `loom facts` | Read a namespace's entity graph under its registered relation names: facts, an entity's neighbours, a walk and a path (`loom facts --help`). |  |
+| `loom facts list` | print the facts that match, under the namespace's relation names | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.list` |
+| `loom facts related` | print an entity's neighbours, strongest first | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.related` |
+| `loom facts traverse` | print the edges of a walk from one entity | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.traverse` |
+| `loom facts path` | print the edges of a path between two entities | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.path` |
 | `loom learnings` | List the candidates that wait for review in a namespace, read one whole, and accept, reject or rewrite it, a curator's draft by the hash of the text read (`loom learnings --help`). |  |
 | `loom learnings list` | the candidates of one status, one line each | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `--status`, `--limit`, `name=value` [fields](#operation-fields) of `learnings.list` |
 | `loom learnings show` | one candidate whole, with its hash and the command that accepts it | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>` |
@@ -1069,14 +1075,14 @@ python scripts/codegen/docs_reference.py
 | `loom import-native-memory` | Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import. | `--client`, `--project`, `--include-personal`, `--include-off-record`, `--include-deleted`, `--undo`, `--org`, `--namespace`, `--agent`, `--server`, `--token`, `--profile`, `--apply`, `--dry-run` |
 | `loom claim-release` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it. | `--org`, `--namespace`, `--yes` |
 | `loom mint-token` | Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores). | `--subject`, `--org`, `--namespaces`, `--roles`, `--platform-admin`, `--namespace-role`, `--saves-to`, `--ttl-days`, `--save`, `--read-scope`, `--read-user-id`, `--traffic-class`, `--consumer`, `--service-account`, `--user-token`, `--json` |
-| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse, or Postgres under the Postgres authority). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
+| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse, or Postgres under the Postgres authority). | `--jti`, `--subject`, `--list`, `--org`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
 | `loom sso` | Carry password accounts over to single sign-on. |  |
 | `loom sso adopt` | Let SSO sign-ins reach the password accounts whose email is at --domain: each person then signs in with the identity provider to their own account, its namespaces and data. | `--domain`, `--org`, `--skip`, `--keep-tokens`, `--apply`, `--dry-run` |
 | `loom sso link` | Let one person's SSO sign-ins reach their password account registered under another address (a personal one, a +tag). | `--email`, `--org`, `--namespace`, `--apply`, `--dry-run` |
 | `loom sso unlink` | Undo the links of one email: its grants stop admitting the accounts. | `--email`, `--apply`, `--dry-run` |
 | `loom sso password-link` | Print a one-time link (valid for LOOM_PASSWORD_LINK_TTL_SECONDS, a day by default) that sets the password of an email's SSO accounts, for after single sign-on is turned off. | `--email`, `--org` |
 | `loom bot` | Bots and CI jobs that sign in with a key or their CI's identity. |  |
-| `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--require-audience`, `--delegation`, `--redirect-uri`, `--reads-as`, `--audience-groups`, `--dry-run`, `--replace`, `--clear-flags` |
+| `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--require-audience`, `--delegation`, `--redirect-uri`, `--reads-as`, `--audience-groups`, `--dry-run`, `--companion-writer`, `--declares-derivation`, `--replace`, `--clear-flags` |
 | `loom bot list` | Every bot, active or disabled. |  |
 | `loom bot disable` | Refuse its proofs, and revoke the tokens it holds and the consents people gave it. | `--name` |
 | `loom identity` | The router's email-to-org index for this cell. |  |
@@ -1094,6 +1100,13 @@ python scripts/codegen/docs_reference.py
 | `loom backup prepare` | Check backup_destination, fold the lightweight-update patch parts of each group's tables and probe that none is left unfolded, then print the backup schedule. | `--group` |
 | `loom backup run` | Back up each named group, in the order given: fold and probe its patch parts, take a BACKUP incremental on its last full one (a full every 7 days, or with --full) and record its point. | `--group`, `--full`, `--json` |
 | `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
+| `loom restore-drill` | Time a restore of production's native backups on a drill deployment against the recovery time of its capacity class, and record the result on production. |  |
+| `loom restore-drill run` | On a drill deployment (its own empty ClickHouse and Keeper paths, LOOM_CH_DATABASE equal to production's, every worker off): restore every group, reconcile with the governance journal read only… | `--capacity-class`, `--from`, `--report` |
+| `loom restore-drill record` | On production: record a drill report as the deployment's newest restore drill in loom.backup_points, which loom doctor and LoomRestoreDrillFailed read. | `--report` |
+| `loom upgrade` | Check an upgrade of a self-hosted ClickHouse: record a staging soak, refuse the upgrade without a recent backup and that soak, and keep the compatibility window. |  |
+| `loom upgrade soak-record` | On staging, hourly: append each replica's release and uptime to the soak record FILE (owner-only, replicas named by a hash), then print the span the release every replica runs has soaked. | `--record` |
+| `loom upgrade check` | On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak… | `--target`, `--soak-record`, `--soak-days` |
+| `loom upgrade window` | During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started)… | `--from` |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |

@@ -238,17 +238,19 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     """Register an entity type or relation verb for a namespace.
 
     The extractor reads the accepted set and prefers registered names (cuts
-    synonym sprawl). Names outside the set surface as soft `ontology_warnings`
-    on the write — never reject, so the discovery flow keeps working.
+    synonym sprawl). A memory write that uses a name outside the set answers an
+    `ontology_notes` entry for it and is never refused, so the discovery flow keeps
+    working.
 
     A relation verb also describes links: its inverse, direction, authority class,
     endpoint types, typed attributes and upstream spellings. Those relation fields apply
     to a relation_verb only and each left out (null) keeps the stored value. A memory
     verb's aliases count for declared cardinality, for a closure and for the ontology
-    warnings. A closure also accepts the verb's inverse, which walks the verb's facts the
-    other way; facts stated under the inverse are not walked. The other relation fields
-    apply to links only. A relation verb's name, inverse or alias that triples would
-    store as another live verb's spelling, or as one character, is refused.
+    notes, and a fact stated under one is stored under the verb's own form. A closure
+    also accepts the verb's inverse, which walks the verb's facts the other way; facts
+    stated under the inverse are not walked. The other relation fields apply to links
+    only. A relation verb's name, inverse or alias that triples would store as another
+    live verb's spelling, or as one character, is refused.
 
     Saves of one namespace's vocabulary take turns, so a field one save leaves out keeps
     what another just stored. With if_match_sha256 a save over a term changed since it

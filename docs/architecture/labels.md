@@ -94,6 +94,16 @@ same on builds with and without them.
 hold no content. All four are `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
+`run_reads` holds each namespace a run's content reads served, with its incarnation, and
+the people the run read as or for: what a write of the run is to be labelled from. It is
+a `MergeTree` with a Postgres twin, its rows expire after `run_reads_retention_days`, and
+it holds no content ([run reads](../features/runs.md#run-reads-and-parent-runs)). Nothing
+is written to it until every live replica runs its migration. The first process to find
+that creates the control key `run_reads:gate_opened` (`server/core/control_state.py`),
+which nothing deletes. A process started later reads it: while that process cannot read
+the fleet, it refuses a bot that can write when the key is held or cannot be read, rather
+than serve the bot a read that goes unrecorded.
+
 `namespace_labels` keeps one value per org that holds every settings row, cached as the
 grant cache keeps an org's groups (`grant_cache.org_value` under the kind `labels`). A
 settings write moves that watermark, so every process reads the org's settings again; the

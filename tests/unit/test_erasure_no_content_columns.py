@@ -28,6 +28,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
         "scope_value": "the namespace or user id whose deletion consent the hash guards"
     },
     "loom.blacklist": {"reason": "the admin's reason for a refusal pattern"},
+    "loom.backup_points": {
+        "detail": "a native backup attempt's path, table names, size, build, migration head, "
+        "in-flight mutation ids and the first line of its failure (`server/cli/backup.py`)"
+    },
     "loom.org_model_calls": {"reason": "the org admin's note on switching model calls off"},
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},
@@ -39,9 +43,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.audit_removal_markers": {"reason": "a fixed code: `erased`, `revoked` or `expired`"},
     "loom.control_state": {"body": "a feature's control state as JSON: names, ids and revisions"},
     "loom.governance_outbox": {
-        "body": "ids, versions, filters and org-salted person hashes, and an erasure's scope "
-        "or a blacklist pattern as given up to 4 KB (`text_field`), kept to replay the removal; "
-        "`canonical` refuses a document-text key"
+        "body": "ids, versions, filters and org-salted person hashes, and as given "
+        "(`text_field`) an erasure's scope up to its kind's bound, and an erasure's requester "
+        "(free text on the wire) or a blacklist pattern up to 4 KB, kept to replay the "
+        "removal; `canonical` refuses a document-text key"
     },
     "loom.categories": {"summary": "operator-authored taxonomy text"},
     "loom.code_backport_gaps": {"reason": "a backport verdict over public PRs"},

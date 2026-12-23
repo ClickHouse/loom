@@ -3,10 +3,11 @@
 the upgrade's copy moves every live revocation, owed revocation, client and refresh grant,
 keeps a subject that holds a NUL, stops the boot when a page did not land and drops
 ClickHouse's refresh grants; a revocation written in Postgres is seen by another process's
-next refresh and at once by `revoked_outright`; an outage past the max stale refuses every
-bearer and a refresh recovers; registration is bounded per address and deployment-wide;
-the sweeps and the reads use their indexes; and ClickHouse is sent no statement on either
-table (`server/auth/pg_revocation.py`, `server/auth/pg_oauth_store.py`)."""
+next refresh and at once by `revoked_outright`; a subject's revocation in one org holds
+there alone; an outage past the max stale refuses every bearer and a refresh recovers;
+registration is bounded per address and deployment-wide; the sweeps and the reads use
+their indexes; and ClickHouse is sent no statement on either table
+(`server/auth/pg_revocation.py`, `server/auth/pg_oauth_store.py`)."""
 
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ from server.core import mode_steps, pg
 from server.core.ch import query_tag
 from server.erasure.store import org_scope
 from server.settings import settings
+from tests.integration import _revocation_in_one_org as in_one_org
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_client_from_env, unique_org
 from tests.unit.clickhouse_local import ddl
@@ -441,6 +443,63 @@ async def test_a_listing_by_subject_finds_a_removal_under_every_subject_it_cuts_
     assert await listed(f"c-{u}") == [removal]
     assert await listed(f"team/c-{u}") == [("org_scim", org, f"team/c-{u}"), removal]
     assert await listed(f"team/c-{u}x") == []
+
+
+async def _stored(admin: Any) -> list[tuple[str, str]]:
+    rows = await admin.fetch("SELECT kind, key FROM loom.revoked_tokens ORDER BY kind, key")
+    return [(r["kind"], r["key"]) for r in rows]
+
+
+async def test_a_subject_revoked_in_one_org_keeps_its_name_in_another(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone (`_revocation_in_one_org`), on a row of its own kind keyed
+    by its org. A revocation for good marks the tokens it ends in the token lists, which
+    the upgrade's boot moved to Postgres first."""
+    await _boot(ch, "table_copied:service_accounts")
+    initech, _, ida = await in_one_org.two_orgs_with_ida(in_one_org.forget(monkeypatch))
+    assert await _stored(admin) == [("in_org", f"{initech}/{ida}")]
+
+
+async def test_a_cutoff_holds_in_the_org_it_names(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _boot(ch, "table_copied:service_accounts")
+    await in_one_org.a_cutoff_in_one_org(in_one_org.forget(monkeypatch))
+    [(kind, _)] = await _stored(admin)
+    assert kind == "in_org_cutoff"
+
+
+async def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone; the listing kept to the org reads the bots Postgres holds,
+    which the upgrade's boot moved there first."""
+    await _boot(ch, "table_copied:service_accounts")
+    await _boot(ch, "table_copied:machine_identities")
+    legacy = await in_one_org.an_org_named_before_the_label_rule(in_one_org.forget(monkeypatch))
+    [(kind, key)] = await _stored(admin)
+    encoded = legacy.replace("%", "%25").replace("/", "%2F")
+    assert kind == "in_org" and key.startswith(f"{encoded}/ed-")
+
+
+async def test_an_org_spelt_with_other_capitals_keeps_its_revocation_to_itself(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone: the snapshot and the export's read by the `folded` column,
+    which lowers the org too, each name the org as stored."""
+    await _boot(ch, "table_copied:service_accounts")
+    await in_one_org.an_org_spelt_with_other_capitals(in_one_org.forget(monkeypatch), ch)
+    [(kind, key)] = await _stored(admin)
+    assert kind == "in_org" and key.startswith("IT-ACME-")
+
+
+async def test_a_row_from_before_the_upgrade_holds_in_every_org(
+    admin: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await in_one_org.a_row_from_before_the_upgrade(in_one_org.forget(monkeypatch))
+    [(kind, _)] = await _stored(admin)
+    assert kind == "subject_or_jti"
 
 
 async def test_the_org_scim_page_leaves_out_the_owners_the_cells_scim_revoked(

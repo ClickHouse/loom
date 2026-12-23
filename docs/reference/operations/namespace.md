@@ -171,6 +171,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
+| `protected_counts` | `bool` | `False` | True asks for `protected_counts`, which only an administrator of the namespace is answered. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -216,6 +217,9 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
 | `review_policy` | `str \| None` | Whether new shared memory from a writer who is not a person is refused: `off` for a row that never set the rule, else the stored word (`independent`). |
+| `memory_protection` | `str \| None` | Whether only a person may change a memory a person pinned or verified: `off` for a row that never set the rule, else the stored word (`people`). |
+| `memory_protection_ready` | `bool` | Whether every replica runs a build that keeps the protection, which `people` waits for. |
+| `protected_counts` | `ProtectedCounts \| None` | Only when the input asks and the caller administers the namespace; None too when they could not be counted in time or are too many to count. |
 | `tag_registry` | `list[dict[str, Any]] \| None` | Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy); empty when none are registered. |
 | `classification` | `Literal['standard', 'restricted'] \| None` | `standard` or `restricted` (loom.namespaces.classification). |
 | `guide_revision` | `int \| None` | The current revision of the namespace's guide, the `expected_revision` of its next `namespace.guide_set`; 0 when it never had one. |
@@ -548,7 +552,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it |
-| `owner_email` | `str` | required | The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. |
+| `owner_email` | `str` | required | Your own subject, "" for none, or a person of the org (a verified email becomes their handle); send a login account's stored owner back to update its settings. |
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
 | `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None keeps a registered namespace's kind, and a new name takes `bench` for a bench `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a registered namespace of another kind refuses it with 422. |
 | `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
@@ -588,6 +592,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
+| `memory_protection` | `Literal['off', 'people'] \| None` | `None` | Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. |
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
@@ -605,6 +610,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `classification` | `Literal['standard', 'restricted']` | The classification this write stored. |
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 | `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
+| `memory_protection` | `str` | The memory protection stored by this write: `off`, or the stored word. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
 
@@ -692,7 +698,7 @@ Restore a snapshot payload into a target namespace.
 | `publication_pending` | `bool` | Some memories this call wrote are committed but ClickHouse does not hold them yet (Postgres authority): the delivery worker publishes them. |
 | `target_namespace` | `str` | The namespace written to (echoes the request). |
 | `snapshot_id` | `str` | The restored payload's id. |
-| `counts` | `dict[str, int]` | `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`, how many of its memories an erasure had removed from the target (always 0 under ClickHouse), and `grants_public_reserved`, its grants to the reserved… |
+| `counts` | `dict[str, int]` | `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`, how many of its memories an erasure had removed from the target (always 0 under ClickHouse), and when there were any, `skipped_protected`, its memories… |
 
 ## `namespace.rollback`
 
@@ -718,7 +724,8 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `remove` | `int` | Keys created after as_of that were (or would be) tombstoned. |
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |
 | `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned. |
-| `truncated` | `bool` | More keys differ than max_keys; call again (or narrow memory_keys). |
+| `skipped_protected` | `int` | Keys left as they are: a person pinned or verified the memory, and the namespace's `memory_protection` lets only a person's own call change one. |
+| `truncated` | `bool` | More keys that can change differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
 | `applied_at` | `datetime \| None` | When the rollback was written; None on a dry run or when no key differed. |
 | `held` | `list[ChecksHeld]` | Up to 50 reinstated keys a required regression suite holds, in plan order, each as the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`. |

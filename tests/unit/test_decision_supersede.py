@@ -22,6 +22,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import decision_supersede as ds
 from server.memory.app import decisions as svc
 from server.memory.app.standing import behind as standing_behind
+from server.memory.domain.protection import MemoryProtectedError
 from tests.unit.decision_inputs import record_input
 
 _NEW = svc.decision_key("deploy", "Roll back or hotfix the 26.5 image?")
@@ -53,12 +54,14 @@ class _World:
     """The stores supersede_keys reads and writes: the rows (each as written), which of
     them are locked or retyped since the read, the standing of the successor each would
     retire behind, what was retired, recorded and closed, which retirements the re-read
-    could not confirm (`unconfirmed`), and how the retirement fails (`fail`, raised
+    could not confirm (`unconfirmed`), whether the first commit is refused and the locks
+    lapse before the next (`locks_lapse`), and how the retirement fails (`fail`, raised
     before the write or, with `fail_after_write`, after it)."""
 
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
         self.locked: set[str] = set()
+        self.locks_lapse = False
         self.retyped: dict[str, str] = {}
         self.behind: dict[str, float] = {}
         self.retired: list[str] = []
@@ -121,6 +124,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             for mid in (v["memory_id"] for v in victims)
         ]
         written = [h for h in heads if not skip(h)]
+        if w.locks_lapse and w.locked:
+            w.locked.clear()
+            raise MemoryProtectedError(
+                "k", "verification", "retire", memory_id=written[0].memory_id, version=1
+            )
         for h in written:
             stored[h.memory_id].update(status="superseded", superseded_by=_NEW_ID)
         w.retired += [h.memory_id for h in written]
@@ -250,6 +258,20 @@ async def test_pinned_row_is_not_permitted_with_the_unpin_message(world: _World)
     }
     assert "memory.unpin" in ds._PINNED_OR_LOCKED and "memory.unlock" in ds._PINNED_OR_LOCKED
     assert result.superseded_keys == [] and world.closed == []
+
+
+async def test_a_row_whose_lock_lapsed_before_the_second_pass_is_superseded(
+    world: _World,
+) -> None:
+    # The first commit is refused for a row protected since the read; the pass after it
+    # retires the row the first one held.
+    world.rows = [_row("team-d", _D), _row("locked-e", _E)]
+    world.locked = {"locked-e"}
+    world.locks_lapse = True
+    result = await _supersede(_D, _E)
+    assert world.retired == ["team-d", "locked-e"]
+    assert result.superseded_keys == [_D, _E] and result.skipped == []
+    assert world.closed == [([_D, _E], "superseded")]
 
 
 @pytest.mark.parametrize(

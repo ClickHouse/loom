@@ -588,18 +588,23 @@ def test_a_postgres_reset_locks_its_rows_in_the_byte_order_of_the_key() -> None:
     """Two resets that share rows take their row locks in one order whatever the
     database's collation, so they queue instead of deadlocking; a held reset is kept
     by containment, which is never NULL (tests/integration/test_chunk_vector_state_pg.py
-    runs both). The restore reset alone is written over a pending drop."""
+    runs both). The restore reset alone is written over a pending drop, and resets the
+    `ivf` indexes too: their centroids are in ClickHouse and their `generation` rows in
+    Postgres."""
     assert 'ORDER BY ns COLLATE "C"' in pg_state.WRITE_RESET
     every = pg_state.WRITE_RESET_EVERY_INDEX
+    restore = pg_state.WRITE_RESTORE_RESET
     unless_pending = (
         " WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> "
         '\'{"drop": "pending", "reason": "erasure"}\'::jsonb'
     )
-    for sql in (every, pg_state.WRITE_RESTORE_RESET):
+    for sql in (every, restore):
         assert 'ORDER BY m.org COLLATE "C", m.namespace COLLATE "C"' in sql
     for sql in (pg_state.WRITE_RESET, every):
         assert sql.endswith(unless_pending)
-    assert every == pg_state.WRITE_RESTORE_RESET + unless_pending
+    assert "m.value IN ('hnsw') " in every
+    assert "m.value IN ('hnsw', 'ivf') " in restore
+    assert every.replace("('hnsw')", "('hnsw', 'ivf')") == restore + unless_pending
 
 
 @needs_clickhouse

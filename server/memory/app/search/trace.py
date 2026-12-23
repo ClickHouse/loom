@@ -6,7 +6,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import pg, tenant_slots
+from server.core import pg, request_work, tenant_slots
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import (
     PastTimeUnsupportedError,
@@ -104,6 +104,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     fresh = await _served(input, hits)
     # The check memory.search makes, so a trace serves no withheld definition either.
     served = await without_withheld_definitions(input.org, input.namespace, fresh)
+    for h in served:
+        request_work.note_served(str(getattr(h, "namespace", "") or input.namespace))
     results: list[_SearchTraceHit] = []
     for i, h in enumerate(served, start=1):
         results.append(

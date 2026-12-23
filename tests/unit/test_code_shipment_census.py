@@ -335,6 +335,7 @@ UNREAD = {
     "code_index_state": "the state itself, read before and after (`shipments.Round`)",
     "code_repos": "the registry of entries",
     "code_repo_groups": "the registry of repository groups",
+    "code_repo_audience": "the audiences each repository is served to, an access setting",
     "code_coverage_watches": "watch registrations; readiness is the state read's",
     "code_gh_items": "issues and PRs mirrored from the forge",
     "code_pr_history": "merged PRs mirrored from the forge",

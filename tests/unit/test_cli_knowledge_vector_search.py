@@ -6,9 +6,9 @@ that prints the index's time without its recall, a reference line invented where
 benchmark has no row, a method outside the closed set sent to the server, a
 `set --json` that words the answer or drops a field of it, a `--json` that turns a
 dry run into a write, a status that leaves out a vector class's default, an `ivf`
-line that fails on a generation whose cluster count is not recorded or that the feature
-page shows otherwise, and an `ivf` namespace's status that names another method or an
-index state.
+line that fails on a generation whose cluster count is not recorded, that the feature
+page shows otherwise or that hides clusters due their upkeep, and an `ivf`
+namespace's status that names another method or an index state.
 """
 
 from __future__ import annotations
@@ -448,3 +448,10 @@ def test_status_of_an_ivf_namespace_names_the_method_and_no_index_state(
         cli._ivf({"ivf": _ivf_block()})[0],
     ]
     assert not any(line.startswith("State:") for line in lines)
+
+
+def test_the_ivf_line_says_when_the_clusters_are_due_their_upkeep() -> None:
+    plain = "ivf: generation 3, 240 clusters, probes 64, multiplier 50, fresh tier 1,200 rows"
+    block = _ivf_block(checked_recall=None, phase="")
+    assert cli._ivf({"ivf": block}) == [plain + "."]
+    assert cli._ivf({"ivf": block | {"recentre_due": True}}) == [plain + ", upkeep due."]

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import governance_journal, label_scope, org_quota, pg
+from server.core.ch import statement_timeout
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -53,6 +54,7 @@ from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.lock import refuses_cross_key_retirement
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.protection import MemoryProtectedError, protected_sql
 from server.memory.domain.record_kinds import holds_reserved, reserved_sql
 from server.memory.domain.sensitivity import (
     Sensitivity,
@@ -60,7 +62,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
-from server.memory.store import consolidation_runs
+from server.memory.store import consolidation_runs, protection_gate
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -384,37 +386,9 @@ async def _record_consolidation_run(
         )
 
 
-_CONSOLIDATION_CANDIDATES_SQL = (
+# The rows a merge may take, those the memory protection keeps from the caller included.
+_CONSOLIDATION_ROWS_SQL = (
     """
-SELECT
-    toString(m.memory_id) AS memory_id,
-    m.org,
-    m.namespace,
-    m.agent,
-    m.user_id,
-    m.session_id,
-    m.version,
-    m.redacted_at,
-    m.status,
-    m.requires_review,
-    m.memory_key,
-    m.memory_type,
-    m.value,
-    m.content_sha256,
-    m.created_at,
-    m.tags,
-    m.files,
-    m.concepts,
-    m.valid_at,
-    m.temporal_anchor,
-    m.temporal_confidence,
-    m.sensitivity,
-    e.embedding,
-    -- Aliased: `loom.memory` has an `entities` column too, so ClickHouse names the
-    -- unaliased item `e.entities`, which no reader of these rows takes. The entity
-    -- extractor's marks are no entity: two marked rows share none, and a summary that
-    -- carried a mark would never be read by the extractor.
-    arrayFilter(x -> NOT has({sent:Array(String)}, x), e.entities) AS entities
 FROM loom.memory AS m FINAL
 INNER JOIN loom.memory_embeddings AS e FINAL
         ON m.org = e.org AND m.namespace = e.namespace
@@ -463,11 +437,60 @@ WHERE m.org = {org:String}
   -- a session, branch or person row is never merged: the summary is written at session '-'
   AND NOT """
     + fact_scope.scoped_sql("m.")
+)
+
+
+_CONSOLIDATION_CANDIDATES_SQL = (
+    """
+SELECT
+    toString(m.memory_id) AS memory_id,
+    m.org,
+    m.namespace,
+    m.agent,
+    m.user_id,
+    m.session_id,
+    m.version,
+    m.redacted_at,
+    m.status,
+    m.requires_review,
+    m.memory_key,
+    m.memory_type,
+    m.value,
+    m.content_sha256,
+    m.created_at,
+    m.tags,
+    m.files,
+    m.concepts,
+    m.valid_at,
+    m.temporal_anchor,
+    m.temporal_confidence,
+    m.sensitivity,
+    e.embedding,
+    -- Aliased: `loom.memory` has an `entities` column too, so ClickHouse names the
+    -- unaliased item `e.entities`, which no reader of these rows takes. The entity
+    -- extractor's marks are no entity: two marked rows share none, and a summary that
+    -- carried a mark would never be read by the extractor.
+    arrayFilter(x -> NOT has({sent:Array(String)}, x), e.entities) AS entities
+"""
+    + _CONSOLIDATION_ROWS_SQL
     + """
+  -- nor is a memory only a person may change merged away (`guarded`: the namespace's rule
+  -- judges this call)
+  AND ({guarded:UInt8} = 0 OR NOT """
+    + protected_sql("m.")
+    + """)
 ORDER BY m.created_at DESC
 LIMIT {limit:UInt32}
 """
 )
+
+# How many the last condition leaves out, where the rule judges the call.
+_CONSOLIDATION_PROTECTED_SQL = (
+    "SELECT count() AS n" + _CONSOLIDATION_ROWS_SQL + "  AND " + protected_sql("m.")
+)
+# The longest a merge waits for that count, which it only reports.
+# not a setting: the count reads no text and no vector, a fraction of the candidate read
+_COUNT_SECONDS = 2.0
 
 
 async def candidates(
@@ -479,11 +502,12 @@ async def candidates(
     model: str,
     ids: Sequence[str] = (),
     keys: Sequence[str] = (),
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], int]:
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
-    or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
-    is naive UTC. A preview serves the members' text and a merge writes it into its
-    summary, so only the rows the request's label scope admits are read; the active
+    or those of `ids`, read by `keys`, the keys those ids are stored under. Beside them,
+    how many more it leaves because only a person may change them (`_left_out`).
+    `age_cutoff` is naive UTC. A preview serves the members' text and a merge writes it into
+    its summary, so only the rows the request's label scope admits are read; the active
     records that keep a decision out of a merge are read by the namespace's names, every
     one of them."""
     asked_keys = sorted(set(keys))
@@ -500,18 +524,37 @@ async def candidates(
         "model": model,
         "unmerged": sorted(JUDGED_ALONE_TYPES),
         "sent": sorted(SENTINEL_ENTITIES),
+        "guarded": int(bool(await protection_gate.of(identity.org, identity.namespace, ch=ch))),
     }
-    sql = await label_scope.filled(
-        _CONSOLIDATION_CANDIDATES_SQL, params, org=identity.org, targets=[identity.namespace]
-    )
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params)
     rows = await ch.query_all(sql, params=params)
+    left = 0
+    if params["guarded"]:
+        left = await _left_out(
+            ch, label_scope.fill(_CONSOLIDATION_PROTECTED_SQL, label, params), params
+        )
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,
     # or `low` from its writer), never goes into the merge prompt, which is sent to the LLM.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
     # Under Postgres, only the rows the authority still serves: a delete, a rewrite or a
     # redaction ClickHouse has not published is never merged back in.
     served: list[dict[str, Any]] = await memory_repo.served_rows(rows)
-    return served
+    return served, left
+
+
+async def _left_out(ch: Any, sql: str, params: dict[str, Any]) -> int:
+    """How many rows the candidate read left for the memory protection; 0, which the
+    answer's `degraded` names, when they could not be counted."""
+    try:
+        with statement_timeout(_COUNT_SECONDS):
+            left = int((await ch.query_one(sql, params=params))["n"])
+    except Exception as e:  # noqa: BLE001 — the merge needs the rows, not their count
+        log.warning("memory.consolidate: protected rows not counted: %s", error_summary(e))
+        degradations.partial("memory.consolidate", "protected_uncounted", e)
+        return 0
+    protection_gate.count_skipped("delete", left)
+    return left
 
 
 def _hash_key() -> bytes:
@@ -689,7 +732,8 @@ class _Forgotten(_Unmerged):
 
 class _HeldSince(_Unmerged):
     """A row the merge reads or writes over is not its to take: a merged row changed,
-    pinned, locked, redacted, deleted or erased since the read."""
+    pinned, verified where only people change protected memories, locked, redacted, deleted
+    or erased since the read."""
 
     drop, reason = "held_since_read", "a merged row changed since the read"
 
@@ -894,7 +938,7 @@ async def _write_canonical(
                 policy=policy,
                 on_commit=answer.mark_committed,
             )
-    except (AdmissionContendedError, MemoryErased) as e:
+    except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
         raise _HeldSince(canonical_key) from e
     except ChecksRequiredError as e:
         raise _ChecksRequired(canonical_key) from e
@@ -1019,7 +1063,7 @@ async def _retire_merged(
     held_ids: set[str] = set()  # a row deleted since is not held: it is gone
 
     def _skip_held(row: memory_repo.MemoryRow) -> bool:
-        if _held_since(row, merged[str(row.memory_id)]):
+        if _held_since(row, merged[str(row.memory_id)]) or leaves(row):
             held_ids.add(str(row.memory_id))
             return True
         return False
@@ -1029,8 +1073,9 @@ async def _retire_merged(
         return {"tombstoned_at": _ts, "expires_at": None, "version": version}
 
     # Under Postgres one moved head refuses the batch: read again, it is skipped as held.
-    # On ClickHouse nothing refuses it, so the first round writes.
+    # On ClickHouse only a row protected since refuses it.
     for _ in range(settings.pg_admission_rounds):
+        leaves = await protection_gate.skipper(input.org, input.namespace, "delete", ch=ch)
         try:
             await memory_repo.write_versions_by_ids(
                 input.org,
@@ -1042,7 +1087,7 @@ async def _retire_merged(
                 strong=True,
             )
             break
-        except (AdmissionContendedError, MemoryErased) as e:
+        except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
             versions.clear()
             held_ids.clear()
             log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))
@@ -1202,7 +1247,7 @@ async def handle_memory_consolidate(
     now_naive = now_utc.replace(tzinfo=None)
     age_cutoff = now_utc - timedelta(seconds=input.min_age_seconds)
 
-    rows = await candidates(
+    rows, protected = await candidates(
         ch,
         input,
         age_cutoff=age_cutoff.replace(tzinfo=None),
@@ -1210,7 +1255,7 @@ async def handle_memory_consolidate(
         model=embedder.model_name,
     )
 
-    out = MemoryConsolidateOutput(examined=len(rows))
+    out = MemoryConsolidateOutput(examined=len(rows), skipped_protected=protected)
     if len(rows) < 2:
         return out
 

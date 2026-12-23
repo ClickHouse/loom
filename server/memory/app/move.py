@@ -83,7 +83,7 @@ from server.memory.domain.record_kinds import (
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.upstream import WATCHED, counted
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import operator_edges, upstream_reads
+from server.memory.store import operator_edges, protection_gate, upstream_reads
 from server.memory.store.rows import serves_unread_text, version_over
 
 if TYPE_CHECKING:
@@ -434,6 +434,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         _lock.assert_unlocked(source, "value", op="memory.move")
     else:
         _lock.assert_unlocked(source, "delete", op="memory.move")
+    # The new key is written first: refused at the old one's retirement, both would be live.
+    await protection_gate.refuse_early([source], "move")
     set_input = _destination_input(input, source)
     if input.dry_run:
         return MemoryMoveOutput(

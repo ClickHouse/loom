@@ -56,6 +56,15 @@ export interface PreviewMatch {
   outcome: string;
 }
 
+/** One exact key a write under the previewed profile gives an item's chunks; the stored
+ *  key is `<kind>:<value>`. */
+export interface PreviewKey {
+  kind: string;
+  value: string;
+  /** The match's characters in the stored text: start, end. */
+  span: [number, number];
+}
+
 export interface PreviewItem {
   source_uri: string;
   title?: string;
@@ -71,6 +80,11 @@ export interface PreviewItem {
    *  when the profile runs no extractor. */
   matches?: PreviewMatch[] | null;
   matches_total?: number | null;
+  /** The exact keys a write would give its chunks, one for each key output of a match, at
+   *  most 20, and the count of those matches; null or absent when no extractor has a key
+   *  output. */
+  keys?: PreviewKey[] | null;
+  keys_total?: number | null;
 }
 
 /** The rule ids one key of a change adds, removes and changes. */
@@ -89,7 +103,7 @@ export interface ProfilePreview {
   items: PreviewItem[];
   totals: Record<string, number>;
   rules: Record<string, RuleChanges>;
-  /** An item or a link list was cut at its bound. */
+  /** An item, a link list or an item's keys were cut at their bound. */
   truncated: boolean;
 }
 

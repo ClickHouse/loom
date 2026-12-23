@@ -228,6 +228,9 @@ built from it is right.
   the release gate below.
 - **`extraction_eval.py`** / **`graph_eval.py`** — frozen extraction and
   triple-extraction regressions (`make bench-algorithm-gate`).
+- **`names_replaced.py`** — which notes a replaced decision marks, scored on a
+  labelled set with no server and no model
+  ([how to run it](../docs/benchmarks/running.md#names-a-replaced-decision-was-about)).
 - **`capture_precision.py`** — what a coding-session capture stores, scored
   without a judge: hand-written sessions go through the Claude Code plugin's
   own body builder (`capture_body.mjs`) to `memory.set_from_messages`
@@ -731,6 +734,12 @@ Latency, throughput and storage at scale.
   on synthetic vectors under a tenant filter: whether the index runs, its
   recall@10 and the bytes each read takes. Needs ClickHouse 26.8 or later and
   the `clickhouse-connect` package.
+- **`vector_concurrent_read.py`** — the exact scan and the codes-first read of
+  a scope smaller than ClickHouse's concurrent-read threshold, at the engine's
+  default and with `merge_tree_min_rows_for_concurrent_read`: each read's server
+  time, its ClickHouse CPU time and whether its rows change where rows tie on
+  distance at the cut. Needs ClickHouse 26.8 or later and the
+  `clickhouse-connect` package.
 - **`search_switch_ab.py`** — a one-switch A/B on a running server.
 
 `scripts/ops/benchmark.py` (not in `bench/`) load-tests a single op: "does
@@ -782,7 +791,8 @@ nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmark
 
 `capture_precision.py` measures whether a capture of a coding session stores a rule only
 when the user decided it, and still keeps what the session found out about the code. A
-real run spends provider money and runs only on request:
+real run spends provider money on a hosted model and hours on a local one, and runs only on
+request:
 
 ```bash
 make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
@@ -877,25 +887,69 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 `--dry`, an optional `"_events": {case_id: [[event, ...], ...]}` (turn ids
 `s<session>-t<turn>`) and `"_turns": {case_id: [n, ...]}` script them.
 
-**Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
-is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
-names the provider and model the server runs, that the conflict resolver is on, and that
-the server's price table (`server/observability/cost_accumulator.py`) prices that model. A
-canned capture in a throwaway namespace then checks that the token is accepted, that the
-capture succeeds with no pipeline error and spends LLM tokens, and that the table prices
-the model the extraction ran on. Each failure prints one line naming the fix.
+**Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE` is
+set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
+the provider and model the server runs, that the conflict resolver is on, that the server's
+price table (`server/observability/cost_accumulator.py`) prices that model under the name
+the server bills it by, and, on a free local server, that the run can price every model its
+writes may call (below). A canned capture in a throwaway namespace then checks that the
+token is accepted, that the capture succeeds with no pipeline error and spends LLM tokens,
+and that the table prices the model the extraction ran on. Each failure prints one line
+naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures
-and the preflight. Each reply's tokens are priced from the server's price table under
-the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
-counting the captures in flight at the mean cost so far. Captures are posted past the
-exact-prompt cache, so every repeat runs the model again, and inline, so each reply
+**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures and
+the preflight. Each reply's tokens are priced from the server's price table under the name
+the server bills the reply's model by, and `--max-usd` (default 6) stops before the spend
+passes it, counting the captures in flight at the mean cost so far. Captures are posted past
+the exact-prompt cache, so every repeat runs the model again, and inline, so each reply
 carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
+The cap counts the captures' replies only: the conflict resolver and link suggestions run in
+workers, on `LOOM_CONFLICT_RESOLVER_MODEL` and `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and
+their spend is not counted. A capture's reply adds the extraction verifiers' tokens to the
+extraction model's, so a verifier that costs more than the extraction model counts low.
+
+**A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
+makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as
+the server bills it: `local`, $0. The run then refuses a model in
+`LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
+`LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
+`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a reply may count
+a verifier's or fallback model's tokens under the local model, and the cap never sees the
+workers'. An empty verifier or fallback model is off; an empty resolver or link-suggestion
+model runs on `LOOM_LLM_MODEL`. The run needs the resolver on, which Loom Lite's local-LLM
+preset turns off, so a local run's rates measure that setup, not the preset's; the `server`
+line names the resolver's model. The run reads these settings from `LOOM_ENV_FILE`, and what
+the server takes at runtime is not there: a Models & keys configuration's local root or
+per-job models, or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` or
+`LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`. With those, the run can price at $0 a model the
+server meters. A proxy at the local root that adds its own provider key is invisible to the
+run and to the server's ledger, and both price its model at $0.
+
+**Timeouts.** `--capture-timeout-s` is how long a capture may take. Inline, it bounds each
+POST, the capture's reply included (default 300 seconds), but the server refuses each write
+a capture starts after its 600-second write deadline (`server/core/write_deadline.py`),
+whatever the flag says. Each LLM call inside a capture is also bounded by the server's
+`LOOM_LLM_REQUEST_TIMEOUT_S` (default 300, 1800 under the local-LLM preset). A model too
+slow for the write deadline runs with `--deferred`: a worker extracts each batch outside any
+request, and the flag sets how long the run polls it (default 900 seconds). The worker's
+pass is bounded by the server's `LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS` (60 seconds by
+default, 3600 under the local-LLM preset), and a batch it cuts short goes back to the queue,
+spending one of `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` on a `local` provider, so a batch must
+fit one pass. The preflight capture is inline either way, so it must fit the write deadline.
+The run posts `--concurrency` captures at once (default 8) to one model server, so run a
+slow model one at a time. `make bench-capture-precision` passes none of these flags; run the
+harness directly to set them:
+
+```bash
+LOOM_ENV_FILE=... PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py \
+  --base-url http://localhost:7777 --token ... --deferred --concurrency 1 \
+  --capture-timeout-s 3600 --out /tmp/cp.csv
+```
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged

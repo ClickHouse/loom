@@ -25,10 +25,11 @@ vector or a namespace name does not make a new shape), and
                         `SYSTEM …`, `OPTIMIZE` and VALUES inserts are listed
                         as unchecked.
 
-CLI (from the repo root, LOOM_CH_* pointing at a migrated ClickHouse):
+CLI (from the repo root; only `--check` needs LOOM_CH_* pointing at a migrated
+ClickHouse):
 
     python -m tests.analyzer.corpus --report              # coverage table
-    python -m tests.analyzer.corpus --write               # rewrite shapes.txt
+    LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # rewrite shapes.txt
     python -m tests.analyzer.corpus --check [--import capture.jsonl ...]
 
 `LOOM_CH_CAPTURE_STATEMENTS=<path>` on a server appends one JSON line per
@@ -129,7 +130,7 @@ class Rendered:
     combo: dict[str, Any]
     sql: str
     params: dict[str, Any]
-    kind: str  # query_all | query_one | execute | command
+    kind: str  # query_all | query_one | execute | command | raw_bytes
 
 
 @dataclasses.dataclass
@@ -199,6 +200,17 @@ class RecordingCH:
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.calls.append(("command", sql, dict(params or {})))
+
+    async def raw_bytes(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: dict[str, Any] | None = None,
+    ) -> bytes:
+        # An empty response: a RowBinary reader reads it as no row.
+        self.calls.append(("raw_bytes", sql, dict(params or {})))
+        return b""
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
         self.inserts.append((table, len(rows)))
@@ -503,7 +515,7 @@ def shapes_text(heads: dict[str, str]) -> str:
     lines = [
         "# Statement shapes the analyzer corpus renders.",
         "# <shape12>\\t<first 200 chars, literals masked>; sorted. Regenerate with",
-        "#   python -m tests.analyzer.corpus --write",
+        "#   LOOM_ENV_FILE= python -m tests.analyzer.corpus --write",
         "# and review the diff: a new line is a new statement shape.",
     ]
     lines += [f"{s}\t{heads[s]}" for s in sorted(heads)]

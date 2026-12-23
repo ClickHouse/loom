@@ -32,6 +32,7 @@ Refuse future memory writes whose value matches a pattern.
 | `swept` | `int` | Rows the sweep tombstoned; 0 without `sweep`. |
 | `swept_truncated` | `bool` | True when more rows matched than one sweep takes; call `blacklist.sweep`. |
 | `sweep_error` | `str` | "" when the sweep finished, else why not (the pattern is stored either way): `<code>: <message>` (rerun with blacklist.sweep), RE2's reason when a regex cannot run (no query ran), or the kind of error the match query failed with. |
+| `skipped_protected` | `int` | Matched rows the sweep left: a person pinned or verified them, and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 ## `blacklist.list`
 
@@ -90,9 +91,10 @@ Tombstone the live rows an existing pattern matches.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `pattern_id` | `str` | The pattern swept with, echoed. |
-| `matched` | `int` | Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned. |
+| `matched` | `int` | Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned or left protected. |
 | `tombstoned` | `int` | Rows this call tombstoned. |
 | `truncated` | `bool` | True when more rows matched than one call takes; call again. |
 | `error` | `str` | "" when the sweep finished, else `<code>: <message>` once rows may have landed (call again), RE2's reason when a regex cannot run (no query ran), or the kind of error the match query failed with; a failure before that is the call's. |
+| `skipped_protected` | `int` | Matched rows this call left: a person pinned or verified them, and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 <!-- prettier-ignore-end -->

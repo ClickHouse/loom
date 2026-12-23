@@ -82,6 +82,7 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/issuer_keys.py::_fetching": _IN_FLIGHT,
     "server/auth/keyring.py::_warned": _CODE_KEYED,
     "server/auth/machines.py::_discovered": "code-keyed: the issuers of the trusts an operator registered",
+    "server/auth/namespace_labels.py::_unread_at": "per-org: an org whose label removals were unread, dropped at its next good read",
     "server/auth/oauth.py::_exchanging": _IN_FLIGHT,
     "server/auth/oauth.py::_refused_logged_at": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,
@@ -108,6 +109,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pass_fetch.py::_UNPINNED": _PER_MIRROR,
     "server/code/app/index/shards.py::_unkept_since": "code-keyed: a configured entry's mirror, pruned to them at each sweep",
     "server/code/app/index/tier_health.py::_HELD": "per-mirror: a not-due tier of an entry this host indexes, dropped when the entry is forgotten",
+    "server/code/app/index/pr_overlay.py::_BINDING": _IN_FLIGHT,
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index_status.py::_ledger_passes_inflight": _IN_FLIGHT,
     "server/code/app/index_status.py::_status_refreshing": _IN_FLIGHT,
@@ -238,6 +240,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/loom_search/sections.py::_SECTIONS": "code-keyed: one per registered section",
     "server/memory/app/pg_delivery.py::_partitions": "code-keyed: one entry per sent table",
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
+    "server/memory/app/receipt_commit.py::_in_flight": "code-keyed: one row count per receipt table",
     "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/search/user_contradicted.py::_LOADING": _IN_FLIGHT,
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
@@ -254,12 +257,15 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/budget.py::_bot_loading": _IN_FLIGHT,
     "server/observability/budget.py::_loading": _IN_FLIGHT,
     "server/observability/budget.py::_waiting": "in-flight: stale keys the background read takes within a second",
+    "server/observability/credential_age.py::_counts": _REPLACED,
     "server/observability/events_stream.py::_dropped": _CODE_KEYED,
     "server/observability/metrics.py::_read_batch_tables": "code-keyed: one per read batch table",
+    "server/observability/metrics.py::_receipt_tables": "code-keyed: one per receipt table",
     "server/observability/metrics.py::_rerank_started": "code-keyed: one per endpoint name an admin set in the live LOOM_RERANK_ENDPOINTS_JSON since start, each builtin kind and other",
     "server/observability/instance.py::_cache": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
+    "server/observability/metrics_gauges.py::_worker_success": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_stt_queue_age": "code-keyed: one per transcribed format (audio, video)",
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
@@ -332,9 +338,9 @@ HAND_WRITTEN_LRU: dict[str, str] = {
         " _OBJECT_CACHE and _FIRST_CACHE: an object never changes, so a dropped one is read"
         " again"
     ),
-    "server/live/app/engines/clickhouse.py::self._held": (
-        "the live ClickHouse runner's clients, at most CLIENTS_MAX: an evicted one is retired"
-        " and closes once no read still holds it"
+    "server/live/app/pinned_clients.py::self._held": (
+        "a live engine's clients, at most the engine's bound: an evicted one is retired and"
+        " closes once no call still holds it"
     ),
 }
 

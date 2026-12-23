@@ -182,7 +182,9 @@ class ApplyRow(BaseModel):
     # `version`; `""` when `version` is null.
     version_text: str = ""
     # Why a row was refused or failed, `""` otherwise: `locked <mode>: <reason>` for a
-    # lock, `<CODE>: <message>` (or `<status>: <message>`) for another refusal or a Loom
+    # lock, `memory_protected` for a row a person pinned or verified in a namespace whose
+    # `memory_protection` lets only a person change one, `<CODE>: <message>` (or
+    # `<status>: <message>`) for another refusal or a Loom
     # error, `<Kind>: see the server log, request_id=<id>` for any other error. A row of
     # `target.rows` with no live head under the call's identity is refused with
     # `NOT_FOUND`, and one whose head carries another version with `PRECONDITION_FAILED`.
@@ -300,7 +302,10 @@ class MemoryApplyOutput(BaseModel):
     matched: int = 0
     applied: int = 0  # rows written (0 under dry_run)
     would_apply: int = 0  # rows that would be written (dry_run)
-    refused: int = 0  # locks, policy, preconditions
+    refused: int = 0  # locks, policy, preconditions, protected memories
+    # The refused rows a person pinned or verified, which only a person changes while the
+    # namespace's `memory_protection` is on (`detail` `memory_protected`).
+    skipped_protected: int = 0
     # Rows already in the asked state: nothing was written for them.
     noop: int = 0
     # Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code
