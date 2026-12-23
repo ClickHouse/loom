@@ -108,9 +108,8 @@ NO_MERGE_BASE = "no_merge_base"
 NOT_REACHED = "not reached"
 # There too: the changed files' index rows did not read, so their calls are the parsed ones
 INDEX_ROWS_UNREAD = "index rows of the changed files unread; a call may be missing"
-# What starts a part of the note a brief's verdict does not rest on: what only the edges,
-# or a working tree's overlay_changes, lack
-_EDGES_ONLY = ("calls of ", "callers of ")
+# What starts a part of the note a brief's verdict does not rest on
+_NOT_IN_BRIEF = ("calls of ", "callers of ")
 # Why a changed file keeps its index rows (`PrOverlay.unused`)
 LANGUAGE = "language"  # its calls cannot be listed
 NOT_PARSED = "not_parsed"  # no text, or its parse, its calls or their binding failed
@@ -153,7 +152,7 @@ def brief_note(note: str) -> str:
     """An `overlay_note` without what only the edges of a live overlay, or a working tree's
     `overlay_changes`, lack: a brief judges the lines the PR changes, and names the changed
     files it did not read by its own caps."""
-    return "; ".join(p for p in note.split("; ") if not p.startswith(_EDGES_ONLY))
+    return "; ".join(p for p in note.split("; ") if not p.startswith(_NOT_IN_BRIEF))
 
 
 @dataclass(frozen=True)
@@ -1542,9 +1541,8 @@ async def _merge_index(
         sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
     )
     ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
-    # a deleted file past the first DELETED_MAX, or whose merge raised, has no parsed calls to
-    # keep in place of its rows: they stay hidden, and the calls it removes are not in
-    # `changes`, which only a working tree's answer lists
+    # a deleted file past DELETED_MAX, or whose merge raised, stays hidden and its removed
+    # calls are not in `changes`, which only a working tree's answer lists
     unlisted = len(ov.replaced - changed.keys() - set(moved.values()) - merged.keys())
     ov.changes_known = not unlisted
     if not unlisted or ov.kind != "working":
@@ -1676,7 +1674,7 @@ def _note_left_out(ov: PrOverlay, sent: dict[str, _Sent], unmerged: list[str]) -
     over the size cap, a parse past its limits or one that raised, and calls the extractor
     could not list, fail the same way for the same content: an overlay with only those is
     cached with this note, and `degraded` does not list them. A file not reached keeps the
-    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_EDGES_ONLY`
+    overlay out of the cache (`load_pr_overlay`). A part that starts as one of `_NOT_IN_BRIEF`
     is not in a brief's note (`brief_note`)."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 
