@@ -15,6 +15,7 @@ from unittest.mock import ANY, AsyncMock, patch
 import pytest
 
 from server.code.app.index import sandbox
+from server.code.domain.index.compiler_tiers import PASS_APPLY, moved_detail
 from server.code.workers import scip_ts_delta as w
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
@@ -183,7 +184,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
     repo.set_state.assert_any_await(
-        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-ts", "scip_commit_ts", "b" * 40, detail="", updated_at=ANY, past=ANY
     )
 
 
@@ -212,7 +213,7 @@ async def test_no_typescript_change_in_window_advances_the_watermark(
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
     repo.set_state.assert_any_await(
-        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-ts", "scip_commit_ts", "b" * 40, detail="", updated_at=ANY, past=ANY
     )
 
 
@@ -260,7 +261,7 @@ async def test_a_lockfile_change_in_the_window_is_named(
     assert prepared.await_args.kwargs["force"] is True
     assert not res.errors
     repo.set_state.assert_any_await(
-        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-ts", "scip_commit_ts", "b" * 40, detail="", updated_at=ANY, past=ANY
     )
 
 
@@ -343,8 +344,9 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     repo.set_states.assert_awaited_once_with(
         "org", "code-ts", {"scip_stale:typescript:web/bad.ts": "b" * 40, **dropped}
     )
+    moved = moved_detail(PASS_APPLY + "b" * 40, "")  # the move names the apply
     repo.set_state.assert_any_await(
-        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-ts", "scip_commit_ts", "b" * 40, detail=moved, updated_at=ANY, past=ANY
     )
 
 
@@ -515,8 +517,9 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
         "scip_dropped:typescript:packages/dropped/src/d.ts": "b" * 40,  # the build's record
     }
     repo.set_states.assert_awaited_once_with("org", "code-ts", marks)
+    moved = moved_detail(PASS_APPLY + "b" * 40, "")  # the move names the apply
     repo.set_state.assert_any_await(
-        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-ts", "scip_commit_ts", "b" * 40, detail=moved, updated_at=ANY, past=ANY
     )
 
 

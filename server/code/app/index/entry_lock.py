@@ -333,7 +333,8 @@ class NamedBatch(NamedTuple):
     pending with every part in, "expired" once a part or its record expired before its
     move, or once it was recorded failed with the key still naming it, as a build before
     this one records it, with no marks, or a job under the Postgres authority whose runs
-    reached their cap; "" when it was recorded applied),
+    reached their cap, or for a native pass's apply until its move landed; "" when it was
+    recorded applied, or that move landed),
     `since`, the version the rows of every attempt of it are read from: the earlier of
     the key row's and its upload's (`named_detail`), less the clock margin
     (`named_since`), and `digest`, the digest of the parts its apply read
@@ -353,9 +354,9 @@ class _RowsClaim:
     run, before its read of the files with compiler rows) (`claim_tier_rows`), None until
     then, held renewed by `held` to the end of its run, and
     the version of the watermark's row the pass built from (`built_from`), None until it
-    read it, the watermark's commit it built from (`base`), and whether the pass named
-    its apply under the tier's `applying_key` (`name_pass_apply`) and its move has not
-    given it up yet."""
+    read it, the watermark's commit it built from (`base`), and what the pass named its
+    apply under the tier's `applying_key` (`name_pass_apply`), "" until it named it and
+    once its move gave it up."""
 
     def __init__(self, key: tuple[str, str, str]) -> None:
         self.key = key
@@ -363,7 +364,7 @@ class _RowsClaim:
         self.held = contextlib.AsyncExitStack()
         self.version: int | None = None
         self.base: str | None = None
-        self.named = False
+        self.named = ""
 
 
 # The claim the native pass the current task runs takes at its first apply, or its first
@@ -459,7 +460,8 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
     full, and gives the build up (`BatchExpired`). A native pass's apply that its move did
     not follow (`name_pass_apply`) is marked the same way, and the key given up, but the
     pass goes on: its own apply ends the marks of the files its window applies, and the
-    rest read stale until a delta of the tier applies them."""
+    rest read stale until a delta of the tier applies them. A key that names a batch
+    recorded applied, or a native pass's apply whose move landed, is given up alone."""
     from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
 
     watermark, org, namespace = claim.key
@@ -469,8 +471,9 @@ async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
             f"{watermark} waits for the move of batch {named.batch_id}, whose apply began"
         )
     if named.batch_id and not named.owed:
-        # recorded applied, its key not given up (`scip_apply._give_key_up`): given up
-        # here, or its record's expiry would read it expired
+        # recorded applied, or a native pass's whose move landed, its key not given up
+        # (`scip_apply._give_key_up`, `give_pass_apply_up`): given up here, or its record's
+        # expiry, or a later write of the watermark, would read it expired
         check_held()
         await repo.set_state(org, namespace, applying_key(watermark), "")
     if named.owed != "expired":
@@ -498,8 +501,10 @@ async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str)
     key, which the tier's next claim, or a batch, reads as a batch that expired before its
     move (`named_batch`): the apply's rows and the marks it ended stand under no move that
     vouched for them, and a later window from the watermark it left may not hold their
-    files, so that claim marks them (`_no_batch_unmoved`). Its move gives the key up
-    (`give_pass_apply_up`). Nothing outside a pass, for another entry, once named, or for
+    files, so that claim marks them (`_no_batch_unmoved`). Its move, but a Go pass's,
+    names the apply beside its commit in the watermark's row (`pass_move_detail`) and then
+    gives the key up (`give_pass_apply_up`), so a pass that stops between the two leaves a
+    key that owes nothing. Nothing outside a pass, for another entry, once named, or for
     an apply of the commit the watermark the pass built from holds (`built_from`), whose
     rows that watermark vouches for, as a Go pass's retire of the deletions it owes at
     its target writes them."""
@@ -513,7 +518,23 @@ async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str)
     await repo.set_state(
         org, namespace, applying_key(claim.key[0]), PASS_APPLY + commit, detail=detail
     )
-    claim.named = True
+    claim.named = PASS_APPLY + commit
+
+
+def pass_move_detail(org: str, namespace: str) -> str:
+    """The detail the move of the native pass the current task runs writes beside its
+    commit in its tier's watermark (`scip_delta.move_watermark`): the apply its claim named
+    under the tier's `applying_key` (`name_pass_apply`), as a batch's move names its
+    attempt (`moved_detail`). A claim, or the stale read, that finds the key still naming
+    that apply reads its move as landed (`named_batch`, `CodeRepo._unmoved_applies`): a
+    pass stopped after the move and before its give-up (`give_pass_apply_up`) leaves
+    nothing unvouched. "" outside a pass, for another entry, or when it named none."""
+    from server.code.domain.index.compiler_tiers import moved_detail
+
+    claim = _claim.get()
+    if claim is None or not claim.named or claim.key[1:] != (org, namespace):
+        return ""
+    return moved_detail(claim.named, "")
 
 
 async def claim_unmoved_apply(repo: CodeRepo, org: str, namespace: str, watermark: str) -> None:
@@ -526,17 +547,23 @@ async def claim_unmoved_apply(repo: CodeRepo, org: str, namespace: str, watermar
     back to the watermark's commit since that apply, which a later window would not hold,
     and no later pass of a current tier claims: the claim marks the files the apply may
     have written, and for a batch clears the watermark and the key (`BatchExpired`). A
-    batch pending with every part in is left to its own apply and move. Nothing
-    otherwise."""
-    if (await named_batch(repo, org, namespace, watermark)).owed == "expired":
+    native pass's apply whose move landed, its key not given up, is claimed too, which
+    gives the key up and marks nothing (`_no_batch_unmoved`). A batch pending with every
+    part in is left to its own apply and move. Nothing otherwise."""
+    from server.code.domain.index.compiler_tiers import PASS_APPLY
+
+    named = await named_batch(repo, org, namespace, watermark)
+    if named.owed == "expired" or named.batch_id.startswith(PASS_APPLY):
         await claim_tier_rows(repo, org, namespace)
 
 
 async def give_pass_apply_up(repo: CodeRepo, org: str, namespace: str) -> None:
     """Empty the tier's `applying_key` the native pass the current task runs named its
     apply under (`name_pass_apply`), once its watermark's move has landed. A write that
-    fails fails the pass, and the next claim reads the key as an apply its move did not
-    follow. Nothing outside a pass, for another entry, or when it named none."""
+    fails fails the pass. The next claim reads the key as an apply whose move landed where
+    that move named it in the watermark's row (`pass_move_detail`), and gives it up, and
+    as an apply its move did not follow where the move named none, as a Go pass's names
+    none. Nothing outside a pass, for another entry, or when it named none."""
     from server.code.domain.index.compiler_tiers import applying_key
 
     claim = _claim.get()
@@ -544,7 +571,7 @@ async def give_pass_apply_up(repo: CodeRepo, org: str, namespace: str) -> None:
         return
     check_held()
     await repo.set_state(org, namespace, applying_key(claim.key[0]), "")
-    claim.named = False
+    claim.named = ""
 
 
 async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) -> NamedBatch:
@@ -557,7 +584,9 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     upload sent under the ID since, which replaced the parts of the attempt the key names:
     expired too, whatever its status, but once the tier's watermark records that attempt's
     move (`moved_by`), which then owes nothing, also when that upload failed. A native
-    pass's apply that its move did not follow (`name_pass_apply`) reads expired too."""
+    pass's apply (`name_pass_apply`) owes nothing once the watermark's row records its
+    move at the commit the key holds (`pass_move_detail`), and reads expired otherwise:
+    its move did not follow."""
     from server.code.domain.index.compiler_tiers import (
         PASS_APPLY,
         applying_key,
@@ -579,8 +608,10 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
         since = named_since(min(version, uploaded) if uploaded else version)
         if not batch_id:
             return NamedBatch("", "", "")
-        if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
-            return NamedBatch(batch_id, commit, "expired", since, digest)
+        if batch_id.startswith(PASS_APPLY):  # a native pass's apply, moved or not
+            moved = await repo.get_state_entry(org, namespace, watermark)
+            landed = moved_by(moved, commit, batch_id, digest)
+            return NamedBatch(batch_id, commit, "" if landed else "expired", since, digest)
         status, total, payload, producer = await _batch_status(repo, org, namespace, batch_id)
         if status and watermark_key_for(producer) != watermark:
             moved = await repo.get_state_entry(org, namespace, watermark)

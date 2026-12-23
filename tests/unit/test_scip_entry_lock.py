@@ -1061,10 +1061,12 @@ class _Applying:
         ("scip_commit_ts_applying", "applied", 2, True),
         ("scip_commit_ts_applying", "applied", 2, False),
         ("scip_commit_ts_applying", "failed", 2, False),
+        ("scip_commit_ts_applying", "pass", 0, False),
     ],
     ids=["pending", "a-part-expired", "parts-expired", "record-expired", "failed", "applied"]
     + ["a-pass-unmoved", "another-tier", "none", "another-tier-s-record"]
-    + ["another-tier-s-record-after-the-move", "another-tier-s-failed-record-after-the-move"],
+    + ["another-tier-s-record-after-the-move", "another-tier-s-failed-record-after-the-move"]
+    + ["a-pass-after-the-move"],
 )
 async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     key: str, status: str | None, parts: int, held: bool, request: pytest.FixtureRequest
@@ -1081,7 +1083,9 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     build up. The claim also marks each file whose mark of the tier was written since, as
     an apply that finds a file's rows unchanged ends its mark and writes no row. A native
     pass's apply that its move did not follow is marked the same way, and the claim gives
-    the key up and goes on. Once it is applied the claim gives the key up, which the
+    the key up and goes on; one whose move landed, as the watermark's row names it beside
+    its commit, owes nothing, and the claim gives its key up alone. Once a batch is
+    applied the claim gives the key up, which the
     batch did not, and goes on, as it does for another tier's batch or none. The claim
     holds to the end of the run either way. A record of another tier's producer, an upload
     sent under the ID since, is not the attempt the key names, whose parts it replaced: it
@@ -1111,10 +1115,10 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     given_up = [("scip_commit_ts_applying", "", None)]
     cleared = [("marks", ended, None), ("marks", marks, None), ("scip_commit_ts", "", 5)]
     expected = [*cleared, *given_up] if expired else given_up if status == "applied" else []
-    if landed:  # the move of the attempt the key names landed: the claim gives the key up
-        expected = given_up
     if status == "pass":
         expected = [("marks", ended, None), ("marks", marks, None), *given_up]
+    if landed:  # the move of the attempt the key names landed: the claim gives the key up
+        expected = given_up
     assert repo.writes == expected
 
 
@@ -1127,11 +1131,12 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
         ("pass", 0, True),
         ("applied", 2, False),
         (None, 0, True),
+        ("pass", 0, True),
     ],
-    ids=["parts-expired", "live", "a-pass-unmoved", "applied", "record-expired"],
+    ids=["parts-expired", "live", "a-pass-unmoved", "applied", "record-expired", "a-pass-moved"],
 )
 async def test_a_current_pass_claims_an_apply_no_pass_takes_again(
-    status: str | None, parts: int, claimed: bool
+    status: str | None, parts: int, claimed: bool, request: pytest.FixtureRequest
 ) -> None:
     """A pass that finds its tier current at the watermark's commit builds and moves
     nothing, and claims the tier's rows only for an apply the `applying_key` names that
@@ -1139,13 +1144,16 @@ async def test_a_current_pass_claims_an_apply_no_pass_takes_again(
     follow, or an uploaded batch whose parts or record expired after it wrote rows, as
     one that lost its lease leaves them. The claim marks the files the apply may have
     written, and for a batch clears the watermark and the key, so the next pass indexes
-    in full. A batch pending with every part in is live: the pass leaves it to its own
-    apply and move, as it does an applied batch's key."""
+    in full. A native pass's apply whose move landed, as the watermark's row names it
+    beside its commit, its key not given up, is claimed too: the claim gives the key up
+    and marks nothing. A batch pending with every part in is live: the pass leaves it to
+    its own apply and move, as it does an applied batch's key."""
     from server.code.app.index import entry_lock as el
     from server.code.domain.index.compiler_tiers import PASS_APPLY
 
+    landed = request.node.callspec.id == "a-pass-moved"
     batch = PASS_APPLY + "c" * 40 if status == "pass" else "b1"
-    repo = _Applying("scip_commit_ts_applying", batch, status, parts, total=2)
+    repo = _Applying("scip_commit_ts_applying", batch, status, parts, total=2, landed=landed)
     cfg = repo_config(org="o", namespace="n")
     async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
@@ -1161,6 +1169,8 @@ async def test_a_current_pass_claims_an_apply_no_pass_takes_again(
     cleared = [("marks", ended, None), ("marks", marks, None), ("scip_commit_ts", "", 5)]
     if not claimed:
         assert repo.writes == []
+    elif landed:
+        assert repo.writes == [given_up]
     else:
         assert repo.writes == [*(cleared if expired else cleared[:2]), given_up]
 
@@ -1170,9 +1180,10 @@ async def test_a_pass_names_its_apply_once_and_its_move_gives_the_name_up() -> N
     """A native pass's first apply names it under its tier's `applying_key` after the
     claim, once; its move gives the name up, once. Outside a pass, for another entry, or
     for an apply of the commit the watermark the pass built from holds, whose rows that
-    watermark vouches for, neither writes."""
+    watermark vouches for, neither writes. While the name holds, the detail of the pass's
+    move names the apply, as a batch's move names its attempt; none otherwise."""
     from server.code.app.index import entry_lock as el
-    from server.code.domain.index.compiler_tiers import PASS_APPLY
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, moved_detail
 
     repo = _Applying("", "", None, 0, total=0)
     commit = "c" * 40
@@ -1183,10 +1194,14 @@ async def test_a_pass_names_its_apply_once_and_its_move_gives_the_name_up() -> N
         await el.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]
         await el.name_pass_apply(repo, "o", "other", commit)  # type: ignore[arg-type]
         await el.name_pass_apply(repo, "o", "n", "b" * 40)  # type: ignore[arg-type]
+        assert el.pass_move_detail("o", "n") == ""
         for _ in range(2):
             await el.name_pass_apply(repo, "o", "n", commit)  # type: ignore[arg-type]
+        assert el.pass_move_detail("o", "n") == moved_detail(PASS_APPLY + commit, "")
+        assert el.pass_move_detail("o", "other") == ""
         for _ in range(2):
             await el.give_pass_apply_up(repo, "o", "n")  # type: ignore[arg-type]
+        assert el.pass_move_detail("o", "n") == ""
     named = ("scip_commit_ts_applying", PASS_APPLY + commit, None)
     assert repo.writes == [named, ("scip_commit_ts_applying", "", None)]
 

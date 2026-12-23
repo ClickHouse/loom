@@ -6,6 +6,7 @@ is not read fresh either."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -2935,6 +2936,99 @@ async def test_a_pass_past_an_apply_its_move_did_not_follow_leaves_its_files_sta
     assert await repo.get_state(org, ns, key) == c[next_head]
     assert await repo.get_state(org, ns, f"{key}_applying") == ""
     stale = set() if next_head == "b" else {PY}
+    assert await repo.scip_stale_marks(org, ns, "python", value=c["b"]) == stale
+    assert await repo.scip_stale_paths(org, ns, [PY]) == stale
+    assert await repo.scip_stale_sample(org, ns) == stale
+
+
+class _Stopped(Exception):
+    """The process of a native pass stopped at the step a test names."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["none", "after-the-move", "at-the-move", "in-the-apply"])
+async def test_a_pass_that_stops_once_its_move_landed_leaves_its_files_current(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
+) -> None:
+    """At `a` the Python file calls `oldTarget`, `b` changes the call to `newTarget`, and
+    the fast tier indexed the file at `b`. A pass from `a` applies `b`'s edges under the
+    key its apply named and stops: after its move wrote the watermark at `b`, before it
+    gave the key up; at that write; or in its apply, after its rows and before its marks.
+    Two passes then find the tier current at the commit the watermark holds. A move that
+    landed names the apply beside `b` in the watermark's row, so the file reads current
+    from there, and the first claim gives the key up and marks nothing, as after a pass
+    that did not stop. An apply whose move did not land leaves `b`'s rows under `a`'s
+    watermark, the branch back at `a`: the claim marks the file stale at `b`."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import scip_delta as delta_module
+    from server.code.app.index.entry_lock import tier_rows
+    from server.code.workers import scip_py_delta as py_worker
+
+    key = py_worker.WATERMARK
+    git_dir, c, blobs = _history(tmp_path, [PY])
+    org, ns = unique_org("scip-py-stopped-move"), "code-py-stopped-move"
+    cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer="python")
+    repo = await _repo()
+
+    def calling(target: str) -> ScipFile:
+        calls = [ScipSymbol(qualified_name=target, line_start=1, line_end=2)]
+        return ScipFile(path=PY, symbols=calls)
+
+    _fast_tier_writes(ch_client, org, ns, [PY], _ago(180), c["a"], blobs["a"])
+    first = ScipDelta(commit=c["a"], files=[calling("oldTarget")])
+    await apply_delta(repo, org, ns, first, tier="python")
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["a"])
+    _fast_tier_writes(ch_client, org, ns, [PY], _ago(60), c["b"], blobs["b"])
+    builds: list[tuple[str, str]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, **_: Any) -> None:
+        builds.append((base, head))
+        delta = {"delta_version": 1, "commit": head, "files": [calling("newTarget").model_dump()]}
+        await asyncio.to_thread(out.write_text, json.dumps(delta))
+
+    monkeypatch.setattr(py_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(py_worker, "git", AsyncMock())
+    monkeypatch.setattr(py_worker, "_run_harness", harness)
+
+    async def native_pass(head: str) -> None:
+        await repo.set_state(org, ns, "git_head", head)
+        with monkeypatch.context() as patch:
+            patch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+            async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+                await py_worker._run_repo(repo, cfg, py_worker.CodeScipPyDeltaResult())
+
+    write = repo.set_state
+
+    async def set_state(o: str, n: str, state_key: str, *args: Any, **kw: Any) -> int:
+        if state_key == key:
+            raise _Stopped(f"stopped at the write of {key}")
+        return await write(o, n, state_key, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        if stop == "after-the-move":
+            patch.setattr(delta_module, "give_pass_apply_up", AsyncMock(side_effect=_Stopped()))
+        elif stop == "at-the-move":
+            patch.setattr(repo, "set_state", set_state)
+        elif stop == "in-the-apply":
+            patch.setattr(delta_module, "_mark_stale", AsyncMock(side_effect=_Stopped()))
+        with pytest.raises(_Stopped) if stop != "none" else contextlib.nullcontext():
+            await native_pass(c["b"])
+    landed = stop in ("none", "after-the-move")
+    held = c["b"] if landed else c["a"]
+    assert await repo.get_state(org, ns, key) == held
+    applying = "" if stop == "none" else f"pass:{c['b']}"
+    assert await repo.get_state(org, ns, f"{key}_applying") == applying
+    # before any pass recovers it: a landed move vouches for the apply's rows
+    stale = set() if landed else {PY}
+    assert await repo.scip_stale_paths(org, ns, [PY]) == stale
+    if not landed:  # the branch goes back to the watermark's commit, as the fast tier reads
+        _fast_tier_writes(ch_client, org, ns, [PY], _ago(30), c["a"], blobs["a"])
+    for _ in range(2):
+        await native_pass(held)
+    assert builds == [(c["a"], c["b"])]
+    assert await repo.get_state(org, ns, key) == held
+    assert await repo.get_state(org, ns, f"{key}_applying") == ""
+    assert await repo.scip_stale_marks(org, ns, "python") == stale
     assert await repo.scip_stale_marks(org, ns, "python", value=c["b"]) == stale
     assert await repo.scip_stale_paths(org, ns, [PY]) == stale
     assert await repo.scip_stale_sample(org, ns) == stale

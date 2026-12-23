@@ -99,7 +99,7 @@ async def test_the_python_worker_indexes_the_mirror_head(monkeypatch, tmp_path: 
     await py_w._run_repo(repo, _Cfg(str(bare)), result)
     assert windows == [(first, head)]
     repo.set_state.assert_awaited_with(
-        "org", "code-py", py_w.WATERMARK, head, updated_at=ANY, past=ANY
+        "org", "code-py", py_w.WATERMARK, head, detail="", updated_at=ANY, past=ANY
     )
 
 

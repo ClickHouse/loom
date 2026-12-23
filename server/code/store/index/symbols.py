@@ -844,8 +844,9 @@ class SymbolsMixin(CodeRepoBase):
         its move has landed, or by the claim that marks its files
         (`entry_lock._no_batch_unmoved`). A batch's move that landed names the batch and the
         digest of its attempt's parts beside its commit in the watermark's row
-        (`moved_detail`, `scip_apply._moved`), so a key whose give-up failed after it reads
-        no file stale, and one that other parts under the ID named since does."""
+        (`moved_detail`, `scip_apply._moved`), and a native pass's names its apply
+        (`entry_lock.pass_move_detail`), so a key whose give-up failed after it reads no
+        file stale, and one that other parts under the ID named since does."""
         keys = {applying_key(w): w for w in sorted(watermarks)}
         rows = await self._ch.query_all(
             """

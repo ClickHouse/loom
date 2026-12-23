@@ -36,6 +36,7 @@ from server.code.app.index.entry_lock import (
     claim_tier_rows,
     give_pass_apply_up,
     name_pass_apply,
+    pass_move_detail,
 )
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.domain.index.blame_range import sha_text
@@ -1776,9 +1777,12 @@ async def move_watermark(
     (`read_watermark`): the move lands one version past it, and a batch that moved the
     watermark since keeps it. A pass claims its tier's rows before it reads the marks, as
     its first apply does, also when it applied nothing (`claim_tier_rows`), and once the
-    watermark moved gives up the key its apply named (`give_pass_apply_up`). A tier dated
-    by indexed_at (`INDEXED_AT_TIERS`) claims and moves only: its stamp alone reads a row
-    the fast tier wrote for a later commit as stale, as its batch's move does (`_publish`)."""
+    watermark moved gives up the key its apply named (`give_pass_apply_up`). The watermark's
+    row names that apply beside `commit` (`pass_move_detail`): a pass that stops before the
+    give-up leaves a key the next claim reads as moved, and gives up with no mark. A tier
+    dated by indexed_at (`INDEXED_AT_TIERS`) claims and moves only: its stamp alone reads a
+    row the fast tier wrote for a later commit as stale, as its batch's move does
+    (`_publish`)."""
     from server.core.datetimes import naive_utc_now_seconds
 
     dated = tier in INDEXED_AT_TIERS
@@ -1790,7 +1794,10 @@ async def move_watermark(
     if not dated:
         await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
     check_held()
-    await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp, past=past)
+    detail = pass_move_detail(org, ns)
+    await repo.set_state(
+        org, ns, _WATERMARKS[tier], commit, detail=detail, updated_at=stamp, past=past
+    )
     await give_pass_apply_up(repo, org, ns)
 
 
