@@ -123,11 +123,12 @@ marks loom 749c0d0d2c6b6c9813ca587ddf606f1afdede9a1 https://github.com/ClickHous
 ```
 
 Each `worth_a_look` of the sample is then set to `true` or `false`, by the definition in
-`bench/dependency_marks.py --help`. The committed labels are that file with the reason for
-each label in `why`, and without each mark's `note` and `diff`, since no third-party text
-is committed. `memory_key` holds the first 12 characters of the note's commit and the index of
-its paragraph, from 0, among those that `stated` in `bench/dependency_marks.py` keeps. The
-change is in `commit`. Their count:
+`bench/dependency_marks.py --help`, by a labeller that is given that definition and the
+marks alone: not the repositories, the bar or an expected share. The committed labels are
+that file with the reason for each label in `why`, and without each mark's `note` and
+`diff`, since no third-party text is committed. `memory_key` holds the first 12 characters
+of the note's commit and the index of its paragraph, from 0, among those that `stated` in
+`bench/dependency_marks.py` keeps. The change is in `commit`. Their count:
 
 ```bash
 .venv/bin/python bench/dependency_marks.py score bench/fixtures/dependency_marks_labels.json

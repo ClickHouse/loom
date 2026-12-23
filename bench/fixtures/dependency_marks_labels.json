@@ -18,7 +18,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "`addImport` takes several positions; the note says which files' imports are looked at."
+   "why": "addImport now takes several positions instead of one, which does not touch the note's point that imports of every source file of the moving declarations must be considered."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -35,7 +35,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "`isWatchedDir` reads another map and answers the same."
+   "why": "isWatchedDir reads its answer from another map under the same lock; convertEvent stays a plain conversion with concurrency left to its caller."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -52,7 +52,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The same result from a shared helper."
+   "why": "The millisecond truncation moved into a helper with the same result, and the note is about when store_edits runs its effects."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -69,7 +69,7 @@
     }
    ],
    "worth_a_look": true,
-   "why": "`revoke` now ends a group's consents too, with an empty person, and the note says how `revoke_each` pairs a bot and a person."
+   "why": "revoke now also ends group consents, whose key has an empty person and whose claim is per group, so the note's account of failures by (bot, person) pair stopping only that person's later consents no longer covers every key."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -86,7 +86,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "`item` adds label details, which the note does not speak about."
+   "why": "item now fills label details for display; which alias types get a function literal candidate in addCandidate is unchanged."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -103,7 +103,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The same loop, written another way."
+   "why": "lexical iterates a constraint's type set through a new helper; the inferSelector call and the inferred selector path the note describes are not touched."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -120,7 +120,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "`Read` keeps the parsed index; the note is about the errors of a malformed one."
+   "why": "Read now keeps a parsed index in memory and stores only a successful parse, so the bounds checks and the error of readIndexFrom hold as noted."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -137,7 +137,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Derived rows are retired outside the governance journal, which the note does not speak about."
+   "why": "_tombstone runs the retirement of derived rows inside a marker for unjournalled writes; the note's statements on _leave_reads, the purge counts and the mutations stay true."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -154,7 +154,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "`load` reads the file itself; the note is about a parameter that did not change."
+   "why": "load reads a file through ReadFile instead of FindFile, which has no bearing on the parameter added to MetadataForFile."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -171,7 +171,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Only text changed."
+   "why": "Only the description text of an embedding counter changed; the note is about how the audit instruments are grouped and about CLI help."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -188,7 +188,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The count of names left reads the held documents twice; the note is about the scope the checks run under."
+   "why": "The document people check now reads the held scope again before its rewrites; the journal path, the quorum writes and the number of checks the note states are not changed by that."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -205,7 +205,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "`emitConv` classifies type sets another way; the note is about composite literals."
+   "why": "emitConv computes its conversion cases through type sets; the removal of isZero and storebuf from compLit is unaffected."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -222,7 +222,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The set of fenced names is read from another constant; the note is about following a `$ref`."
+   "why": "The set of names that count as fenced now comes from another constant, while the note speaks only of following references under a fenced field; close because the fields covered may differ, but the note lists none."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -239,7 +239,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The cursor's key is built by a helper; the note is about the deadline."
+   "why": "Only the way the cursor's key is built changed; the deadline and parked path behaviour of retry_unparsed stays as noted."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -256,7 +256,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Type parameters renamed."
+   "why": "paginate's constraints were made unexported and a type parameter renamed; the session constraint the note asks for is a different one."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -273,7 +273,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A helper lost an argument the caller passed as None."
+   "why": "The change drops an unused argument from a field check; the registry write's wait, its error and the replay's landing scope are as noted."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -290,7 +290,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A new optional argument; without it the delete runs as before."
+   "why": "delete_scoped gained an optional hook between the count and the delete, off by default; close because a hook could do more than delete rows, but nothing here makes the namespace step touch a bucket."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -307,7 +307,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Another query tag helper."
+   "why": "Only the query tag helper changed; when the late retraction runs and where it is cut are the same."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -323,8 +323,8 @@
      "symbol": "server.code.domain.index.remote::written_ref"
     }
    ],
-   "worth_a_look": true,
-   "why": "A reference whose first part holds a `:` has no identity any more, and the note's rule turns on which values have one."
+   "worth_a_look": false,
+   "why": "More references now count as having no identity (a first part with a colon outside brackets); close because the refusal text of those values changes, but the note's rule already says a value with no identity is named without a reference."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -341,7 +341,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The copy rows and the stamp come first now; the note is about the effects of `store_edits`."
+   "why": "copy_revisions now writes copy rows before index rows; the note is about store_edits running its effects after its rows are in, which still holds."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -358,7 +358,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The row is read with one more option; the note is about when removed sources are retracted."
+   "why": "The row builder now also reads a mapping option; the lease expiry, the drain order and retired_since's read are not affected."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -375,7 +375,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A moved item keeps its earlier addresses; the note lists what a scan found."
+   "why": "sync_item now records address moves before the fetch; the note lists merged changes and a moved Linear timeout, none of which this alters."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -392,7 +392,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "One more error is not logged; the note is about where a warning is emitted."
+   "why": "An error log is now skipped when the session is shut down; the place of the generated file warning inside didModifyFiles is unchanged."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -409,7 +409,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A return type is named."
+   "why": "The notification helper's return type was narrowed; the note only says a ServerSession method implements the spec method."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -426,7 +426,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Trailing NULs are cut from text as well; the note's cases do not depend on it."
+   "why": "hash_text now strips NUL padding from text as it did from bytes; the note's cases for missing rows, stubs and placeholder hashes are decided the same way."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -443,7 +443,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A new optional argument."
+   "why": "The replica check can take a caller's own list of live replicas; with the default it answers as before, so when receipts are recorded is as noted."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -460,7 +460,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Nothing is logged where diagnostics are not public; the note is about what the search answers."
+   "why": "Only whether a log line is written changed; the namespace alias still reads as no reranker and the reason still goes to the degraded field."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -477,7 +477,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The cursor's key is built by a helper; the note is about the deadline."
+   "why": "Only the way the progress cursor's key is built changed; follow_to still resumes from that cursor after a cut."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -494,7 +494,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Another helper finds the receiver's type."
+   "why": "Comment completion finds the receiver's named type through another helper; the inferred selector path in the note is not involved."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -511,7 +511,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "How a refusal quotes the name."
+   "why": "Only the quoting of the name in the refusal text changed; which names are DNS labels, and so which orgs scim_org names, is the same."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -528,7 +528,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Type parameters renamed."
+   "why": "paginate's list constraints became unexported and a type parameter was renamed; the Session constraint on the exported types is another matter."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -545,7 +545,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A constant renamed."
+   "why": "A constant for the string statement's quote was renamed; when a class has its own print and which strings flag the term are unchanged."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -562,7 +562,7 @@
     }
    ],
    "worth_a_look": true,
-   "why": "A group's purge now also prunes the names its rows held, before and after the deletes, and the note lists what a purge does."
+   "why": "The group purge now also waits for projections and prunes names before and after the fenced deletes, a step outside the fence that the note's account of the derived purge lacks; close because no single sentence of the note is contradicted."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -579,7 +579,7 @@
     }
    ],
    "worth_a_look": true,
-   "why": "Hidden fields no longer reach the ledger row's arguments, and the note says a guess can be tested against their hash there."
+   "why": "read_args now leaves out fields marked hidden from the ledger because other records hold them only as a keyed hash, which can close the unkeyed digest hole the note describes as open."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -596,7 +596,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "One more refusal answers None; the note is about another store's read-back."
+   "why": "restore_row now also answers None for a pinned conflict; the note is about the control state's insert read-back and the sweep budget."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -613,7 +613,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The list of live replicas is never cut short; the note is about which rows a private read leaves."
+   "why": "The replica list query gained a clause so that it is not cut short; the privacy of live leg rows and what leg_states leaves out are unaffected."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -630,7 +630,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "New optional arguments; without them the step runs as before."
+   "why": "beside_holds can take a held scope its caller already read; the replay's binding of rows_only before the wrapper is as noted."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -651,7 +651,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A namespace step also covers derived shadows; the note reports what tests assert of the journal."
+   "why": "The erased scope now also lists shadow namespaces; the note states the journal path, quorum writes and records of the steps, which do not depend on the namespaces listed."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -668,7 +668,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Package `unsafe` is found another way; the note is about built-in objects in hover."
+   "why": "builtinDecl finds the unsafe package's metadata by path and guards an empty file list; parseFull still takes an object and supports built-ins."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -685,7 +685,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The read passes its source's declared budget on; the note does not speak of budgets."
+   "why": "The fresh read's leg now carries the source's declared budget; the lock, refusal and access rules in the note are not changed."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -702,7 +702,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A type renamed."
+   "why": "Only the type annotation of the cause parameter changed; the row purge_deleted writes and its missing older_versions are as noted."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -719,7 +719,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The same loop over an iterator."
+   "why": "The stack is split with an iterator instead of a slice, with the same output; the note only asks for a test of updateIssues."
   },
   {
    "repository": "https://github.com/golang/tools.git",
@@ -736,7 +736,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The same set, of another type."
+   "why": "The visited set uses a set type with the same behaviour; fileOf's direct change of the session snapshot is untouched."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -753,7 +753,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The next call repeats the audience; the note lists tests of a held embedding."
+   "why": "The next page call now carries the request's audience; the note lists tests of held embeddings and synthesis in code search and code answers."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -770,7 +770,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The embedder raises without its key; the note is about the effects of a tag rewrite."
+   "why": "get_embedder now raises on a missing key or package instead of using a fake embedder; the note makes no claim about the embedder, only about when store_edits runs its effects."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -787,7 +787,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "One more counter is created."
+   "why": "A counter for links reads cut short was added to the memory instruments; the grouping of the audit instruments in the note stays true."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -804,7 +804,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The replay passes the time holds are counted from; the note is about a tally."
+   "why": "The replay now passes a time from which holds count; the note is about the restore command's tally and count and a guide's list of steps."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -821,7 +821,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "The same result from a shared helper."
+   "why": "The millisecond truncation moved into a helper with the same result; the re-check's refusal until the hosts are read is unaffected."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -838,7 +838,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "Trailing NULs are cut from text as well; the note's cases do not depend on it."
+   "why": "hash_text now strips NUL padding from text too, which keeps the comparison with the row's real content hash that the note relies on."
   },
   {
    "repository": "https://github.com/ClickHouse/loom.git",
@@ -855,7 +855,7 @@
     }
    ],
    "worth_a_look": false,
-   "why": "A read for an audience serves no mirrored copy; the note is about the size of a reply."
+   "why": "A read cut to an audience now gets no mirrored copies; how served items are fenced and measured against the reply budget is unchanged."
   }
  ],
  "replays": [

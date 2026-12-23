@@ -2129,7 +2129,7 @@ were last written at, `''` on a link they are not computed for.
   callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`,
   `memory.list`, `memory.for_file`, search and recall do not show it: a changed callee
   mostly leaves the memory true. Of 50 marks drawn from two repositories' history,
-  [4 were worth a second look](../benchmarks/results.md#changed-dependencies-of-linked-notes).
+  [3 were worth a second look](../benchmarks/results.md#changed-dependencies-of-linked-notes).
   It moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
   it takes the room they leave.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
