@@ -2117,6 +2117,64 @@ async def test_a_retry_runs_in_full_for_a_file_a_removed_module_deleted_since_it
     assert state["scip_commit_go"] == c
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["builds", "fails"])
+async def test_a_retried_module_the_branch_no_longer_holds_leaves_its_marks_to_the_module_above(
+    monkeypatch, tmp_path: Path, root: str
+) -> None:
+    """The root held `svc/old.go` at `a`. `b` added `svc/go.mod`, `svc` failed from `a`, and
+    its pass wrote the file's unbuilt mark and stopped before its move. `d` takes
+    `svc/go.mod` out again and changes `lib/other.go` alone: the window from `a` names
+    nothing of `svc`, which is no module of `d`. The root holds the file at `d` and runs
+    from `a` in `svc`'s place: it finds no change and ends the mark, or fails and stays
+    owed from `a`, the mark standing. `svc` leaves the key either way."""
+    a, d = "a" * 40, "d" * 40
+    state = {
+        "git_head": d,
+        "scip_commit_go": a,
+        "scip_commit_go_retry": json.dumps({"svc": a}),
+        "scip_stale:go:svc/old.go": f"unbuilt:{a}",
+    }
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["", "lib"],
+        changed=["lib/other.go"],
+        tracked=["go.mod", "main.go", "svc/old.go", "lib/go.mod", "lib/other.go"],
+        rows={"main.go", "svc/old.go", "lib/other.go"},
+        outputs={".": "skip" if root == "builds" else "broken", "lib": {"files": ["lib/other.go"]}},
+    )
+    assert calls == [(a, [".", "lib"])]
+    assert applies == [(d, ["lib/other.go"], [], [])]
+    ended = "" if root == "builds" else f"unbuilt:{a}"
+    assert _marks(state) == {"scip_stale:go:svc/old.go": ended}
+    assert state["scip_commit_go"] == d
+    owed = "" if root == "builds" else json.dumps({".": a})
+    assert state["scip_commit_go_retry"] == owed
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_retry_key_owes_each_module_that_holds_a_file_it_marked() -> None:
+    """`svc` and `../x` are no modules of the checkout. `svc/old.go` and `svc/deep/y.go`
+    hold marks from `a`, `svc`'s base: the root, which holds the first, is owed from `a`,
+    and `svc/deep`, which holds the second and which the map owes from `c`, in full, as no
+    run from either base ends the other's marks. `svc/kept.go` is marked from another base,
+    `web/z.go` lies under no dropped key, and `../x` holds no file: no other module is owed,
+    and `lib` stays owed from `a`."""
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {
+        "scip_stale:go:svc/old.go": f"unbuilt:{a}",
+        "scip_stale:go:svc/deep/y.go": f"unbuilt:{a}",
+        "scip_stale:go:svc/kept.go": f"unbuilt:{b}",
+        "scip_stale:go:web/z.go": f"unbuilt:{a}",
+    }
+    retry = {"svc": a, "../x": a, "svc/deep": c, "lib": a}
+    dirs = ["", "lib", "svc/deep", "web"]
+    known = await w._known_retry(_marked_repo(state), _Cfg(), dirs, retry)
+    assert known == {".": a, "svc/deep": "", "lib": a}
+
+
 _GROUPED_PATHS = [
     "main.go",
     "svc/main.go",

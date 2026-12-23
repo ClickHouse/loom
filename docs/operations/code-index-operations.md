@@ -3525,7 +3525,11 @@ of the module's marks after the move, and leaves the module owed in full: the ne
 builds it whole and ends the marks. A module that another pass wrote to the key after
 this one read it stays there past this pass's move unless a run of the pass built it
 from that entry's base or in full, as a run from another base ends none of its marks
-from that one; one the two passes name from different commits is owed in full.
+from that one; one the two passes name from different commits is owed in full. A module
+the key names whose `go.mod` the branch no longer holds leaves the key, and each module
+that holds one of its files marked from its base runs from that base in its place, or in
+full where the key names it from another commit: where the module was added after the
+watermark's commit and taken out again, no window from there names those files.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
