@@ -30,6 +30,7 @@ from tests.unit.test_scoped_token_cross_namespace_ops import (
     _Directory,
     _post,
     _register,
+    _registered,
     _token,
 )
 from tests.unit.test_scoped_token_cross_namespace_ops import directory as directory  # the fixture
@@ -72,6 +73,15 @@ def test_a_registered_namespace_of_another_kind_refuses_kind_bench(stored: str) 
         "'team'" in detail["message"] and f"a {stored or 'memory'} namespace" in detail["message"]
     )
     assert "leave kind out" in detail["message"]
+
+
+def test_a_soft_deleted_namespace_of_another_kind_refuses_kind_bench() -> None:
+    """Fails when the builder answers a row for `kind: bench` sent with `active: true`
+    to a soft-deleted namespace of another kind: a registry row of either state is a
+    registered namespace."""
+    with pytest.raises(ValidationError) as refused:
+        _row({"kind": "memory", "active": False}, kind="bench", active=True)
+    assert refused.value.to_detail()["reason"] == "bench_on_registered"
 
 
 @pytest.mark.parametrize("stored", ["memory", "code"])
@@ -122,6 +132,18 @@ def test_an_admin_is_refused_kind_bench_on_a_registered_namespace_and_nothing_is
     r = _post(http, "namespace.register", _body("b"))
     assert r.status_code == 200, r.text
     assert directory.names() == [("loom.namespaces", "b")]
+
+
+def test_kind_bench_on_a_soft_deleted_namespace_is_refused_and_nothing_is_written(
+    http: TestClient, directory: _Directory
+) -> None:
+    """Fails when `kind: bench` sent with `active: true` to a soft-deleted memory
+    namespace answers 200 or writes a row."""
+    directory.rows["b"] = _registered("b", active=False)
+    r = _post(http, "namespace.register", _body("b", kind="bench", active=True), _token(MAP))
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["reason"] == "bench_on_registered", r.text
+    assert directory.written == []
 
 
 def test_a_caller_the_gate_does_not_admit_gets_its_refusal_first(

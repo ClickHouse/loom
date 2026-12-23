@@ -158,9 +158,9 @@ class NamespaceRegisterInput(BaseModel):
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
     description: str | None = None  # A fresh row takes ''.
-    # None keeps a registered namespace's kind, and a new name is classified by name
-    # (`bench` under a bench prefix, else `memory`); `bench` is given to a new name only,
-    # and a registered namespace of another kind refuses it with 422. A call that sends
+    # None keeps a registered namespace's kind, and a new name takes `bench` for a bench
+    # `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a
+    # registered namespace of another kind refuses it with 422. A call that sends
     # settings alone never changes what a namespace is.
     kind: NamespaceKindStr | None = None
     # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
