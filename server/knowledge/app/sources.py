@@ -2626,15 +2626,14 @@ async def sources_lease(
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
     (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
     never writing unlocked."""
-    async with sources_leases(org, (namespace,), wait_s=wait_s, ch=ch):
+    async with sources_leases(org, namespace, wait_s=wait_s, ch=ch):
         yield
 
 
 @contextlib.asynccontextmanager
 async def sources_leases(
     org: str,
-    namespaces: Iterable[str],
-    *,
+    *namespaces: str,
     wait_s: float = SOURCES_LEASE_WAIT_S,
     ch: Any = None,
 ) -> AsyncIterator[None]:
@@ -2654,7 +2653,6 @@ async def sources_leases(
             yield
             return
         # Live source frames hold this lock shared while they hand off a source's bytes.
-        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
         remaining = max(0.0, end - time.monotonic())
         async with pg_source_lock.exclusive(org, *names, wait_s=remaining) as lock:
             try:

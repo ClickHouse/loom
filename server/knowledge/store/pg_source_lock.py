@@ -77,6 +77,9 @@ async def _locked(org: str, namespaces: tuple[str, ...], wait_s: float) -> Async
             # hold a lock, so its release terminates it.
             session.dirty = True
             left_s = wait_s - (time.monotonic() - started) if fresh else wait_s
+            # The locks share what is left from here: the place wait and connect are not
+            # charged to a later lock, as they are not to the first.
+            locks_end = time.monotonic() + left_s
             try:
                 wait_ms = await _set_timeouts(session, left_s)
             except Exception as e:
@@ -86,8 +89,7 @@ async def _locked(org: str, namespaces: tuple[str, ...], wait_s: float) -> Async
             for i, namespace in enumerate(namespaces):
                 if i:
                     # A later lock waits only for what the earlier ones left of the wait.
-                    left_s = max(0.0, wait_s - (time.monotonic() - started))
-                    wait_ms = await _set_timeouts(session, left_s)
+                    wait_ms = await _set_timeouts(session, max(0.0, locks_end - time.monotonic()))
                 try:
                     # The client timeout must outlast lock_timeout as well.
                     await session.conn.execute(

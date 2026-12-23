@@ -177,13 +177,12 @@ past its deadline, which answers no request.
 
 A source write holds one lock session, a write of two namespaces' sources (a repository
 card's move) included: it takes both namespaces' locks on it. The session is reused: once
-every advisory lock on it is released, it stays open on its short place for the next write,
-for 5 minutes at most. A task that needs a
-short place ends an idle one at once, and a release that finds a task waiting for a place
-closes its session instead, so the cap and the waits above do not change. The backends open
-do: a process that wrote a document source in the last 5 minutes keeps one or more open.
-`loom.pg.dedicated.idle_locks` counts these idle sessions, which `loom.pg.dedicated.in_use`
-includes.
+every advisory lock on it is released, it stays open on its short place for the next
+write, for 5 minutes at most. A task that needs a short place ends an idle one at once,
+and a release that finds a task waiting for a place closes its session instead, so the cap
+and the waits above do not change. The backends open do: a process that wrote a document
+source in the last 5 minutes keeps one or more open. `loom.pg.dedicated.idle_locks` counts
+these idle sessions, which `loom.pg.dedicated.in_use` includes.
 
 The `loom.pg.*` gauges are exported whenever `LOOM_PG_DSN` is set, under either
 authority.

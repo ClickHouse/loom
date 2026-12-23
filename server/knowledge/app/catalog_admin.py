@@ -875,7 +875,7 @@ async def _place_card(
     from server.knowledge.app.sources import sources_leases  # it imports this module
 
     here, there = (from_ns, key, ""), (to_ns, key, "")  # a set holds no source id
-    async with sources_leases(org, (from_ns, to_ns)):
+    async with sources_leases(org, from_ns, to_ns):
         with sequential_reads():
             held = await catalog_store.read_cards(org, list(dict.fromkeys((here, there))))
         stored = held.get(there)

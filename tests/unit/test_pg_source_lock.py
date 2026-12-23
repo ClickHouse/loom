@@ -266,7 +266,7 @@ async def test_a_write_of_two_namespaces_locks_both_on_one_session(monkeypatch):
 
     monkeypatch.setattr(sources.leases, "holding", lease)
     opens = Opens(monkeypatch)
-    async with asyncio.timeout(5), sources.sources_leases("org", ("team", "archive", "team")):
+    async with asyncio.timeout(5), sources.sources_leases("org", "team", "archive", "team"):
         assert short()["in_use"] == 1
     (conn,) = opens.opened
     assert leased == ["knowledge-source:org:archive", "knowledge-source:org:team"]
@@ -275,19 +275,69 @@ async def test_a_write_of_two_namespaces_locks_both_on_one_session(monkeypatch):
     assert locks == [("org", "archive"), ("org", "team")]
 
 
-@pytest.mark.asyncio
-async def test_a_busy_second_namespace_is_overloaded_and_names_it(monkeypatch):
-    class _SecondBusy(LockConn):
-        async def execute(self, sql: str, *args: Any, **options: Any) -> str:
-            if "pg_advisory_lock(" in sql and args == ("org", "b"):
-                self.statements.append((sql, args))
-                raise asyncpg.LockNotAvailableError("lock timeout")
-            return await super().execute(sql, *args, **options)
+class _Second(LockConn):
+    """A session whose lock of namespace `b` is busy or never answers."""
 
-    Opens(monkeypatch, _SecondBusy())
-    with pytest.raises(OverloadedError, match="document sources of 'b'"):
+    def __init__(self, second: str) -> None:
+        super().__init__()
+        self.second = second
+
+    async def execute(self, sql: str, *args: Any, **options: Any) -> str:
+        if "pg_advisory_lock(" in sql and args == ("org", "b"):
+            self.statements.append((sql, args))
+            if self.second == "busy":
+                raise asyncpg.LockNotAvailableError("lock timeout")
+            self.running += 1
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.running -= 1
+        return await super().execute(sql, *args, **options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["busy", "cancelled"])
+async def test_a_second_lock_that_fails_ends_the_session_holding_the_first(monkeypatch, second):
+    # The session holds a's lock when b's fails: no unlock is trusted, it is ended and its
+    # place given back. A busy lock names its namespace.
+    conn = _Second(second)
+    Opens(monkeypatch, conn)
+
+    async def write() -> None:
         async with pg_source_lock.exclusive("org", "a", "b", wait_s=1):
             pytest.fail("the lock was not held")
+
+    task = asyncio.create_task(write())
+    if second == "busy":
+        with pytest.raises(OverloadedError, match="document sources of 'b'"):
+            await task
+    else:
+        await until(lambda: conn.running)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await asyncio.sleep(0)
+    assert conn.kinds() == ["timeouts", "lock", "timeouts", "lock"] and conn.terminated
+    assert not idle_stack() and short()["in_use"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_later_lock_waits_for_what_the_earlier_left_of_the_wait(monkeypatch, pg_clock):
+    # The connect takes 0.25 s, on top of the wait as for one lock; a's lock takes 0.3 s of
+    # the 1 s wait, so b's waits 0.7 s.
+    monkeypatch.setattr(pg_source_lock, "time", pg_clock)
+    opens = Opens(monkeypatch, LockConn(effects={"advisory_lock(": 0.3}))
+    connect = opens.connect
+
+    async def slow(**options: Any) -> LockConn:
+        await asyncio.sleep(0.25)
+        return await connect(**options)
+
+    monkeypatch.setattr(pg, "connect_dedicated", slow)
+    async with pg_source_lock.exclusive("org", "a", "b", wait_s=1):
+        pass
+    timeouts = [args for sql, args in opens.opened[0].statements if "set_config(" in sql]
+    assert timeouts == [("1000ms", "2000ms"), ("700ms", "1700ms")]
 
 
 @pytest.mark.asyncio
