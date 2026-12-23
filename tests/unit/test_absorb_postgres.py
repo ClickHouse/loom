@@ -602,7 +602,9 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
     """Under the Postgres authority the copy carries the source's Postgres rows as its
     one-time steps left them, a record head half built say, and this deployment ran its own
     once: the absorb refuses before it reads the orgs while a step is open on either side.
-    The source's Postgres was checked against its ClickHouse before."""
+    The source's Postgres was checked against its ClickHouse before, and the source's
+    stores against moves and absorbs that took it away."""
+    from server.settings import settings
 
     def unread(*args: object) -> list[str]:
         raise AssertionError("the orgs were read before the steps were checked")
@@ -620,6 +622,7 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
     monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
     monkeypatch.setattr(instance_absorb, "_check_versions", lambda *args: None)
     monkeypatch.setattr(instance_absorb, "_refuse_other_postgres", lambda *a: asked.append(a))
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *a: asked.append(a))
     monkeypatch.setattr(instance_absorb, "_held_there", unread)
     monkeypatch.setattr(instance_absorb._PgSide, "mode_state", lambda self: (there, here, True))
     request = instance_absorb.Request(
@@ -627,9 +630,45 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
     )
     with pytest.raises(instance_absorb.AbsorbRefused, match=re.escape(words)):
         instance_absorb.source_orgs(request)
-    src, _ = clients
-    ((src_pg, database, side),) = asked
+    src, dst = clients
+    (src_pg, database, side), moved = asked
     assert (src_pg, database, type(side)) == (src, "loom", instance_absorb._PgSide)
+    assert moved == (src, "loom", dst, settings.ch_database)
+
+
+def test_a_source_moved_away_is_held_for_the_pass_before_the_checks_it_would_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stores a deployment move left, or a source another deployment took whole, are
+    refused before the checks such a source fails for that reason, whose advice (start a
+    server on the source) its fence refuses. The refusal waits in `_Checked.moved_away`
+    for the pass, which names what its absorb left here; reading the orgs does not raise
+    it. Fails when a later check refuses first, or `_checked` raises it without the key."""
+
+    def unchecked(*args: object) -> None:
+        raise AssertionError("a check the moved-away source fails ran")
+
+    moved = instance_absorb._Taken("the source moved to b", "Absorb from the stores it moved to")
+
+    def moved_away(*args: object) -> None:
+        raise moved
+
+    monkeypatch.setattr(instance_absorb, "_refuse_this_deployment", lambda request: True)
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
+    monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
+    monkeypatch.setattr(instance_absorb, "_check_versions", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_other_postgres", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", moved_away)
+    monkeypatch.setattr(instance_absorb, "_check_mode_steps", unchecked)
+    monkeypatch.setattr(instance_absorb, "_check_roll_ups", unchecked)
+    monkeypatch.setattr(instance_absorb, "_held_there", lambda *args: ["acme"])
+    request = instance_absorb.Request(
+        clickhouse="https://team-a:8443/loom", postgres="postgres://loom@team-a/loom"
+    )
+    checked = instance_absorb._checked(request, print)
+    assert (checked.moved_away, checked.held_there) == (moved, ["acme"])
+    assert instance_absorb.source_orgs(request) == ["acme"]
 
 
 @pytest.mark.parametrize(("sealed", "refused"), [(False, True), (True, False)])
@@ -654,6 +693,7 @@ def test_an_absorb_refuses_a_source_whose_plain_rows_wait_for_its_seal(
     monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
     monkeypatch.setattr(instance_absorb, "_check_versions", lambda *args: None)
     monkeypatch.setattr(instance_absorb, "_refuse_other_postgres", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *args: None)
     monkeypatch.setattr(instance_absorb, "_check_roll_ups", past)
     monkeypatch.setattr(instance_absorb._PgSide, "mode_state", lambda self: ([], [], sealed))
     request = instance_absorb.Request(

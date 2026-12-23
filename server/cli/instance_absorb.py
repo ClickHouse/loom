@@ -36,7 +36,7 @@ from typing import Any
 from server.cli import absorb_objects
 from server.cli._apply import add_apply_flags
 from server.core import absorbs_here
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.lite_command import lite_flags
 from server.identity.domain import deployment_versions as rules
 from server.identity.domain.deployment_shapes import CLICKHOUSE, POSTGRES
@@ -50,6 +50,16 @@ ACTOR = "process:cli:instance"
 
 class AbsorbRefused(Exception):
     """What the operator must change first: the command prints it, a transfer fails with it."""
+
+
+class _Taken(AbsorbRefused):
+    """The refusal of a source, or of orgs, another deployment took: what happened (`fact`)
+    and what to do, which `_taken_elsewhere` replaces once this deployment serves the orgs
+    as well."""
+
+    def __init__(self, fact: str, advice: str, sep: str = ". ") -> None:
+        super().__init__(f"{fact}{sep}{advice}")
+        self.fact = fact
 
 
 Say = Callable[[str], None]
@@ -294,7 +304,8 @@ def _refuse_unsealable() -> None:
 def source_orgs(request: Request) -> list[str]:
     """The orgs the request names, else every org its source holds, read once the source
     passed the checks each pass runs first: a source of another version may hold none of
-    the tables they are read from."""
+    the tables they are read from. A source moved away is refused by the pass, which names
+    what its absorb left here."""
     if request.orgs:
         return sorted(set(request.orgs))
     return _checked(request, print).held_there
@@ -327,6 +338,9 @@ class _Checked:
     deployment_id: str
     held_there: list[str]
     telemetry: _Telemetry
+    # A source moved away or taken whole: its refusal, which a pass raises once it knows
+    # its absorb's key (`_taken_elsewhere`).
+    moved_away: AbsorbRefused | None = None
 
 
 def _checked(request: Request, say: Say) -> _Checked:
@@ -356,6 +370,13 @@ def _checked(request: Request, say: Say) -> _Checked:
     except move_ch.MoveRefused as e:
         raise AbsorbRefused(str(e)) from None
     _check_versions(src, source.database, dst, target.database, pg_side)
+    try:
+        _refuse_moved_away(src, source.database, dst, target.database)
+    except AbsorbRefused as e:
+        # The checks a source left behind fails for that reason are left out.
+        held = _held_there(src, source.database, pg_side)
+        none = _Telemetry(None, None)
+        return _Checked((src, source), (dst, target), pg_side, deployment_id, held, none, e)
     _check_mode_steps(pg_side)
     telemetry = _check_roll_ups(src, source.database, dst, target.database)
     held_there = _held_there(src, source.database, pg_side)
@@ -416,10 +437,11 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
             f"`loom instance absorb --abandon {absorb_id}`, then absorb again"
         )
     try:
-        _refuse_moved_away(src, source.database, dst, target.database)
+        if checked.moved_away is not None:
+            raise checked.moved_away
         _refuse_absorbed_elsewhere(checked, named)
     except AbsorbRefused as e:
-        raise _taken_elsewhere(checked, absorb_id, named, e) from None
+        raise _taken_elsewhere(checked, absorb_id, e) from None
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
         _refuse_unheld(request.orgs, checked, absorb_id)
@@ -930,18 +952,38 @@ def _committed(checked: _Checked, absorb_id: str) -> bool:
     return side is not None and side.copied(absorb_id)
 
 
+def _served_here(checked: _Checked, absorb_id: str) -> list[str] | None:
+    """The orgs the absorb `absorb_id` serves here: its record's once it landed, else the
+    Postgres copy's once a last pass committed it. None before either, while an abandon
+    lets the absorb go."""
+    from server.cli import consolidate_ch as cc
+
+    dst, target = checked.here
+    if _landed(dst, target.database, absorb_id):
+        return cc.recorded_orgs(cc.recorded(dst, target.database, absorb_id))
+    side = checked.pg_side
+    return side.copied_orgs(absorb_id) if side is not None else None
+
+
 def _abandon_hint(checked: _Checked, absorb_id: str) -> str:
     """How to let go what the absorb `absorb_id` left here, once no pass can go on with it:
     a claim, which a first pass stopped while it checked leaves with no record, or a record
     whose orgs all left the source. Empty when it left none, and once its orgs are served
     here, which no abandon lets go."""
+    if not _begun_here(checked, absorb_id) or _served_here(checked, absorb_id) is not None:
+        return ""
+    return _abandon_line(absorb_id)
+
+
+def _begun_here(checked: _Checked, absorb_id: str) -> bool:
+    """Whether a claim of the absorb `absorb_id` stands here."""
     from server.cli import consolidate_ch as cc
 
     dst, target = checked.here
-    if absorb_id not in cc.begun_absorbs(dst, target.database, absorb_id):
-        return ""
-    if _landed(dst, target.database, absorb_id) or _committed(checked, absorb_id):
-        return ""
+    return absorb_id in cc.begun_absorbs(dst, target.database, absorb_id)
+
+
+def _abandon_line(absorb_id: str) -> str:
     return (
         f"; the claim of the absorb {absorb_id} begun here is let go by "
         f"`loom instance absorb --abandon '{absorb_id}' --apply`, which deletes what its "
@@ -949,22 +991,20 @@ def _abandon_hint(checked: _Checked, absorb_id: str) -> str:
     )
 
 
-# What to do once two deployments serve the same orgs.
-_KEEP_ON_ONE = "keep them on one deployment, and delete them on the other with org.delete"
-
-
-def _taken_elsewhere(
-    checked: _Checked, absorb_id: str, orgs: list[str], refused: AbsorbRefused
-) -> AbsorbRefused:
-    """`refused`, a refusal of orgs another deployment took, with what to do about what the
-    absorb `absorb_id` left here: its abandon, or, once its Postgres copy committed, from
-    when both deployments serve the orgs, the deletion of them on one."""
-    if _committed(checked, absorb_id):
-        return AbsorbRefused(
-            f"{refused}. This absorb's last pass committed its Postgres copy here, so this "
-            f"deployment serves {', '.join(orgs)} as well: {_KEEP_ON_ONE}"
-        )
-    return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
+def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: AbsorbRefused) -> AbsorbRefused:
+    """`refused`, a refusal of a source or orgs another deployment took, with what to do
+    about the absorb `absorb_id` here: its abandon while one lets it go, and once it serves
+    orgs here (`_served_here`), the deletion of each on one of the two deployments, in
+    place of the refusal's own advice."""
+    served = _served_here(checked, absorb_id)
+    if served is None:
+        hint = _abandon_line(absorb_id) if _begun_here(checked, absorb_id) else ""
+        return AbsorbRefused(f"{refused}{hint}")
+    fact = refused.fact if isinstance(refused, _Taken) else str(refused)
+    return AbsorbRefused(
+        f"{fact}. This absorb brought {', '.join(served) or 'its orgs'} here as well: keep "
+        "each org on one deployment, and delete it on the other with org.delete"
+    )
 
 
 def _preflight(
@@ -1146,7 +1186,7 @@ class _Landing:
             _refuse_moved_away(src, source.database, dst, target.database)
             _refuse_absorbed_elsewhere(self.checked, self.orgs)
         except AbsorbRefused as e:
-            raise _taken_elsewhere(self.checked, self.absorb_id, self.orgs, e) from None
+            raise _taken_elsewhere(self.checked, self.absorb_id, e) from None
 
     def _revocations(self, say: Say, held: list[str]) -> None:
         """With ClickHouse alone, copy the orgs' token revocations before the identity
@@ -1410,13 +1450,19 @@ class _PgSide:
 
     def copied(self, absorb_id: str) -> bool:
         """Whether the absorb's Postgres copy committed on this deployment's Postgres."""
+        return self.copied_orgs(absorb_id) is not None
+
+    def copied_orgs(self, absorb_id: str) -> list[str] | None:
+        """The orgs the absorb's committed Postgres copy brought here; None before it
+        committed."""
         from server.cli import consolidate_pg as cp
 
-        async def work(here: Any) -> bool:
-            return await cp.copied(here, absorb_id) is not None
+        async def work(here: Any) -> list[str] | None:
+            got = await cp.copied(here, absorb_id)
+            return None if got is None else list(got.orgs)
 
-        got: bool = self._on_here(work)
-        return got
+        orgs: list[str] | None = self._on_here(work)
+        return orgs
 
     def drop_worker_state(self, orgs: list[str]) -> int:
         """Delete the vector state this deployment's workers wrote of `orgs`."""
@@ -1599,31 +1645,24 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
     absorb into another deployment took: they hold its copy of that time, and the orgs are
     served from that deployment, where an absorb would not see what they took since. No
     process of it beats in these stores, so the check that the source stopped would pass.
-    The row of the absorb that landed here (`_own_absorb`) is judged by `_refuse_taken_on`,
-    another deployment's row under the key of an absorb that landed here too names both,
-    and a source released since (`--release-source`) serves again: its rows read
-    `released`."""
+    The row of the absorb that landed here (`_own_absorb`) is judged by `_refuse_taken_on`.
+    A source released since (`--release-source`) serves again: its rows read `released`."""
     for move_id, target, started_at, moved_at in src.query(
         f"SELECT move_id, target, started_at, updated_at FROM `{database}`.deployment_moves "
         "FINAL WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC"
     ).result_rows:
         if not str(move_id).startswith(absorbs_here.ABSORB_PREFIX):
-            raise AbsorbRefused(
+            raise _Taken(
                 f"the source moved to {target} at {moved_at}: its stores hold its copy of "
-                "that time. Absorb from the stores it moved to"
+                "that time",
+                "Absorb from the stores it moved to",
             )
         if _own_absorb(dst, here, str(move_id), target, started_at):
             continue
-        if _landed(dst, here, str(move_id)):
-            raise AbsorbRefused(
-                f"an absorb into {target} took every org of the source at {moved_at}, and "
-                f"the absorb {move_id} landed here too: an org both deployments still hold is "
-                "served by both. Keep it on one, and delete it on the other with org.delete"
-            )
-        raise AbsorbRefused(
+        raise _Taken(
             f"an absorb into {target} took every org of the source at {moved_at}: its "
-            "stores hold their copy of that time, and that deployment serves them. "
-            "Absorb from that deployment's stores"
+            "stores hold their copy of that time, and that deployment serves them",
+            "Absorb from that deployment's stores",
         )
 
 
@@ -1647,20 +1686,23 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
         brought = key.removeprefix(_key_prefix(absorbs_here.deployment_of(key)))
         if brought != "*":
             if refused := sorted(set(orgs) & set(brought.split(","))):
-                raise AbsorbRefused(
+                raise _Taken(
                     f"an absorb into {where} took {', '.join(refused)} from the source at "
-                    f"{at}, and that deployment serves them: absorb them from its stores, or "
-                    "name the source's other orgs with --org"
+                    f"{at}, and that deployment serves them",
+                    "absorb them from its stores, or name the source's other orgs with --org",
+                    ": ",
                 )
             continue
         if suspended is None:
             states = _directory_states(src, source.database)
             suspended = [o for o, row in states.items() if row["state"] != "active"]
         if refused := sorted(set(orgs) & set(suspended)):
-            raise AbsorbRefused(
+            raise _Taken(
                 f"an absorb into {where} took the orgs the source suspended at {at}, and that "
-                f"deployment serves them: leave {', '.join(refused)} out with --org naming "
-                "the source's other orgs, or absorb them from that deployment's stores"
+                "deployment serves them",
+                f"leave {', '.join(refused)} out with --org naming the source's other orgs, "
+                "or absorb them from that deployment's stores",
+                ": ",
             )
 
 
@@ -1971,9 +2013,10 @@ class _Fence:
             where, at = written["target"], written["updated_at"]
             if written["state"] == "moved":
                 raise AbsorbRefused(
-                    f"an absorb into {where} fenced the source at {at}, and this one landed "
-                    f"here at {landed['updated_at']}: both deployments serve "
-                    f"{', '.join(orgs)}, so {_KEEP_ON_ONE}"
+                    f"an absorb into {where} fenced the source at {iso_utc_ms(at)}, and this "
+                    f"one landed here at {iso_utc_ms(landed['updated_at'])}: both deployments "
+                    f"serve {', '.join(orgs)}, so keep them on one deployment, and delete them "
+                    "on the other with org.delete"
                 )
             if as_aware_utc(at) >= as_aware_utc(landed["updated_at"]):
                 say(

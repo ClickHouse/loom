@@ -645,9 +645,10 @@ def test_another_deployments_fence_under_the_key_is_refused_whenever_it_was_writ
     src = _Source(["initech"], {}, moved="moved", target="b", recorded_at=at)
     with pytest.raises(
         instance_absorb.AbsorbRefused,
-        match=r"^an absorb into b fenced the source at .*, and this one landed here at .*: "
-        "both deployments serve initech, so keep them on one deployment, and delete them on "
-        "the other with org.delete$",
+        match=r"^an absorb into b fenced the source at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z, "
+        r"and this one landed here at 2030-01-01T01:00:00\.000Z: both deployments serve "
+        "initech, so keep them on one deployment, and delete them on the other with "
+        "org.delete$",
     ):
         _fence(src, ["initech"])
     assert src.inserts == {}
@@ -705,7 +706,7 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
 
     def refuse_moved_away(*_: Any) -> None:
         if taken["now"]:
-            raise instance_absorb.AbsorbRefused("an absorb into b took every org of the source")
+            raise instance_absorb._Taken("an absorb into b took every org of the source", "x")
 
     def absorb_all(a: Any) -> Any:
         taken["now"] = fenced == "while it copies"
@@ -715,7 +716,8 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
 
     monkeypatch.setattr(instance_absorb, "_refuse_moved_away", refuse_moved_away)
     monkeypatch.setattr(instance_absorb, "_refuse_absorbed_elsewhere", lambda *_: None)
-    monkeypatch.setattr(instance_absorb, "_abandon_hint", lambda checked, key: f"; abandon {key}")
+    monkeypatch.setattr(instance_absorb, "_landed", lambda dst, db, key: False)
+    monkeypatch.setattr(instance_absorb, "_begun_here", lambda checked, key: True)
     monkeypatch.setattr(
         instance_absorb, "_record_move", lambda client, db, row, say: events.append(row["state"])
     )
@@ -736,7 +738,8 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
     else:
         with pytest.raises(
             instance_absorb.AbsorbRefused,
-            match="took every org of the source; abandon absorb:d1:acme",
+            match=r"took every org of the source. x; the claim of the absorb absorb:d1:acme "
+            "begun here is let go by",
         ):
             landing.run(request, {}, {}, lambda line: None, lambda: False)
     assert events == done
@@ -753,8 +756,9 @@ def test_a_last_pass_taken_meanwhile_after_its_postgres_copy_says_both_deploymen
     """Under the Postgres authority the orgs are served here from the commit of a last
     pass's Postgres copy, and no abandon lets them go after that. When another
     deployment's absorb takes the source after the commit, in this run or an earlier one,
-    the pass is refused and says both deployments serve the orgs, naming no abandon. Fails
-    when it names the abandon, which refuses then, and every rerun is refused again."""
+    the pass is refused and says both deployments serve the orgs, in place of the
+    refusal's own advice, and names no abandon. Fails when it names the abandon, which
+    refuses then, and every rerun is refused again, or keeps advice that cannot work."""
     source = argparse.Namespace(describe="the ClickHouse at team-a", database="loom")
     here = argparse.Namespace(describe="the ClickHouse here", database="loom")
     events: list[str] = []
@@ -765,12 +769,15 @@ def test_a_last_pass_taken_meanwhile_after_its_postgres_copy_says_both_deploymen
             events.append("postgres")
             state["committed"] = True
 
-        def copied(self, key: str) -> bool:
-            return state["committed"]
+        def copied_orgs(self, key: str) -> list[str] | None:
+            return ["acme"] if state["committed"] else None
 
     def refuse_moved_away(*_: Any) -> None:
         if state["taken"]:
-            raise instance_absorb.AbsorbRefused("an absorb into b took every org of the source")
+            raise instance_absorb._Taken(
+                "an absorb into b took every org of the source",
+                "Absorb from that deployment's stores",
+            )
 
     def absorb_all(a: Any) -> Any:
         a.commit()
@@ -782,7 +789,8 @@ def test_a_last_pass_taken_meanwhile_after_its_postgres_copy_says_both_deploymen
     )  # type: ignore[arg-type]
     monkeypatch.setattr(instance_absorb, "_refuse_moved_away", refuse_moved_away)
     monkeypatch.setattr(instance_absorb, "_refuse_absorbed_elsewhere", lambda *_: None)
-    monkeypatch.setattr(instance_absorb, "_abandon_hint", lambda checked, key: f"; abandon {key}")
+    monkeypatch.setattr(instance_absorb, "_landed", lambda dst, db, key: False)
+    monkeypatch.setattr(instance_absorb, "_begun_here", lambda checked, key: True)
     monkeypatch.setattr(
         instance_absorb, "_record_move", lambda client, db, row, say: events.append(row["state"])
     )
@@ -795,9 +803,9 @@ def test_a_last_pass_taken_meanwhile_after_its_postgres_copy_says_both_deploymen
     request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
     with pytest.raises(
         instance_absorb.AbsorbRefused,
-        match=r"^an absorb into b took every org of the source. This absorb's last pass "
-        "committed its Postgres copy here, so this deployment serves acme as well: keep "
-        "them on one deployment, and delete them on the other with org.delete$",
+        match=r"^an absorb into b took every org of the source. This absorb brought acme here "
+        "as well: keep each org on one deployment, and delete it on the other with "
+        "org.delete$",
     ):
         landing.run(request, {}, {}, lambda line: None, lambda: False, committed=committed)
     assert events == done
@@ -813,13 +821,14 @@ def test_an_absorb_whose_orgs_are_served_here_names_no_abandon(
     here = argparse.Namespace(database="loom")
 
     class Side:
-        def copied(self, key: str) -> bool:
-            return committed
+        def copied_orgs(self, key: str) -> list[str] | None:
+            return ["acme"] if committed else None
 
     checked = instance_absorb._Checked(
         (None, None), (None, here), Side(), "d1", ["acme"], instance_absorb._Telemetry(None, None)
     )  # type: ignore[arg-type]
     monkeypatch.setattr(cc, "begun_absorbs", lambda dst, db, key: {key: ["acme"]})
+    monkeypatch.setattr(cc, "recorded", lambda dst, db, key: {})
     monkeypatch.setattr(instance_absorb, "_landed", lambda dst, db, key: landed)
     hint = instance_absorb._abandon_hint(checked, "absorb:d1:acme")
     assert ("--abandon 'absorb:d1:acme'" in hint) == (not landed and not committed)
@@ -2079,10 +2088,11 @@ def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Pat
     the move's time, so an absorb from them is refused, naming where the deployment went;
     a move whose source was released since refuses nothing. So is a source whose every org
     an absorb into another deployment took, unless that absorb landed here, where
-    `_refuse_taken_on` judges it; another deployment's absorb under that key is refused,
-    naming both."""
+    `_refuse_taken_on` judges it. Another deployment's absorb under that key is refused,
+    and the pass says both serve the orgs this absorb brought, in place of the advice to
+    absorb from that deployment."""
     source = _KeptClient(KeptCH(tmp_path / "source", ddl("deployment_moves")))
-    here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves")))
+    here = _KeptClient(KeptCH(tmp_path / "here", ddl("deployment_moves"), ddl("move_partitions")))
     instance_absorb._refuse_moved_away(source, "loom", here, "loom")
     source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="b", state="moved", day=1))
     with pytest.raises(
@@ -2096,14 +2106,20 @@ def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Pat
     instance_absorb._refuse_moved_away(source, "loom", here, "loom")
     # Another deployment's absorb under the key that landed here: both serve the orgs.
     source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="c", state="moved", day=4))
-    with pytest.raises(
-        instance_absorb.AbsorbRefused,
-        match=r"^an absorb into http://team-c:8123/loom took every org of the source at "
-        r"2030-01-04 00:00:00, and the absorb absorb:d:\* landed here too: an org both "
-        r"deployments still hold is served by both. Keep it on one, and delete it on the "
-        r"other with org.delete$",
-    ):
+    with pytest.raises(instance_absorb.AbsorbRefused) as refused:
         instance_absorb._refuse_moved_away(source, "loom", here, "loom")
+    cc.record_orgs(here, "loom", "absorb:d:*", ["acme", "sandbox"])
+    endpoint = argparse.Namespace(database="loom")
+    checked = instance_absorb._Checked(
+        (source, endpoint), (here, endpoint), None, "d", [], instance_absorb._Telemetry(None, None)
+    )  # type: ignore[arg-type]
+    told = instance_absorb._taken_elsewhere(checked, "absorb:d:*", refused.value)
+    assert str(told) == (
+        "an absorb into http://team-c:8123/loom took every org of the source at 2030-01-04 "
+        "00:00:00: its stores hold their copy of that time, and that deployment serves them. "
+        "This absorb brought acme, sandbox here as well: keep each org on one deployment, and "
+        "delete it on the other with org.delete"
+    )
     source.command(_MOVE_ROW.format(key="absorb:d:*", role="source", to="b", state="moved", day=5))
     source.command(_MOVE_ROW.format(key="move-1", role="source", to="c", state="moved", day=2))
     with pytest.raises(

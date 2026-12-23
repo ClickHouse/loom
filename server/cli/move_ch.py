@@ -18,8 +18,9 @@ leaves the cutover only what changed since.
 The copy moves bytes between two servers, so it holds two clickhouse-connect clients of
 its own rather than the process's one client (`server/core/ch.py`), which binds the
 deployment's server: `connect` opens each, its statements naming the endpoint's database
-where they name the `loom` alias (`NamedClient`). Native bytes are never decoded here, so
-no datetime is read in the host's zone."""
+where they name the `loom` alias (`NamedClient`). The bulk copy's Native bytes are never
+decoded here; a row read back and inserted again has its naive times marked UTC
+(`_MoveClient`)."""
 
 from __future__ import annotations
 
@@ -136,7 +137,8 @@ class _MoveClient(NamedClient):
 
 def connect(endpoint: Endpoint) -> Any:
     """A client on `endpoint`, a deployment's store this process's settings may not name:
-    a statement that names the `loom` alias names the endpoint's schema."""
+    a statement that names the `loom` alias names the endpoint's schema, and an insert
+    marks each naive time UTC (`_MoveClient`)."""
     return _MoveClient(endpoint.driver(), schema=endpoint.schema or endpoint.database)
 
 

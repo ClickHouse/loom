@@ -98,8 +98,12 @@ ordinary upgrade and move already carry.
 
 `server/cli/move_ch.py` holds two clickhouse-connect clients of its own: one on the source
 (chDB's in-process client for Lite) and one on the target. The process's one client
-(`server/core/ch.py`) binds the deployment's server and decodes rows; the move never
-decodes a row, so no datetime is read in the host's zone.
+(`server/core/ch.py`) binds the deployment's server. The bulk copy streams Native bytes
+it never decodes. The rows a move reads back and inserts again (its records, the
+source's directory and `released` rows, the revocations and the resealed rows) go
+through the move client, which marks every naive time UTC before an insert
+(`move_ch.connect`): the driver answers times naive and would insert them in the host's
+zone.
 
 - **Both sides run this build's schema.** The source is migrated first, and the target is
   prepared by this build's `loom ch-setup` and migrations, run as child processes under

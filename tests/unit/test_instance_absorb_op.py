@@ -196,23 +196,53 @@ def test_a_pass_refuses_under_an_abandon_begun_or_orgs_an_absorb_elsewhere_took(
         ),
     ):
         ia.absorb(request)
-    # One that landed here serves its orgs: no abandon lets it go, and none is named.
+    # One that landed here serves its orgs, as the other deployment does: no abandon lets
+    # it go, and the refusal says both serve the orgs its record names.
     landed.append("absorb:d:acme")
-    with pytest.raises(ia.AbsorbRefused, match="^taken elsewhere$"):
-        ia.absorb(request)
-    assert asked == [["acme"], ["acme"], ["acme"]]
-    # A source moved away, or taken whole, is refused at the same step with the same hint,
-    # which a rerun of a pass `_Landing.refuse_taken_meanwhile` refused reads again.
-    landed.clear()
-    monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", lambda checked, orgs: None)
-
-    def moved_away(*_: Any) -> None:
-        raise ia.AbsorbRefused("moved away")
-
-    monkeypatch.setattr(ia, "_refuse_moved_away", moved_away)
+    record = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
+    monkeypatch.setattr(cc, "recorded", lambda client, db, key: record)
     with pytest.raises(
         ia.AbsorbRefused,
-        match=re.escape("moved away; the claim of the absorb absorb:d:acme begun here is let go"),
+        match=re.escape(
+            "taken elsewhere. This absorb brought acme here as well: keep each org on one "
+            "deployment, and delete it on the other with org.delete"
+        )
+        + "$",
+    ):
+        ia.absorb(request)
+    assert asked == [["acme"], ["acme"], ["acme"]]
+    # A source moved away, or taken whole, which `_checked` found, is refused at the same
+    # step with the same hint, which a rerun of a pass `_Landing.refuse_taken_meanwhile`
+    # refused reads again.
+    landed.clear()
+    monkeypatch.setattr(ia, "_refuse_absorbed_elsewhere", lambda checked, orgs: None)
+    moved = ia._Taken("moved away", "Absorb from the stores it moved to")
+    gone = dataclasses.replace(_checked(), moved_away=moved)
+    monkeypatch.setattr(ia, "_checked", lambda request, say: gone)
+    with pytest.raises(
+        ia.AbsorbRefused,
+        match=re.escape(
+            "moved away. Absorb from the stores it moved to; the claim of the absorb "
+            "absorb:d:acme begun here is let go"
+        ),
+    ):
+        ia.absorb(request)
+
+    # Once a last pass committed the absorb's Postgres copy, the orgs it brought are served
+    # here too: the refusal says so in place of its own advice, and names no abandon.
+    class Side:
+        def copied_orgs(self, key: str) -> list[str] | None:
+            return ["acme"]
+
+    served = dataclasses.replace(_checked(Side()), moved_away=moved)
+    monkeypatch.setattr(ia, "_checked", lambda request, say: served)
+    with pytest.raises(
+        ia.AbsorbRefused,
+        match=re.escape(
+            "moved away. This absorb brought acme here as well: keep each org on one "
+            "deployment, and delete it on the other with org.delete"
+        )
+        + "$",
     ):
         ia.absorb(request)
 
