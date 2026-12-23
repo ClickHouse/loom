@@ -162,12 +162,11 @@ def _letting_go_entries() -> list[Any]:
 
 
 async def store_tables(ch: Any) -> list[str]:
-    """Every table that holds, or held, chunk rows of a store, whatever the vector mapping says
-    today: the code tables keyed by namespace that retiring a repository purges
-    (`retire.code_tables_keyed_by_namespace`) which have a chunk id and a model (a prefix
-    twin's among them), every table of the database, views left out, with every column of
-    `loom.code_chunks` whatever its name (a table of another family lacks the chunk's own
-    columns), and every chunk table the mapping names."""
+    """Every table Loom names that holds, or held, chunk rows of a store: the code tables keyed
+    by namespace that retiring a repository purges (`retire.code_tables_keyed_by_namespace`:
+    the `code_` tables and the chunk tables the vector mapping names) which have a chunk id and
+    a model, a prefix twin's among them. No table is taken by its columns alone: one whose name
+    is no `code_` one and that the mapping does not name is not Loom's."""
     keyed = await retire.code_tables_keyed_by_namespace(ch)
     rows = await ch.query_all(
         "SELECT table FROM system.columns WHERE database = currentDatabase()"
@@ -176,15 +175,6 @@ async def store_tables(ch: Any) -> list[str]:
         {"tables": [t.removeprefix("loom.") for t in keyed]},
     )
     found = {f"loom.{r['table']}" for r in rows if r["table"] != "code_chunk_members"}
-    rows = await ch.query_all(
-        "SELECT table FROM system.columns WHERE database = currentDatabase()"
-        " AND name IN (SELECT name FROM system.columns WHERE database = currentDatabase()"
-        " AND table = 'code_chunks') AND table IN (SELECT name FROM system.tables"
-        " WHERE database = currentDatabase() AND engine NOT LIKE '%View%')"
-        " GROUP BY table HAVING count() = (SELECT count() FROM system.columns"
-        " WHERE database = currentDatabase() AND table = 'code_chunks')",
-    )
-    found |= {f"loom.{r['table']}" for r in rows}
     return sorted(found | set(content_store.chunk_tables()))
 
 

@@ -458,12 +458,12 @@ def content_store_of(org: str, namespace: str) -> str:
 
 def route_undecided(org: str, namespace: str) -> bool:
     """Whether `namespace` is an operator entry whose route has not been decided in this
-    process (`repo_registry.settle_operator_routes` failed): it has no route to write by, and
-    rows of its own would be a guess (no I/O)."""
+    process (`repo_registry.settle_operator_routes` has not run, or its read failed), with
+    self-service on or off: it has no route to write by, and rows of its own would be a guess
+    (no I/O)."""
     key = (org, namespace)
     return (
-        settings.code_self_service_enabled
-        and key not in _content_stores
+        key not in _content_stores
         and key not in _page_namespaces
         and key not in _operator_routes
         and any(c.org == org and c.namespace == namespace for c in config_entries())

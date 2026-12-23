@@ -62,10 +62,8 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             # A shared branch holds no chunk rows of its own: those it has are what an earlier
             # try cut short copied, and a commit may have deleted a chunk since. They go
             # before the copy, the lexical rows their insert made first, then the chunk rows
-            # in every table that holds or held some, an unmapped one too: a mapping changed
-            # since that try leaves its copy where it was (`store_sweep.store_tables`). A
-            # claim or lease lost from here on stops the pin: nothing is written or published
-            # after it.
+            # in every chunk table Loom names (`store_sweep.store_tables`). A claim or lease
+            # lost from here on stops the pin: nothing is written or published after it.
             with governance_journal.not_journalled("code.repo.pin"):
                 for table in [
                     *store_sweep.LEXICAL_TABLES,

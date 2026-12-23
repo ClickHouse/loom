@@ -531,16 +531,20 @@ class StatusMixin(CodeRepoBase):
         stored) and `embeddable` (all but the reference fixtures that are
         unembedded by design). One aggregate scan of the
         UInt16 / String columns; the vector is not read. A shared branch reads the store's
-        rows as ranked (`content_store.ranked_version`)."""
+        rows as ranked (`content_store.ranked_version`). The table is the one the served
+        model's rows are in (`code_vector_table`)."""
+        from server.embedding.embedder import served_model_label
+
+        table = code_vector_table(served_model_label(settings.embedding_model))
         row = await self.chunk_query_one(
             org,
             ns,
-            """
+            f"""
             SELECT count() AS n,
                    countIf(embedding_dim > 0) AS embedded,
-                   countIf(NOT startsWith(embed_last_error, {unembedded:String})) AS embeddable
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+                   countIf(NOT startsWith(embed_last_error, {{unembedded:String}})) AS embeddable
+            FROM {table} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL
             """,
             {"org": org, "ns": ns, "unembedded": UNEMBEDDED_BY_DESIGN},

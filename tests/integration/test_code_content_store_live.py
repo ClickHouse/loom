@@ -1193,3 +1193,90 @@ async def test_a_reembed_of_either_branch_embeds_the_stub_the_store_holds(
         {"org": ORG, "ns": ns, "model": target},
     )
     assert [int(r["embedding_dim"]) > 0 for r in rows] == [True]
+
+
+async def test_a_second_models_row_an_excluding_branch_marked_is_embedded_once_a_sibling_vectors_it(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`excl` alone wrote `pkg/test_x.py`, with its marker, and re-embeds into a second model:
+    the target row keeps the marker and no vector. `plain` then writes the chunk with a vector
+    and is re-embedded: the store's row of the chunk is that vector now, so its text is sent and
+    the target row gets a vector."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import reembed_model
+    from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
+
+    store = "crs-" + os.urandom(12).hex()
+    excl, plain = "reemb2-excl", "reemb2-plain"
+    _excluding(monkeypatch, store, excl, plain)
+    sent: list[str] = []
+
+    async def vectors(_embedder: Any, texts: list[str], path: str) -> list[list[float]]:
+        sent.extend(texts)
+        return [[1.0] + [0.0] * 3071 for _ in texts]
+
+    async def clip(texts: list[str], _embedder: Any) -> list[str]:
+        return list(texts)
+
+    monkeypatch.setattr(reembed_model, "document_vectors", vectors)
+    monkeypatch.setattr(reembed_model, "clip_for_embedding", clip)
+    id_ = "00000000-0000-4000-8000-0000000000e2"
+    test_x = _marked(excl, 0, "pkg/test_x.py", "a test", id_, UNEMBEDDED_EMBED_EXCLUDE)
+    await write_chunk_rows(repo, ORG, excl, new=[test_x])
+    target = SimpleNamespace(model_name="fake-target-model")
+    with content_store.routed(ORG, excl, store):
+        await reembed_model.reembed_namespace(repo, ORG, excl, source_model=MODEL, embedder=target)
+    assert sent == []
+
+    vectored = {**_row(plain, 0, "a.py", 1, "a test"), "chunk_id": id_, "path": "pkg/test_x.py"}
+    await write_chunk_rows(repo, ORG, plain, new=[vectored])
+    with content_store.routed(ORG, plain, store):
+        await reembed_model.reembed_namespace(repo, ORG, plain, source_model=MODEL, embedder=target)
+
+    assert sent == ["a test"]
+    rows = await repo.chunk_query_all(
+        ORG,
+        plain,
+        "SELECT embedding_dim FROM loom.code_chunks FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND embedding_model = {model:String}"
+        " AND tombstoned_at IS NULL",
+        {"org": ORG, "ns": plain, "model": target.model_name},
+    )
+    assert [int(r["embedding_dim"]) > 0 for r in rows] == [True]
+
+
+async def test_a_stub_in_the_table_the_served_model_is_mapped_to_is_pending_and_counted(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The served model is mapped to a clone of the chunk table: a shared branch's stub written
+    there is listed by the worker's read and by the recovery's three, and counted."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    ns, store = "mapped-pending", "crs-" + os.urandom(12).hex()
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    monkeypatch.setattr(settings, "embedding_dim", 1024)  # the served label is MODEL
+    name = f"loom.code_chunks_served_{os.urandom(4).hex()}"
+    await chunk_clone(repo._ch, name, coded=False)
+    monkeypatch.setattr(
+        settings, "code_vector_tables", json.dumps({MODEL: {"table": name, "dim": 0}})
+    )
+    code_tables.reset()
+    try:
+        stub = {**_row(ns, 0, "a.py", 1, "zero"), "embedding": [], "embedding_dim": 0}
+        await write_chunk_rows(repo, ORG, ns, new=[stub])
+
+        pending = await repo.pending_embed_chunks(ORG, ns, MODEL, 3, 10)
+        assert [r["path"] for r in pending] == ["a.py"]
+        keys = await repo.pending_embed_keys("code_chunks", [(ORG, store)], MODEL, 3, 10)
+        assert [k["path"] for k in keys] == ["a.py"]
+        live = await repo.live_stub_keys("code_chunks", MODEL, keys, 3)
+        rows = await repo.pending_embed_rows_by_keys("code_chunks", MODEL, live, 3)
+        assert [r["path"] for r in rows] == ["a.py"]
+        assert await repo.chunk_embed_coverage(ORG, ns) == (1, 0)
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")

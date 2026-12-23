@@ -13,8 +13,9 @@ with its marker and no vector, so the second label holds the same rows and its
 recovery leaves them alone.
 
 Resumable: a `(path, chunk_id)` already live under the target label is
-skipped, so a stopped run continues where it was. Reads walk the served
-label's key range in path order, one prefix at a time.
+skipped, so a stopped run continues where it was; a target row without a vector is
+skipped only while the source row (as its store ranks it) is unembedded by design
+too. Reads walk the served label's key range in path order, one prefix at a time.
 """
 
 from __future__ import annotations
@@ -167,7 +168,12 @@ async def reembed_namespace(
         paths = sorted({str(r["path"]) for r in rows})
         stats.paths_seen += len(paths)
         have = await repo.vector_ids_for_paths(org, ns, target, paths)
-        todo = [r for r in rows if (str(r["path"]), str(r["chunk_id"])) not in have]
+        todo = [
+            r
+            for r in rows
+            if (key := (str(r["path"]), str(r["chunk_id"]))) not in have
+            or not (have[key] or unembedded_by_design(r["embed_last_error"]))
+        ]
         stats.rows_skipped += len(rows) - len(todo)
         if todo:
             keep: list[dict[str, Any]] = []

@@ -433,3 +433,41 @@ async def test_an_access_row_restricting_an_undecided_entry_frees_none_of_its_ro
 
     assert await _held(repo, e.store) == before
     assert await _held(repo, main.namespace, "loom.code_chunk_members") > 0
+
+
+async def test_an_entry_whose_route_read_fails_with_self_service_off_writes_nothing(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`main` is built into the store; the process restarts with self-service off and the read
+    of its member rows fails. Its route stays undecided and a write of its rows is refused;
+    once the read answers, it reads the store with every file."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import grants
+    from server.code.app.index import repo_registry as reg
+    from server.code.store.index import content_store
+    from server.embedding.embedder import get_embedder
+    from server.settings import settings
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+    await _backfill(e, main)
+    model = get_embedder().model_name
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    repos.reset_for_tests()
+    with monkeypatch.context() as m:
+        m.setattr(
+            content_store, "holds_member_rows", AsyncMock(side_effect=RuntimeError("read failed"))
+        )
+        await reg.refresh_db_repos(force=True)
+        assert repos.route_undecided(e.org, main.namespace)
+        assert not await grants.route_decided(e.org, main.namespace)
+        with pytest.raises(content_store.NotGranted):
+            await content_store.write_model_rows(repo, e.org, main.namespace, [])
+
+    assert await grants.route_decided(e.org, main.namespace)
+    assert repos.content_store_of(e.org, main.namespace) == e.store
+    rows = await repo.chunks_for_paths(e.org, main.namespace, model, sorted(_MAIN))
+    assert sorted({r["path"] for r in rows}) == sorted(_MAIN)

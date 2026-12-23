@@ -201,13 +201,9 @@ async def route_decided(org: str, namespace: str) -> bool:
     """Whether `namespace` has a route to write by: a configuration entry the registry's last
     read left undecided is decided now (`repo_registry.settle_operator_routes`)."""
     from server.code.app.index.repo_registry import settle_operator_routes
-    from server.code.domain.index.repos import operator_routes, route_undecided
-    from server.settings import settings
+    from server.code.domain.index.repos import route_undecided
 
-    # With self-service off nothing reads the registry first: an entry is decided here, so
-    # that one that shared goes on reading its store.
-    off = not settings.code_self_service_enabled and (org, namespace) not in operator_routes()
-    if off or route_undecided(org, namespace):
+    if route_undecided(org, namespace):
         await settle_operator_routes()
     return not route_undecided(org, namespace)
 

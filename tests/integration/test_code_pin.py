@@ -422,13 +422,12 @@ async def test_a_repair_settled_by_its_member_receipts_stays_settled_after_a_pin
     assert not await after_head(), "and the pinned branch's"
 
 
-@pytest.mark.parametrize("prefix", ["code", "alt"])
 async def test_a_retried_pin_clears_a_copy_left_in_a_table_the_mapping_no_longer_names(
-    pin_env: Any, prefix: str
+    pin_env: Any,
 ) -> None:
-    """A first try copies a `small` chunk into its mapped table, whatever its name, and fails
-    to publish; the member is retired and the mapping removed before the retry. With the
-    mapping back, the branch holds no live row of the retired chunk there."""
+    """A first try copies a `small` chunk into its mapped `code_` table and fails to publish;
+    the member is retired and the mapping removed before the retry. With the mapping back, the
+    branch holds no live row of the retired chunk there."""
     import json
 
     from server.core.vectors import code_tables
@@ -437,7 +436,7 @@ async def test_a_retried_pin_clears_a_copy_left_in_a_table_the_mapping_no_longer
     repo, cfg, _written, mp = pin_env
     ns = cfg.namespace
     mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
-    name = f"loom.{prefix}_chunks_mixed_{TAG}"
+    name = f"loom.code_chunks_mixed_{TAG}"
     await chunk_clone(repo._ch, name, coded=False)
     mapped = json.dumps({"small": {"table": name, "dim": 3}})
     mp.setattr(settings, "code_vector_tables", mapped)
@@ -567,3 +566,47 @@ async def test_a_pinned_branch_copies_a_stub_as_the_store_ranks_it(
 
     pending = await repo.pending_embed_chunks(ORG, ns, MODEL, 3, 10)
     assert [r["path"] for r in pending] == ["pkg/test_x.py"]
+
+
+async def test_a_pin_leaves_the_rows_of_a_table_loom_does_not_name(pin_env: Any) -> None:
+    """An archive clones the chunk table under a name of its own, adds a column and holds a
+    chunk of the branch: no vector destination. The pin deletes nothing there."""
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    name = f"loom.snapshot_{TAG}"
+    await chunk_clone(repo._ch, name, coded=False)
+    try:
+        await repo._ch.execute(f"ALTER TABLE {name} ADD COLUMN snapshot_tag String")
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+        await repo._ch.execute(
+            f"INSERT INTO {name} SELECT * REPLACE ('{ns}' AS namespace), 'before'"
+            f" FROM (SELECT * FROM loom.code_chunks WHERE org = '{ORG}' AND namespace = '{STORE}')",
+        )
+
+        await store_pin.pin(cfg)
+
+        kept = await repo._ch.query_all(
+            f"SELECT content FROM {name} WHERE org = {{o:String}} AND namespace = {{n:String}}",
+            {"o": ORG, "n": ns},
+        )
+        assert [r["content"] for r in kept] == ["zero"]
+    finally:
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
+
+
+async def test_a_pin_that_clears_an_earlier_copy_deletes_on_its_journal_path(
+    pin_env: Any,
+) -> None:
+    """Under the strict journal, a pin that deletes an earlier try's chunk rows and the
+    lexical rows their insert made raises no bypass: every table is on `code.repo.pin`."""
+    from server.core import governance_journal
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+    await repo.insert_rows("code_chunks", [{**_row(ns, 1, "a.py", 5, "one"), "version": 5}])
+    mp.setattr(governance_journal, "STRICT", True)
+
+    assert await store_pin.pin(cfg) == 1

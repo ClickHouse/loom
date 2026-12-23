@@ -10,6 +10,13 @@ from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.core.repo_base import query_all_sliced
+from server.core.vectors.code_tables import code_vector_table
+
+
+def _rows_of(table: str, model: str) -> str:
+    """The table `model`'s rows of `table` are in: a chunk row in the table its label is
+    mapped to (`code_vector_table`)."""
+    return code_vector_table(model) if table == "code_chunks" else f"loom.{table}"
 
 
 class EmbedQueueMixin(CodeRepoBase):
@@ -70,7 +77,7 @@ class EmbedQueueMixin(CodeRepoBase):
         )
         candidates = await self._ch.query_all(
             f"""
-            SELECT path, chunk_id FROM loom.code_chunks
+            SELECT path, chunk_id FROM {code_vector_table(model)}
             WHERE org = {{org:String}} AND {scope}
               AND embedding_model = {{model:String}}
             GROUP BY path, chunk_id
@@ -92,7 +99,7 @@ class EmbedQueueMixin(CodeRepoBase):
         rows = await query_all_sliced(
             self._ch,
             f"""
-            SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
+            SELECT * EXCEPT (embedding) FROM {code_vector_table(model)} FINAL
             WHERE org = {{org:String}} AND {scope}
               AND embedding_model = {{model:String}}
               AND (path, chunk_id) IN {{keys:Array(Tuple(String, UUID))}}
@@ -154,7 +161,7 @@ class EmbedQueueMixin(CodeRepoBase):
         rows = await self._ch.query_all(
             f"""
             SELECT org, namespace, {key_cols}, bitAnd(version, {{clock:UInt64}}) AS clock
-            FROM loom.{table}
+            FROM {_rows_of(table, model)}
             WHERE (org, namespace) IN {{repos:Array(Tuple(String, String))}}
               AND embedding_model = {{model:String}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL
@@ -202,7 +209,8 @@ class EmbedQueueMixin(CodeRepoBase):
         ]
         rows = await self._ch.query_all(
             f"""
-            SELECT org, namespace, {key_cols}, max(version) AS newest FROM loom.{table}
+            SELECT org, namespace, {key_cols}, max(version) AS newest
+            FROM {_rows_of(table, model)}
             WHERE (org, namespace, embedding_model, {key_cols}) IN {{keys:Array({key_type})}}
             GROUP BY org, namespace, {key_cols}
             HAVING argMax(embedding_dim, version) = 0
@@ -248,7 +256,7 @@ class EmbedQueueMixin(CodeRepoBase):
         ]
         return await self._ch.query_all(
             f"""
-            SELECT * EXCEPT (embedding) FROM loom.{table} FINAL
+            SELECT * EXCEPT (embedding) FROM {_rows_of(table, model)} FINAL
             WHERE (org, namespace, embedding_model, {", ".join(key_cols)})
                   IN {{keys:Array({self._PENDING_EMBED_KEY_TYPES[table]})}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL

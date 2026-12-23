@@ -696,11 +696,19 @@ _PATHS: dict[str, PathRule] = {
     ),
     "code.repo.pin": PathRule(
         "replace",
-        frozenset({"loom.code_chunks", "loom.code_chunks_prefix"}),
+        frozenset(
+            {
+                "loom.code_chunks",
+                "loom.code_chunks_prefix",
+                "loom.code_doc_stats",
+                "loom.code_term_freq",
+            }
+        ),
         "op",
         reason=(
             "deletes the chunk rows of its own that an earlier pin of a shared branch copied and "
-            "did not publish, which no read reaches, before the pin copies them again"
+            "did not publish, and the lexical rows their insert made, which no read reaches, "
+            "before the pin copies them again"
         ),
     ),
     "code.answer_cache": PathRule(

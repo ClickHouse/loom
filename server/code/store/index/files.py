@@ -1730,22 +1730,23 @@ class FilesMixin(CodeRepoBase):
 
     async def vector_ids_for_paths(
         self, org: str, ns: str, embedding_model: str, paths: list[str]
-    ) -> set[tuple[str, str]]:
+    ) -> dict[tuple[str, str], bool]:
         """(path, chunk_id) of the live rows under `embedding_model` for `paths`, read
-        from the model's vector table."""
+        from the model's vector table, each with whether the row holds a vector."""
         from server.core.vectors.code_tables import code_vector_table
 
         if not paths:
-            return set()
+            return {}
         rows = await self.chunk_query_all(
             org,
             ns,
             f"""
-            SELECT path, chunk_id FROM {code_vector_table(embedding_model)} FINAL
+            SELECT path, chunk_id, embedding_dim > 0 AS vectored
+            FROM {code_vector_table(embedding_model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
               AND path IN {{paths:Array(String)}}
             """,
             {"org": org, "ns": ns, "model": embedding_model, "paths": sorted(set(paths))},
         )
-        return {(str(r["path"]), str(r["chunk_id"])) for r in rows}
+        return {(str(r["path"]), str(r["chunk_id"])): bool(r["vectored"]) for r in rows}
