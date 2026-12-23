@@ -525,7 +525,7 @@ describe("TermDialog", () => {
       await userEvent.type(screen.getByLabelText("Usage notes"), "Mine.");
       await save();
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-      expect(toast).toHaveBeenCalledExactlyOnceWith("Customer already stands this way; nothing changed.", "info");
+      expect(toast).toHaveBeenCalledExactlyOnceWith("Customer is already stored this way; nothing changed.", "info");
     });
 
     // Fails if a change the digest covers but the table leaves out (refs the reader cannot

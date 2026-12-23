@@ -1063,7 +1063,7 @@ describe("StructureTab team vocabulary", () => {
     const reads = vi.mocked(api.listOntology).mock.calls.length;
     await userEvent.click(await screen.findByRole("button", { name: "Retire Customer" }));
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("Customer already stands this way; nothing changed.", "info"),
+      expect(toast).toHaveBeenCalledWith("Customer is already stored this way; nothing changed.", "info"),
     );
     expect(vi.mocked(toast).mock.calls.filter((c) => c[2] !== undefined)).toEqual([]);
     expect(api.registerOntologyTerm).toHaveBeenCalledTimes(1);

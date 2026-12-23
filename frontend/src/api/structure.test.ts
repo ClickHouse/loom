@@ -206,6 +206,44 @@ describe("structure client", () => {
     await expect(registerOntologyTerm(id, { ...listed, sha256: sha })).resolves.toMatchObject({ registered: true });
   });
 
+  // Fails if a save refused while other saves of the namespace held its vocabulary past the
+  // server's 5 s wait is shown at once, sent again before the wait it names, with another
+  // body or more than once, or if a 503 that waits for an upgrade is sent again.
+  it("sends a save a busy vocabulary refused once more after the wait it names", async () => {
+    vi.useFakeTimers();
+    const sha = "a".repeat(64);
+    const busyVocabulary = () =>
+      new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "another change to this vocabulary is being saved; retry shortly",
+        detail: { retry_after_s: 1 },
+      });
+    post.mockRejectedValueOnce(busyVocabulary()).mockResolvedValueOnce({ registered: true, written: true });
+    const once = registerOntologyTerm(id, { ...listed, sha256: sha }, { status: "accepted" });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(post).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(once).resolves.toMatchObject({ registered: true, written: true });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(post.mock.calls[1][1].if_match_sha256).toBe(sha);
+
+    post.mockReset();
+    post.mockRejectedValueOnce(busyVocabulary()).mockRejectedValueOnce(busyVocabulary());
+    const twice = expect(registerOntologyTerm(id, listed)).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await twice;
+    expect(post).toHaveBeenCalledTimes(2);
+
+    post.mockReset();
+    post.mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete", retry_after_s: 30 } }),
+    );
+    await expect(registerOntologyTerm(id, listed)).rejects.toMatchObject({ status: 503 });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it("reads who changed a term from a save's 409, and nothing from another failure", () => {
     const refused = (detail: Record<string, unknown>) =>
       new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "works_at changed since it was read", detail });

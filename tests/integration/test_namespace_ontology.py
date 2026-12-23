@@ -225,8 +225,9 @@ def test_two_saves_of_one_term_at_once_both_land(
 
     answers: list[Any] = []
     with ThreadPoolExecutor(max_workers=2) as pool:
-        # One term's two saves at once: each waits for the other alone. A queue of saves of
-        # the namespace could keep one waiting past the claim's 5 s on a slow server.
+        # One term's two saves at once, each waiting for the other alone. A queue of saves
+        # of the namespace can keep one waiting past the claim's 5 s, a 503 that the
+        # dashboard and the SDK send again; this test sends each save once.
         for name in names:
             both = [
                 pool.submit(save, name, {"usage_notes": "Counted in cents."}),

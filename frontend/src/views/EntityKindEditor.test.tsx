@@ -71,6 +71,7 @@ describe("EntityKindEditor", () => {
     await userEvent.type(screen.getByLabelText("Identity attributes (comma-separated)"), ", region");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledWith(true));
+    expect(toast).toHaveBeenCalledExactlyOnceWith("Saved service.", "ok");
     const [path, body] = post.mock.calls[0];
     expect(path).toBe("/v1/namespace.register_ontology");
     expect(body).toMatchObject({
@@ -213,6 +214,16 @@ describe("EntityKindEditor", () => {
       "ann@acme.com changed service 2h ago, after this list was read; try again on the updated row.",
       "info",
     );
+  });
+
+  // Fails if a save of the spec the type already holds, which stores nothing, says it saved.
+  it("says a save changed nothing when the type already held the spec", async () => {
+    post.mockResolvedValueOnce({ registered: true, written: false });
+    const onClose = vi.fn();
+    render(<EntityKindEditor scope={scope} term={term(SPEC)} onClose={onClose} />);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith(true));
+    expect(toast).toHaveBeenCalledExactlyOnceWith("service is already stored this way; nothing changed.", "info");
   });
 
   it("summarises a spec by key pattern, match keys and context", () => {

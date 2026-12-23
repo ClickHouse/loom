@@ -60,7 +60,7 @@ A resolved ref carries its definition's kind and signature: the signatures of th
 
 ### Saves of one namespace
 
-`ontology_lease.scope_lease` holds the lease `namespace-ontology:["<org>", "<namespace>"]` (`server.core.leases.holding`, a 30 s claim with `settle_writes`), so two saves of one namespace take turns: the second reads the rows the first stored, and a notes change and an alias change of one term both land. A save waits up to 5 s for the claim and then answers 503 `OVERLOADED` with `retry_after_s` 1; an unreachable lease store or a claim lost before the insert fails the save with nothing written, and a claim lost at the insert answers `outcome_unknown`, since the row may have landed. Each wait is recorded in the `loom.ontology.lease_wait` histogram by `outcome` (`held`, `busy`), and the read of the rows the checks use carries the query tag step `ontology.layers`. The ref rows are written after the claim is released, under their own leases.
+`ontology_lease.scope_lease` holds the lease `namespace-ontology:["<org>", "<namespace>"]` (`server.core.leases.holding`, a 30 s claim with `settle_writes`), so two saves of one namespace take turns: the second reads the rows the first stored, and a notes change and an alias change of one term both land. A save waits up to 5 s for the claim and then answers 503 `OVERLOADED` with `retry_after_s` 1, which the dashboard sends once more and the Python SDK's retry resends, since waiters are not queued and a few saves at once can keep one past the wait; an unreachable lease store or a claim lost before the insert fails the save with nothing written, and a claim lost at the insert answers `outcome_unknown`, since the row may have landed. Each wait is recorded in the `loom.ontology.lease_wait` histogram by `outcome` (`held`, `busy`), and the read of the rows the checks use carries the query tag step `ontology.layers`. The ref rows are written after the claim is released, under their own leases.
 
 ### The digest
 
@@ -196,7 +196,7 @@ A row of `loom.ontology_code_refs` carries the identity tuple of the declaration
 
 ## Audit
 
-The register's audit subject holds before and after of the entry without free text: the description and the usage notes as their sha256 and length, the code refs as their count and a sha256 over the sorted id forms the writer reads and the count of the others, `transitive`, and `rejected`, the list's verdict that the entry was retired before it was ever accepted (`ever_accepted`), which the statuses before and after cannot tell for a term accepted once and moved back to pending. A write never changes the refs its writer cannot read, so an equal digest means the refs were kept, and nothing of a repository the writer cannot read can be guessed from it.
+The register's audit subject holds before and after of the entry without free text: the description and the usage notes as their sha256 and length, the code refs as their count and a sha256 over the sorted id forms the writer reads and the count of the others, `transitive`, and `rejected`, the list's verdict that the entry was retired before it was ever accepted (`ever_accepted`), which the statuses before and after cannot tell for a term accepted once and moved back to pending. `written` beside them is false for a save of the entry as it stood, which stored no row. A write never changes the refs its writer cannot read, so an equal digest means the refs were kept, and nothing of a repository the writer cannot read can be guessed from it.
 
 ## Rolling upgrade
 

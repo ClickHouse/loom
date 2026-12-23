@@ -1460,12 +1460,14 @@ def register_audit_subject(
     length, the attributes as their shape and a digest, and the code refs as their count
     and a digest of the id forms the writer reads beside the count of the others. A write
     never changes the refs its writer cannot read, so an equal digest means the refs were
-    kept, and none of a repository the writer may not read can be guessed from it."""
+    kept, and none of a repository the writer may not read can be guessed from it.
+    `written` is false for a save of the term as it stood, which stored nothing."""
     return {
         "kind": input.kind,
         "name": input.name,
         "before": _audited(response.get("previous")),
         "after": _audited(response.get("entry")),
+        "written": bool(response.get("written", True)),
     }
 
 

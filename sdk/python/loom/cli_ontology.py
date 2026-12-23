@@ -955,7 +955,7 @@ def _moved(
 
 
 def _unchanged(name: str) -> str:
-    return f"{_line(name)} already stores this; nothing changed."
+    return f"{_line(name)} is already stored this way; nothing changed."
 
 
 async def _tried(agent: Any, body: Mapping[str, Any]) -> dict[str, Any] | None:

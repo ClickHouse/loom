@@ -2845,6 +2845,22 @@ async def test_the_precondition_answers_a_landed_save_before_it_compares_the_dig
     assert saved.written
 
 
+async def test_the_audit_row_of_a_save_that_wrote_nothing_says_so(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a save of the term as it stood is audited as a change: its before and
+    after are equal, which both histories would word "Changed"."""
+    input = NamespaceRegisterOntologyInput(
+        org="acme", namespace="eng", kind="entity_type", name="customer"
+    )
+    saved = await _entity(name="customer", description="Pays.")
+    clock[0] += timedelta(seconds=5)
+    again = await _entity(name="customer", description="Pays.")
+    subjects = [onto.register_audit_subject(input, out.model_dump()) for out in (saved, again)]
+    assert [s["written"] for s in subjects] == [True, False]
+    assert subjects[1]["before"] == subjects[1]["after"]
+
+
 async def test_a_save_that_only_reorders_aliases_or_endpoint_types_is_written(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:

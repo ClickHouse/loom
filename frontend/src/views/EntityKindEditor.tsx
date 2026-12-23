@@ -170,8 +170,10 @@ export function EntityKindEditor({
     setBusy(true);
     setRefused({});
     try {
-      await registerOntologyTerm(scope, term, { entity: read.spec });
-      toast(docsText("ui.structure.saved", { name: term.name }), "ok");
+      const answer = await registerOntologyTerm(scope, term, { entity: read.spec });
+      // `written: false`: the type already held this spec, and nothing was stored.
+      if (answer.written === false) toast(docsText("ui.structure.unchanged", { name: term.name }), "info");
+      else toast(docsText("ui.structure.saved", { name: term.name }), "ok");
       onClose(true);
     } catch (e) {
       // The term changed after the list was read: the save would send its old description

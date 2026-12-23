@@ -59,6 +59,7 @@ def form(fields: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def term_sha256(fields: Mapping[str, Any]) -> str:
-    """The digest of a term's fields; a scope with no row for the term is `ABSENT`."""
+    """The digest of a term's fields. A scope with no row for the term has no digest;
+    callers send and compare `ABSENT` for it."""
     text = json.dumps(form(fields), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return sha256(text.encode()).hexdigest()

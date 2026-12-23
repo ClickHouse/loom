@@ -547,9 +547,9 @@ def test_a_save_that_changes_nothing_says_so_and_an_older_listing_sends_no_diges
     server = wired(CUSTOMER)
     server.written = False
     code, out, _ = _run(capsys, "set", "customer", "--alias", "client", "--apply")
-    assert (code, out) == (0, "customer already stores this; nothing changed.\n")
+    assert (code, out) == (0, "customer is already stored this way; nothing changed.\n")
     code, out, _ = _run(capsys, "retire", "customer", "--apply")
-    assert (code, out) == (0, "customer already stores this; nothing changed.\n")
+    assert (code, out) == (0, "customer is already stored this way; nothing changed.\n")
     # A server a release behind lists no digest: the save sends none it could not check.
     server.terms = [{k: v for k, v in CUSTOMER.items() if k != "sha256"}]
     for argv in (["set", "customer", "--usage-notes", "x"], ["retire", "customer"]):

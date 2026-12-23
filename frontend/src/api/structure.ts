@@ -474,7 +474,10 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
  *  and a field the server ignored throws NotAppliedError (the rest was stored). The term's
  *  `sha256`, when it has one, goes as `if_match_sha256`: a term changed since it was read
  *  is refused with 409 (`termMoved`), and a server a release behind saves without the
- *  check and names `if_match_sha256` in `ignored_args`, which the term dialog says. */
+ *  check and names `if_match_sha256` in `ignored_args`, which the term dialog says. Saves
+ *  of one namespace take turns, and the server waits 5 s for its turn; a busy answer is
+ *  sent once more after the wait it names, since a few saves at once can queue past that.
+ *  A second busy answer throws. */
 export async function registerOntologyTerm(
   id: Scope,
   term: TermKey,
@@ -482,18 +485,35 @@ export async function registerOntologyTerm(
 ): Promise<RegisterAnswer> {
   const { description = term.description, cardinality = term.cardinality, status = term.status, ...fields } = changes;
   const sent = Object.keys(fields).filter((k) => fields[k as keyof typeof fields] !== undefined);
-  const answer = await post<RegisterAnswer>("/v1/namespace.register_ontology", {
-    ...scope(id),
-    kind: term.kind,
-    name: term.name,
-    description,
-    cardinality,
-    status,
-    ...fields,
-    ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
-  });
+  const send = () =>
+    post<RegisterAnswer>("/v1/namespace.register_ontology", {
+      ...scope(id),
+      kind: term.kind,
+      name: term.name,
+      description,
+      cardinality,
+      status,
+      ...fields,
+      ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
+    });
+  let answer: RegisterAnswer;
+  try {
+    answer = await send();
+  } catch (e) {
+    if (!isLoad(e)) throw e;
+    // Nothing was written, and the same digest keeps the second send off a change made
+    // during the wait.
+    await wait(busyWaitS(e) * 1000);
+    answer = await send();
+  }
   return requireApplied("namespace.register_ontology", answer, sent, { labels: FIELD_LABELS });
 }
+
+/** A 503 `OVERLOADED` with no `reason`: load, such as another save holding the namespace's
+ *  vocabulary past the server's wait, which a second can end. One with a reason, such as
+ *  `rollout_incomplete`, waits for something a second does not change. */
+const isLoad = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED" && !e.detail.reason;
 
 /** What a confirmation answers: whether anything was flagged, the change commits it covers
  *  (in full), how many refs it cleared and the term's refs as they now stand. */
