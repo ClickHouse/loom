@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -247,26 +248,27 @@ async def test_a_redaction_clears_the_reason_of_each_version_it_reaches() -> Non
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_key_with_thousands_of_copies_binds_fields_that_fit() -> None:
-    """Each touch, lock or verification of a key writes a copy of its text, and a
-    redaction reaches them all. With 7,000 copies at nanosecond versions every bound field
-    stays within `ch_params.FIELD_BYTES` (ClickHouse refuses a longer form field, and every
-    retry would fail the same way), every copy is scrubbed and the version with other text
-    after them keeps it. Fails when the copies are bound one entry each."""
+    """Each touch, lock or verification of a key writes a copy of its text, and a redaction
+    reaches them all. With 7,000 copies at nanosecond versions every bound field stays
+    within `ch_params.FIELD_BYTES` (ClickHouse refuses a longer form field, and every retry
+    would fail the same way), every copy is scrubbed and the version with other text after
+    them keeps it. Fails when the copies are bound one entry each."""
     from server.core import ch_params
     from tests.unit.clickhouse_local import ddl
     from tests.unit.test_profile_redaction import _StatefulLocalCH
 
     org, namespace, agent, user_id, session_id, key = _KEY
-    first, copies = 1_700_000_000_000_000_000, 7000
+    first, n_copies = 1_700_000_000_000_000_000, 7000
     tables = ("memory", "memory_versions")
     # The named version, its copies, then a version with other text.
-    copy = f"number <= {copies}"
+    is_copy = f"number <= {n_copies}"
     inserts = [
         f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, value, memory_id, content_sha256, version) SELECT "
         f"'{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{key}', 'semantic', "
-        f"if({copy}, '{SECRET}', 'other text'), '{_MID}', "
-        f"if({copy}, '{_TEXT_SHA}', '{_OTHER_SHA}'), {first} + number FROM numbers({copies + 2})"
+        f"if({is_copy}, '{SECRET}', 'other text'), '{_MID}', "
+        f"if({is_copy}, '{_TEXT_SHA}', '{_OTHER_SHA}'), {first} + number "
+        f"FROM numbers({n_copies + 2})"
         for t in tables
     ]
     ch = _StatefulLocalCH(*(ddl(t) for t in tables), *inserts)
@@ -280,12 +282,138 @@ async def test_a_key_with_thousands_of_copies_binds_fields_that_fit() -> None:
         profiles=[],
         ch=ch,
     )
-    assert scrubbed == [first + n for n in range(1, 1 + copies)]
+    assert scrubbed == [first + n for n in range(1, 1 + n_copies)]
     assert max(len(b.encode()) for b in ch.bound) <= ch_params.FIELD_BYTES
     rows = await ch.query_all("SELECT version, value FROM loom.memory_versions ORDER BY version")
-    assert [r["value"] for r in rows] == [redaction.REDACTED_VALUE] * (1 + copies) + ["other text"]
+    assert [r["value"] for r in rows] == [redaction.REDACTED_VALUE] * (1 + n_copies) + [
+        "other text"
+    ]
     for table in tables:
         assert SECRET not in str(await ch.query_all(f"SELECT value FROM loom.{table}")), table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_traces_of_thousands_of_copies_are_one_read() -> None:
+    """A redaction reads the source traces of its copies, where a correction's published row
+    names its plan item. Under ClickHouse alone the copies of a key with 7,000 of them are
+    one sequentially consistent read of their range, which leaves out the named version, the
+    version with other text after them and the rows of other keys. Fails when each copy is
+    read on its own."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.store import history
+    from tests.unit.clickhouse_local import ddl
+    from tests.unit.test_profile_redaction import _StatefulLocalCH
+
+    class _Reads(_StatefulLocalCH):
+        def __init__(self, *setup: str) -> None:
+            super().__init__(*setup)
+            self.reads: list[bool] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            self.reads.append(sequential_reads_active())
+            return await super().query_all(sql, params)
+
+    org, namespace, agent, user_id, session_id, key = _KEY
+    first, n_copies = 1_700_000_000_000_000_000, 7000
+    # The named version, its copies (one published by a correction), a version with other
+    # text, and the same versions of another key.
+    traces = {
+        key: f"multiIf(number = 0, 'named', number = 5000, 'correction:cor-1:a', "
+        f"number > {n_copies}, 'after', '')",
+        "another key": "'another key'",
+    }
+    inserts = [
+        f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, memory_id, content_sha256, version, source_trace) SELECT "
+        f"'{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{k}', 'semantic', "
+        f"'{SECRET}', '{_MID}', '{_TEXT_SHA}', {first} + number, {trace} "
+        f"FROM numbers({n_copies + 2})"
+        for t in ("memory", "memory_versions")
+        for k, trace in traces.items()
+    ]
+    ch = _Reads(ddl("memory"), ddl("memory_versions"), *inserts)
+    read = await history.copy_traces(_KEY, _MID, first + 1, first + n_copies, ch=ch)
+    assert read == {"", "correction:cor-1:a"}
+    assert ch.reads == [True]
+
+
+async def test_under_the_authority_the_copies_traces_are_read_from_both_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres a copy not yet delivered to ClickHouse is in the journal, and one past
+    the journal's horizon only in ClickHouse: the traces of both, each one read of the
+    copies' range, the journal's binding its two ends and ClickHouse's not sequential, as
+    `find_history_target` reads a version there."""
+    from server.core import pg
+    from server.core.ch import sequential_reads_active
+    from server.memory.store import history
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [{"source_trace": "correction:cor-1:a"}, {"source_trace": None}]
+
+    class _CH:
+        def __init__(self) -> None:
+            self.reads: list[tuple[bool, dict[str, Any]]] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            self.reads.append((sequential_reads_active(), params))
+            return [{"source_trace": "delivered"}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = _CH()
+    traces = await history.copy_traces(_KEY, _MID, 11, 7010, ch=ch)
+    assert traces == {"correction:cor-1:a", "", "delivered"}
+    [(sql, args)], [(sequential, params)] = sent, ch.reads
+    assert "version BETWEEN $8 AND $9" in sql and args[-2:] == (11, 7010)
+    assert not sequential and (params["first"], params["last"]) == (11, 7010)
+
+
+async def test_a_redaction_of_thousands_of_copies_reads_their_traces_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The draft scrub after a redaction reads the source traces of its 7,000 copies in one
+    call over their range, and a copy a correction published blanks the plan item. Fails
+    when each copy is read on its own (7,000 round trips inside the op's timeout)."""
+    import server.memory.store as memory_repo
+    from server.knowledge.app import corrections
+    from server.memory.app import definition_review
+
+    org, namespace, agent, user_id, session_id, key = _KEY
+    target = SimpleNamespace(
+        memory_id=_MID,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        memory_key=key,
+        source_trace="",
+        content_sha256=_TEXT_SHA,
+        tags=(),
+    )
+    reads: list[tuple[Any, ...]] = []
+    blanked: list[tuple[Any, ...]] = []
+
+    async def copy_traces(*args: Any) -> set[str]:
+        reads.append(args)
+        return {"", "correction:cor-1:a"}
+
+    async def one_copy(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("a copy read on its own")
+
+    async def redact_item(*args: Any) -> None:
+        blanked.append(args)
+
+    monkeypatch.setattr(memory_repo, "copy_traces", copy_traces)
+    monkeypatch.setattr(memory_repo, "find_history_target", one_copy)
+    monkeypatch.setattr(corrections, "redact_item", redact_item)
+    copies = list(range(2, 7002))
+    await definition_review.redact_candidates(org, target, None, copies)
+    assert reads == [(_KEY, _MID, 2, 7001)]
+    assert blanked == [(org, namespace, "cor-1", "a", _TEXT_SHA)]
 
 
 @pytest.mark.parametrize("head_live", [True, False])

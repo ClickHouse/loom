@@ -203,10 +203,10 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
 # reason left, as a build one release behind leaves it.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
 # The named version and the later versions of its key that copy its text, by the key; the
-# profile versions built from the memory. The named version takes the latest call's time
-# and reason; a copy or a profile version already scrubbed keeps its first.
-# The copies (`redaction_lineage.later_copies`) are a contiguous run of the key's versions,
-# so they bind as a range ending at {last}: a list outgrows a form field.
+# profile versions built from the memory. The copies (`redaction_lineage.later_copies`) are
+# a contiguous run of the key's versions, so they bind as a range ending at {last}: a list
+# outgrows a form field. The named version takes the latest call's time and reason; a copy
+# or a profile version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n"
     "  AND ((" + _KEY + " AND (version = {v:UInt64}"
