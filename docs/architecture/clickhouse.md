@@ -1940,7 +1940,7 @@ statement over the clusters nearest the query, codes first, then the keyed read 
 hits on `chunks` that an index read makes. Below the class's scan threshold
 (`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`) the copy is read whole, as one cluster.
 
-**Centroids.** `vector_centroids` (migration 344) holds each generation of a scope's
+**Centroids.** `vector_centroids` (migration 363) holds each generation of a scope's
 centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,
 cid)`: a unit `Array(Float32)` stored with no codec, the rows the cluster held at
 training, the sample seed and `trained_at`. A generation is written whole by one insert
@@ -1992,7 +1992,7 @@ read as one cluster. The failed generation is deleted once no search can still r
 by it, and the serving one never is; a failed build begins again a day after its last
 write, on a new sample. A namespace below the threshold is `ready` with
 `reason: one_cluster` once its copy is complete, and an hourly look begins the build
-again once it has grown past it. No build runs while a process below migration 344 is
+again once it has grown past it. No build runs while a process below migration 363 is
 live, nor with the memory budget at `0`.
 
 **Partitions.** A namespace asks for a band at its first training: the lowest of 64, 72,

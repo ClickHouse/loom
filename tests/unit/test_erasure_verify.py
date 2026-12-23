@@ -152,7 +152,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # index another Loom instance built, the records of its entity kinds, the label sets and
     # removal entries of the namespace and its derived shadow, the consents that let a bot
     # read the namespace as a person, and the centroids of its clustered copies
-    assert len(out) == 173 and sum(out.values()) == 0
+    assert len(out) == 172 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql

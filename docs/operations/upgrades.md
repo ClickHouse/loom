@@ -2193,7 +2193,7 @@ build runs does not reach the copy's rows
 Before rolling back to a build without the copy's clusters, stop every process of the
 newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build
 runs does not reach the centroids
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 596).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 697).
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until

@@ -357,19 +357,13 @@ def _select_list(sql: str) -> list[str]:
 
 def _copy_inserts() -> list[str]:
     """Every statement of the copy store that inserts into the copy."""
-    revisions = [
-        copy_repo.copy_revision_sql(from_copy=c, in_place=p, flagged=f)
-        for c in (False, True)
-        for p in (False, True)
-        for f in (False, True)
-    ]
     found = [
         v
         for v in vars(copy_repo).values()
         if isinstance(v, str) and v.startswith("INSERT INTO loom.chunk_ivf") and ") SELECT " in v
     ]
-    assert len(found) >= 3  # the fill's and the revisions'
-    return [*found, *revisions]
+    assert len(found) >= 4  # the fill's and the three revisions'
+    return found
 
 
 def test_every_copy_insert_names_the_write_columns_and_the_stamps() -> None:

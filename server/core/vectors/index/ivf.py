@@ -30,10 +30,10 @@ from typing import Final, NamedTuple
 
 import numpy as np
 
-# The migration that adds `loom.vector_centroids` (schemas/migrations/344_vector_centroids.sql).
+# The migration that adds `loom.vector_centroids` (schemas/migrations/363_vector_centroids.sql).
 # A process below it neither assigns clusters nor erases centroids, so no `ivf` build
 # runs, and no class default of `ivf` is set, while one is live.
-CENTROIDS_MIGRATION: Final = 344
+CENTROIDS_MIGRATION: Final = 363
 # The router is a flat scan of every centroid.
 # not a setting: it bounds a route's cost.
 MAX_CLUSTERS: Final = 32_768
