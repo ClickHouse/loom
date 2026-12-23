@@ -4129,6 +4129,11 @@ fn memory_change_requests() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.change_requests:audience"
+    );
+    assert_eq!(
         encoded["cards"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.change_requests:cards"

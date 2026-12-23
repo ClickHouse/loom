@@ -17098,11 +17098,14 @@ export interface MemoryChangeRequestDecideOutput {
 }
 
 export interface MemoryChangeRequestsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   fresh?: boolean;
   limit?: number;
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface ChangeRequestCard {
@@ -17137,6 +17140,7 @@ export interface ChangeSuggestion {
 }
 
 export interface MemoryChangeRequestsOutput {
+  audience?: string | null;
   cards?: ChangeRequestCard[];
   total?: number;
   next_cursor?: string;
