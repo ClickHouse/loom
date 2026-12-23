@@ -116,9 +116,12 @@ def test_repo_ids_header_parse() -> None:
 
 async def test_without_request_repo_names_none_inside_and_restores_after() -> None:
     set_request_repo("repo:0123456789")
+    set_request_repos("repo:0123456789,repo:abcdef0123")
     with without_request_repo():
         assert current_request_repo() == ""
+        assert current_request_repos() == ()
     assert current_request_repo() == "0123456789"
+    assert current_request_repos() == ("repo:0123456789", "repo:abcdef0123")
 
 
 def test_http_publishes_the_headers(monkeypatch: pytest.MonkeyPatch) -> None:

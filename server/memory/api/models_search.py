@@ -555,10 +555,11 @@ class MemorySearchFields(BaseModel):
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
     # Internal: the line of work context.pack serves (`serve_line.current_serve_line`), set
-    # by a pack alone. A taken-up hit off it, or undecided, gives its place to the next one
-    # before the cut to `TAKEN_UP_HITS`, and a computed row or a digest rests on the
-    # memories the pack serves (`pack_rule.rule_of`). None (every other search) answers
-    # every hit, labelled.
+    # by a pack alone. The undecided hits leave before the verdict, and none takes another
+    # hit with it as its repeat (`memory_stage.may_be_undecided`); a taken-up hit off the
+    # line, or undecided, gives its place to the next one before the cut to
+    # `TAKEN_UP_HITS`; and a computed row or a digest rests on the memories the pack serves
+    # (`pack_rule.rule_of`). None (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
     # Internal: the `repo:` tags of the checkout an automatic surface serves
     # (`request_repo.current_request_repos`). A row tagged only with other repositories

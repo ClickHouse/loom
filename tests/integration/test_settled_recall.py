@@ -177,6 +177,23 @@ async def test_an_undecided_memory_is_served_only_when_asked_for(space: _Space) 
     assert {"idea", "pinned_idea", "decided"} == await space.listed()
 
 
+async def test_an_idea_takes_no_decided_memory_with_it(space: _Space) -> None:
+    """Fails when a decided memory leaves the pack's search as the repeat of a better match,
+    an idea the pack then drops: the pack prints neither."""
+    longer, same = "Cache CI in Redis with a one-day TTL", "Deploy the docs from a tag"
+    await space.save("cache", "Cache CI in Redis", "decision:proposed")
+    await space.save("cache_ttl", longer)
+    assert next(iter(await space.searched("Cache CI in Redis"))) == "cache"
+    rendered = await space.packed(query="Cache CI in Redis")
+    assert longer in rendered and "/cache " not in rendered
+
+    # Another writer decided the same words under the same key.
+    await space.save("docs", same, "decision:proposed")
+    await space.save("docs", same, agent="codex")
+    assert (await space.searched(same))["docs"]["stage"] == "undecided"
+    assert same in await space.packed(query=same)
+
+
 @pytest.mark.parametrize("tag", ["decision:proposed", ELSEWHERE])
 async def test_a_pack_states_no_current_value_from_a_memory_it_leaves_out(
     space: _Space, tag: str

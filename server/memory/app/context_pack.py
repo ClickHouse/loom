@@ -1584,7 +1584,7 @@ async def _pack_decisions_from_hits(
         event = getattr(h, "event", None)
         label = served_label.line_label(
             stage,
-            str(getattr(h, "said_by", "") or ""),
+            "",  # who said it: read for an undecided row alone
             event,
             not_current=served_label.not_current_of(h),
             contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
@@ -1758,7 +1758,7 @@ def _hit_evidence(
     )
     label = served_label.line_label(
         stage,
-        str(getattr(h, "said_by", "") or ""),
+        "",  # who said it: read for an undecided row alone
         event,
         not_current=served_label.not_current_of(h),
         contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
@@ -1934,8 +1934,9 @@ async def _pack_memories(st: _PackState) -> None:
         session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
-        # The hits off the request's line and the undecided ones, and at session start the
-        # refuted and set-aside ones, are dropped below, so the search asks for a few more.
+        # A few more than the pack prints: the search drops the undecided hits after its cut,
+        # and the pack drops below the ones off the request's line and, at session start,
+        # the refuted and set-aside ones.
         top_k=input.top_k + OUT_OF_LINE_SLACK + UNSETTLED_SLACK,
         exclude_keys=input.exclude_keys,
         auto_touch=False,
@@ -1965,7 +1966,8 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
-    # A taken-up hit off the line gives its place before the search cuts them.
+    # Marks a pack's search: it drops the undecided hits before its verdict, and a taken-up
+    # hit off the line before it cuts those.
     search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
     # A row of another repository leaves in each leg's statement, whatever its rank.
     search_input._repo_tags = repo_tags = current_request_repos()

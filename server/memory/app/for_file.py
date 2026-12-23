@@ -393,7 +393,7 @@ def _stage_of(hit: dict[str, Any]) -> _Stage:
         not_current,
         served_label.line_label(
             stage,
-            memory_stage.said_by_of(hit.get("tags") or ()),
+            "",  # who said it: read for an undecided row alone
             _event(hit),
             not_current=not_current,
             contradicted_on=str(hit.get("contradicted_by_user") or ""),

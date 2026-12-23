@@ -34,8 +34,9 @@ from server.memory.domain.request_repo import (
 from server.observability import degradations
 from server.observability.metrics import record_memory_drop
 
-# The hits a pack's search asks for beyond its limit, so the ones the pack drops do not
-# leave it short: the undecided ones, and at session start the refuted and set-aside ones.
+# The hits a pack's search is asked for beyond its limit, so the ones dropped after the cut
+# do not leave it short: the undecided ones, and at session start the refuted and set-aside
+# ones.
 UNSETTLED_SLACK = 5  # not a setting: a few more rows scored by the same search
 # And for the home hits off the request's line (`pack_hits` drops both).
 OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
@@ -130,9 +131,10 @@ def pack_hits(
     The search asked for a few more, so the hits left out do not leave the pack short, and
     the home hits are cut back to `top_k`, in order. A computed or derived row is not
     counted (`is_tier0`): the search serves those on top of its `top_k` rows. The
-    search judged the taken-up hits before it cut them (`MemorySearchInput._serve_line`),
-    and every hit's repository in its statements (`_repo_tags`); they are judged again
-    here, on the tags the head read gave."""
+    search dropped the undecided home hits before its verdict, judged the taken-up hits
+    before it cut them (`MemorySearchInput._serve_line`), and every hit's repository in its
+    statements (`_repo_tags`); they are judged again here, on the tags the head read
+    gave."""
     for hits in (found, taken_up):
         drop_out_of_line(hits, line, op="context.pack", surface="context_pack")
         drop_unsettled(hits, repo_tags, surface="context_pack")

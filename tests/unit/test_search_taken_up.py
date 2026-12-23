@@ -1462,8 +1462,11 @@ async def test_a_taken_up_person_row_is_labelled_with_its_writer(world: _World) 
     ]
 
 
-async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: str) -> Any:
-    """context.pack's memories over the real search, whose home namespace has no hit."""
+async def _taken_up_pack(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str, *home: SearchHit
+) -> Any:
+    """context.pack's memories over the real search, whose home namespace has the hits
+    `home` alone."""
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
 
@@ -1471,7 +1474,7 @@ async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: s
         return {}
 
     monkeypatch.setattr("server.memory.store.actors_by_key", _no_writers)
-    world.env.hits_by_ns[HOME] = []
+    world.env.hits_by_ns[HOME] = list(home)
     return await handle_context_pack(
         ContextPackInput(
             org="o",
@@ -1526,3 +1529,18 @@ async def test_a_taken_up_memory_a_pack_does_not_serve_gives_its_place(
     section = (await _taken_up_pack(world, monkeypatch, mode)).sections["taken_up_memories"]
     keys = ("out_1", "out_2", "out_3", "b", "c", "d", "e")
     assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]
+
+
+async def test_a_home_hit_a_pack_leaves_out_hides_no_taken_up_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a taken-up memory leaves as a copy of a home idea the pack does not print,
+    so that neither is served."""
+    world.namespace("t1", ("copy", 0.8), text="same text")
+    decided = _leg_hit("home", 0.9, agent=None, text="same text")
+    pack = await _taken_up_pack(world, monkeypatch, "task", decided)
+    assert pack.sections.keys() == {"memories"}
+    idea = replace(decided, tags=["decision:proposed"])
+    pack = await _taken_up_pack(world, monkeypatch, "task", idea)
+    assert pack.sections.keys() == {"taken_up_memories"}
+    assert "memory:t1/copy " in pack.sections["taken_up_memories"]

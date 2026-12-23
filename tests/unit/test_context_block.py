@@ -29,6 +29,8 @@ class Hit:
     created_at: str = ""
     session_id: str = ""
     score_components: dict[str, Any] = field(default_factory=dict)
+    memory_type: str = "semantic"
+    _row_tags: tuple[str, ...] = ()
 
 
 def _fact(i: int, *, score: float, chars: int = 200, source: str = "fact") -> Hit:
@@ -143,6 +145,17 @@ def test_exact_duplicate_excerpt_collapses() -> None:
     keys = [h.memory_key for h in block]
     assert "k1" in keys and "k3" in keys
     assert "k2" not in keys, "exact-duplicate excerpt collapses to the higher-ranked"
+
+
+def test_a_row_a_pack_drops_later_collapses_no_repeat() -> None:
+    """Fails when one writer's idea takes another's decided memory of the same text with it
+    out of a pack."""
+    idea = Hit("idea", "Cache CI in Redis", 0.90, _row_tags=("decision:proposed",))
+    decided = Hit("decided", "Cache CI in Redis", 0.80)
+    again = Hit("again", "Cache CI in Redis", 0.70)
+    pool = [idea, decided, again]
+    assert assemble_context_block(pool, top_k=5, settled_only=True) == [idea, decided]
+    assert assemble_context_block(pool, top_k=5) == [idea]
 
 
 def test_summary_normalized_into_pool_band() -> None:

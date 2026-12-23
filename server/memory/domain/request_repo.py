@@ -78,11 +78,12 @@ def without_request_repo() -> Iterator[None]:
     """Run the block as a request that names no repository, so nothing is left out: for a
     search that picks the rows a write acts on, or the evidence Loom's own model reads,
     which never saw the instruction file."""
-    token = _REQUEST_REPO.set("")
+    repo, repos = _REQUEST_REPO.set(""), _REQUEST_REPOS.set(())
     try:
         yield
     finally:
-        _REQUEST_REPO.reset(token)
+        _REQUEST_REPO.reset(repo)
+        _REQUEST_REPOS.reset(repos)
 
 
 def parse_request_client(value: object) -> str:

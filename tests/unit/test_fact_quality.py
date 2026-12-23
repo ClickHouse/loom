@@ -180,6 +180,30 @@ def test_restatement_of_a_higher_ranked_fact_leaves():
     assert dropped["restatement"] == 1
 
 
+@pytest.mark.parametrize(
+    "idea",
+    [
+        {"_row_tags": ("decision:proposed",)},
+        # The type of the passage it shows: the row is the assistant's own preference.
+        {"_row_tags": ("source:codex", "source_role:assistant"), "_chunk_typed": True},
+    ],
+    ids=["proposed", "passage"],
+)
+def test_a_fact_a_pack_drops_later_stands_for_no_other(idea):
+    """Fails when the idea takes the decided fact with it out of a pack. A decided fact
+    still stands for the idea that restates it."""
+    floated = _hit("idea", "Cache CI in Redis", rank=0.9)
+    vars(floated).update(idea)
+    decided = _hit("decided", "Cache CI in Redis with a one-day TTL", rank=0.8)
+    kept, _ = fq.drop_junk_and_restatements([floated, decided], settled_only=True)
+    assert kept == [floated, decided]
+    kept, dropped = fq.drop_junk_and_restatements([decided, floated], settled_only=True)
+    assert kept == [decided] and dropped == {"restatement": 1}
+    # An explicit search serves the idea, which says it all.
+    kept, _ = fq.drop_junk_and_restatements([floated, decided])
+    assert kept == [floated]
+
+
 def test_junk_facts_and_question_echo_chunks_leave():
     hits = [
         _hit("what_i_test", "random stuff", rank=0.95),
@@ -317,6 +341,7 @@ def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
             exclude_keys=None,
             quality_filter=quality_filter,
             reviewed_only=False,
+            _serve_line=None,
         ),
         all_hits=list(hits),
         actual_work={},

@@ -3367,12 +3367,18 @@ person. Tags match as stored, case-sensitively.
   hold both conditions before their limits. A pack's search holds the repository's in each
   leg that reads memory rows (`MemorySearchInput._repo_tags`, `search_sql.hard_tag_where`),
   as does the procedure match of a pack or the stack; the chunk leg tests a chunk's parent
-  key, which one row of those repositories keeps, and a chunk of no memory row stays. The
-  search is asked for five hits more (`UNSETTLED_SLACK`), and for five rows more of each
-  taken-up namespace, for the undecided ones the pack drops; its hits are judged again on
-  their head's tags, a hit that shows a chunk of a long memory on that memory's head
-  (`guidance.attach_stage`). A pinned row is decided, so it stays. An answer that carries no
-  tags or stage is judged on the rows it rests on, their line of work included
+  key, which one row of those repositories keeps, and a chunk of no memory row stays. A
+  chunk of a session's raw turns names the first memory of its capture, whose stage and
+  scope say nothing of the other turns, so it is judged by that memory's repository alone:
+  the turns an undecided or scoped memory came from can still be printed. The search is
+  asked for five hits more (`UNSETTLED_SLACK`), and for five rows more of each taken-up
+  namespace, for the undecided ones. It drops those of its own hits once their heads are
+  read (`output._select_served_hits`), before it settles its verdict and tells the taken-up
+  copies, so neither rests on an undecided hit. Until that read, a row whose tags read
+  undecided (`memory_stage.may_be_undecided`) takes no other with it as its repeat. The pack
+  judges the hits again on their head's tags, a hit that shows a chunk of a long memory on
+  that memory's head (`guidance.attach_stage`). A pinned row is decided, so it stays. An
+  answer that carries no tags or stage is judged on the rows it rests on, their line of work included
   (`pack_rule.PackRule`, whose `serves` and `sql` are twins checked on the same rows): a
   pack's derived aggregate and date difference read only memories the pack would serve, and
   a session digest, which repeats its memories word for word, is withheld when the pack

@@ -107,6 +107,15 @@ def row_stage(row: Any, *, unpinned: bool = False) -> MemoryStage:
     )
 
 
+def may_be_undecided(hit: Any) -> bool:
+    """Whether a search hit reads undecided on the tags its leg read, before the head read
+    that may show a pin or an attestation. A hit that shows a passage carries the passage's
+    type (`_chunk_typed`), so its row's is taken to read as a rule."""
+    memory_type = RULE_TYPES[0] if getattr(hit, "_chunk_typed", False) else hit.memory_type
+    tags = getattr(hit, "_row_tags", None) or ()
+    return stage_of(memory_type, tags, person_attested=False) == "undecided"
+
+
 def is_distilled_event(source_trace: Any) -> bool:
     """An event `observe_extract` distilled from a run: a step record, not a claim. Only
     the distiller writes this trace; a writer that sets it opts its own row out of

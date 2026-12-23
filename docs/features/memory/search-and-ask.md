@@ -426,13 +426,15 @@ Of these surfaces, all but `loom_search` also leave out two kinds of memory, in 
   repository's memories, except that `memory.for_file` then reads only the untagged ones
   of a namespace the caller took up.
 
-Such a memory leaves before the limit, so the next one takes its place; a pack with a
-query drops the undecided ones after its search, which asks for a few more hits. A count, a
-sum or a date difference a pack prints rests only on memories it would serve, so on none
-kept for another session, branch or person either. A session digest that repeats a memory
-the pack leaves out is not printed. A pack prints no current-state observation and no
-entity summary. `memory.search`, `memory.list` and `loom_search` still serve both kinds,
-the undecided one labelled.
+Such a memory leaves before the limit, so the next one takes its place; a pack with a query
+drops the undecided ones at the end of its search, which looks for a few more hits and does
+not count them for its confidence. A chunk of a session's raw turns is judged by its
+memory's repository alone, so the turns an undecided or scoped memory came from can still be
+printed. A count, a sum or a date difference a pack prints rests only on memories it would
+serve, so on none kept for another session, branch or person either. A session digest that
+repeats a memory the pack leaves out is not printed. A pack prints no current-state
+observation and no entity summary. `memory.search`, `memory.list` and `loom_search` still
+serve both kinds, the undecided one labelled.
 
 `memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
 without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and

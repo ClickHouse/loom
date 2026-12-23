@@ -76,9 +76,13 @@ costs roughly twice the bytes, and it only helps where keys carry meaning.
 rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo-Ids`):
 the condition is in each leg's statement, beside the hard tag filter, so another
 repository's row, or a chunk of it, takes no candidate's place. An undecided row is dropped
-after the search, which is asked for a few hits more. A leg whose hits carry no tags or
-stage to judge rests only on memories the pack would serve (a session digest that repeats
-any other is withheld), or does not run. A chunk that belongs to no memory stays.
+after the cut, once its tags, pin and approval are read, so the search is asked for a few
+hits more. It counts neither for the confidence nor for the abstain verdict, and no other
+fact is dropped as its restatement. A digest, a count or a date difference rests only on
+memories the pack would serve (a session digest that repeats any other is withheld), and the
+legs of the current-state observation and the entity summaries do not run. A chunk of a
+session's raw turns is judged by its memory's repository alone, so the turns an undecided or
+scoped memory came from can still be printed; a chunk that belongs to no memory stays.
 `memory.search` itself ranks both
 ([what the automatic surfaces leave out](../features/memory/search-and-ask.md)).
 
