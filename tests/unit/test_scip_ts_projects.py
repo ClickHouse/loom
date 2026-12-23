@@ -5360,17 +5360,20 @@ def test_a_package_linked_back_to_itself_imports_its_own_name_by_every_entry(
     assert moved is hoisted
 
 
-def _ranged_settings(root: Path, suffixes: list[str]) -> None:
-    """Install `@x/settings`, whose `typesVersions` maps `base` to `v4/base.json`, which
-    sets NodeNext and the module suffixes `suffixes`, for TypeScript 4.0 and later, a range
-    the check does not test (`_extended_place`): a config that extends `@x/settings/base`
-    builds under those suffixes (tsc 5.9.3), which are unknown to the check."""
-    settings = {"name": "@x/settings", "typesVersions": {">=4.0": {"base": ["./v4/base.json"]}}}
-    _write(root, "node_modules/@x/settings/package.json", json.dumps(settings))
+def _ranged_settings(root: Path, suffixes: list[str], scope: str = "@x") -> None:
+    """Install `settings` in `scope`, `@x/settings` by default, whose `typesVersions` maps
+    `base` to `v4/base.json`, which sets NodeNext and the module suffixes `suffixes`, for
+    TypeScript 4.0 and later, a range the check does not test (`_extended_place`): a
+    config that extends its `base`, `@x/settings/base`, builds under those suffixes (tsc
+    5.9.3), which are unknown to the check."""
+    versions = {">=4.0": {"base": ["./v4/base.json"]}}
+    settings = {"name": f"{scope}/settings", "typesVersions": versions}
+    at = f"node_modules/{scope}/settings"
+    _write(root, f"{at}/package.json", json.dumps(settings))
     options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
-    _write(root, "node_modules/@x/settings/base.json", json.dumps({"compilerOptions": options}))
+    _write(root, f"{at}/base.json", json.dumps({"compilerOptions": options}))
     ranged = {"compilerOptions": {**options, "moduleSuffixes": suffixes}}
-    _write(root, "node_modules/@x/settings/v4/base.json", json.dumps(ranged))
+    _write(root, f"{at}/v4/base.json", json.dumps(ranged))
     _write(root, ".gitignore", "node_modules/\n")
 
 
@@ -5731,6 +5734,55 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
     assert moved == (True, frozenset())
     listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
     out = _run("has-config", tmp_path, changed, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("window", ["added", "deleted", "relinked"])
+@pytest.mark.parametrize("importer", ["packages/app", "packages/lib"], ids=["other", "own"])
+def test_an_import_through_a_scope_link_takes_a_module_beside_the_package_under_suffixes_unknown(
+    tmp_path: Path, importer: str, window: str
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and `node_modules/@x` is a link
+    to `packages`. `src/use.ts` of `app`, or of `lib`, imports `@x/lib` under a config that
+    extends `@s/settings/base`, under `[".native", ""]` the check cannot read: through the
+    scope's link the compiler tries `packages/lib.native.ts`, beside the package, before
+    its directory, so the import takes that file at one end and `index.ts` at the other,
+    where the window adds it or deletes it, or takes `ext/a.ts` and `ext/b.ts` where the
+    window retargets a link of that name from one to the other (tsc 5.9.3). The compiler
+    joins the suffix to the package's path as text, so under unknown suffixes a module or
+    link whose path starts with the package's counts, and the window moves the import."""
+    _ranged_settings(tmp_path, [".native", ""], scope="@s")
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    if importer == "packages/app":
+        _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    config = {"extends": "@s/settings/base", "include": ["src"]}
+    _write(tmp_path, f"{importer}/tsconfig.json", json.dumps(config))
+    _write(tmp_path, f"{importer}/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    changed = "packages/lib.native.ts"
+    if window == "relinked":
+        _write(tmp_path, "ext/a.ts", "export const f = 2;\n")
+        _write(tmp_path, "ext/b.ts", "export const f = 3;\n")
+        (tmp_path / changed).symlink_to("../ext/a.ts")
+    elif window == "deleted":
+        _write(tmp_path, changed, "export const f = 2;\n")
+    base = _commit(tmp_path, "base")
+    if window == "relinked":
+        (tmp_path / changed).unlink()
+        (tmp_path / changed).symlink_to("../ext/b.ts")
+    elif window == "deleted":
+        (tmp_path / changed).unlink()
+    else:
+        _write(tmp_path, changed, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    deletes = window == "deleted"
+    added, deleted = ([], [changed]) if deletes else ([changed], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, [importer], paths=False)
+    own = importer == "packages/lib"
+    assert moved == (not own, frozenset({importer} if own else ()))
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("has-config", tmp_path, changed, "--base", base, importer, listed_as=listed_as)
     assert out.returncode == 0, out.stderr
 
 

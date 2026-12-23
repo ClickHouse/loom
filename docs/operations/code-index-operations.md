@@ -1217,12 +1217,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   from the directory of the config that sets them (any package, where a config of the
   chain cannot be read), reaches it so, under its own suffixes (under unknown ones, any
   module whose name begins with an entry's name, and where a link leads back to the
-  package any module below it, below a directory a link in it leads to or at the file one
-  leads to, as the compiler tries the package's own path through the link as a file, a
-  suffix after it), by each target as written, and where the config lies in the package
-  and sets `outDir` or `declarationDir`, which the compiler reads an output path below as
-  its source below the root of the sources, by any module of the package with the
-  target's file name, and any module of it for a pattern target. A source that begins
+  package any module below it or whose path begins with its own, `lib.native.ts` beside
+  `lib/` among them, below a directory a link in it leads to or at the file one leads to,
+  as the compiler tries the package's own path through the link as a file, a suffix
+  joined to it as text), by each target as written, and where the config lies in the
+  package and sets `outDir` or `declarationDir`, which the compiler reads an output path
+  below as its source below the root of the sources, by any module of the package with
+  the target's file name, and any module of it for a pattern target. A source that begins
   with a UTF-16 byte order mark counts as one that names the package whatever it
   holds, as the compiler decodes it as UTF-16 and the check reads bytes. A window
   that moves such an import rebuilds those configs' projects, not every member,
@@ -1282,17 +1283,20 @@ memory the workers process has. The full index of such a tree takes about an hou
   its `extends` chain cannot be read, or the config an entry names is unknown, as under a
   `typesVersions` version range, the suffixes are unknown, and where the compiler
   resolves the package itself, or the rewrite patches a config that takes it, any module
-  the window adds or deletes in it counts. A window that adds or deletes only files no export reaches, or under the
-  rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer
-  compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
-  are retired before the watermark moves: with no member list any such file, and under an umbrella
-  root one whose owning members (the most specific ones whose directory holds it, and the
-  project whose compiler file list holds it, wherever it lies) all ran and none failed,
-  one no member owns, or one no compiler file list holds where each member whose
-  directory holds it has a config the pass read, as scip-typescript emits a document only
-  for a file of its project's list. A file a member that did not run owns keeps its
-  rows, except in a rebuild of every member, which the worker applies as a full pass, as
-  it does a rebuild of the whole tree with no member list: like a first run, it retires
+  the window adds or deletes in it counts, and one beside it whose path begins with the
+  package's, `packages/lib.native.ts` for `packages/lib`, as the compiler joins a suffix
+  to that path as text. A window that adds or deletes only files no export reaches, or
+  under the rewrite reaches after the file it takes, converts the files it changed. Such
+  a rebuild lists as deleted each tracked file it no longer compiles (one a tsconfig's
+  `files` or `include` stopped naming), so its compiler rows are retired before the
+  watermark moves: with no member list any such file, and under an umbrella root one
+  whose owning members (the most specific ones whose directory holds it, and the project
+  whose compiler file list holds it, wherever it lies) all ran and none failed, one no
+  member owns, or one no compiler file list holds where each member whose directory
+  holds it has a config the pass read, as scip-typescript emits a document only for a
+  file of its project's list. A file a member that did not run owns keeps its rows,
+  except in a rebuild of every member, which the worker applies as a full pass, as it
+  does a rebuild of the whole tree with no member list: like a first run, it retires
   each live document the new index lacks but a failed member's files, which stay marked
   stale. A member whose config is gone owns nothing. A file it named belongs to the most
   specific member above it if one is, such as `app` for `app/worker/build.json`, and to the
