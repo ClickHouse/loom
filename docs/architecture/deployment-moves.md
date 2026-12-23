@@ -235,7 +235,9 @@ the source's alone. Two fences keep two copies of one deployment from serving at
   epoch, in the target ClickHouse first and then the target Postgres. A process pointed at
   the target ClickHouse and the source Postgres (one setting changed, another forgotten)
   finds two epochs and refuses (`pg.same_deployment`). The epoch fences the source's
-  Postgres where only Postgres moved and the ClickHouse is shared.
+  Postgres where only Postgres moved and the ClickHouse is shared, which holds no
+  `source` row for it: `check_not_moved_away` compares the two records as a boot does, and
+  refuses a ClickHouse record of another authority than the command's configuration.
 
 Nothing is deleted from the source.
 

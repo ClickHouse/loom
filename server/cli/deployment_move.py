@@ -215,13 +215,18 @@ def check_not_moved_away(source: Side) -> None:
     """Refuse stores a finished move or an absorb fenced (role `source`, state `moved`), as
     a boot does: they hold the deployment's copy of that time, and a copy of them would
     serve beside the deployment that moved on. No process of them beats, so the check that
-    the source stopped would pass. Stores released since (`--release-source`) move."""
+    the source stopped would pass. Stores released since (`--release-source`) move.
+
+    A move of the Postgres alone fences nothing in the Postgres it leaves: the ClickHouse
+    both share serves the target, and records the next epoch. So, as a boot does, the
+    source's ClickHouse record names the configured authority, and under Postgres the
+    source's Postgres records the same deployment and epoch (`pg.same_deployment`)."""
     from server.settings import settings
 
+    client = move_ch.connect(source.clickhouse)
+    database = source.clickhouse.database
     fenced = [
-        m
-        for m in _moves(move_ch.connect(source.clickhouse), source.clickhouse.database)
-        if m["role"] == "source" and m["state"] == "moved"
+        m for m in _moves(client, database) if m["role"] == "source" and m["state"] == "moved"
     ]
     if fenced:
         last = max(fenced, key=lambda m: m["updated_at"])
@@ -231,6 +236,69 @@ def check_not_moved_away(source: Side) -> None:
             else moved_away.RELEASE
         )
         raise MoveRefused(moved_away.refusal(str(last["target"]), last["updated_at"], release))
+    _check_recorded(source, _recorded_authority(client, database))
+
+
+def _check_recorded(source: Side, recorded: dict[str, Any] | None) -> None:
+    """Refuse a source whose ClickHouse record `recorded` names another authority than the
+    source's configuration, or, under Postgres, another deployment or epoch than its
+    Postgres records: a Postgres a move of the Postgres alone left behind records the
+    epoch before the move's."""
+    from server.core import pg, pg_profile
+
+    if recorded is not None and recorded["authority"] != _authority(source):
+        raise MoveRefused(str(pg_profile.other_authority(recorded)))
+    if not source.pg_dsn:
+        return
+    if recorded is None:
+        raise MoveRefused(
+            "this ClickHouse records no Postgres authority: it is a ClickHouse deployment, "
+            "or one not booted yet with LOOM_BOOT_MIGRATE on"
+        )
+    held = asyncio.run(_postgres_deployment(source.pg_dsn))
+    if held is None:
+        raise MoveRefused(
+            "LOOM_PG_DSN names a database that records no authority: name the Postgres the "
+            "deployment's servers use now"
+        )
+    try:
+        pg.same_deployment(held, recorded)
+    except pg.AuthorityMismatch as e:
+        raise MoveRefused(
+            f"{e}. A move of the Postgres alone leaves the Postgres it moved from at the "
+            "epoch before: name the Postgres the deployment's servers use now"
+        ) from None
+
+
+def _recorded_authority(client: Any, database: str) -> dict[str, Any] | None:
+    """The authority record of the ClickHouse at `client`, or None where it records none
+    (a store migrated before the table, or never booted)."""
+    try:
+        rows = client.query(
+            f"SELECT authority, epoch, deployment_id FROM `{database}`.storage_authority "
+            "FINAL LIMIT 1"
+        ).named_results()
+    except Exception as e:  # a store without the table or database records none
+        if ch_errors.error_code(e) not in MISSING:
+            raise
+        return None
+    found = list(rows)
+    return dict(found[0]) if found else None
+
+
+async def _postgres_deployment(dsn: str) -> dict[str, Any] | None:
+    """The (deployment id, epoch) the Postgres at `dsn` records, or None where it records
+    none."""
+    import asyncpg
+
+    conn = await move_pg.connect(dsn)
+    try:
+        row = await conn.fetchrow("SELECT deployment_id, epoch FROM loom.authority")
+    except asyncpg.exceptions.UndefinedTableError:
+        return None
+    finally:
+        await conn.close()
+    return dict(row) if row else None
 
 
 def check_version(source: Side) -> None:

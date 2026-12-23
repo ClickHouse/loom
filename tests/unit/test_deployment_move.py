@@ -1188,6 +1188,7 @@ def _stores(
     by_host = {source.clickhouse.describe: there}
     monkeypatch.setattr(dm.move_ch, "connect", lambda ep: by_host.get(ep.describe, here))
     monkeypatch.setattr(dm, "_moves", lambda client, database: [dict(r) for r in client.rows])
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: None)
 
 
 def test_a_move_refuses_a_source_whose_sli_roll_up_is_ambiguous_before_it_writes(
@@ -1198,6 +1199,7 @@ def test_a_move_refuses_a_source_whose_sli_roll_up_is_ambiguous_before_it_writes
     by_host = {source.clickhouse.describe: views}
     monkeypatch.setattr(dm.move_ch, "connect", lambda ep: by_host.get(ep.describe, _MoveStore()))
     monkeypatch.setattr(dm, "_moves", lambda client, database: [])
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: None)
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
@@ -1221,6 +1223,7 @@ def test_a_move_refuses_a_target_whose_sli_roll_up_is_ambiguous_before_the_first
     by_host = {source.clickhouse.describe: _Views(_ONE), target.clickhouse.describe: _Views(_TWO)}
     monkeypatch.setattr(dm.move_ch, "connect", lambda ep: by_host[ep.describe])
     monkeypatch.setattr(dm, "_moves", lambda client, database: [])
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: None)
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "target_side", lambda args, src: target)
     monkeypatch.setattr(dm, "check_version", lambda side: None)
@@ -1496,6 +1499,89 @@ def test_a_move_refuses_stores_a_move_or_an_absorb_left_behind(
     there.rows[0]["state"] = "released"
     with pytest.raises(TargetRead):
         dm._sides(argparse.Namespace(to_postgres=None))
+
+
+def test_a_move_refuses_a_postgres_a_move_of_the_postgres_alone_left_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move of the Postgres alone records the next epoch in the ClickHouse both share
+    and fences nothing in the Postgres it leaves. Stores named with that Postgres refuse a
+    move before the target is read, as a boot refuses the pair: the ClickHouse records
+    epoch 2, the Postgres epoch 1. So do a Postgres of another deployment, one that records
+    none, a ClickHouse that records no authority under Postgres, and a record of another
+    authority than the configured one. The Postgres the servers use now moves. Fails when
+    `check_not_moved_away` reads the moves table alone."""
+
+    class TargetRead(Exception):
+        pass
+
+    def target(args: Any, src: Any) -> Any:
+        raise TargetRead
+
+    source = _side(dm.POSTGRES, pg="postgresql://loom@old/loom")
+    _stores(monkeypatch, source, _MoveStore(), _MoveStore())
+    monkeypatch.setattr(dm, "source_side", lambda: source)
+    monkeypatch.setattr(dm, "target_side", target)
+    record: dict[str, Any] | None = {"authority": "postgres", "epoch": 2, "deployment_id": "d1"}
+    held: dict[str, Any] | None = {"deployment_id": "d1", "epoch": 1}
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: record)
+
+    async def postgres(dsn: str) -> dict[str, Any] | None:
+        assert dsn == source.pg_dsn
+        return held
+
+    monkeypatch.setattr(dm, "_postgres_deployment", postgres)
+
+    def refused() -> str:
+        with pytest.raises(dm.MoveRefused) as got:
+            dm._sides(argparse.Namespace(to_postgres=None))
+        return str(got.value)
+
+    why = refused()
+    assert "Postgres records deployment d1 epoch 1, ClickHouse deployment d1 epoch 2" in why
+    assert "A move of the Postgres alone leaves the Postgres it moved from" in why
+    held = {"deployment_id": "d2", "epoch": 2}
+    assert "Postgres records deployment d2 epoch 2" in refused()
+    held = None
+    assert "LOOM_PG_DSN names a database that records no authority" in refused()
+    held, record = {"deployment_id": "d1", "epoch": 2}, None
+    assert "this ClickHouse records no Postgres authority" in refused()
+    record = {"authority": "clickhouse", "epoch": 1, "deployment_id": "d1"}
+    assert "this deployment's memory authority is clickhouse (epoch 1)" in refused()
+    record = {"authority": "postgres", "epoch": 2, "deployment_id": "d1"}
+    with pytest.raises(TargetRead):
+        dm._sides(argparse.Namespace(to_postgres=None))
+
+    # A ClickHouse deployment whose record names Postgres: its memory is there.
+    plain = _side(dm.CLICKHOUSE)
+    _stores(monkeypatch, plain, _MoveStore(), _MoveStore())
+    monkeypatch.setattr(dm, "_recorded_authority", lambda client, database: record)
+    monkeypatch.setattr(dm, "source_side", lambda: plain)
+    assert "this deployment's memory authority is postgres (epoch 2)" in refused()
+
+
+def test_the_recorded_authority_reads_the_record_or_none_where_the_table_is_missing() -> None:
+    """The source's record is read from its own database; a store migrated before the
+    table records none, and any other failure is raised."""
+
+    class Store:
+        def __init__(self, answer: list[dict[str, Any]] | Exception) -> None:
+            self.answer, self.sql = answer, ""
+
+        def query(self, sql: str) -> Any:
+            self.sql = sql
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return SimpleNamespace(named_results=lambda: iter(self.answer))
+
+    row = {"authority": "postgres", "epoch": 3, "deployment_id": "d1"}
+    store = Store([row])
+    assert dm._recorded_authority(store, "team") == row
+    assert "FROM `team`.storage_authority FINAL" in store.sql
+    assert dm._recorded_authority(Store([]), "team") is None
+    assert dm._recorded_authority(Store(Exception("Code: 60. Unknown table")), "team") is None
+    with pytest.raises(Exception, match="Code: 241"):
+        dm._recorded_authority(Store(Exception("Code: 241. Memory limit")), "team")
 
 
 class _Moves:
