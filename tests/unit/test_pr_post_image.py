@@ -2746,8 +2746,11 @@ def test_the_deleted_files_past_the_checked_ones_are_hidden_and_counted(
     monkeypatch.setattr(po, "LOST_MAX", 1)
     ov = _overlay_of(_index(), {}, GONE_DIFF + GONE_DIFF.replace(UTIL, APP))
     assert ov.replaced == {UTIL, APP} and len(ov.gone) == 1
+    # the file past the cut has no index rows read, so its removed calls are not listed
+    assert not ov.changes_known
     assert ov.note == (
-        "callers of 1 deleted file(s) not checked; callers of 1 removed definition(s) not checked"
+        "callers of 1 deleted file(s) not checked; callers of 1 removed definition(s) not"
+        " checked; calls of 1 deleted file(s) not listed as removed"
     )
     assert po.brief_note(f"{ov.note}; {po.INDEX_ROWS_UNREAD}") == po.INDEX_ROWS_UNREAD
 
