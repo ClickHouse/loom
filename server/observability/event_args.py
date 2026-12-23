@@ -1417,10 +1417,11 @@ _NAMED = "named by the one document a single read serves, not served"
 _OF_THE_HITS = "of the hits in `results`, not hits"
 # The lists of a memory search's and of a knowledge search's answer beside their hits,
 # which a sectioned search's memory and knowledge sections hold too.
+_DEGRADED = "what the answer fell back on or left out"
 _MEMORY_SEARCH_NOTES = {
     "namespaces_searched": "the namespaces the search read",
     "namespaces_skipped": "the namespaces the search left unread",
-    "degraded": "what the answer fell back on or left out",
+    "degraded": _DEGRADED,
     "identity": _IDENTITY,
 }
 _KNOWLEDGE_SEARCH_NOTES = {
@@ -1439,6 +1440,7 @@ _KNOWLEDGE_SEARCH_NOTES = {
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
+    "memory.list": {"degraded": _DEGRADED},
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",
