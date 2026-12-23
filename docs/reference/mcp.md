@@ -467,11 +467,35 @@ What a client gets with and without a plugin is in
   startup instructions to the code tools ([Endpoint](#endpoint)).
 - **The repository of an unnamed code read.** A `code.*` read that names no namespace
   takes the code scope, else the repository `X-Loom-Repo` names, when it is a
-  repository the caller may be told of, else the deployment's default. The answer's
-  `source_basis` says which: `scope` for the first two, `deployment_default` for the
-  last. Where there is none and the connection named its checkout, the call answers
-  that the repository is not indexed
+  repository the caller may be told of, else the deployment's default, else, on a
+  connection bound to none (the next item), the only repository the caller can read.
+  The answer's `source_basis` says which: `scope` for the first two,
+  `deployment_default` or `only_readable`. Where there is none and the connection named
+  its checkout, the call answers that the repository is not indexed
   ([code reads that find nothing](#code-reads-that-find-nothing)).
+- **A connection bound to no repository.** A client that sends no `X-Loom-Code-Scope`,
+  no `X-Loom-Repo` and no coding-agent plugin's `X-Loom-Client` says nothing of the
+  checkout it works in. When its token reads one repository, that one answers its
+  unnamed code reads; the branches of a repository count as one. With several, such a
+  call is refused: the message names up to three of the caller's code namespaces and
+  tells the user to set `X-Loom-Code-Scope` in the project's own MCP config, not in a
+  user-wide one, and `namespaces` lists up to 20. On a toolset other than `assistant`
+  whose listing has code tools, the startup instructions say which repository answers,
+  or that none is bound and up to three the caller can read, each with its namespace and
+  its `repo:` tag. Where the namespace does not index the
+  [repository's trunk](../architecture/branch-inheritance.md#the-trunk) (the entry the
+  operator marked `trunk`, else the one on `main` or `master`), they name the branch too,
+  and so does each answer from a default. They say nothing of a repository to a caller
+  with no token, no readable repository or a suspended org, nor where the deployment has
+  a default, which each answer names. What a caller can read is looked up within the
+  rate limit of `code.repos` and kept for 60 seconds, and authorization still runs on
+  every call. An `audience` may read less than the caller, so a call that names one, or
+  whose token is bound to one, is refused rather than answered from the only readable
+  repository, in the names both can read. The startup instructions name no repository to
+  a token bound to an audience, nor to a bot that must name one. `loom_search` and
+  `memory.set` take nothing from either default. A plugin's connection that names no
+  checkout is refused in the words of [any other
+  call](../features/code-index/operations.md#calling-a-code-op).
 - **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
   on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
   repository (`owner/name`), its name, or a code namespace without its `code-` prefix
@@ -1181,7 +1205,9 @@ An answer about another repository than the connection's checkout starts with a
 `source_note` that names the repository. Under a code scope it has the note only when
 `X-Loom-Repo` is the id of another repository the caller may be told of. Any other id says
 nothing there: a remote written with an SSH alias, or an index that reads a mirror, gives
-one repository two ids.
+one repository two ids. An answer from a default, on a connection that names no checkout,
+starts with a `source_note` that names the repository, and its branch when that is
+not the trunk, and says that its paths and lines may not be those of the client's files.
 
 A code namespace the caller is told of but may not read is an error ([errors](#errors)),
 and so is an unknown namespace on a code tool that writes or on a tracker tool. While the

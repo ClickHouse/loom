@@ -508,18 +508,25 @@ def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]
     return sorted({mirror_uri(address, sid) for address in addresses for sid in ids} - own)
 
 
+def copy_tag(src: KnowledgeSource) -> str:
+    """The tag that marks the source's documents its own: `source-id:<id>` for a mirrored
+    source, `source:<name>` for any other."""
+    if src.access == MIRRORED_ACCESS:
+        return source_id_tag(src.source_id)
+    return source_tag(src.name)
+
+
 def home(src: KnowledgeSource) -> tuple[str, str]:
-    """Where the source's documents live and the tag that marks them its own: the
-    namespace and `source:<name>`, or for a mirrored source its mirror and
-    `source-id:<id>`. ValueError for an `access` this build does not know, or a
-    mirrored source whose mirror is not known."""
+    """Where the source's documents live and the tag that marks them its own
+    (`copy_tag`): the namespace, or for a mirrored source its mirror. ValueError for an
+    `access` this build does not know, or a mirrored source whose mirror is not known."""
     if src.access == NAMESPACE_ACCESS:
-        return src.namespace, source_tag(src.name)
+        return src.namespace, copy_tag(src)
     if src.access != MIRRORED_ACCESS:
         raise ValueError("a source's access is not one this build knows")
     if not src.mirror:
         raise ValueError("a mirrored source's mirror is not known")
-    return src.mirror, source_id_tag(src.source_id)
+    return src.mirror, copy_tag(src)
 
 
 def has_home(src: KnowledgeSource) -> bool:

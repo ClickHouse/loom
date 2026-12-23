@@ -39,6 +39,8 @@ import type {
 import type { RuleInput } from "../lib/sourceRules";
 import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
+import { requireApplied } from "../lib/notApplied";
+import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
 
@@ -177,6 +179,46 @@ export function updateKnowledgeSource(
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceUpdateResult> {
   return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
+}
+
+interface ProfileUpdateResult {
+  preview?: ProfilePreview | null;
+  profile?: ProfileAnswer | null;
+  ignored_args?: string[] | null;
+}
+
+const PROFILE_OP = "knowledge.source.update";
+
+function sendProfile(id: Ns, name: string, profile: Partial<SourceProfile>, dryRun: boolean, opts: RequestOpts) {
+  const body = { org: id.org, namespace: id.namespace, name, profile, ...(dryRun ? { dry_run: true } : {}) };
+  return post<ProfileUpdateResult>(`/v1/${PROFILE_OP}`, body, opts.signal);
+}
+
+/** What a change of the source's link profile would do, with nothing written: `profile`
+ *  holds only the keys changed. A server that ignores `profile` or `dry_run` throws
+ *  NotAppliedError. A writer may preview; an apply needs a namespace admin. */
+export async function previewSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfilePreview> {
+  const answer = requireApplied(PROFILE_OP, await sendProfile(id, name, profile, true, opts), ["profile", "dry_run"]);
+  if (!answer.preview) throw new Error("The server answered no preview of the profile change.");
+  return answer.preview;
+}
+
+/** Apply a change of the source's link profile: a key left out keeps what is stored, and
+ *  [] clears a list. */
+export async function setSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfileAnswer> {
+  const answer = requireApplied(PROFILE_OP, await sendProfile(id, name, profile, false, opts), ["profile"]);
+  if (!answer.profile) throw new Error("The server answered no stored profile.");
+  return answer.profile;
 }
 
 /** Pause or resume a worker source: `paused` is the one change the request names, since

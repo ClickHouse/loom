@@ -2782,6 +2782,33 @@ ahead as `<name>: archives on <date>`. `loom knowledge source update --archived-
 --preferred <name>` sets them and prints the same line; `--archived-on ""` clears the
 date and prints `archived: no`, and `--preferred ""` clears the list.
 
+### Link profiles
+
+A source's link profile says which metadata fields of its items name other items, people
+or entities (`links`, field rules), whether the absolute URLs in their prose are
+`references` links (`link_edges`, on by default), whether a field rule may name people
+(`person_edges`, off by default), and which origins make a link strong (`trust`; a
+field rule's link of a relation whose authority class is `strong` is strong too, and any
+other link is a lead). Each item's links are derived from its stored copy, and
+`knowledge.get` and a search's `expand.links` read them.
+
+`profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
+key left out keeps what is stored, and `[]` clears a list. It is sent alone, with
+`dry_run` to preview the change on a sample of up to 200 readable stored items with
+nothing written, and without it to apply. A writer of the namespace previews; a
+namespace admin applies, and the change is audited (`knowledge.source.profile_changed`).
+`knowledge.source.add` takes `profile` too, and a refused profile stores no source; a
+profile that fails once the source is stored leaves `profile` out of the answer, and
+`degraded` names `profile_not_stored`.
+`knowledge.source.inspect` answers the stored `profile` with every default and its
+`profile_version`, the form `--profile-file` takes; a stored row it cannot decode, or a
+read that fails, leaves both out, and `degraded` names `profile_unread`. A dry run or an
+apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A worker
+source takes no profile. The dashboard edits
+it in a source's details → **Content** → **Link profile**, and the server CLI with
+`loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
+rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).
+
 ### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
