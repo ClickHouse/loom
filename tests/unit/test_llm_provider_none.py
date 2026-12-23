@@ -870,6 +870,10 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",
+        "label_set_id": 0,
+        "derived_from_run": "",
+        "input_namespaces": [],
+        "reach_removed": [],
         **fields,
     }
 
