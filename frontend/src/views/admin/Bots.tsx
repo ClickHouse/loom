@@ -372,7 +372,7 @@ function ReadsAs({ bot, page, platform }: { bot: AdminBotRow; page: AdminBotsPag
       )}
       {error !== null && (
         <p role="alert" className="text-sm text-danger">
-          Couldn't count what {bot.name} reads as: {humanizeError(error, { read: true })}
+          Couldn't count what {bot.name} reads as: {humanizeError(error, { read: true, bare: true })}
         </p>
       )}
     </div>
