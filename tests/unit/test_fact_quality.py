@@ -872,7 +872,7 @@ def test_a_skipped_hint_line_leaves_the_fact_slots_to_the_facts():
 
 
 def test_a_pinned_hint_too_long_for_a_taken_up_namespace_leaves_the_pins_after_it():
-    from server.memory.app.context_pack import _other_lines
+    from server.memory.app.context_pack import _other_pins
     from server.memory.app.stack import RecallGuidance
 
     def pin(key, value):
@@ -889,4 +889,4 @@ def test_a_pinned_hint_too_long_for_a_taken_up_namespace_leaves_the_pins_after_i
 
     pins = [pin("hint:aa", "note " * 1000), pin("deploy_days", "Deploys go out on Tuesdays.")]
     listed = RecallGuidance([None, None], [None, None], [None, None], [None, None])
-    assert _other_lines("team", pins, listed, 800).citations == ["memory:team/deploy_days"]
+    assert _other_pins("team", pins, listed, 800).citations == ["memory:team/deploy_days"]

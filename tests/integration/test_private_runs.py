@@ -15,9 +15,9 @@ import pytest
 
 from server.core import instances
 from server.core.ch import get_client
-from server.memory.app import read_batch
+from server.memory.app import private_notes, read_batch
 from server.memory.store import private_notes as store
-from server.memory.store import usage
+from server.memory.store import usage, usage_credit
 from tests.integration import _in_process
 from tests.integration.test_private_notes import HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
@@ -103,7 +103,7 @@ async def test_run_row_names_team_keys_only(team: _Team, monkeypatch: pytest.Mon
 
 async def test_only_the_owner_sees_the_signal_by_key(team: _Team) -> None:
     await _rule(team)
-    note = await _noted(team, memory_key=NOTE_KEY)
+    await _noted(team, memory_key=NOTE_KEY)
     for run_id in (RUN, "run-of-bob"):
         await _begin(team, "ann" if run_id == RUN else "bob", run_id)
     await _complete(team, "bob", "run-of-bob", memories_used=[RULE_KEY], used_versions=[])
@@ -111,7 +111,6 @@ async def test_only_the_owner_sees_the_signal_by_key(team: _Team) -> None:
         team, memories_used=[RULE_KEY], used_versions=[], memories_misled=[NOTE_KEY]
     )
     assert (said["misled_applied"], said["harm_applied"]) == (0, 0) and "private_used" not in said
-    await _naming(team, note, HOME)  # the labels have landed
 
     for run in await _runs(team, "bob"):
         assert "private_signals" not in run and run["misled"] == []
@@ -122,6 +121,46 @@ async def test_only_the_owner_sees_the_signal_by_key(team: _Team) -> None:
     listed = await team.ok("ann", "run.list", fields=["status"])
     assert all(run.keys() == {"run_id", "status"} for run in listed["runs"])
     assert "private_signals" not in (await team.ok("ann", "run.get", run_id="run-of-bob"))["run"]
+
+
+async def test_a_report_sent_again_counts_a_note_once(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The labels have landed when the call answers, also from a store that takes longer
+    than a private read may."""
+    note = await _noted(team, memory_key=NOTE_KEY)
+    await _begin(team)
+    read = usage_credit.reported_kinds
+
+    async def slowly(*args: Any, **more: Any) -> dict[str, set[str]]:
+        await asyncio.sleep(private_notes.READ_S)
+        return await read(*args, **more)
+
+    monkeypatch.setattr(usage_credit, "reported_kinds", slowly)
+    assert (await _complete(team))["private_used"] == 1
+    assert "private_used" not in await _complete(team)
+    await usage.drain()
+    row = await get_client().query_one(
+        "SELECT sum(event_count) AS n FROM loom.memory_usage_events WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND memory_id = {id:UUID} AND event_type = 'used'",
+        params={"org": team.org, "ns": HOME, "id": note["memory_id"]},
+    )
+    assert row is not None and int(row["n"]) == 1
+
+
+async def test_a_retraction_takes_the_credit_of_the_callers_notes_too(team: _Team) -> None:
+    await _rule(team)
+    await _noted(team, memory_key=NOTE_KEY)
+    await _begin(team)
+    await _complete(team)
+    # Bob runs the namespace: he reaches every label there, and none of Ann's home.
+    for who, dry_run, notes in (("bob", True, None), ("ann", True, 1), ("ann", False, 1)):
+        back = await team.ok(who, "run.retract_credit", run_id=RUN, dry_run=dry_run)
+        assert (back["used_retracted"], back.get("private_retracted")) == (1, notes)
+    for run in await _runs(team, "ann"):
+        assert "private_signals" not in run
+    again = await team.ok("ann", "run.retract_credit", run_id=RUN)
+    assert again["used_retracted"] == 0 and "private_retracted" not in again
 
 
 async def test_key_in_both_is_the_teams(team: _Team) -> None:

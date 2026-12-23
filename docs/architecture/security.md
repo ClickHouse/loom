@@ -1957,8 +1957,10 @@ and the organisation's admins. The team's namespace never holds it
   dropped, as is every key the team does not hold while the home cannot be read. The person
   alone reads what they reported, as `private_used` on `run.complete` and as `private_signals`
   on `run.get` and `run.list`: these read the caller's own home, which holds no other person's
-  report. The audit row of either call is made from the split input. For a caller whose
-  private notes are not read, nothing is split and nothing is read.
+  report. `run.retract_credit` on the run takes those labels back too and counts their notes in
+  `private_retracted`, for the person alone. The audit row of a `run.begin` or a `run.complete`
+  is made from the split input. For a caller whose private notes are not read, nothing is split
+  and nothing is read.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
   for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
   the team's and `degraded` says `private_notes_unread`. That a person has no note about a team

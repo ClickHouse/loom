@@ -138,6 +138,21 @@ async def test_a_session_start_lists_the_pinned_ones_then_the_newest(team: _Team
     assert (first, sorted(rest)) == ("note/pinned", newer)
 
 
+async def test_a_long_note_leaves_the_others_their_lines(team: _Team) -> None:
+    short = [f"note/short-{i}" for i in range(4)]
+    await _noted(team, memory_key="note/long", value="Read the limit. " * 125, pinned=True)
+    for key in short:
+        await _noted(team, memory_key=key, value=f"What {key} says")
+    pack = await _pack(team, mode="startup")
+    long, *rest = _lines(pack)
+    assert sorted(_key(line) for line in rest) == short
+    call = f'memory.get(namespace="{HOME}", memory_key="note/long", agent="helper")'
+    assert _key(long) == "note/long" and "Read the limit." in long
+    assert long.endswith(f"[cut here: {call} reads the whole record]")
+    # The line says that it is cut; the flag, that a note has no line.
+    assert pack["section_meta"][SECTION]["evidence_truncated"] is False
+
+
 async def test_stable_prefix_is_unchanged(team: _Team, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
     await _rule(team)

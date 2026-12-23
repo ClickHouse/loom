@@ -1181,15 +1181,13 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
     return item[:kept].rstrip() + pointer if kept >= len(escape_data(label)) else ""
 
 
-def _other_lines(
-    namespace: str, rows: list[Any], listed: RecallGuidance, room: int
-) -> PackedEvidence:
-    """Another namespace's rows (its pins, or a person's private notes) as evidence lines of
-    at most `room` characters, in the order listed, each with its use guidance and its label
-    (out of date, upstream changed, its scope, or an unconfirmed meeting or chat decision),
-    from `listed`, the guidance read of `rows`. Every line names its writer: none of them is
-    in the `memories` section, where a line with no `by=` is the reader's own."""
-    evidence = [
+def _listed_evidence(namespace: str, rows: list[Any], listed: RecallGuidance) -> list[EvidenceItem]:
+    """Another namespace's rows (its pins, or a person's private notes) as evidence, in the
+    order listed, each with its use guidance and its label (out of date, upstream changed,
+    its scope, or an unconfirmed meeting or chat decision), from `listed`, the guidance read
+    of `rows`. Every line names its writer: none of them is in the `memories` section, where
+    a line with no `by=` is the reader's own."""
+    return [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
@@ -1226,6 +1224,14 @@ def _other_lines(
             rows, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
         )
     ]
+
+
+def _other_pins(
+    namespace: str, pins: list[Any], listed: RecallGuidance, room: int
+) -> PackedEvidence:
+    """Another namespace's pinned rows as evidence lines of at most `room` characters, in
+    the order listed (newest first)."""
+    evidence = _listed_evidence(namespace, pins, listed)
     return pack_evidence(evidence, char_budget=room, max_per_group=_OTHER_NAMESPACE_PINS)
 
 
@@ -1283,7 +1289,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     guides_chars = 0
     for other, guide in zip(served, _other_guide_items(served), strict=True):
         end = start + len(other.pins)
-        packed = _other_lines(
+        packed = _other_pins(
             other.namespace,
             other.pins,
             RecallGuidance(
@@ -1360,15 +1366,28 @@ async def _pack_private_notes(st: _PackState) -> None:
     if read is None:
         return
     home, rows, listed = read
-    budget = _section_budget(input, _PRIVATE_NOTES, st.default_section_tokens[_PRIVATE_NOTES])
-    if any(_copied(r) for r in rows):
-        budget -= fence_room(_PRIVATE_NOTES)
-    packed = _other_lines(home, rows, listed, budget)
-    row_of = {f"memory:{home}/{r.memory_key}": r for r in rows}
-    printed = [row_of[c] for c in packed.citations]
-    for r in printed:
-        note_row(r)  # the revision this section read
-    _put_private_notes(st, packed, [(home, str(r.memory_key)) for r in printed])
+    # Shaped as a search's hits, for the call that reads a cut note whole (`_get_call`).
+    notes = [
+        SimpleNamespace(
+            row=r,
+            namespace=home,
+            memory_key=r.memory_key,
+            _row_identity=(r.agent, r.user_id, r.session_id),
+        )
+        for r in rows
+    ]
+    packed, printed, cut = _cut_lines(
+        input,
+        _PRIVATE_NOTES,
+        _listed_evidence(home, rows, listed),
+        notes,
+        st.default_section_tokens[_PRIVATE_NOTES],
+    )
+    for note in printed:
+        note_row(note.row)  # the revision this section read
+    _put_private_notes(
+        st, packed, [hit_row(n) for n in printed], extra_meta={"evidence_truncated": cut}
+    )
 
 
 async def _listed_private_notes(
@@ -1427,7 +1446,7 @@ def _put_private_notes(
     rows: list[tuple[str, str] | None],
     *,
     receipts: list[Item | None] | None = None,
-    extra_meta: dict[str, Any] | None = None,
+    extra_meta: dict[str, Any],
 ) -> None:
     """The `private_notes` section: `packed`'s lines, under the head line that names the one
     person they are for, served beside the section's budget."""
@@ -1992,9 +2011,7 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
 def _hit_lines(
     input: ContextPackInput, name: str, hits: list[Any], tokens: int
 ) -> tuple[PackedEvidence, list[Any], bool]:
-    """Hits of namespaces other than the pack's as the lines of section `name`, `tokens` its
-    default budget, each cut to its share of it; the hits printed; and whether one was left
-    out, also when its label filled its share and it has no line. Every line names its
+    """`_cut_lines` of hits of namespaces other than the pack's, each line naming its
     writer."""
     whole = [
         _hit_evidence(
@@ -2006,6 +2023,15 @@ def _hit_lines(
         )
         for h in hits
     ]
+    return _cut_lines(input, name, whole, hits, tokens)
+
+
+def _cut_lines(
+    input: ContextPackInput, name: str, whole: list[EvidenceItem], hits: list[Any], tokens: int
+) -> tuple[PackedEvidence, list[Any], bool]:
+    """`whole`, the evidence of `hits`, as the lines of section `name`, `tokens` its default
+    budget, each cut to its share of it; the hits printed; and whether one was left out, also
+    when its label filled its share and it has no line."""
     budget = _section_budget(input, name, tokens) - _fence_reserve(name, whole)
     evidence = cut_to_fit(whole, [_get_call(h, input) for h in hits], char_budget=budget)
     packed = pack_evidence(evidence, char_budget=budget)

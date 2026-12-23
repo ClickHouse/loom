@@ -20,7 +20,8 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal, get_args
@@ -135,6 +136,11 @@ MISLED = "memories_misled"
 LIKELY_USED = "memories_likely_used"
 # The metadata key of the memories the session's tools served, which a client may send too.
 RECALLED = "recalled_keys"
+# The fields of a report that are plain lists of memory keys.
+_KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used", "recalled_keys")
+# What crediting a person's private notes, or taking that credit back, may add to an answer.
+# Not a setting: a write that is cut is lost, so only a store that is down is cut.
+_PRIVATE_WRITE_S: Final = 5.0
 # The metadata key that says who ends a run with a coding plugin's `environment`
 # (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is
 # sent again on it, the plugin, whose hook began it over HTTP.
@@ -725,11 +731,12 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     written no run row, so it releases the claim it won."""
     if repeated := _repeated_requirement(input.requirements):
         raise ValidationError(f"requirement ids must be unique: {repeated}")
+    _drop_unlisted_recall(input)
     if recalled := _key_list(input.metadata, RECALLED):
         whose = await private_notes.split_keys("run.begin", input.org, input.namespace, recalled)
         if whose.private or whose.unknown:
             # In place: the audit row, which the team reads, is made from this input.
-            input.metadata = _recalled_among(input.metadata, whose.team)
+            input.metadata = _recalled_among(input.metadata, set(whose.team))
     ch = get_client()
     supplied = (input.run_id or "").strip()
     parent = input.parent_run.strip()
@@ -1077,7 +1084,14 @@ async def _credit_used(
     )
 
 
-def _recalled_among(metadata: dict[str, Any], keys: Collection[str]) -> dict[str, Any]:
+def _drop_unlisted_recall(input: RunBeginInput | RunCompleteInput) -> None:
+    """Drop the metadata's recalled keys that are no list, in place: no read takes a key from
+    them, and their text, which the team would read, can name a private note."""
+    if not isinstance(input.metadata.get(RECALLED, []), list):
+        input.metadata = {k: v for k, v in input.metadata.items() if k != RECALLED}
+
+
+def _recalled_among(metadata: dict[str, Any], keys: AbstractSet[str]) -> dict[str, Any]:
     """A client's `metadata` whose recalled keys are only those among `keys`."""
     if RECALLED not in metadata:
         return metadata
@@ -1086,31 +1100,23 @@ def _recalled_among(metadata: dict[str, Any], keys: Collection[str]) -> dict[str
 
 def _named_keys(input: RunCompleteInput) -> list[str]:
     """Every memory key the report names, in whichever field."""
-    lists = (
-        input.memories_used,
-        input.memories_misled,
-        input.memories_likely_used,
+    lists = [
+        *(getattr(input, name) for name in _KEY_FIELDS),
         input.memories_delivered or [],
-        input.recalled_keys,
         _key_list(input.metadata, RECALLED),
         input.reflection.evidence if input.reflection else [],
-    )
+    ]
     return [key for keys in lists for key in keys]
 
 
-def _naming(input: RunCompleteInput, among: Collection[str]) -> dict[str, Any]:
+def _naming(input: RunCompleteInput, among: AbstractSet[str]) -> dict[str, Any]:
     """The fields of `input` that name memories, each with only its keys in `among`."""
 
     def kept(keys: list[str]) -> list[str]:
         return [k for k in keys if k.strip() in among]
 
-    fields: dict[str, Any] = {
-        "memories_used": kept(input.memories_used),
-        "memories_misled": kept(input.memories_misled),
-        "memories_likely_used": kept(input.memories_likely_used),
-        "recalled_keys": kept(input.recalled_keys),
-        "metadata": _recalled_among(input.metadata, among),
-    }
+    fields: dict[str, Any] = {name: kept(getattr(input, name)) for name in _KEY_FIELDS}
+    fields["metadata"] = _recalled_among(input.metadata, among)
     if input.used_versions:
         named = zip(input.memories_used, input.used_versions, strict=True)
         fields["used_versions"] = [v for k, v in named if k.strip() in among]
@@ -1128,7 +1134,8 @@ async def _credit_private(
 ) -> None:
     """Label the caller's private notes `input`, their part of a report, names. The labels go
     to their home, `input`'s namespace, under the run, so the run's row says nothing of them
-    and only `out`, which the caller reads, counts them."""
+    and only `out`, which the caller reads, counts them. A store that has not taken them
+    within `_PRIVATE_WRITE_S` loses the report of these notes: no client sends it again."""
     credit = await private_notes.beside(
         "run.complete",
         _credit_used(
@@ -1139,10 +1146,16 @@ async def _credit_private(
             room=MEMORIES_USED_MAX,
         ),
         _UsageCredit(),
+        seconds=_PRIVATE_WRITE_S,
     )
-    if credit.counts.used:
+    counts = credit.counts
+    if counts.used_keys or counts.misled_keys or counts.likely_keys:
+        # The labels alone say what the run reported of a note: a report sent again and
+        # `run.get` find them only once they landed.
+        await run_feedback.labels_landed(_PRIVATE_WRITE_S)
+    if counts.used:
         out._team_part = out.model_copy()
-        out.private_used = credit.counts.used
+        out.private_used = counts.used
 
 
 def _hook_began(run: RunLedgerRow) -> bool:
@@ -1195,13 +1208,18 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
 
     # The run's row, its reflection and its credit are the team's to read: they name the
     # team's memories, and no key that may be a person's private note.
+    _drop_unlisted_recall(input)
     whose = await private_notes.split_keys(
         "run.complete", input.org, input.namespace, _named_keys(input)
     )
-    own = input.model_copy(update=_naming(input, whose.private) | {"namespace": whose.home})
+    own = None
+    if whose.private:
+        # Before `input` loses these keys.
+        fields = _naming(input, set(whose.private))
+        own = input.model_copy(update=fields | {"namespace": whose.home})
     if whose.private or whose.unknown:
         # In place: the audit row, which the team reads too, is made from this input.
-        for name, keys in _naming(input, whose.team).items():
+        for name, keys in _naming(input, set(whose.team)).items():
             setattr(input, name, keys)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
@@ -1215,7 +1233,7 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
         out = await _complete(ch, input, existing)
     out.checks_recorded = recorded
     out.commits_recorded = linked
-    if whose.private:
+    if own is not None:
         await _credit_private(ch, own, existing, out)
     return out
 
@@ -1842,7 +1860,8 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
 
     On a run, a writer cancels the labels its own principal posted and an admin of the
     namespace every principal's; a run outside the caller's read scope answers like a
-    missing one. The window form always keeps to the caller's own labels."""
+    missing one. Either also cancels what they reported of their own private notes on the
+    run (`_retract_private`). The window form always keeps to the caller's own labels."""
     run_id = named(input.run_id.strip()) or ""
     if bool(run_id) == (input.since is not None):
         raise ValidationError("pass exactly one of run_id or since")
@@ -1852,7 +1871,7 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
         done = await _retract_run(input, run_id)
     else:
         done = await _retract_window(input)
-    return RunRetractCreditOutput(
+    out = RunRetractCreditOutput(
         run_id=run_id,
         used_retracted=done.used,
         evidence_retracted=done.evidence,
@@ -1863,6 +1882,9 @@ async def handle_run_retract_credit(input: RunRetractCreditInput) -> RunRetractC
         more=done.more,
         dry_run=input.dry_run,
     )
+    if run_id:
+        await _retract_private(input, run_id, out)
+    return out
 
 
 async def _caller_actors(org: str) -> list[str]:
@@ -1951,6 +1973,35 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     ):
         raise missing
     return done
+
+
+async def _retract_private(
+    input: RunRetractCreditInput, run_id: str, out: RunRetractCreditOutput
+) -> None:
+    """Cancel the caller's own labels on the run in their home, where `_credit_private`
+    filed them, and count their notes in `out`, which the caller alone reads."""
+
+    async def retract() -> run_feedback.CreditRetraction | None:
+        to = await private_notes.reach(input.org, input.namespace)
+        if to is None:
+            return None
+        return await run_feedback.retract_credit(
+            input.org,
+            to.home,
+            run_id=run_id,
+            ts_from=_EPOCH,
+            actors=await _caller_actors(input.org),
+            dry_run=input.dry_run,
+            limit=RETRACT_MAX_LABELS,
+        )
+
+    done = await private_notes.beside(
+        "run.retract_credit", retract(), None, seconds=_PRIVATE_WRITE_S
+    )
+    if done is not None and done.memories:
+        out._team_part = out.model_copy()
+        out.private_retracted = done.memories
+        out.more = out.more or done.more
 
 
 async def _retract_window(input: RunRetractCreditInput) -> run_feedback.CreditRetraction:
@@ -2266,15 +2317,23 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
-    if not input.fields or "private_signals" in input.fields:
-        signals = await _private_signals(
-            "run.list", input.org, input.namespace, [run.run_id for run in runs]
-        )
-        if signals:
-            out._team_part = out.model_copy(update={"runs": [run.model_copy() for run in runs]})
-            for run in runs:
-                run.private_signals = signals.get(run.run_id, [])
+    await _list_private_signals(input, out)
     return out
+
+
+async def _list_private_signals(input: RunListInput, out: RunListOutput) -> None:
+    """Put on each run of `out` what the caller reported on it of their own private notes,
+    unless the request names other fields."""
+    if input.fields and "private_signals" not in input.fields:
+        return
+    runs = out.runs
+    signals = await _private_signals(
+        "run.list", input.org, input.namespace, [run.run_id for run in runs]
+    )
+    if signals:
+        out._team_part = out.model_copy(update={"runs": [run.model_copy() for run in runs]})
+        for run in runs:
+            run.private_signals = signals.get(run.run_id, [])
 
 
 async def recent_run_heads(

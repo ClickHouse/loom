@@ -1165,7 +1165,10 @@ above, of `metadata.recalled_keys` and of `reflection.evidence`, and so is a key
 namespace nor your notes hold. A note you reported as used, misleading or likely used gets the
 same events in your own namespace, `run.complete` counts the used ones in `private_used`, and
 your own `run.get` and `run.list` show them in `private_signals` (`memory_key`, `signal`,
-`at`), up to 500 for a page of runs. Nobody else is shown any of it.
+`at`), up to 500 for a page of runs. Nobody else is shown any of it. `run.complete` waits
+until these events are stored, so a report sent again counts none of them twice. When your
+own namespace does not take them within 5 seconds they are lost, and `degraded` says
+`private_notes_unread`: send the report again.
 
 A run counts a key once in each list, however many calls name it, and a key that one call
 puts in several lists goes to the first of misled, used and likely used. A key used in one
@@ -2137,6 +2140,12 @@ decay a boost fades by does not restart.
   labels on a run a client named so. When the server cannot read the caller's grants to
   tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`, writes nothing, and
   is safe to resend.
+- With `run_id`, the call also cancels what you reported on the run of your own
+  [private notes](#recalled-is-not-relied-on), in your own namespace, and counts those notes
+  in `private_retracted`, which only you are shown; `more` covers them too. The other counts
+  are the namespace's. When they cannot be cancelled within 5 seconds, the rest stands and
+  `degraded` says `private_notes_unread`: send the call again. The window form does not reach
+  them: send it with your own namespace as `namespace`.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
   now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,

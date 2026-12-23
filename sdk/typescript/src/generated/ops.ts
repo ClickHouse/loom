@@ -24849,6 +24849,7 @@ export interface RunRetractCreditOutput {
   harm_retracted?: number;
   misled_retracted?: number;
   likely_used_retracted?: number;
+  private_retracted?: number;
   events_written?: number;
   more?: boolean;
   dry_run?: boolean;

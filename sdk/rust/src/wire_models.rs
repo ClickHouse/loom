@@ -131819,6 +131819,8 @@ pub struct RunRetractCreditOutput {
     pub misled_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_likely_used_retracted")]
     pub likely_used_retracted: Integer,
+    #[serde(default = "default_run_retract_credit_output_private_retracted")]
+    pub private_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_events_written")]
     pub events_written: Integer,
     #[serde(default = "default_run_retract_credit_output_more")]
@@ -165854,6 +165856,9 @@ fn default_run_retract_credit_output_misled_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_likely_used_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_retract_credit_output_private_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_events_written() -> Integer {

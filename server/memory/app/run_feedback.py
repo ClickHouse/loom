@@ -196,10 +196,11 @@ async def labels_landed(op: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class CreditRetraction:
-    """What one retraction cancelled: distinct memories per label kind whose credit it
-    took back, the compensating events sent (a retried insert of the same block lands
-    once), and whether credit is left in scope past `limit`."""
+    """What one retraction cancelled: distinct memories whose credit it took back, of any
+    label kind (`memories`) and of each, the compensating events sent (a retried insert of
+    the same block lands once), and whether credit is left in scope past `limit`."""
 
+    memories: int
     used: int
     evidence: int
     harm: int
@@ -286,11 +287,12 @@ async def retract_credit(
                 rows, token=usage_credit.compensation_token(org, namespace, groups), ch=ch
             )
 
-    def memories(kind: str) -> int:
+    def memories(*kinds: str) -> int:
         # A group below zero is an over-cancel put back, not a credit retracted.
-        return len({str(g["mid"]) for g in groups if g["event_type"] == kind and g["net"] > 0})
+        return len({str(g["mid"]) for g in groups if g["event_type"] in kinds and g["net"] > 0})
 
     return CreditRetraction(
+        memories=memories(*usage_credit.RETRACTABLE_EVENT_TYPES),
         used=memories(USED_EVENT),
         evidence=memories(EVIDENCE_EVENT),
         harm=memories(HARM_EVENT),
@@ -346,6 +348,12 @@ async def retractions_held(
             except leases.LeaseBusy as e:
                 raise ClaimBusyError(ns, holder=e.holder, saga=saga) from e
         yield
+
+
+async def labels_landed(wait_s: float) -> bool:
+    """Whether the labels this process recorded landed within `wait_s`, so the next read of
+    a run's labels finds them."""
+    return await usage_store.labels_landed(wait_s)
 
 
 async def run_has_labels(org: str, namespace: str, run_id: str, *, ch: Any = None) -> bool:

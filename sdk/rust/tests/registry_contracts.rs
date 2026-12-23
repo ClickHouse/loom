@@ -16280,6 +16280,11 @@ fn run_retract_credit() {
         "run.retract_credit:likely_used_retracted"
     );
     assert_eq!(
+        encoded["private_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:private_retracted"
+    );
+    assert_eq!(
         encoded["events_written"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.retract_credit:events_written"

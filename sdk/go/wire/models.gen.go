@@ -24885,6 +24885,7 @@ type RunRetractCreditOutput struct {
 	HarmRetracted       *int64             `json:"harm_retracted,omitempty"`
 	MisledRetracted     *int64             `json:"misled_retracted,omitempty"`
 	LikelyUsedRetracted *int64             `json:"likely_used_retracted,omitempty"`
+	PrivateRetracted    *int64             `json:"private_retracted,omitempty"`
 	EventsWritten       *int64             `json:"events_written,omitempty"`
 	More                *bool              `json:"more,omitempty"`
 	DryRun              *bool              `json:"dry_run,omitempty"`

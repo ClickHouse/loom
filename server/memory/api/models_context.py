@@ -62,9 +62,10 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # Size cap of the rendered pack in tokens (about 4 characters each), not counting
     # the `skills` section, which adds at most 200 tokens, the `other_namespaces`
     # section, which adds at most 400, plus a 500-token allowance its guides share, the
-    # `taken_up_memories` section, which adds at most 300, and the `private_notes` section,
-    # which adds at most 250 and its head line; a longer pack is cut and `truncated` is
-    # set. No other section is shorter with those four than without.
+    # `taken_up_memories` section, which adds at most 300, the `private_notes` section,
+    # which adds at most 250 and its head line, and the `vocabulary` section, which adds at
+    # most 250; a longer pack is cut and `truncated` is set. No other section is shorter
+    # with those five than without.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -290,12 +291,12 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
-    # cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories` and
-    # `private_notes` sections (at most 200, 400 plus 500 its guides share, 300, and 250
-    # tokens plus its head line). The body of a
-    # section that holds text copied from outside Loom or read live sits inside its tag
-    # between `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes
-    # for the same body; the pack's own cut never leaves such a fence open.
+    # cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories`,
+    # `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its guides share,
+    # 300, 250 plus its head line, and 250 tokens). The body of a section that holds text
+    # copied from outside Loom or read live sits inside its tag between
+    # `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes for the
+    # same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]
     # Each section's body by name, in block order, unfenced; sections that rendered
     # nothing are absent.
@@ -323,8 +324,9 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # 300 tokens), carries its own `added_chars`, the `namespaces` of its lines and the
     # taken-up `namespaces_skipped`, the ones after the third and, with no `user_id`, those
     # of the first three past `search_scope_ceiling_rows`. The `private_notes` entry, the
-    # fourth, carries its own `added_chars` and, for a pack with a `query`, the `abstain` and
-    # `retrieval_confidence` of the search of the caller's notes. An entry carries `copied: true`
+    # fourth, carries its own `added_chars`, `evidence_truncated` (true when a note was left
+    # out) and, for a pack with a `query`, the `abstain` and `retrieval_confidence` of the
+    # search of the caller's notes. An entry carries `copied: true`
     # when its section holds text copied from outside Loom or read live, which `rendered`
     # fences.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -336,17 +338,16 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     token_budget: int
     # Echo of the input `mode`.
     mode: str = "task"
-    # Budget pressure. `tokens_estimate` is the rendered
-    # pack's size on the same estimator the blocks use, the `skills`, `other_namespaces`,
-    # `taken_up_memories` and `private_notes` sections included; `fill_ratio` is the
-    # size without those four over `token_budget`. A harness that watches the ratio climb across
-    # sessions knows the always-loaded sections are due a rewrite before the
-    # pack starts truncating: a size trigger exposed as a number instead of
-    # acted on server-side.
+    # Budget pressure. `tokens_estimate` is the rendered pack's size on the same estimator
+    # the blocks use, the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes`
+    # and `vocabulary` sections included; `fill_ratio` is the size without those five over
+    # `token_budget`. A harness that watches the ratio climb across sessions knows the
+    # always-loaded sections are due a rewrite before the pack starts truncating: a size
+    # trigger exposed as a number instead of acted on server-side.
     tokens_estimate: int = 0
-    # The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories` and
-    # `private_notes` sections over `token_budget`, to three places: the same figure with
-    # and without them.
+    # The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories`,
+    # `private_notes` and `vocabulary` sections over `token_budget`, to three places: the
+    # same figure with and without them.
     fill_ratio: float = 0.0
     # The leading run of `rendered` that does not depend on `query` or
     # `situation` — the same bytes for every question this identity asks

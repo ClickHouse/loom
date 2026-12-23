@@ -901,7 +901,8 @@ class RunRetractCreditInput(BaseModel):
     # caller's own labels on it, or every principal's for an admin of the namespace, who
     # also reaches a run with labels but no ledger row there. A run with no ledger row
     # whose labels all left the usage retention answers as missing; one with a row
-    # answers with nothing retracted.
+    # answers with nothing retracted. What the caller reported of their own private notes on
+    # the run is cancelled too.
     run_id: str = Field(default="", max_length=128)
     # Start of the window (UTC), from the start of its second, at most 30 days before
     # `until`; set it or `run_id`, not both: the caller's own labels credited at or after
@@ -914,7 +915,7 @@ class RunRetractCreditInput(BaseModel):
     dry_run: bool = False
 
 
-class RunRetractCreditOutput(BaseModel):
+class RunRetractCreditOutput(HoldsPrivateNotes):
     # The run named, or "" for a window.
     run_id: str = ""
     # Memories whose `used` credit was cancelled (or would be, under dry_run).
@@ -927,6 +928,10 @@ class RunRetractCreditOutput(BaseModel):
     misled_retracted: int = 0
     # Memories whose `likely_used` label was cancelled.
     likely_used_retracted: int = 0
+    # The caller's own private notes whose labels on the run were cancelled (or would be,
+    # under dry_run), of any kind. The counts here name the team's memories alone. Absent
+    # when 0.
+    private_retracted: int = Field(default=0, exclude_if=operator.not_)
     # Compensating events sent (0 under dry_run, and when the credit was already cancelled).
     events_written: int = 0
     # True when more credit is left in scope than one call cancels (or a dry run counts);

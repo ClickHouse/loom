@@ -423,6 +423,7 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 | `harm_retracted` | `int` | Memories whose `harm` charge was cancelled. |
 | `misled_retracted` | `int` | Memories whose `misled` label was cancelled. |
 | `likely_used_retracted` | `int` | Memories whose `likely_used` label was cancelled. |
+| `private_retracted` | `int` | The caller's own private notes whose labels on the run were cancelled (or would be, under dry_run), of any kind. |
 | `events_written` | `int` | Compensating events sent (0 under dry_run, and when the credit was already cancelled). |
 | `more` | `bool` | True when more credit is left in scope than one call cancels (or a dry run counts); call again to cancel the rest. |
 | `dry_run` | `bool` | True when the call only reported and wrote nothing. |

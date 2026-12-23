@@ -43106,6 +43106,7 @@ class RunRetractCreditOutput(TypedDict, total=False):
     harm_retracted: NotRequired[int]
     misled_retracted: NotRequired[int]
     likely_used_retracted: NotRequired[int]
+    private_retracted: NotRequired[int]
     events_written: NotRequired[int]
     more: NotRequired[bool]
     dry_run: NotRequired[bool]

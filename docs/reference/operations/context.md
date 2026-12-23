@@ -128,7 +128,7 @@ Retrieve task context by passing the task as `query`.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories` and `private_notes` sections (at most 200, 400 plus 500 its guides share, 300… |
+| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its… |
 | `sections` | `dict[str, str]` | Each section's body by name, in block order, unfenced; sections that rendered nothing are absent. |
 | `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body (unfenced), token estimate, citations, source count, and `priority` (its position in block order). |
 | `use_guidance` | `list[ContextUseGuidance]` | Guidance for the cited items retained in the rendered pack. |
@@ -139,7 +139,7 @@ Retrieve task context by passing the task as `query`.
 | `token_budget` | `int` | Echo of the input `token_budget`. |
 | `mode` | `str` | Echo of the input `mode`. |
 | `tokens_estimate` | `int` | Budget pressure. |
-| `fill_ratio` | `float` | The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories` and `private_notes` sections over `token_budget`, to three places: the same figure with and without them. |
+| `fill_ratio` | `float` | The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and `vocabulary` sections over `token_budget`, to three places: the same figure with and without them. |
 | `stable_sections` | `list[str]` | The leading run of `rendered` that does not depend on `query` or `situation` — the same bytes for every question this identity asks until its working memory, profile or pins change. |
 | `stable_prefix_chars` | `int` | Length in characters of that prefix of `rendered`; 0 when the first section depends on the query. |
 | `stable_hash` | `str` | SHA-256 of the stable prefix; empty when `stable_prefix_chars` is 0. |
