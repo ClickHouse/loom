@@ -41,7 +41,7 @@ import {
 } from "../../lib/itemLinks";
 import { notSupportedLine } from "../../lib/notApplied";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
-import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
+import { drawnRows, MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 import { ChoiceGroup, Loading } from "../ui";
 import { BusyButton } from "../ui/BusyButton";
 import { DerivedLinks } from "./DerivedLinks";
@@ -74,13 +74,13 @@ type Served = { graph: LinkGraph; applied: AppliedOption[]; derived?: DerivedSta
 type Shown = Served | "missing" | "unsupported";
 type Read = Shown | { error: unknown } | undefined;
 
-/** `a` as shown; `derived`: the read sent `links.derived`. A page a cut's `next` serves
- *  carries no derived link, so the first read's stay. */
-function shown(a: DocumentLinks, derived = false): Shown {
+/** `a` as shown to a read of `c`. A page a cut's `next` serves carries no derived link, so
+ *  the first read's stay. */
+function shown(a: DocumentLinks, c?: LinksControls): Shown {
   if (!a.found) return "missing";
   if (!a.graph || a.ignored.includes("links")) return "unsupported";
-  const derivedLinks = derived ? derivedState(a.graph, a.ignored) : undefined;
-  return { graph: storedLinks(a.graph), applied: a.applied, derived: derivedLinks };
+  const derived = c?.derived ? derivedState(a.graph, a.ignored, c.relations.length > 0) : undefined;
+  return { graph: storedLinks(a.graph), applied: a.applied, derived };
 }
 
 const isServed = (r: Read): r is Served => typeof r === "object" && "graph" in r;
@@ -97,15 +97,11 @@ const relationRefused = (e: unknown) =>
 /** A node's cut, or the graph's, to read on from: the node's address, absent for the graph's. */
 type OnMore = (next: NextCall, at?: string) => void;
 
-/** The link rows drawn in `root`, each with the control that takes the focus: its first
- *  button, else the row. */
-const drawnRows = (root: HTMLElement | null): Array<[string, HTMLElement]> =>
-  [...(root?.querySelectorAll<HTMLElement>("li[data-link]") ?? [])].map((li) => [
-    li.dataset.link ?? "",
-    li.querySelector<HTMLElement>("button") ?? li,
-  ]);
+/** The stored link rows drawn in `root`. A derived row is marked apart, so a page of stored
+ *  links never gives it the focus. */
+const linkRows = (root: HTMLElement | null) => drawnRows(root, "data-link");
 
-const HOP_ROWS: ShowMoreRows<LinkRow> = { key: rowKey, rows: drawnRows };
+const HOP_ROWS: ShowMoreRows<LinkRow> = { key: rowKey, rows: linkRows };
 
 const DEPTHS = [
   { value: "1", label: docsText("ui.item_links.step_one") },
@@ -143,7 +139,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   const markShown = useLastPageFocus({
     loading: paging.busy,
     more: false,
-    rows: () => drawnRows(listBox.current),
+    rows: () => linkRows(listBox.current),
     fallback: () => null,
   });
   useAbortableEffect(
@@ -152,7 +148,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
       setRead(undefined);
       setPaging(IDLE);
       try {
-        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal), controls.derived);
+        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal), controls);
         if (!live()) return;
         setRead(answer);
         served.current = controls.relations;
@@ -179,7 +175,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   const showMore = useCallback(
     async (next: NextCall, at?: string) => {
       const signal = readSignal.current ?? undefined;
-      markShown(drawnRows(listBox.current).map(([key]) => key));
+      markShown(linkRows(listBox.current).map(([key]) => key));
       setPaging({ busy: true, line: "" });
       try {
         const page = shown(await moreLinks(org, next, signal));

@@ -46,22 +46,26 @@ export function linksBody(c: LinksControls): LinksRequest {
   };
 }
 
-export const isDerived = (e: LinkEdge): e is DerivedEdge => e.derived === true;
+const isDerived = (e: LinkEdge): e is DerivedEdge => e.derived === true;
 
 /** The graph with its stored links alone: the section lists the derived ones apart. */
 export const storedLinks = (g: LinkGraph): LinkGraph => ({ ...g, edges: g.edges.filter((e) => !isDerived(e)) });
 
 /** A read's derived links as the section shows them: the derived edges in the answer's
- *  order and why a rule answered fewer, or not applied by the server. */
-export type DerivedState = { kind: "not_applied" } | { kind: "read"; edges: DerivedEdge[]; warnings: DerivedWarning[] };
+ *  order and why a rule answered fewer, or not applied by the server. `filtered`: the read
+ *  named relations, and the server applies only the rules among them. */
+export type DerivedState =
+  | { kind: "not_applied" }
+  | { kind: "read"; edges: DerivedEdge[]; warnings: DerivedWarning[]; filtered: boolean };
 
-/** The derived links of an answer to `links.derived`. A server that predates derived rules
- *  names `links.derived` in `ignored_args` and answers without `derived_warnings`, which
- *  every server that computed them sends: either one is a read not applied, never one that
- *  found none. (A server that ignores `links` whole serves no graph at all.) */
-export function derivedState(g: LinkGraph, ignored: readonly string[]): DerivedState {
+/** The derived links of an answer to `links.derived`, read with a relation filter when
+ *  `filtered`. A server that predates derived rules names `links.derived` in `ignored_args`
+ *  and answers without `derived_warnings`, which every server that computed them sends:
+ *  either one is a read not applied, never one that found none. (A server that ignores
+ *  `links` whole serves no graph at all.) */
+export function derivedState(g: LinkGraph, ignored: readonly string[], filtered: boolean): DerivedState {
   if (ignored.includes("links.derived") || !g.derived_warnings) return { kind: "not_applied" };
-  return { kind: "read", edges: g.edges.filter(isDerived), warnings: g.derived_warnings };
+  return { kind: "read", edges: g.edges.filter(isDerived), warnings: g.derived_warnings, filtered };
 }
 
 const WARNING_WORDS = new Map<string, DocsTextKey>([

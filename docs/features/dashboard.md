@@ -2371,10 +2371,13 @@ unchanged: the links the namespace's [derived rules](knowledge.md#derived-links)
 at read are listed apart under **Derived**, never among the hops. Each names its rule,
 the linked document, the documents its path passed (**via**) and the rule's facet values
 of the linked document, with no **Lead** badge. A line under them says why a rule
-answered fewer links than it could, such as a relation of its path that was retired. A
-server that does not compute derived links names `links.derived` as ignored or answers
-without its rule warnings, and the section then says the derived links were not applied
-instead of saying there are none.
+answered fewer links than it could, such as a relation of its path that was retired.
+With a **Relations** filter set, the server applies only the rules the filter names, and
+**Relations** offers stored relations alone, so a filtered read that derives no link says
+the filter chose the rules instead of saying there are none. A server that does not
+compute derived links names `links.derived` as ignored or answers without its rule
+warnings, and the section then says the derived links were not applied instead of saying
+there are none.
 A link whose other end the reader cannot read is neither listed nor counted. A server of
 the earlier build ignores `links`, and the section says that server does not support
 them instead of showing an empty list ([reading an item's

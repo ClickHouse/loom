@@ -38,9 +38,13 @@ const NODES = [
   node("changes/10.md", "Batch price lookups"),
   node("changes/11.md", "Batch price lookups for release 1", { hop: 2 }),
 ];
-// The fix, then its backport through the fix: each with its target branch.
+// The fix, then its backport through the fix: each with its target branch. The backport's
+// path passes a lead, so the server serves it as one.
 const FIX = derived("changes/10.md", [], { target_branch: ["main"] });
-const BACKPORT = derived("changes/11.md", ["changes/10.md"], { target_branch: ["release-1", "release-1.1"] });
+const BACKPORT: DerivedEdge = {
+  ...derived("changes/11.md", ["changes/10.md"], { target_branch: ["release-1", "release-1.1"] }),
+  authority: "lead",
+};
 
 const rows = () =>
   within(screen.getByRole("region", { name: "Derived" }))
@@ -54,7 +58,7 @@ describe("DerivedLinks", () => {
     const onOpen = vi.fn();
     const { container } = render(
       <DerivedLinks
-        state={{ kind: "read", edges: [FIX, BACKPORT], warnings: [] }}
+        state={{ kind: "read", edges: [FIX, BACKPORT], warnings: [], filtered: false }}
         nodes={NODES}
         pageNs="team"
         onOpen={onOpen}
@@ -86,7 +90,7 @@ describe("DerivedLinks", () => {
     ];
     render(
       <DerivedLinks
-        state={{ kind: "read", edges, warnings: [] }}
+        state={{ kind: "read", edges, warnings: [], filtered: false }}
         nodes={[entity, gone]}
         pageNs="team"
         onOpen={vi.fn()}
@@ -101,7 +105,7 @@ describe("DerivedLinks", () => {
       { rule: "fix_lines", reason: "relation_retired", relation: "backport" },
       { rule: "fix_scope", reason: "a_later_reason", relation: "" },
     ];
-    render(<DerivedLinks state={{ kind: "read", edges: [], warnings }} nodes={NODES} pageNs="team" />);
+    render(<DerivedLinks state={{ kind: "read", edges: [], warnings, filtered: false }} nodes={NODES} pageNs="team" />);
     expect(screen.getByText("fix_lines answers nothing: its relation backport was retired.")).toBeInTheDocument();
     const other = screen.getByText("a_later_reason");
     expect(other.tagName).toBe("CODE");
@@ -110,8 +114,22 @@ describe("DerivedLinks", () => {
   });
 
   it("says when a read found no derived link", () => {
-    render(<DerivedLinks state={{ kind: "read", edges: [], warnings: [] }} nodes={NODES} pageNs="team" />);
+    render(
+      <DerivedLinks state={{ kind: "read", edges: [], warnings: [], filtered: false }} nodes={NODES} pageNs="team" />,
+    );
     expect(screen.getByText("No derived links.")).toBeInTheDocument();
+  });
+
+  it("says a read with a relation filter that found none applied only the rules the filter names", () => {
+    render(
+      <DerivedLinks state={{ kind: "read", edges: [], warnings: [], filtered: true }} nodes={NODES} pageNs="team" />,
+    );
+    expect(
+      screen.getByText(
+        "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No derived links.")).toBeNull();
   });
 
   it("says a server that did not compute them did not apply them, never that there are none", () => {
@@ -128,7 +146,9 @@ describe("DerivedLinks", () => {
 
   it("draws fifty derived links at a time", async () => {
     const many = Array.from({ length: 60 }, (_, i) => derived(`changes/${100 + i}.md`, []));
-    render(<DerivedLinks state={{ kind: "read", edges: many, warnings: [] }} nodes={NODES} pageNs="team" />);
+    render(
+      <DerivedLinks state={{ kind: "read", edges: many, warnings: [], filtered: false }} nodes={NODES} pageNs="team" />,
+    );
     expect(rows()).toHaveLength(50);
     await userEvent.click(screen.getByRole("button", { name: "Show 10 more" }));
     expect(rows()).toHaveLength(60);

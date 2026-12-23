@@ -162,7 +162,7 @@ def _derived(graph: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(edges, key=lambda e: (e["from"], e["to"], e["relation"]))
 
 
-# The fields of a derived link the section shows, keys or orders it by.
+# The fields of a derived link the section's read and `loom_fetch` must answer alike.
 SHOWN = ("from", "to", "relation", "authority", "hop", "via", "projected")
 
 
@@ -206,6 +206,8 @@ async def test_links_section_derived_request_answers_the_edges_loom_fetch_answer
                 if reader == "reader":
                     assert not _names_ops(graph) and not _names_ops(fetched), name
                 ends[name, reader] = {e["to"] for e in _derived(graph)}
+    # The corpus states its links as leads: a read of strong links alone derives none.
+    assert ends["derived", "reader"] == ends["derived", "ops_reader"] == set()
     # With the leads, the reader of `ops` is answered the path through it as well.
     fix, carried = corpus.CHANGES[2], corpus.CHANGES[0]
     assert ends["derived_depth_2_leads", "reader"] == {fix}

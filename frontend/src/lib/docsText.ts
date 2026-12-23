@@ -393,6 +393,8 @@ export const DOCS_TEXT = {
   "ui.item_links.derived.hint": "Links computed at read from this namespace's rules. Nothing is stored.",
   "ui.item_links.derived.heading": "Derived",
   "ui.item_links.derived.empty": "No derived links.",
+  "ui.item_links.derived.filtered":
+    "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
   "ui.item_links.derived.via": "via",
   "ui.item_links.derived.field": "derived links",
   "ui.item_links.derived.relation_retired": "{rule} answers nothing: its relation {relation} was retired.",

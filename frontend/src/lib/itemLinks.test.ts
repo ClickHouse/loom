@@ -94,13 +94,19 @@ describe("derived links", () => {
   it("keeps the stored links in the graph the hops list, and the derived ones apart in the answer's order", () => {
     expect(storedLinks(both).edges.map((e) => e.to)).toEqual(["a.md"]);
     expect(storedLinks(both).nodes).toEqual(both.nodes);
-    expect(derivedState(both, [])).toEqual({ kind: "read", edges: both.edges.slice(1), warnings: [] });
+    expect(derivedState(both, [], false)).toEqual({
+      kind: "read",
+      edges: both.edges.slice(1),
+      warnings: [],
+      filtered: false,
+    });
+    expect(derivedState(both, [], true)).toMatchObject({ kind: "read", filtered: true });
   });
 
   it("reads an answer that names `links.derived` as ignored, or that has no warnings list, as not applied", () => {
-    expect(derivedState(both, ["links.derived"])).toEqual({ kind: "not_applied" });
+    expect(derivedState(both, ["links.derived"], false)).toEqual({ kind: "not_applied" });
     const { derived_warnings: _, ...older } = both;
-    expect(derivedState(older, [])).toEqual({ kind: "not_applied" });
+    expect(derivedState(older, [], true)).toEqual({ kind: "not_applied" });
   });
 
   it("words each reason it knows and leaves another to its code", () => {

@@ -391,7 +391,8 @@ describe("LinksPanel", () => {
       projected: { target_branch: branches },
     });
     const FIX = derived("changes/7.md", [], ["main"]);
-    const BACKPORT = derived("changes/8.md", ["changes/7.md"], ["release-2.3"]);
+    // Its path passes a lead, so a read with the leads is served it as one.
+    const BACKPORT: DerivedEdge = { ...derived("changes/8.md", ["changes/7.md"], ["release-2.3"]), authority: "lead" };
     // Two stored links and two derived ones, which a read asking for them adds.
     const WITH_DERIVED: LinkGraph = {
       ...STRONG,
@@ -428,17 +429,40 @@ describe("LinksPanel", () => {
       const { container } = render(<LinksPanel place={PLACE} sourceUri={URI} onOpen={vi.fn()} />);
       await openLinks();
       await screen.findByText("Cart spec");
+      await userEvent.click(screen.getByRole("checkbox", { name: "Show leads" }));
       await includeDerived();
       const region = await derivedRegion();
       expect(rows(region)).toEqual([
         "fix_lines→Batch price lookupstarget_branch: main",
         "fix_lines→Batch price lookups for release 2.3via Batch price lookupstarget_branch: release-2.3",
       ]);
+      // Computed, not asserted: a derived lead carries no Lead badge.
+      expect(within(region).queryByText("Lead")).toBeNull();
       const stored = rows().filter((r) => !rows(region).includes(r));
       expect(stored).toEqual(["Batch price lookupsfixed_by · incoming", "Cart specreferences · outgoing"]);
       // The relations offered are those of the stored links: a rule's name is not one.
       expect(screen.queryByRole("checkbox", { name: "fix_lines" })).toBeNull();
       expect(await axeViolations(container)).toEqual([]);
+    });
+
+    it("says a relation filter chose the rules when a filtered read finds no derived link, never that there are none", async () => {
+      // As the server answers: a filter naming only stored relations applies no rule.
+      const fetchMock = stubGet((body) =>
+        body.links?.relations ? answer({ ...STRONG, derived_warnings: [] }) : byDerived(body),
+      );
+      render(<LinksPanel place={PLACE} sourceUri={URI} />);
+      await openLinks();
+      await screen.findByText("Cart spec");
+      await includeDerived();
+      await screen.findByText("Batch price lookups for release 2.3");
+      await userEvent.click(screen.getByRole("checkbox", { name: "fixed_by" }));
+      const line = await screen.findByText(
+        "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+      );
+      const region = screen.getByRole("region", { name: "Derived" });
+      expect(region).toContainElement(line);
+      expect(region.textContent).not.toContain("No derived links.");
+      expect(linkReads(fetchMock).at(-1)?.links).toEqual({ relations: ["fixed_by"], derived: true });
     });
 
     it("words a rule's warning beside the derived links", async () => {

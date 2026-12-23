@@ -1,10 +1,10 @@
 import { useId, useMemo } from "react";
 import { Link } from "@clickhouse/click-ui/Link";
-import type { DerivedEdge, DerivedWarning, LinkNode, OpenDocument } from "../../api/knowledge";
+import type { DerivedEdge, LinkNode, OpenDocument } from "../../api/knowledge";
 import { docsText } from "../../lib/docsText";
 import { type DerivedState, derivedWarningWords, nodeName, opensInLibrary } from "../../lib/itemLinks";
 import { notAppliedLine } from "../../lib/notApplied";
-import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
+import { drawnRows, MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 import { Alert } from "../ui";
 
 export interface DerivedLinksProps {
@@ -25,14 +25,8 @@ const muted = "m-0 text-xs text-text-muted";
 /** A derived link's key: a rule reaches each item once. */
 const edgeKey = (e: DerivedEdge) => `${e.relation}|${e.to}`;
 
-const DERIVED_ROWS: ShowMoreRows<DerivedEdge> = {
-  key: edgeKey,
-  rows: (list) =>
-    [...(list?.querySelectorAll<HTMLElement>("li[data-derived]") ?? [])].map((li) => [
-      li.dataset.derived ?? "",
-      li.querySelector<HTMLElement>("button") ?? li,
-    ]),
-};
+// Marked apart from the stored rows (`data-link`), so their pages never focus a derived one.
+const DERIVED_ROWS: ShowMoreRows<DerivedEdge> = { key: edgeKey, rows: (list) => drawnRows(list, "data-derived") };
 
 /** The derived links of a Links read, below the stored ones: each under its rule's name,
  *  with the items its path passed and the rule's facet values of the linked item, then why
@@ -49,21 +43,21 @@ export function DerivedLinks({ state, nodes, pageNs, onOpen }: DerivedLinksProps
       {state.kind === "not_applied" ? (
         <Alert role="status" state="warning" size="small" text={NOT_APPLIED} />
       ) : (
-        <DerivedRead edges={state.edges} warnings={state.warnings} nodes={nodes} pageNs={pageNs} onOpen={onOpen} />
+        <DerivedRead read={state} nodes={nodes} pageNs={pageNs} onOpen={onOpen} />
       )}
     </section>
   );
 }
 
 /** The derived links drawn MORE_SHOWN at a time, as the stored hops are: a rule can reach
- *  as many items as the node cap leaves. */
+ *  as many items as the node cap leaves. A filtered read that found none says the filter
+ *  chose the rules: one naming only stored relations applies none. */
 function DerivedRead({
-  edges,
-  warnings,
+  read: { edges, warnings, filtered },
   nodes,
   pageNs,
   onOpen,
-}: Omit<DerivedLinksProps, "state"> & { edges: DerivedEdge[]; warnings: DerivedWarning[] }) {
+}: Omit<DerivedLinksProps, "state"> & { read: Extract<DerivedState, { kind: "read" }> }) {
   const byAddress = useMemo(() => new Map(nodes.map((n) => [n.address, n])), [nodes]);
   const { shown, list, moreLabel, showMore } = useShowMore(edges, MORE_SHOWN, DERIVED_ROWS);
   const nameOf = (address: string) => {
@@ -71,7 +65,9 @@ function DerivedRead({
     return node ? nodeName(node, pageNs) : address;
   };
   if (edges.length === 0 && warnings.length === 0)
-    return <p className={muted}>{docsText("ui.item_links.derived.empty")}</p>;
+    return (
+      <p className={muted}>{docsText(filtered ? "ui.item_links.derived.filtered" : "ui.item_links.derived.empty")}</p>
+    );
   return (
     <>
       {edges.length > 0 && (
