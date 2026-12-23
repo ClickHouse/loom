@@ -1139,9 +1139,9 @@ async def carry_tombstone(
     (`_carried_retire`, where the delete's time `before` bounds the chunks of a version
     the copy lacks, and `types`, those of the rows its deletes removed, each with its last
     delete, the records and runs; with `cleared`, a clear's, its search rows alone, and
-    without `own_type`, a clear's tombstone of it after deletes of other types, those
-    but its own type's), and no announcement: receivers heard of the delete when it was
-    made. The refusal is the apply's to write."""
+    without `own_type`, when a clear was the first of them to remove `existing`, those but
+    its own type's records and the summaries built from it), and no announcement:
+    receivers heard of the delete when it was made. The refusal is the apply's to write."""
     version = version_over(existing)
     await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
     await _carried_retire(

@@ -128,15 +128,20 @@ def restore_carry_trace(
     checked: int | None,
     copied: int,
     types: Mapping[str, Removed],
+    *,
+    head_cleared: bool = False,
 ) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
     for the delete of `version`, a memory.delete_version of `checked` when given, over the
     copy's head at version `copied`, whose text it holds (0 for none), naming each type of
-    the rows the deletes of the key removed with the last delete that removed one of it. A
-    type is any string (`MemoryType`): each is percent-encoded, so none holds the `@`, `/`,
-    `,` or `:` the trace is read by."""
+    the rows the deletes of the key removed with the last delete that removed one of it,
+    and with `head_cleared` that a clear was the first of them to remove that head (a `c`
+    after its version), which kept its own type's records. A type is any string
+    (`MemoryType`): each is percent-encoded, so none holds the `@`, `/`, `,` or `:` the
+    trace is read by."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{_named(types)}"
+    head = f"{int(copied)}{'c' if head_cleared else ''}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{head}/{_named(types)}"
 
 
 def _named(types: Mapping[str, Removed]) -> str:
@@ -157,6 +162,7 @@ class _Carried(NamedTuple):
     checked: int | None
     copied: int
     types: dict[str, Removed]
+    head_cleared: bool
 
 
 def _carried_parts(trace: str | None) -> _Carried | None:
@@ -171,6 +177,8 @@ def _carried_parts(trace: str | None) -> _Carried | None:
     carried, slash, copied = carried.partition("/")
     copied, typed, named = copied.partition("/")
     version, colon, checked = carried.partition(":")
+    head_cleared = copied.endswith("c")
+    copied = copied.removesuffix("c")
     if not (sep and slash and typed and version.isdigit() and copied.isdigit()):
         return None
     if colon and not checked.isdigit():
@@ -185,7 +193,8 @@ def _carried_parts(trace: str | None) -> _Carried | None:
         types[unquote(name)] = Removed(int(removed), when)
     if named != _named(types):
         return None  # each type as `restore_carry_trace` names it
-    return _Carried(int(version), int(checked) if colon else None, int(copied), types)
+    checks = int(checked) if colon else None
+    return _Carried(int(version), checks, int(copied), types, head_cleared)
 
 
 def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
@@ -200,6 +209,14 @@ def restore_carry_copied(trace: str | None) -> int | None:
     whose text it holds; None for any other trace."""
     parts = _carried_parts(trace)
     return None if parts is None else parts.copied
+
+
+def restore_carry_head_cleared(trace: str | None) -> bool:
+    """Whether a `loom restore-carry` tombstone names a clear as the first removal of the
+    copy's head it was written over, which kept that head's own type's records; False for
+    any other trace."""
+    parts = _carried_parts(trace)
+    return parts is not None and parts.head_cleared
 
 
 def restore_carry_removed(trace: str | None) -> dict[str, Removed] | None:

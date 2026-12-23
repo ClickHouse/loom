@@ -2457,6 +2457,47 @@ def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_another
     ((kwargs),) = asked
     assert (kwargs["own_type"], kwargs["cleared"]) == (own_type, False)
     assert kwargs["types"] == {"semantic": Removed(note_at, AFTER.replace(tzinfo=None))}
+    # The tombstone's trace names a head a clear removed first, and an export of the copy
+    # carries it, so an apply of that record to another restore of the backup keeps the
+    # head's own type too.
+    assert (f"/{head}c/" in kwargs["trace"]) is not own_type, kwargs["trace"]
+    record = tmp_path / "again.jsonl"
+    applied = {"version": 9, "source_trace": kwargs["trace"], "memory_type": "decision"}
+    assert asyncio.run(restore_carry.export(_store(tombstone=applied), record)) == 0
+    entries = [json.loads(line) for line in record.read_text().splitlines()]
+    (again,) = [e for e in entries if e.get("kind") == "memory_delete"]
+    assert again.get("head_cleared") == (None if own_type else head)
+    asked.clear()
+    other = _Copy(monkeypatch, _copy())
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    other.heads = {"k1": _head(head)}
+    assert _run(_record(tmp_path, again | {"at": _iso(AFTER)}), apply=True, ch=other.ch) == 0
+    ((kwargs),) = asked
+    assert kwargs["own_type"] is own_type
+
+
+def test_a_head_between_a_delete_version_s_check_and_its_tombstone_is_removed_by_a_later_clear(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A memory.delete_version checked v10 and tombstoned at v20; a write at v15 landed
+    between them, which it put back above its tombstone and never removed. A clear at v40
+    removed that head. The copy's head is v15: its first removal is the clear, by the
+    version each delete removed, not by their tombstones', so its own type stays."""
+    from server.memory.app import handlers
+
+    asked: list[dict[str, Any]] = []
+
+    async def carry_tombstone(row: Any, **kwargs: Any) -> None:
+        asked.append(kwargs)
+
+    copy = _Copy(monkeypatch, _copy())
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    copy.heads = {"k1": _head(15)}
+    checked = _delete(AFTER, "k1", version=20) | {"checked": 10}
+    cleared = _delete(AFTER + timedelta(seconds=2), "k1", version=40) | {"removed_types": []}
+    assert _run(_record(tmp_path, checked, cleared), apply=True, ch=copy.ch) == 0
+    ((kwargs),) = asked
+    assert kwargs["own_type"] is False
 
 
 def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
@@ -3144,13 +3185,24 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
     ((op, _),) = copy.audits
     assert op == "memory.redact"
     applied.append({"mid": entry["memory_id"], "version": 4, "last": NOW})
-    # The dry run counts the caches, finds none, and skips the head as the apply does.
+    # The dry run counts the caches, finds none, and skips the head as the apply does,
+    # which writes no record of a removal it does not make.
+    from server.core import governance_journal
+
+    recorded: list[str] = []
+
+    async def record(changes: Any, **_: Any) -> list[str]:
+        recorded.extend(c.kind for c in changes)
+        return [c.record_id for c in changes]
+
+    monkeypatch.setattr(governance_journal, "record", record)
     skipped = "skipped: the copy's head, whose text the store's head still serves"
     assert _run(path, apply=False, ch=copy.ch) == 0
     assert f"{line}{skipped}\n" in capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert f"{line}{skipped}\n" in capsys.readouterr().out
     assert len(purged) == (1 if dropped else 0) and len(copy.audits) == 1
+    assert recorded == []
     # A restore of the cache tables alone brings a precedent back: it goes again.
 
     async def one(*args: Any, **_: Any) -> int:
@@ -3161,6 +3213,7 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
     assert f"{line}would issue, {kept}\n" in capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert f"{line}issued, {kept}\n" in capsys.readouterr().out and len(copy.audits) == 2
+    assert recorded == ["memory.redact"]
 
 
 @pytest.mark.skipif(
@@ -3990,7 +4043,8 @@ def test_a_key_s_caches_an_earlier_entry_takes_leave_none_for_a_version_the_copy
     assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"v4 at {_iso(AFTER)}: {status}\n" in out and skipped.format("issued") in out
-    assert len(asked) == reads * 2
+    # The apply counts them first, so a run that finds none writes no record, then deletes.
+    assert len(asked) == reads * 3
     flags = {"derived": True, "shared": True, "suggestions": True}
     called = [(f["apply"], {k: f[k] for k in flags}) for *_, f in copy.absent]
     assert called == ([(False, flags), (True, flags)] if keeps else [])
@@ -4565,7 +4619,12 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
     under a live head none goes at or above the head. The redacted row it keeps of a
     version is written once, in its memory's life too, or at the redaction's time when
     the copy holds no row of the memory."""
-    from server.memory.domain.delete_marks import Removed, restore_carry_trace
+    from server.memory.domain.delete_marks import (
+        RESTORE_CARRY_TRACE,
+        Removed,
+        restore_carry_trace,
+    )
+    from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
     from server.memory.store import redaction
     from tests.unit import clickhouse_local
 
@@ -4585,8 +4644,11 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
     def trace(exported: str, version: int) -> str:
         return restore_carry_trace(exported, version, None, 0, {"semantic": Removed(version, at)})
 
+    read_back: list[dict[str, Any]] = []
+
     async def kept() -> list[Any]:
-        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_versions"))
+        tables = (clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals"))
+        ch = clickhouse_local.KeptCH(tmp_path, *tables)
         ch.create(*(_insert("memory_versions", r) for r in rows))
         for exported in ("2026-03-02T00:00:00+00:00", "2026-03-03T00:00:00+00:00"):
             for mid, version in ((_N, 6), (_M, 2)):
@@ -4649,6 +4711,10 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
                     trace="restore-carry:2026-03-02T00:00:00+00:00@redaction//",
                     ch=ch,
                 )
+        # The export's read of the copy's deletes takes the one kept below the head.
+        marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        for r in await ch.query_all(restore_carry._DELETES, marks):
+            read_back.append(restore_carry._delete_entry("o", dict(r), True))
         return await ch.query_all(read)
 
     got = [(r["memory_id"], int(r["version"]), str(r["created_at"])) for r in asyncio.run(kept())]
@@ -4659,6 +4725,8 @@ def test_the_history_rows_an_apply_keeps_are_written_once_in_their_memory_s_life
         ("00000000-0000-0000-0000-00000000000f", 8, "2026-03-01 00:00:00"),
         (_N, 14, "2026-02-01 00:00:00"),
     ]
+    # It names the delete of v20 that checked v10, not its own version.
+    assert (20, 10) in {(int(e["version"]), e["checked"]) for e in read_back}, read_back
 
 
 _SHARED = ("shared", "shared_versions")  # the shared copies a redaction scrubbed

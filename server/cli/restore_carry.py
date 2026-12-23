@@ -1174,6 +1174,7 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
     successor known (`_earliest`): a carried 0, none then, never reaches past a later
     promotion the copy's shared history holds of the copy's key (`_SHARED_KEY_VERSIONS`),
     fresh text promoted since among them."""
+    from server.core.ch_stream import stream_rows
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_redaction
     from server.memory.domain.promotion_source import promotion_source
@@ -1195,8 +1196,8 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
         key = (str(r[c]) for c in ("agent", "user_id", "session_id", "memory_key"))
         source = (str(r["namespace"]), promotion_source(org, str(r["namespace"]), *key))
         carried.extend((source, str(k), int(v), int(after)) for k, v, after in redaction.shared)
-    # The whole audit log's: the rows are an apply's, one a redaction.
-    for r in await ch.query_all(_APPLY_SHARED, params={"org": org}):
+    # The whole audit log's, streamed: a read under the read limit could fail the export.
+    async for r in stream_rows(ch, _APPLY_SHARED, {"org": org}):
         source = (str(r["namespace"]), str(r["source"]))
         named = json.loads(r["shared"])  # as `_redacted` wrote it
         carried.extend((source, str(k), int(v), int(after)) for k, v, after in named)
@@ -1276,7 +1277,9 @@ def _delete_entry(
     key's, stay. One that is not `proven` says so (`_proofs`)."""
     from server.memory.domain.delete_marks import (
         delete_version_checked,
+        restore_carry_copied,
         restore_carry_delete,
+        restore_carry_head_cleared,
         restore_carry_removed,
     )
 
@@ -1284,6 +1287,8 @@ def _delete_entry(
     r["checked"] = delete_version_checked(trace)
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
+    if restore_carry_head_cleared(trace):
+        r["head_cleared"] = restore_carry_copied(trace)  # the head a clear removed first
     if (removed := restore_carry_removed(trace)) is not None:
         if removed:
             at = max(d.at for d in removed.values())
@@ -2872,9 +2877,10 @@ def _removing(run: _Apply, e: dict[str, Any]) -> AbstractAsyncContextManager[Any
     memory_id, checked = str(e["memory_id"]), e.get("checked")
     if (key := identity_key(e)) in run.newest:
         memory_id, checked = run.newest_rows[key][0], run.newest[key][1]
-    path, body = "memory.delete", dict[str, Any](ids=[memory_id])
+    body: dict[str, Any] = {"ids": [memory_id]}
+    path = "memory.delete"
     if checked is not None:
-        path, body = "memory.delete_version", body | {"version": int(checked)}
+        path, body["version"] = "memory.delete_version", int(checked)
     return governance_journal.removal(
         path,
         org=str(e["org"]),
@@ -3261,18 +3267,29 @@ def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[s
 
 
 def _removals_of_keys(path: Path) -> dict[tuple[str, ...], list[tuple[int, bool]]]:
-    """The version of each delete of each key the record proves, ascending, with whether a
-    clear's, which names no type it removed (`_removed_types`): the first above a copy's
-    head is the removal of that head (`_carried`)."""
+    """The newest version each delete of each key the record proves removed (`_removed`),
+    ascending, with whether a clear's, which names no type it removed (`_removed_types`):
+    the first that removed a copy's head is its removal (`_head_cleared`). An entry of an
+    apply's tombstone whose trace names a clear as the first removal of the head it was
+    written over (`head_cleared`) adds that clear, first among those of its version."""
     from server.memory.store.rows import identity_key
 
     removals: dict[tuple[str, ...], list[tuple[int, bool]]] = {}
     for e in _read(path, "memory_delete"):
-        if not e.get("unproven"):
-            removals.setdefault(identity_key(e), []).append(
-                (int(e["version"]), not _removed_types(e))
-            )
-    return {key: sorted(v) for key, v in removals.items()}
+        if e.get("unproven"):
+            continue
+        held = removals.setdefault(identity_key(e), [])
+        held.append((_removed(e), not _removed_types(e)))
+        if e.get("head_cleared"):
+            held.append((int(e["head_cleared"]), True))
+    return {key: sorted(v, key=lambda r: (r[0], not r[1])) for key, v in removals.items()}
+
+
+def _head_cleared(run: _Apply, key: tuple[str, ...], copied: int) -> bool:
+    """Whether the first of the record's proven deletes of `key` that removed the copy's
+    head at version `copied` is a clear's, which left its own type's records and the
+    summaries built from it (`_removals_of_keys`)."""
+    return next((clear for removed, clear in run.removals.get(key, []) if removed >= copied), False)
 
 
 def _later(a: Removed | None, b: Removed | None) -> Removed:
@@ -3307,13 +3324,17 @@ def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
     types of the rows its deletes of the key removed, each with the last that removed one
     of it, which bound what the carry retires and which that export names the delete by
     (`_delete_entry`), and that head, whose text the tombstone holds, which a redaction of
-    it scrubs (`redaction._carried_over`). A later delete of the key is skipped once the
-    first is carried, so its version would be lost."""
+    it scrubs (`redaction._carried_over`), with whether a clear removed it first
+    (`_head_cleared`), which that export carries too. A later delete of the key is skipped
+    once the first is carried, so its version would be lost."""
     from server.memory.domain.delete_marks import restore_carry_trace
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
-    return restore_carry_trace(run.record, *run.newest[key], copied, run.deleted[key][1])
+    cleared = bool(copied) and _head_cleared(run, key, copied)
+    return restore_carry_trace(
+        run.record, *run.newest[key], copied, run.deleted[key][1], head_cleared=cleared
+    )
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
@@ -3520,12 +3541,11 @@ async def _unproven_rows(
     found = await count(derived)
     if found and (floor := _floor(run, e, derived)) is not None:
         found -= await count(floor)
-    retired = 0
-    if summarized:
-        async with _removing(run, e):
-            retired = await memory_repo.retire_tombstoned_dependents(
-                key[0], key[1], key[5], ch=run.ch, apply=run.apply
-            )
+    # Tombstones of search rows alone, as that summary's own tombstone retired them: no
+    # removal the guard watches, and no record of the delete this entry leaves.
+    retired = summarized and await memory_repo.retire_tombstoned_dependents(
+        key[0], key[1], key[5], ch=run.ch, apply=run.apply
+    )
     done = f"{ISSUED if run.apply else WOULD}, {_SUMMARY_ROWS}" if retired else ""
     if found <= 0:
         return done or left
@@ -3611,11 +3631,11 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     # them may be of another type.
     before, types = run.deleted[identity_key(e)]
     cleared = _cleared_only(run, identity_key(e))
-    # The first removal above the copy's head, which an earlier apply's tombstone names: a
-    # clear's left the head's own type's records and the summaries built from it.
+    # The copy's head, which an earlier apply's tombstone names: when a clear removed it
+    # first, its own type's records and the summaries built from it stay.
     copied = restore_carry_copied(head.source_trace) if finish else int(head.version)
-    above = (clear for v, clear in run.removals.get(identity_key(e), []) if v > (copied or 0))
-    own = {"cleared": cleared, "own_type": copied is None or not next(above, False)}
+    own_type = copied is None or not _head_cleared(run, identity_key(e), copied)
+    own = {"cleared": cleared, "own_type": own_type}
     async with _removing(run, e):
         if finish:
             await handlers.retire_tombstoned(head, before=before, types=types, **own)
@@ -3863,14 +3883,15 @@ async def _scrub_beside(
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
     run.taken.update(("record", *key, r) for r in records)  # a later entry's are gone
-    removal = redaction_removal(org, target, memory_id, version) if run.apply else nullcontext()
-    async with removal:
-        removed = await _key_caches(run, org, target.memory_key)
-        if held["applied"] and not (quotes or terms or records) and not removed:
-            await _keep_history(run, e, held, target)  # an earlier run stopped before it
-            return "skipped: the copy's head, whose text the store's head still serves"
-        if not run.apply:
-            return f"{WOULD}, {_VALUE_KEPT}"
+    # Counted first: a run again that finds nothing to clear writes no record.
+    removed = await _key_caches(run, org, target.memory_key, count=True)
+    if held["applied"] and not (quotes or terms or records) and not removed:
+        await _keep_history(run, e, held, target)  # an earlier run stopped before it
+        return "skipped: the copy's head, whose text the store's head still serves"
+    if not run.apply:
+        return f"{WOULD}, {_VALUE_KEPT}"
+    async with redaction_removal(org, target, memory_id, version):
+        await _key_caches(run, org, target.memory_key)
         await _redacted(e)
         if records:
             await _purge_records(run, key, records, record_schemas(target))
@@ -4068,12 +4089,13 @@ def _taken_by(e: dict[str, Any]) -> tuple[tuple[str, ...], ...]:
     return ("derived", *key), ("shared", *key, sha), ("suggestions", *key, str(e["memory_id"]), sha)
 
 
-async def _key_caches(run: _Apply, org: str, memory_key: str) -> bool:
+async def _key_caches(run: _Apply, org: str, memory_key: str, *, count: bool = False) -> bool:
     """The cached answers and precedents of `memory_key` deleted, as `memory.redact`
-    deletes them, or in a dry run counted: whether there were any. False for a key an
-    earlier entry of this run cleared, or would have, its redaction call included. The
-    apply deleted with such a key every row that also names it; the dry run counted them
-    there, and leaves them out here."""
+    deletes them, or in a dry run, or with `count`, counted: whether there were any. False
+    for a key an earlier entry of this run cleared, or would have, its redaction call
+    included. The apply deleted with such a key every row that also names it; the dry run
+    counted them there, and leaves them out here. A `count` of the apply's names the key
+    cleared for no later entry: the delete that follows does."""
     import server.memory.store as memory_repo
 
     if (org, memory_key) in run.cleared_keys:
@@ -4084,11 +4106,12 @@ async def _key_caches(run: _Apply, org: str, memory_key: str) -> bool:
         memory_repo.delete_code_answers_by_key,
         memory_repo.delete_ask_precedents_by_key,
     )
+    apply = run.apply and not count
     found = [
-        await delete(org, memory_key, apply=run.apply, besides=besides, ch=run.ch)
-        for delete in deletes
+        await delete(org, memory_key, apply=apply, besides=besides, ch=run.ch) for delete in deletes
     ]
-    run.cleared_keys.add((org, memory_key))
+    if apply or not run.apply:
+        run.cleared_keys.add((org, memory_key))
     return any(found)
 
 
