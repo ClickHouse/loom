@@ -1351,12 +1351,16 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 
 `bench/search_speed.py` compares builds on the same data, offline: `load` writes memory
 namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `proxy` adds a
-network round trip in front of it, and `measure` sends the same requests to each server and
-prints each stage's p50 and p99 with the statements a request sent and how many of them ran
-one after another. Run each server from its own checkout, with its `LOOM_CH_PORT` on the
-proxy, the fake embedder and the workers off:
+network round trip in front of it (each direction's wait rounded up to a whole millisecond),
+and `measure` sends the same requests to each server as the measurement reader
+`latency-bench` and prints the build that answered, each stage's p50 and p99, the wall's
+paired difference from the first server, and the statements a request sent with how many of
+them ran one after another. Run each server from its own checkout, with its `LOOM_CH_PORT`
+on the proxy:
 
 ```bash
+export LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
+    LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471

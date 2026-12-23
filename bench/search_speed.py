@@ -3,32 +3,37 @@
 Offline and free: the fake embedder, a ClickHouse and servers of your own. Three steps:
 
 `load` writes memory namespaces of the sizes asked into the harness's ClickHouse, keys,
-versions and two vectors each, as `bench/scale_load.py` shapes them, under the org
+versions and two random vectors each, as `bench/scale_load.py` shapes them, under the org
 `scale-speed`:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load --sizes 10000,80000,340000
 
 `proxy` puts a network round trip in front of that ClickHouse: each request and each
 response waits `--rtt-ms / 2` before its first byte goes on, and a new connection waits
-`--connect-ms` (a TLS handshake) before its first byte. Point a server's `LOOM_CH_PORT` at
-`--listen`:
+`--connect-ms` (a TLS handshake) before its first byte. The event loop sleeps whole
+milliseconds, so each half is rounded up to one: model a round trip of 2 ms or more. Point a
+server's `LOOM_CH_PORT` at `--listen`:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \\
-        --target 127.0.0.1:18471 --rtt-ms 1.7 --connect-ms 40
+        --target 127.0.0.1:18471 --rtt-ms 2 --connect-ms 40
 
 `measure` sends the same requests to each `--base-url` in turn, in a shuffled order per
-request, and prints, per server: the client wall, each stage the answer reports
-(`retrieval_work.stage_ms` or `stage_ms`) at p50 and p99, and the ClickHouse statements the
-request sent (`system.query_log` of the ClickHouse `--env` names, joined by the
-`x-request-id` its answer carries) with the longest chain of them that ran one after
-another:
+request, as the measurement reader `latency-bench`, which no served row or recall credit
+follows. It prints, per server: the build that answered, the client wall and its paired
+difference from the first server, each stage `retrieval_work.stage_ms` reports at p50 and
+p99, and the ClickHouse statements each request sent (`system.query_log` of the ClickHouse
+`--env` names, joined by the `x-request-id` its answer carries) with the longest chain of
+them that ran one after another:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \\
         --namespace speed-80000 --n 60 \\
         --base-url http://127.0.0.1:7872 --base-url http://127.0.0.1:7871
 
-Run the servers with the fake embedder and the workers off, so the clocks measure Loom's own
-time, and warm each with a few requests first (`--warm`).
+Run each server from its own checkout with its `LOOM_CH_PORT` on the proxy and
+`LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off LOOM_EMBEDDING_MODEL=fake-ngram-3072
+LOOM_EMBEDDING_DIM=3072`, so the clocks measure Loom's own time on the loaded vectors, and
+warm each with a few requests first (`--warm`). Below 563 requests a server's p99 is its
+slowest request (`scale_load.bounded_samples`), and the report names it `max`.
 """
 
 from __future__ import annotations
@@ -43,12 +48,14 @@ from typing import Any
 
 import httpx
 
+from bench._gate import measurement_fields
 from bench.scale_load import (
     EMBED_DIM,
-    EMBED_MODEL,
+    WORDS,
     _insert_keys,
     _key_cte,
     _pct,
+    bounded_samples,
     ch_client,
     flush_logs,
     harness_env,
@@ -56,11 +63,9 @@ from bench.scale_load import (
 )
 
 ORG = "scale-speed"
-WORDS = (
-    "alpha amber anchor apple arch atlas audit autumn badge basil beacon berry birch bridge "
-    "bronze cabin canal candle canyon carbon cedar chalk cherry cipher citrus cliff cloud "
-    "cobalt comet copper coral cotton crane crystal delta desert dial dune eagle echo ember"
-).split()
+# A measurement reader: no served row and no recall credit follow its reads, so a request's
+# statements are the ones its answer waited for.
+CONSUMER = "latency-bench"
 
 
 def serial_depth(spans: list[tuple[float, float]]) -> int:
@@ -78,41 +83,53 @@ def serial_depth(spans: list[tuple[float, float]]) -> int:
 # --- load ---------------------------------------------------------------------------
 
 
-def _keys_sql(namespace: str, start: int, count: int) -> str:
+# The memory id of a key, drawn from its namespace and its key.
+_ID_OF_KEY = (
+    "reinterpretAsUUID(reverse(unhex(substring("
+    "hex(MD5(concat(namespace, '/', memory_key))), 1, 32))))"
+)
+
+
+def keys_sql(namespace: str, start: int, count: int) -> str:
     """`scale_load`'s keys of one namespace of the harness's org: 1 to 4 versions a key over
-    12 months, one agent."""
-    keys = _key_cte("single", 1, 1, 12, start, count, 1, 0, org_name=ORG)
-    return f"SELECT * REPLACE ('{namespace}' AS namespace) FROM ({keys})"
+    12 months, one agent. The memory id is drawn from the namespace and the key: the one
+    `_key_cte` draws from the org and the key number would repeat in every namespace."""
+    keys = _key_cte(
+        "single",
+        tenants=1,
+        orgs=1,
+        months=12,
+        start=start,
+        count=count,
+        agents=1,
+        users=0,
+        org_name=ORG,
+    )
+    named = f"SELECT * REPLACE ('{namespace}' AS namespace) FROM ({keys})"
+    return f"SELECT * REPLACE ({_ID_OF_KEY} AS memory_id) FROM ({named})"
 
 
-def _embeddings_sql(keys: str) -> str:
-    """The head vectors of `keys`, as `scale_load` writes them but with a key vector of its
-    own for every row, as a memory written with a key carries."""
-    vector = f"arrayMap(j -> toBFloat16(randNormal(0, 1)), range({EMBED_DIM}))"
-    return f"""
-        INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, scope, content_excerpt, embedding_model, embedding_dim,
-            embedding, created_at, version, status, memory_key_embedding,
-            memory_key_embedding_dim, last_reinforced_at, source_class, content_sha256)
-        SELECT org, namespace, agent, user_id, session_id, memory_key, 'semantic', 'private',
-            concat('"', text, '" (#', memory_key, ')'), '{EMBED_MODEL}', {EMBED_DIM},
-            {vector}, created_at + nversions * 60,
-            toUInt64(toUnixTimestamp(created_at)) * 1000000000 + nversions * 1000,
-            'active', {vector}, {EMBED_DIM}, created_at + nversions * 60, 'asserted',
-            lower(hex(SHA256(concat('"', text, '"'))))
-        FROM ({keys})
-        """
+# A key vector of its own for every row, as a memory written with a key carries: the
+# expression text differs from `RANDOM_VECTOR`'s, so ClickHouse draws it apart.
+KEY_VECTOR = (
+    "arrayMap(j -> toBFloat16(randNormal(0, 1, cityHash64(memory_key, j, 'key'))), "
+    f"range({EMBED_DIM}))"
+)
 
 
-def load(args: argparse.Namespace) -> None:
-    ch = ch_client(harness_env(args.env))
+def load(args: argparse.Namespace, ch: Any = None) -> None:
+    """Load the namespaces of `args.sizes`. `ch`: the client of a ClickHouse the caller
+    started, in place of the one the env file names."""
+    ch = ch or ch_client(harness_env(args.env))
     own_stores(ch)
     for size in (int(s) for s in args.sizes.split(",")):
         namespace = f"speed-{size}"
         for start in range(0, size, args.batch):
-            keys = _keys_sql(namespace, start, min(args.batch, size - start))
-            _insert_keys(ch, keys, vectors=False)
-            ch.command(_embeddings_sql(keys), settings={"max_insert_threads": 8})
+            _insert_keys(
+                ch,
+                keys_sql(namespace, start, min(args.batch, size - start)),
+                key_vector=KEY_VECTOR,
+            )
         print(f"loaded {namespace}", flush=True)
 
 
@@ -141,7 +158,7 @@ async def _pipe(
                 await asyncio.sleep(half_rtt_s)
             writer.write(data)
             await writer.drain()
-    except (ConnectionError, asyncio.CancelledError):
+    except ConnectionError:
         pass
     finally:
         writer.close()
@@ -174,6 +191,7 @@ def proxy(args: argparse.Namespace) -> None:
 
 @dataclass
 class Timings:
+    build: str = ""
     walls: list[float] = field(default_factory=list)
     stages: dict[str, list[float]] = field(default_factory=dict)
     statements: list[int] = field(default_factory=list)
@@ -181,12 +199,14 @@ class Timings:
     request_ids: list[str] = field(default_factory=list)
 
 
-def _payload(op: str, args: argparse.Namespace, query: str, rnd: random.Random) -> dict[str, Any]:
-    base: dict[str, Any] = {"org": args.org, "namespace": args.namespace}
-    if op in ("memory.search", "context.pack"):
+def payload(op: str, args: argparse.Namespace, query: str, rnd: random.Random) -> dict[str, Any]:
+    base: dict[str, Any] = {"org": args.org, "namespace": args.namespace, "consumer": CONSUMER}
+    if op == "memory.search":
+        base |= measurement_fields(op)
+        base |= {"agent": args.agent, "query": query, "top_k": args.top_k}
+        base["namespace_scope"] = "this"
+    elif op == "context.pack":
         base |= {"agent": args.agent, "query": query}
-        if op == "memory.search":
-            base["top_k"] = args.top_k
     elif op == "memory.get":
         base |= {"agent": args.agent, "memory_key": f"k/{rnd.randrange(args.keys)}"}
     else:
@@ -195,39 +215,45 @@ def _payload(op: str, args: argparse.Namespace, query: str, rnd: random.Random) 
     return base | extra
 
 
-def _stage_ms(answer: dict[str, Any]) -> dict[str, float]:
-    work = answer.get("retrieval_work") or {}
-    stages = work.get("stage_ms") or answer.get("stage_ms") or {}
+def stage_ms(answer: dict[str, Any]) -> dict[str, float]:
+    """The stage clock an answer carries in `retrieval_work.stage_ms`."""
+    stages = (answer.get("retrieval_work") or {}).get("stage_ms") or {}
     return {str(k): float(v) for k, v in stages.items() if isinstance(v, int | float)}
 
 
-def _statements(ch: Any, op: str, request_ids: list[str]) -> dict[str, list[Any]]:
-    """Each request's statements as (start, end) seconds, from the harness's query log."""
-    flush_logs(ch, log="query_log")
+def statements(
+    ch: Any, op: str, request_ids: list[str], *, log: str = "system.query_log"
+) -> dict[str, list[tuple[float, float]]]:
+    """Each request's statements as (start, end) seconds, from the harness's query log, both
+    ends on the log's microsecond clocks."""
+    if log == "system.query_log":
+        flush_logs(ch, log="query_log")
     rows = ch.query(
         "SELECT splitByChar(' ', log_comment)[2] AS rid, "
         "toUnixTimestamp64Micro(query_start_time_microseconds) / 1e6 AS s, "
-        "s + query_duration_ms / 1e3 AS e FROM system.query_log "
+        f"toUnixTimestamp64Micro(event_time_microseconds) / 1e6 AS e FROM {log} "
         "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
         "AND startsWith(log_comment, {prefix:String}) AND rid IN {ids:Array(String)}",
         parameters={"prefix": f"{op} ", "ids": request_ids},
     ).result_rows
-    spans: dict[str, list[Any]] = {}
+    spans: dict[str, list[tuple[float, float]]] = {}
     for rid, start, end in rows:
         spans.setdefault(rid, []).append((float(start), float(end)))
     return spans
 
 
-async def _measure(args: argparse.Namespace) -> dict[str, Timings]:
+def _measure(args: argparse.Namespace) -> dict[str, Timings]:
     rnd = random.Random(args.seed)
     queries = [" ".join(rnd.sample(WORDS, 5)) for _ in range(args.n + args.warm)]
     out = {url: Timings() for url in args.base_url}
-    async with httpx.AsyncClient(timeout=120) as client:
+    with httpx.Client(timeout=120) as client:
+        for url, t in out.items():
+            t.build = str(client.get(f"{url}/v1/health").json().get("build_commit") or "")
         for i, query in enumerate(queries):
-            payload = _payload(args.op, args, query, rnd)
+            body = payload(args.op, args, query, rnd)
             for url in rnd.sample(args.base_url, len(args.base_url)):
                 t0 = time.perf_counter()
-                answer = await client.post(f"{url}/v1/{args.op}", json=payload)
+                answer = client.post(f"{url}/v1/{args.op}", json=body)
                 wall = (time.perf_counter() - t0) * 1000
                 answer.raise_for_status()
                 if i < args.warm:
@@ -235,23 +261,34 @@ async def _measure(args: argparse.Namespace) -> dict[str, Timings]:
                 t = out[url]
                 t.walls.append(wall)
                 t.request_ids.append(answer.headers.get("x-request-id", ""))
-                for stage, ms in _stage_ms(answer.json()).items():
+                for stage, ms in stage_ms(answer.json()).items():
                     t.stages.setdefault(stage, []).append(ms)
     if args.env:
         ch = ch_client(harness_env(args.env))
         for t in out.values():
-            spans = _statements(ch, args.op, t.request_ids)
+            spans = statements(ch, args.op, t.request_ids)
             t.statements = [len(spans.get(r, [])) for r in t.request_ids]
             t.depths = [serial_depth(spans.get(r, [])) for r in t.request_ids]
     return out
 
 
 def report(op: str, results: dict[str, Timings]) -> str:
-    """A markdown table per server: wall, statements, serial depth and each stage."""
+    """A markdown table per server: its build, wall, the wall's paired difference from the
+    first server, statements, serial depth and each stage."""
     lines: list[str] = []
+    first = next(iter(results.values()), None)
     for url, t in results.items():
-        lines += [f"{op} at {url}, {len(t.walls)} requests", "", "| | p50 | p99 |", "|---|---|---|"]
+        tail = "p99" if len(t.walls) >= bounded_samples(0.99) else "max"
+        lines += [
+            f"{op} at {url}, build {t.build or 'unknown'}, {len(t.walls)} requests",
+            "",
+            f"| | p50 | {tail} |",
+            "|---|---|---|",
+        ]
         rows = [("wall ms", t.walls)]
+        if first is not None and t is not first:
+            paired = [b - a for a, b in zip(first.walls, t.walls, strict=True)]
+            rows += [("wall minus the first server's ms", paired)]
         if t.statements:
             rows += [("statements", [float(x) for x in t.statements])]
             rows += [("serial depth", [float(x) for x in t.depths])]
@@ -264,7 +301,7 @@ def report(op: str, results: dict[str, Timings]) -> str:
 
 
 def measure(args: argparse.Namespace) -> None:
-    print(report(args.op, asyncio.run(_measure(args))))
+    print(report(args.op, _measure(args)))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -278,7 +315,7 @@ def main(argv: list[str] | None = None) -> None:
     px = sub.add_parser("proxy", help="a round trip in front of a ClickHouse")
     px.add_argument("--listen", type=int, required=True)
     px.add_argument("--target", required=True, help="host:port of the ClickHouse HTTP port")
-    px.add_argument("--rtt-ms", type=float, default=1.7)
+    px.add_argument("--rtt-ms", type=float, default=2.0)
     px.add_argument("--connect-ms", type=float, default=40.0)
     px.set_defaults(fn=proxy)
     me = sub.add_parser("measure", help="paired requests to each server")

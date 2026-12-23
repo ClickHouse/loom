@@ -211,11 +211,24 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
+# A random unit-variance vector of each key, every element drawn on its own. `randNormal`'s
+# last argument is ignored: naming the row's key and the element there makes ClickHouse draw
+# for each of them, where `range` alone is one constant array, drawn once for a whole block.
+RANDOM_VECTOR = (
+    f"arrayMap(j -> toBFloat16(randNormal(0, 1, cityHash64(memory_key, j))), range({EMBED_DIM}))"
+)
+# The same constant key vector for every key.
+CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
+
+
+def _insert_keys(
+    ch: Any, keys: str, *, vectors: bool = True, key_vector: str = CONSTANT_KEY_VECTOR
+) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
     keeps each key's head alone), and, with `vectors`, the head's vectors into
-    `loom.memory_embeddings`."""
+    `loom.memory_embeddings`: a random content vector and `key_vector`, SQL of its own
+    expression text (a copy of `RANDOM_VECTOR` would be computed once for both)."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -241,11 +254,11 @@ def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
             memory_key_embedding_dim, last_reinforced_at, source_class, content_sha256)
         SELECT org, namespace, agent, user_id, session_id, memory_key, 'semantic', 'private',
             concat('"', text, '" (#', memory_key, ')'), '{EMBED_MODEL}', {EMBED_DIM},
-            arrayMap(j -> toBFloat16(randNormal(0, 1)), range({EMBED_DIM})),
+            {RANDOM_VECTOR},
             created_at + nversions * 60,
             toUInt64(toUnixTimestamp(created_at)) * 1000000000 + nversions * 1000,
             'active',
-            arrayWithConstant({EMBED_DIM}, toBFloat16(0.01)), {EMBED_DIM},
+            {key_vector}, {EMBED_DIM},
             created_at + nversions * 60, 'asserted',
             lower(hex(SHA256(concat('"', text, '"'))))
         FROM ({keys})
