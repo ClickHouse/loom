@@ -442,7 +442,9 @@ async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> l
             accepted_types = {n.lower() for n in ont.get("entity_type", [])}
             # Each name in both stored-form readings: a tune draft is the stored form
             # already (`found_by`), which stemming again would change (`find_by`), and a
-            # registered name may be the verb as said (`founded_by`, `owns`).
+            # registered name may be the verb as said (`founded_by`, `owns`). A draft whose
+            # stored form stems again also accepts that second stem: an accepted `found_by`
+            # accepts `found by` (located), stored as `find_by`.
             accepted_verbs = {
                 form
                 for n in ont.get("relation_verb", [])

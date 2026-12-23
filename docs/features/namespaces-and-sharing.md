@@ -2144,8 +2144,8 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   (letters, digits, `_`, `.` and `-`) is not drafted, so a verb in another script gets no
   draft. The evidence cites the rows. The name is the stemmed form triples store
   (`managed by` is stored as `manag_by`, and `founded by` as `found_by`, from a point
-  write and from extraction alike). A row an older build's extraction stored keeps the
-  verb stemmed twice (`find_by`), so a registered name blocks the draft of each form: a
+  write and from extraction alike). Stored triples can also hold a verb stemmed twice
+  (`find_by` for `founded by`), so a registered name blocks the draft of each form: a
   registered `founded_by` keeps both `found_by` and `find_by` from being drafted. A seed
   relation's own name, such as `member_of`, is not drafted: rejecting it would retire the
   relation for links. Extraction reads only the namespace's own entries, so `member_of` is
@@ -2158,7 +2158,9 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   compares the form triples store a fact's verb in with each accepted name, taken as
   written and stemmed, and an `ontology_warnings` entry names that form: an accepted draft
   `manag_by` or `found_by`, or a registered `founded_by`, draws no entry for `managed by`
-  or `founded by`, while an accepted `find_by` still draws one for `founded by`.
+  or `founded by`, while an accepted `find_by` still draws one for `founded by`. A name
+  whose stored form stems again also accepts that second stem: an accepted `found_by`
+  draws no entry for `found by` (located), which triples store as `find_by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads

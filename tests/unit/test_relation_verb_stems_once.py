@@ -116,6 +116,18 @@ def test_parse_keeps_the_verb_as_written_and_drops_one_that_stores_as_nothing() 
         assert _extracted(("acme", verb, "ann")) == [[]], verb
 
 
+def test_parse_drops_a_triple_by_its_canonical_ends_as_a_point_write_refuses_it() -> None:
+    # `the x` is `x` once canonical and `!!` is nothing: a point write refuses both.
+    for refused in (("the x", "owns", "ann"), ("acme", "owns", "!!")):
+        with pytest.raises(ValueError):
+            _stated(refused)
+        assert _extracted(refused) == [[]], refused
+    # `I` is `user` once canonical: a point write takes it, and so does the parser.
+    kept = ("I", "owns", "ann")
+    assert _extracted(kept) == [[("i", "owns", "ann")]]
+    assert _stated(kept) == [[kept]]
+
+
 def test_a_fact_without_a_relation_list_keeps_its_derived_operands() -> None:
     reply = {
         "facts": [
@@ -186,12 +198,17 @@ async def test_the_backfill_keeps_verbs_as_written_and_one_triple_per_stored_ver
             {"i": 0, "s": "acme", "v": "founded_by", "o": "ann"},  # stored as the one above
             {"i": 0, "s": "acme", "v": "is", "o": "company"},  # a copula stores as nothing
             {"i": 0, "s": "acme", "v": "employs", "o": "bob"},
+            {"i": 1, "s": "the x", "v": "owns", "o": "ann"},  # `x` once canonical
         ]
     )
-    facts = [ExtractedFact("k", "Acme was founded by Ann.", entities=["acme", "ann"])]
+    facts = [
+        ExtractedFact("k", "Acme was founded by Ann.", entities=["acme", "ann"]),
+        ExtractedFact("k2", "The X owns Ann.", entities=["x", "ann"]),
+    ]
     out, _, gained = await _backfill_relations(facts, client=client)
     assert gained == 1
     assert out[0].relations == [("acme", "founded by", "ann"), ("acme", "employs", "bob")]
+    assert out[1].relations == []
 
 
 @pytest.mark.asyncio
@@ -251,9 +268,18 @@ async def test_an_accepted_name_accepts_each_verb_stored_as_it(
 
 @pytest.mark.asyncio
 async def test_an_unaccepted_verb_warns_once_under_its_stored_form() -> None:
-    # `find_by` is `founded by` stemmed twice, as an older build's extraction stored it.
+    # `find_by` is `founded by` stemmed twice.
     warnings = await _warnings(["find_by"], "founded by", "Managed  By", "managed_by")
     assert warnings == [
         "relation_verb:found_by not in accepted ontology",
         "relation_verb:manag_by not in accepted ontology",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_draft_also_accepts_its_own_second_stem() -> None:
+    # `found by` (located) is stored as `find_by`, the stem of an accepted `found_by`.
+    assert await _warnings(["found_by"], "found by") == []
+    assert await _warnings(["manag_by"], "found by") == [
+        "relation_verb:find_by not in accepted ontology"
     ]

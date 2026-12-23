@@ -221,9 +221,9 @@ async def extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
 
 def _spelled(kind: str, name: str) -> set[str]:
     """A registered name in every form a draft can spell it: a verb as written, as triples
-    store it (`founded_by` is `found_by`) and stemmed twice (`find_by`), as rows an older
-    build's extraction stored keep it; a type as its words (`Billing Service` and
-    `billing_service` are both `billing service`)."""
+    store it (`founded_by` is `found_by`) and stemmed twice (`find_by`), a form stored
+    triples can also hold; a type as its words (`Billing Service` and `billing_service` are
+    both `billing service`)."""
     if kind != "relation_verb":
         return {_words(name)}
     once = lemma_relation(name)
@@ -292,9 +292,10 @@ async def _verb_drafts(
                     "here with an ontology warning for each verb it uses that is not accepted. "
                     "It compares the form triples store each verb in with every accepted name, "
                     "taken as written and stemmed, so accepting this draft ends the warning for "
-                    "each verb stored as it. A row an older build's extraction stored can hold "
-                    "a verb stemmed twice (`find_by` for `founded by`): accepting that form "
-                    "leaves the warning for `founded by`, which extraction stores as `found_by`."
+                    "each verb stored as it or as its stem (accepting `found_by` also accepts "
+                    "`found by`, stored as `find_by`). Stored triples can also hold a verb "
+                    "stemmed twice (`find_by` for `founded by`): accepting that form leaves the "
+                    "warning for `founded by`, which extraction stores as `found_by`."
                 ),
                 refs=_VERB_REFS,
             )

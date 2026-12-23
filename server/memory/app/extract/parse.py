@@ -18,7 +18,7 @@ from server.memory.app.extract.models import (
 from server.memory.app.extract.scope_parse import parse_scope
 from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
-from server.memory.domain.graph_quality import lemma_relation
+from server.memory.domain.graph_quality import canonical_entity_text, lemma_relation
 from server.memory.domain.search_text import canonicalize_verb
 
 
@@ -38,15 +38,21 @@ def reply_payload(text: str) -> dict[str, Any]:
 
 
 def relation_triple(rel: dict[str, Any]) -> tuple[str, str, str] | None:
-    """One `{"s", "v", "o"}` relation of a reply as a triple, or None where a point write
-    refuses it: a subject under two characters, no object, or a verb whose stored form is
-    under two (a copula stores as nothing). The subject and object are lower-cased; the
-    verb is kept as written, whitespace normalised, since the triple writer stems it once,
-    as it does a point write's, and a stem stemmed again can change (found -> find)."""
+    """One `{"s", "v", "o"}` relation of a reply as a triple, or None where the triple
+    writer drops it, as a point write refuses it: a subject under two characters or no
+    object once canonical (articles, possessives and punctuation dropped: `the x` is `x`),
+    or a verb whose stored form is under two (a copula stores as nothing). The subject and
+    object are lower-cased; the verb is kept as written, whitespace normalised, since the
+    triple writer stems it once, as it does a point write's, and a stem stemmed again can
+    change (found -> find)."""
     s = str(rel.get("s", "")).strip().lower()
     v = " ".join(str(rel.get("v", "")).split())
     o = str(rel.get("o", "")).strip().lower()
-    if len(s) < 2 or not o or len(lemma_relation(v)) < 2:
+    if (
+        len(canonical_entity_text(s)) < 2
+        or not canonical_entity_text(o)
+        or len(lemma_relation(v)) < 2
+    ):
         return None
     return s, v, o
 
@@ -277,8 +283,6 @@ def _parse_entity_types(raw_types: object, entities: list[str]) -> dict[str, str
     namespace's accepted types."""
     if not isinstance(raw_types, dict):
         return {}
-    from server.memory.domain.graph_quality import canonical_entity_text
-
     named = {canonical_entity_text(e) for e in entities}
     out: dict[str, str] = {}
     for raw_entity, raw_type in raw_types.items():
