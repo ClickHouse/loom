@@ -471,3 +471,7 @@ class CodeAskOutput(AudienceEcho):
     # Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1
     # unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS).
     as_of: dict[str, Any] = Field(default_factory=dict)
+    # Off the wire: the namespace whose index the citations' units are in, when the answer
+    # is a cached copy of another namespace's (`AskResult.reused_from`); "" for the
+    # namespace read. Its read receipts are filed there.
+    _cited_namespace: str = PrivateAttr(default="")

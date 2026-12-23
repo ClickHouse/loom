@@ -585,6 +585,29 @@ def test_under_a_budget_the_kept_items_commit_once_at_the_flush(stored: SimpleNa
     assert [_keys(rows) for _, rows in stored.committed] == [["a"]]
 
 
+def test_under_a_budget_a_held_read_an_older_release_serves_unreceipted_queues(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot's held answer of memory.timeline commits its receipts at the
+    flush while an older process is live, which serves the op with none, or when it does
+    not once every live process receipts it."""
+    op, timeline, answer = _timeline(monkeypatch)
+    bot = auth_shapes("b1")["own"]
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+
+    async def go() -> None:
+        assert await op(timeline) is answer
+        await rr.flush_deferred(answer.model_dump(mode="json"))
+
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
+    _budgeted(bot, go)
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION)
+    _budgeted(bot, go)
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    assert len(stored.queued) == 1 and stored.refused == []
+
+
 def test_under_a_budget_a_flush_whose_receipts_are_not_stored_raises(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

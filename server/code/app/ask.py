@@ -198,7 +198,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         retrieval_risk=ask_risk,
         consumer=input.consumer,
     )
-    return CodeAskOutput(
+    out = CodeAskOutput(
         answer=res.answer,
         partial=res.partial,
         partial_reason=res.partial_reason,
@@ -220,3 +220,6 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         ),
         trace_run_id=trace_run_id,
     )
+    # The namespace whose units a cached copy's citations name, for their read receipts.
+    out._cited_namespace = res.reused_from
+    return out

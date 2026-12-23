@@ -273,7 +273,7 @@ class _Sections(NamedTuple):
     served: dict[str, Any]
     order: Literal["stored", "reading"]
     runs: list[LinkedRun]
-    trunk: str = ""
+    trunk: str
 
 
 async def _serve(

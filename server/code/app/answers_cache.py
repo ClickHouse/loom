@@ -128,6 +128,7 @@ def _served(row: dict[str, Any], sim: float, outcome: str, ns: str) -> AskResult
         cache_saved_ms=int(row.get("latency_ms") or 0),
         cache_saved_usd=round(float(row.get("cost_usd") or 0.0), 6),
         cache_entry={"namespace": ns, "question_id": str(row.get("question_id") or "")},
+        reused_from=str(row.get("reused_from") or ""),
     )
 
 
@@ -298,6 +299,7 @@ async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     except Exception as e:  # noqa: BLE001 — a cache write never sinks the ask
         logger.warning("code.ask branch copy write failed: %s", e)
     served = _served(row, sim, label, ctx.ns)
+    served.reused_from = served.reused_from or trunk
     served.cache_entry = {
         "namespace": ctx.ns,
         "question_id": entry_id(ctx.question, ctx.key.digest()),

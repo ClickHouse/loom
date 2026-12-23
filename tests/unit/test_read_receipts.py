@@ -68,7 +68,6 @@ _WRITES = {
     "memory.set",
     "memory.pin",
     "memory.bulk_set",
-    "memory.append_batch",
     "memory.set_from_messages",
 }
 # Every op whose answer is receipted.
@@ -2782,7 +2781,6 @@ def _record_answers(
     )
     from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
     from server.memory.api.models_bulk import (
-        MemoryAppendBatchInput,
         MemoryBulkSetInput,
         MemoryBulkSetOutput,
         MemorySetFromMessagesInput,
@@ -2900,12 +2898,6 @@ def _record_answers(
         "memory.pin": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
         "memory.bulk_set": (
             MemoryBulkSetInput(**ident, entries=entries),
-            written,
-            _no_note,
-            unrecorded,
-        ),
-        "memory.append_batch": (
-            MemoryAppendBatchInput(**ident, entries=entries),
             written,
             _no_note,
             unrecorded,

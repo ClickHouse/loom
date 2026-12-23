@@ -34,9 +34,6 @@ from server.memory.domain.read_receipts import (
 )
 from server.memory.domain.redaction_lineage import is_content_hash
 
-# `CodeAskOutput.cache` of an answer a release branch reused from its trunk's cache.
-_REUSED_FROM = "reused_from:"
-
 
 def _unit_item(unit: Any, namespace: str) -> Item | None:
     """A served unit, under the code namespace that served it (`namespace` for one that
@@ -72,12 +69,10 @@ def unit_items(input: Any, out: Any) -> list[Item]:
 
 def cited_items(input: Any, out: Any) -> list[Item]:
     """code.ask: each unit its answer cites, or was shown when it cites none
-    (`citations`), by id, under the namespace that served the answer: a release branch
-    that served its trunk's cached answer (`cache` `reused_from:<trunk>`) cites the
-    trunk's units. A citation carries no body hash."""
-    cache = str(getattr(out, "cache", "") or "")
-    reused = cache.removeprefix(_REUSED_FROM) if cache.startswith(_REUSED_FROM) else ""
-    namespace = reused or str(input.namespace)
+    (`citations`), by id, in the index the answer was made on: a cached copy of another
+    namespace's answer (`_cited_namespace`, a release branch's of its trunk's) cites that
+    namespace's units. A citation carries no body hash."""
+    namespace = str(getattr(out, "_cited_namespace", "") or input.namespace)
     return [
         Item(CODE_UNIT, namespace, str(cited["unit_id"]), 0)
         for cited in out.citations

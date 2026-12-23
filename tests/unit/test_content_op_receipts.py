@@ -103,17 +103,62 @@ def test_a_search_of_a_group_with_one_member_is_filed_under_that_member(
     assert result_lessons.searched_namespace(group, out) == "member"
 
 
-def test_a_cited_answer_reused_from_the_trunk_cites_the_trunks_units() -> None:
-    """A release branch that served its trunk's cached answer (`cache`
-    `reused_from:<trunk>`) cites units of the trunk's index."""
+def test_a_cached_copy_of_the_trunks_answer_cites_the_trunks_units() -> None:
+    """An answer served from a release branch's copy of its trunk's cached answer, on
+    the reuse or on any later hit of the copy, names the trunk (`_cited_namespace`): its
+    citations are units of the trunk's index."""
     from server.code.api.models_search import CodeAskInput, CodeAskOutput
 
     ask = CodeAskInput(org="o", namespace="release", question="q")
     citations = [{"unit_id": "u1", "path": "a.py"}]
-    reused = CodeAskOutput(citations=citations, source="synthesized", cache="reused_from:trunk")
-    assert code_receipts.cited_items(ask, reused) == [Item(CODE_UNIT, "trunk", "u1", 0)]
-    own = CodeAskOutput(citations=citations, source="synthesized", cache="hit")
+    copy = CodeAskOutput(citations=citations, source="cached", cache="hit")
+    copy._cited_namespace = "trunk"
+    assert code_receipts.cited_items(ask, copy) == [Item(CODE_UNIT, "trunk", "u1", 0)]
+    own = CodeAskOutput(citations=citations, source="cached", cache="hit")
     assert code_receipts.cited_items(ask, own) == [Item(CODE_UNIT, "release", "u1", 0)]
+
+
+def test_code_ask_files_a_cached_copys_citations_under_the_namespace_they_are_in(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Through the registered op: a hit on a release branch's copy of its trunk's answer
+    hands on the trunk the copy names, and the citations' receipts are filed there."""
+    from server.code.api.models_search import CodeAskInput
+    from server.code.app import answers
+    from server.code.app import ask as handler
+    from server.code.app.answers_entry import AskResult
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    citations = [{"unit_id": "u1", "path": "a.py"}]
+    hit = AskResult(answer="a", citations=citations, source="cached", cache="hit")
+    hit.reused_from = "trunk"
+
+    async def ask(*_a: Any, **_kw: Any) -> AskResult:
+        return hit
+
+    async def no_llm(*_a: Any) -> None:
+        return None
+
+    async def thresholds(*_a: Any) -> tuple[float, float, float]:
+        return 0.0, 0.0, 0.0
+
+    async def head_before(*_a: Any) -> tuple[Any, dict[str, Any], str]:
+        return SimpleNamespace(watch=None), {}, ""
+
+    monkeypatch.setattr(answers, "ask", ask)
+    monkeypatch.setattr(handler, "require_code_intel", lambda: None)
+    monkeypatch.setattr(handler, "resolve_code_identity", lambda org, ns: (org, ns))
+    monkeypatch.setattr(handler, "CodeRepo", lambda: None)
+    monkeypatch.setattr(handler, "_ask_llm", no_llm)
+    monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(handler, "_head_before", head_before)
+    monkeypatch.setattr(handler, "record_code_ask_cache", lambda **_kw: None)
+    monkeypatch.setattr(handler, "schedule_code_trace", lambda **_kw: None)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: None)
+    question = CodeAskInput(org="o", namespace="release", question="q")
+    out = _run(OPERATIONS_BY_NAME["code.ask"].handler, question)
+    assert (out.cache, out._cited_namespace) == ("hit", "trunk")
+    assert _receipts(written) == [_receipt(CODE_UNIT, "trunk", "u1", 0)]
 
 
 def test_a_lesson_its_read_did_not_note_has_no_receipt() -> None:
@@ -186,6 +231,33 @@ def test_a_timeline_receipts_each_event_at_the_version_its_statement_read(
     out = _run(OPERATIONS_BY_NAME["memory.timeline"].handler, timeline)
     assert [e.memory_key for e in out.events] == ["k"]
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 7)]
+
+
+def test_a_set_receipts_the_close_row_its_conflict_check_judged_it_against(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Through the registered op and the real conflict check, on a close row its peer
+    statement returned: the write answers that row as a peer and files a receipt of it,
+    with no revision, since the statement reads none."""
+    from server.memory.app import conflicts as cf
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from tests.unit.test_memory_set_verdict import _PEER_ID, _input, _wire
+
+    check = cf.check_on_commit
+    _, calls = _wire(monkeypatch, cf.ConflictResult(verdict="clear", peers=[]))
+    monkeypatch.setattr(cf, "check_on_commit", check)
+    close = {"memory_id": _PEER_ID, "memory_key": "deploy_day", "dist": 0.1, "pinned": False}
+    close |= {"value": "Deploys happen on Tuesday", "agent": "cursor", "user_id": "-"}
+    close |= {"session_id": "-", "scope_tags": []}  # a namespace-wide row, as the write is
+
+    async def _peer_statement(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return [close]
+
+    monkeypatch.setattr(cf, "_read_peers", _peer_statement)
+    out = _run(OPERATIONS_BY_NAME["memory.set"].handler, _input())
+    assert (out.conflict_verdict, [p.memory_key for p in out.peers]) == ("conflict", ["deploy_day"])
+    assert len(calls.marked) == 1
+    assert _receipts(written) == [_receipt(MEMORY, "personal", "deploy_day", 0)]
 
 
 _OP = "n/warehouse/orders_by_region"

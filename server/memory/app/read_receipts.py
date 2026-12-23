@@ -1274,9 +1274,9 @@ def inspect_items(input: Any, out: Any) -> list[Item]:
 
 
 def peer_items(input: Any, out: Any) -> list[Item]:
-    """memory.set, memory.pin, memory.bulk_set, memory.append_batch and
-    memory.set_from_messages: the close rows each write's conflict check served as its
-    `peers`, a dry run's included. The check reads no version, so none is recorded."""
+    """memory.set, memory.pin, memory.bulk_set and memory.set_from_messages: the close rows
+    each write's conflict check served as its `peers`, a dry run's included. The check reads
+    no version, so none is recorded."""
     namespace = str(getattr(out, "namespace", "") or input.namespace)
     peers = [*getattr(out, "peers", ())]
     peers += [p for written in getattr(out, "written", ()) for p in written.peers]

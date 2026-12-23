@@ -16089,8 +16089,7 @@ in ClickHouse as before.
      and listed row of `memory.timeline`, `memory.related` and `memory.inspect`, each
      decision `decision.pr_block`, `code.why`, `code.catch_up` and `code.review_brief`
      print, and each close row the conflict check of `memory.set`, `memory.pin`,
-     `memory.bulk_set`, `memory.append_batch` and `memory.set_from_messages` serves as
-     `peers`; a `document` receipt for each document a `knowledge.grep` line was served
+     `memory.bulk_set` and `memory.set_from_messages` serves as `peers`; a `document` receipt for each document a `knowledge.grep` line was served
      from; `live_op` and `live_item` receipts for the legs `live.query` served; and a
      `code_unit` receipt for each unit of code `code.search`, `code.symbol`,
      `code.edit_context`, `code.trace` and `code.ask` serve or cite
