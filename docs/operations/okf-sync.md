@@ -153,8 +153,8 @@ names no org with no `--org`, or an agent's run without a token.
 - While the public Loom is in a rolling upgrade from such a release, a replica on the
   release that takes the field answers each delete 503 `rollout_incomplete` until every
   replica runs it, and a replica still on the release before answers the 422. Neither
-  deletes anything: the runs in that window exit 1 with their writes sent, and the
-  first run after the upgrade prunes the copies. The job needs no pause.
+  deletes anything: a run with a copy to prune in that window exits 1 with its writes
+  sent, and the first run after the upgrade prunes the copies. The job needs no pause.
 - Upgrade the public Loom before the job's CLI. When a bundle carries `loom.files` and the
   target's listing returns one of its rows (a live row or a pending proposal, not a
   rejected copy), the import reads `files` of those rows with `memory.bulk_get`. A replica

@@ -343,9 +343,9 @@ target is deleted there with `memory.delete` while its copy is live, or erased
 A target that cannot withdraw deletes nothing. One whose `memory.delete_version` does not
 take `withdraw_version` answers each delete 422 `UNKNOWN_ARGUMENT`, and one in a rolling
 upgrade from such a release answers 503 `rollout_incomplete` until every replica runs
-the release that takes it. The run counts each copy as a failed prune, prints why, sends
-its writes as usual and exits 1; the next run against an upgraded target prunes the
-copies ([guards](../../operations/okf-sync.md#guards)).
+the release that takes it. A run with a copy to prune counts each as a failed prune,
+prints why, sends its writes as usual and exits 1; the next run against an upgraded
+target prunes the copies ([guards](../../operations/okf-sync.md#guards)).
 [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
 

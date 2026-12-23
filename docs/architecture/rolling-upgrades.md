@@ -16548,9 +16548,9 @@ in ClickHouse as before.
      `version`, and writes nothing; it would serve any other name as a refusing delete
      with the key in `ignored_args`. N reads a check without the choice, a row or a job
      N-1 recorded, as a refusing delete's. N's `loom import --prune` sends the field for
-     every copy it removes: a run that reaches N-1, or N before the gate opens, deletes
-     nothing, counts each copy as a failed prune and exits 1 with its writes sent, and
-     the first run after the upgrade prunes the copies
+     every copy it removes: against N-1, or N before the gate opens, a run with a copy
+     to remove deletes nothing, counts each copy as a failed prune and exits 1 with its
+     writes sent, and the first run after the upgrade prunes the copies
      ([copying a namespace](../operations/okf-sync.md#guards)).
 
      Under the Postgres authority a job is found and closed by its dedup key
@@ -16589,11 +16589,12 @@ in ClickHouse as before.
      `tests/unit/test_delete_version_sql.py` checks the gate, the tombstone's insert and
      a write in flight above a withdrawal's tombstone,
      `tests/unit/test_delete_version_consent_races.py` the choice a recovery reads, the
-     other choice's tombstone and the field's name against `closest_field`, and
+     other choice's tombstone and the field's name against `closest_field`,
      `tests/unit/test_delete_version_jobs.py` the row, the job, a refusing delete's key
-     against the value N-1 computes and the constant against the file. The mixed-version
-     gate checks both refusals and the withdrawal once N-1 has stopped
-     (`delete_version_withdrawal_across`).
+     against the value N-1 computes and the constant against the file, and
+     `tests/unit/test_okf_cli_sync.py` the import against a target without the field and
+     one that holds the withdrawal back. The mixed-version gate checks both refusals and
+     the withdrawal once N-1 has stopped (`delete_version_withdrawal_across`).
 
 717. **A call's result count, exception class, bot and mark in the analyst's event views**
      (no migration): N's two event views add `returned_items`, `error_class`, `bot` and
