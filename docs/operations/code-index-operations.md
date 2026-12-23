@@ -1219,14 +1219,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   module whose name begins with an entry's name, and where a link leads back to the
   package any module below it or below a directory a link in it leads to, as the
   compiler tries the package's own path through the link as a file, a suffix after it),
-  by each target as written, and where
-  the config lies in the package and sets `outDir` or `declarationDir`, which the
-  compiler reads an output path below as its source below the root of the sources, by any
-  module of the package with the target's file name, and any module of it for a pattern
-  target. A source that begins with a UTF-16 byte order mark counts as one that names the
-  package whatever it holds, as the compiler decodes it as UTF-16 and the check reads
-  bytes. A window that moves such an import rebuilds those configs' projects, not every
-  member, and the config check then counts it: every member the window rebuilds converts
+  by each target as written, and where the config lies in the package and sets
+  `outDir` or `declarationDir`, which the compiler reads an output path below as
+  its source below the root of the sources, by any module of the package with the
+  target's file name, and any module of it for a pattern target. A source that begins
+  with a UTF-16 byte order mark counts as one that names the package whatever it
+  holds, as the compiler decodes it as UTF-16 and the check reads bytes. A window
+  that moves such an import rebuilds those configs' projects, not every member,
+  and the config check then counts it: every member the window rebuilds converts
   whole, and with no member list, where the configs read are the checkout's
   `tsconfig.json`, with a `package.json` beside it or not, and each package's, the whole
   workspace. Without the rewrite only a package a `node_modules/<name>` leads to counts,
@@ -1248,15 +1248,15 @@ memory the workers process has. The full index of such a tree takes about an hou
   that path joined with each subpath an entry of `exports` names, as a file and then as
   a directory, which Node10, reading no `exports`, tries (`feature.ts`, then
   `feature/index.ts`, for `./feature`), both counted under every resolution, or any
-  module below the source root a pattern target's entries lie in. A link the window changes at such a
-  root or on the way to it counts whether either end shows a directory there: for `./*`
-  exported through `./current/*.js`, then `./fallback/*.js`, a window that deletes the
-  link `current` or leads it nowhere moves the import to `fallback/`, though neither end
-  lists `current/` as a directory. A subpath import of a package with no `exports` names
-  no entry, and one a pattern entry takes counts by the entry's target alone, not by the
-  package's own path. The rewrite leaves a config whose `extends` chain it cannot follow
-  as it is, and patches no project a config references unless it patches that project's
-  config too, while the indexer builds such a project under its own
+  module below the source root a pattern target's entries lie in. A link the window
+  changes at such a root or on the way to it counts whether either end shows a directory
+  there: for `./*` exported through `./current/*.js`, then `./fallback/*.js`, a window
+  that deletes the link `current` or leads it nowhere moves the import to `fallback/`,
+  though neither end lists `current/` as a directory. A subpath import of a package with
+  no `exports` names no entry, and one a pattern entry takes counts by the entry's target
+  alone, not by the package's own path. The rewrite leaves a config whose `extends`
+  chain it cannot follow as it is, and patches no project a config references unless it
+  patches that project's config too, while the indexer builds such a project under its own
   options, so a package such a config or project reaches through a link from a file's
   directory counts as it does without the rewrite. So does a package a config the rewrite
   patches reaches through a link, for an entry the compiler can resolve through that link:
