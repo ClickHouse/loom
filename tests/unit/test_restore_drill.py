@@ -25,8 +25,9 @@ from server.cli.restore import StepTime
 from server.cli.restore_drill import DrillReport, DrillTimings, IndexRebuild, drill_row
 from server.core import backup_points, org_registry
 from server.core import governance_journal_store as journal_store
-from server.core.backup_groups import GROUPS, RECOVERY_TIME, backup_path
+from server.core.backup_groups import GROUPS, LITE, RECOVERY_TIME, backup_path
 from server.core.paths import MIGRATIONS_DIR
+from server.core.schema import preflight
 from server.core.schema.journal import migration_number
 from server.core.vectors.index import budget, build
 from server.core.vectors.index import domain as vi
@@ -867,7 +868,7 @@ def test_the_doctor_line_reads_the_newest_drill(monkeypatch: pytest.MonkeyPatch)
         return answer
 
     monkeypatch.setattr(doctor, "_doctor_ch_query", query)
-    lines = [doctor._doctor_restore_drill_check(None) for _ in range(4)]
+    lines = [doctor._doctor_restore_drill_check(settings) for _ in range(4)]
     assert [(name, grade) for name, grade, _ in lines] == [
         ("restore_drill", doctor.WARN),
         ("restore_drill", doctor.PASS),
@@ -880,6 +881,17 @@ def test_the_doctor_line_reads_the_newest_drill(monkeypatch: pytest.MonkeyPatch)
         lines[2][2] == "failed 2h ago (10m, 4h05m of 4h, 4 index scopes rebuilt in 4h): total past"
     )
     assert lines[3][2].startswith("could not read loom.backup_points")
+
+
+def test_the_doctor_line_reads_no_drill_on_loom_lite(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.cli import doctor
+
+    def query(*_: Any) -> Any:
+        raise AssertionError("Loom Lite has no native backup to drill")
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(doctor, "_doctor_ch_query", query)
+    assert doctor._doctor_restore_drill_check(settings) == ("restore_drill", doctor.PASS, LITE)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -1062,18 +1074,17 @@ def test_a_drill_clickhouse_the_restore_cannot_reach_stops_the_drill_with_no_rep
     which says nothing of the backups: the drill stops as for a refused restore, with no
     report that `record` could take."""
 
-    class _Unreachable:
-        async def connect(self) -> None:
-            raise ConnectionRefusedError("connection refused")
+    def unreachable() -> None:
+        raise preflight.PreflightError("cannot reach ClickHouse: connection refused")
 
     monkeypatch.setattr(settings, "backup_destination", "disk:backups")
-    monkeypatch.setattr("server.core.ch.get_client", _Unreachable)
+    monkeypatch.setattr(preflight, "connect", unreachable)
     monkeypatch.setattr(backup, "_migrate", lambda _head: pytest.fail("migrated"))
     path = tmp_path / "drill.json"
     assert restore_drill.run("10m", PATHS, path) == 2
     assert not path.exists() and not (tmp_path / "drill.json.reconcile.json").exists()
     err = capsys.readouterr().err
-    assert "could not connect to ClickHouse" in err
+    assert "loom backup restore: cannot reach ClickHouse" in err
     assert "the restore could not reach the drill's ClickHouse" in err
 
 

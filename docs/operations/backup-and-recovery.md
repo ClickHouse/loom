@@ -393,7 +393,8 @@ loom restore-drill record --report drill.json
 `passed 2h ago (10m, 2h41m of 4h, 41 index scopes rebuilt in 1h05m)`, and
 [`LoomRestoreDrillFailed`](./alerts.md#loomrestoredrillfailed) fires while the newest drill
 recorded failed. The row holds the report without its per-index warm-up times and
-`scopes_not_ready`, which stay in your file.
+`scopes_not_ready`, which stay in your file. On Loom Lite, whose data directory is its
+backup, the line passes with no drill.
 
 ## The portable dump
 

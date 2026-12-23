@@ -1225,12 +1225,16 @@ def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
 
 def _doctor_restore_drill_check(settings: Any) -> tuple[str, str, str]:
     """The `restore_drill` doctor line: the newest drill `loom restore-drill record` wrote,
-    its class, its total against the recovery time and the indexes it built again."""
-    from datetime import UTC, datetime, timedelta
+    its class, its total against the recovery time and the indexes it built again. Loom
+    Lite takes no native backup to drill: its data directory is its backup."""
+    from datetime import timedelta
 
     from server.core import backup_points
-    from server.core.backup_groups import duration_text
+    from server.core.backup_groups import LITE, duration_text
+    from server.core.datetimes import naive_utc_now
 
+    if settings.storage == "chdb":
+        return ("restore_drill", PASS, LITE)
     try:
         rows = _doctor_ch_query(
             settings, backup_points.LATEST_DRILL_SQL + " FORMAT JSONEachRow", {}
@@ -1248,7 +1252,7 @@ def _doctor_restore_drill_check(settings: Any) -> tuple[str, str, str]:
     d = drill.detail
     timings = d.get("timings") or {}
     rebuilt = sum(int(r.get("rebuilt") or 0) for r in (d.get("index_rebuild") or {}).values())
-    age = duration_text(datetime.now(UTC).replace(tzinfo=None) - drill.finished_at)
+    age = duration_text(naive_utc_now() - drill.finished_at)
     total = duration_text(timedelta(seconds=float(timings.get("total_s") or 0)))
     bound = duration_text(timedelta(seconds=float(d.get("bound_s") or 0)))
     rebuild = duration_text(timedelta(seconds=float(timings.get("index_rebuild_s") or 0)))
