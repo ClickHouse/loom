@@ -116,6 +116,7 @@ async def _probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> W
     if home == src.namespace:
         return failed("namespace_wide")
     with sequential_reads():
+        # not served: the probe checks only whether the mirror holds the document
         if await documents.get_one(src.org, home, uri, own_write=True) is None:
             return failed("not_stored")
     # Each reader's plan starts from this one read of the registry; its check reads it
