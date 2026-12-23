@@ -1,6 +1,8 @@
 """The erasure receipts another plane reads as the current caller: `erasure.list` pages and
 `erasure.status` answers, each authorized as its op authorizes it, and the field names of
-the status answer and of its nested rows, for a reader that keeps only named fields."""
+the status answer and of its nested rows, for a reader that keeps only named fields. Also
+the namespaces an org holds rows in, as an org deletion finds them, for a reader that keeps
+those the caller's org-wide scope admits."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from server.erasure.api.erasure import (
     SourceWithoutReader,
     WaitingOnHold,
 )
+from server.erasure.store.org_deletions import org_namespaces
 
 # The status answer's fields, and those of each nested list of rows by its field name.
 STATUS_FIELDS: Final = frozenset(ErasureStatusOutput.model_fields)
@@ -52,3 +55,13 @@ async def status(erasure_id: str) -> dict[str, Any] | None:
 
     out = await handle_erasure_status(ErasureStatusInput(erasure_id=erasure_id))
     return out.model_dump(mode="json") if out.found else None
+
+
+__all__ = [
+    "COUNT_MAPS",
+    "NESTED_FIELDS",
+    "STATUS_FIELDS",
+    "org_namespaces",
+    "requested_page",
+    "status",
+]

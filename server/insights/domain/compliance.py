@@ -9,22 +9,45 @@ history) and `manifest.sig`, a signed note whose body names the manifest's sha25
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 
 from server.core.datetimes import iso_utc_ms, to_whole_ms
 from server.core.errors import ValidationError
+from server.insights.domain.sql_surface_pg import dsn_parts
+from server.settings.catalog import url_host
 
 # The table of the export rows; tests/unit/test_compliance_window.py ties it to the file.
 COMPLIANCE_EXPORTS_MIGRATION: Final = 358
 
 # The sections a caller selects. "reads" is not one: `read_rows` alone adds its file, so the
 # one option is "read-audit rows (off: the summary only)".
-Section = Literal["audit", "reads_summary", "erasures", "canaries"]
+Section = Literal[
+    "audit",
+    "reads_summary",
+    "erasures",
+    "grants",
+    "bots",
+    "credentials",
+    "governance",
+    "residency",
+    "canaries",
+]
 # File order in the pack: every Section, and "reads" after "reads_summary".
-SECTIONS: Final[tuple[str, ...]] = ("audit", "reads_summary", "reads", "erasures", "canaries")
+SECTIONS: Final[tuple[str, ...]] = (
+    "audit",
+    "reads_summary",
+    "reads",
+    "erasures",
+    "grants",
+    "bots",
+    "credentials",
+    "governance",
+    "residency",
+    "canaries",
+)
 
 # The role a pack is written for, as its manifest names it.
 PackRole = Literal["org_admin", "platform_admin"]
@@ -60,8 +83,17 @@ ROW_BYTES: Final[Mapping[str, int]] = {
     "reads_summary": 160,
     "reads": 420,
     "erasures": 2048,
+    "grants": 200,
+    "bots": 300,
+    "credentials": 400,
+    "governance": 1024,  # a namespace in scope: its estimate reads no listing
+    "residency": 8192,  # the whole file, whatever it holds: a statement and a few hosts
     "canaries": 300,
 }
+
+# A place the deployment keeps or sends tenant data, as a residency row names it: (row
+# kind, the setting that names it, "host" or "region", its host or region).
+Place = tuple[str, str, Literal["host", "region"], str]
 
 _UNITS: Final = ("KiB", "MiB", "GiB", "TiB")
 
@@ -77,6 +109,38 @@ WINDOW_TOO_WIDE: Final = (
 def files_of(sections: Collection[str], read_rows: bool) -> tuple[str, ...]:
     """The pack's sections in SECTIONS order: those selected, plus "reads" when read_rows."""
     return tuple(s for s in SECTIONS if s in sections or (s == "reads" and read_rows))
+
+
+def host_of(value: str) -> str:
+    """The host a URL or a bare host names, as httpx sends to it (`url_host`): ASCII,
+    lower-case, no trailing dot; '' for an unset or unreadable value. Never its user,
+    password, port, path or query."""
+    value = value.strip()
+    return url_host(value if "://" in value else f"//{value}") if value else ""
+
+
+def dsn_host(dsn: str) -> str:
+    """The first host a libpq DSN (keywords or a URL) names, as `host_of` spells it; ''
+    for none, an unreadable DSN and a Unix socket directory. Never its user or password."""
+    try:
+        host = dsn_parts(dsn)["host"]
+    except ValueError:  # a URL's port that is no number
+        return ""
+    if host.startswith("/"):
+        return ""
+    return host_of(f"[{host}]" if ":" in host else host)  # an IPv6 address unbracketed
+
+
+def residency_rows(statement: str, places: Iterable[Place]) -> list[dict[str, str]]:
+    """The residency file: the deployment's statement, then a row per place, sorted by
+    kind, setting and value. A host that names nothing gives no row; a region is listed
+    even empty, the region the provider SDK's own configuration then chooses."""
+    found = {place for place in places if place[2] == "region" or place[3]}
+    rows = [
+        {"kind": kind, "setting": setting, key: value}
+        for kind, setting, key, value in sorted(found)
+    ]
+    return [{"kind": "statement", "statement": statement}, *rows]
 
 
 def readable_bytes(n: int) -> str:

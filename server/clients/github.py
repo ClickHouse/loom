@@ -27,6 +27,8 @@ from server.core.datetimes import naive_utc_now
 logger = logging.getLogger("loom.clients.github")
 
 _API = "https://api.github.com"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _API
 
 
 class GitHubError(RuntimeError):

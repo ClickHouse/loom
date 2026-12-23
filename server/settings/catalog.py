@@ -6576,6 +6576,9 @@ class ObservabilitySettings(BaseModel):
     compliance_export_max_bytes: Annotated[int, LIVE] = Field(
         default=2_147_483_648, ge=67_108_864, le=21_474_836_480
     )
+    # The operator's statement of where the deployment keeps its data, written first in
+    # every evidence pack's residency file; '' writes an empty statement.
+    deployment_residency_statement: Annotated[str, LIVE] = Field(default="", max_length=2000)
     # The security canary: a round per interval of requests the deployment must refuse,
     # sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs one.
     security_canary_enabled: Annotated[bool, LIVE] = False

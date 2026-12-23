@@ -1,6 +1,8 @@
 """What a pack's rows may hold: each section keeps the fields its allowlist names and no
-other, no allowlist names a hash, a secret or a content field, the allowlists follow the
-models the reads answer, and the manifest's key history holds public keys only."""
+other, a nested object or list the fields of its own allowlist, no allowlist names a hash,
+a secret or a content field, the allowlists follow the models the reads answer, no secret
+value seeded into a read reaches a pack, and the manifest's key history holds public keys
+only."""
 
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from server.insights.app import audit as audit_app
 from server.insights.app import compliance_sections as sections
 from server.insights.store.audit import AuditRow
 from tests.unit._audit_key_fake import fake_audit_key
+from tests.unit._compliance_world import World, pack_files
 from tests.unit._evidence_pack import capture, pack_bytes, plan_of
 
 # A name that could carry a hash, a secret or content. `title` and `token` are anchored:
@@ -54,7 +57,11 @@ def test_the_allowlists_follow_the_models() -> None:
     assert sections.ALLOWLIST["erasures"] == (
         frozenset(ErasureStatusOutput.model_fields) - sections.ERASURE_DROPPED
     )
-    assert sections.ALLOWLIST["audit"] == frozenset(AuditListRow.model_fields) - {"row_hash"}
+    # `mirror` marks a row `mirror_purges` adds, which the pack's org-wide read never asks.
+    assert sections.ALLOWLIST["audit"] == frozenset(AuditListRow.model_fields) - {
+        "row_hash",
+        "mirror",
+    }
 
 
 def test_a_dropped_field_never_reaches_a_line() -> None:
@@ -260,3 +267,274 @@ async def test_the_key_history_holds_public_keys_only(monkeypatch) -> None:
     assert manifest["key_history"] == [
         {"kid": keys.kids[i], "vkey": keys.vkey(i)} for i in range(2)
     ]
+
+
+def test_the_access_allowlists_follow_the_reads_they_copy() -> None:
+    """Every name an access section keeps is one its read answers, or one the reader adds
+    (each row's namespace, the person's last activity, the upstream host and who holds a
+    source's endpoint), or `tier` and `tier_check`, kept as the source listing serves them."""
+    from server.identity.api.models_credentials import (
+        CredentialEntry,
+        CredentialHolder,
+        CredentialUse,
+        FeedReference,
+        WorkerReference,
+    )
+    from server.identity.api.models_delegation import DelegationRow
+    from server.identity.api.models_grants import _GrantEntry
+    from server.knowledge.api.models_legal_holds import Hold
+    from server.knowledge.api.models_sources import (
+        EffectiveRetention,
+        KnowledgeSourceEntry,
+        PendingChange,
+        RuleOut,
+    )
+    from server.live.api.models_sources import LiveSourceRow
+
+    def fields(*models: Any) -> frozenset[str]:
+        return frozenset(n for m in models for n in m.model_fields)
+
+    allow = sections.ALLOWLIST
+    assert allow["grants"] <= fields(_GrantEntry) | {"namespace", "last_active"}
+    assert allow["credentials"] <= fields(CredentialEntry)
+    assert allow["credentials.holder"] <= fields(CredentialHolder)
+    assert allow["credentials.reference"] <= fields(WorkerReference) - {"profile_digest"}
+    assert allow["credentials.feed"] <= fields(FeedReference)
+    assert allow["credentials.uses"] <= fields(CredentialUse)
+    sources = fields(KnowledgeSourceEntry, LiveSourceRow, Hold)
+    added = {"namespace", "upstream_host", "held_by", "tier", "tier_check"}
+    assert allow["governance"] <= sources | added
+    assert allow["governance.effective_retention"] <= fields(EffectiveRetention)
+    assert allow["governance.pending_changes"] <= fields(PendingChange)
+    assert allow["governance.rules"] <= fields(RuleOut) - {"value", "note"}
+    bot_names = allow["bots"] - fields(DelegationRow)
+    assert bot_names <= set(_LISTED_BOT_KEYS)
+    assert allow["bots.flags"] <= set(_FLAG_KEYS)
+
+
+# The keys `/v1/admin/bots.list` answers for a bot and its flags (account_admin's
+# `_listed_bot`, `bot_flags.flags_out(row=True)`), as one listed bot shows them: its
+# registry fields, then what its org's reads show.
+_REGISTRY_BOT_KEYS = (
+    "name",
+    "org",
+    "active",
+    "namespace_roles",
+    "key",
+    "issuer",
+    "audience",
+    "claims",
+    "agent_claim",
+    "jwks_uri",
+    "max_token_s",
+    "max_agents",
+    "max_access_token_s",
+    "platform_admin",
+    "flags",
+    "label",
+    "audience_groups",
+    "redirect_uris",
+    "quota",
+    "updated_by",
+)
+_LISTED_BOT_KEYS = (*_REGISTRY_BOT_KEYS, "reads_as", "reads_as_complete", "use", "answers_unmapped")
+_FLAG_KEYS = (
+    "read_only",
+    "grants_only",
+    "grants_only_max_role",
+    "acting_for",
+    "require_audience",
+    "companion_writer",
+    "declares_derivation",
+    "unknown",
+    "delegation",
+)
+
+
+async def test_a_listed_bot_has_the_keys_the_bots_allowlist_reads(monkeypatch) -> None:
+    """The bots listing's own answer, read with its views stubbed, keeps the keys
+    `_LISTED_BOT_KEYS` names: a key it renames fails here before a pack drops it. Its
+    registry fields alone, which the pack lists, read no mapping, use or unmapped answer
+    and lose nothing the bots allowlist keeps."""
+    from server.auth.org_view import OrgWideView
+    from server.identity.app import account_admin, bot_view
+    from server.identity.store import bot_activity, bot_use
+    from server.knowledge.app import source_reads_as
+
+    async def view_for(info: Any, org: str) -> OrgWideView:
+        return OrgWideView(hidden=frozenset(), readable=None)
+
+    async def mapped_sources(org: str, labels: Any, **cut: Any) -> Any:
+        return source_reads_as.NO_MAPPINGS
+
+    async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
+        return {}
+
+    async def unmapped(org: str, subjects: Any, namespaces: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(bot_view, "view_for", view_for)
+    monkeypatch.setattr(source_reads_as, "mapped_sources", mapped_sources)
+    monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
+    monkeypatch.setattr(bot_activity, "bots_answering_unmapped", unmapped)
+    row = {
+        "name": "b1",
+        "org": "acme",
+        "active": 1,
+        "ns_roles": [("team", "viewer")],
+        "has_key": 1,
+        "issuer": "",
+        "audience": "",
+        "claims": {},
+        "agent_claim": "",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 10,
+        "max_access_token_s": 3600,
+        "platform_admin": 0,
+        "updated_by": "cli:root",
+    }
+    [listed] = await account_admin.listed_bots(None, [row])
+    assert tuple(listed) == _LISTED_BOT_KEYS
+    assert tuple(listed["flags"]) == _FLAG_KEYS
+    assert set(sections.project("bots", listed)) == sections.ALLOWLIST["bots"] & set(listed)
+
+    async def unread(*args: Any, **kw: Any) -> Any:
+        raise AssertionError("the registry's fields read no mapping, use or unmapped answer")
+
+    for module, name in (
+        (source_reads_as, "mapped_sources"),
+        (bot_use, "use_in_view"),
+        (bot_activity, "bots_answering_unmapped"),
+    ):
+        monkeypatch.setattr(module, name, unread)
+    [registry] = await account_admin.listed_bots(None, [row], registry_only=True)
+    assert tuple(registry) == _REGISTRY_BOT_KEYS
+    assert sections.project("bots", registry) == sections.project("bots", listed)
+
+
+def test_a_nested_object_keeps_its_own_allowlist_and_one_with_none_is_dropped() -> None:
+    source = {
+        "name": "wiki",
+        "tier_check": {
+            "state": "overridden",
+            "tier": "internal",
+            "checked_by_rule": "r-9",
+            "override": {"tier": "internal", "by": "ana", "reason": "approved", "token": "t"},
+        },
+        "reader": {"profile": "x"},  # allowlisted, but no allowlist of its own
+        "sync": {"last": "2026-01-02"},  # not allowlisted at all
+        "rules": [{"rule_id": "r1", "value": {"title": "Payroll"}, "note": "n", "removed": 2}],
+        "rule_counts": {"title": 3, "note": "x"},
+    }
+    assert sections.project("governance", source) == {
+        "name": "wiki",
+        "tier_check": {
+            "state": "overridden",
+            "tier": "internal",
+            "override": {"tier": "internal", "by": "ana", "reason": "approved"},
+        },
+        "rules": [{"rule_id": "r1", "removed": 2}],
+        "rule_counts": {"title": 3},
+    }
+
+
+# What no pack byte may hold: a sealed credential's value, a bot's key, a password hash
+# and a DSN's password, each seeded into the reads the access sections copy.
+SECRETS = (
+    "sk-live-5f2a9c0d1e",
+    "BEGIN PUBLIC KEY MIIBIjAN",
+    "$argon2id$v=19$m=65536$c2FsdHNhbHQ",
+    "hunter2-dsn-password",
+)
+
+
+def _seeded(world: World) -> None:
+    sealed, key, hashed, password = SECRETS
+    world.namespaces["acme"] = ["team"]
+    world.serve(
+        "admin.users",
+        "acme",
+        None,
+        {
+            "users": [
+                {
+                    "subject": "ana@example.com",
+                    "last_active": "2026-01-03T00:00:00Z",
+                    "grants": [],
+                    "password_hash": hashed,
+                    "contact_email": "ana@example.com",
+                }
+            ],
+            "total": 1,
+        },
+    )
+    world.serve(
+        "grants.list",
+        "acme",
+        "team",
+        {"rows": [{"subject": "ana@example.com", "role": "admin", "password": hashed}]},
+    )
+    world.registry = [{"name": "b1", "org": "acme"}]
+    world.bots["b1"] = {
+        "name": "b1",
+        "key": True,
+        "public_keys": key,
+        "jwks_uri": f"https://u:{password}@keys.example.com/jwks",
+        "claims": {"secret": sealed},
+        "flags": {"read_only": True, "unknown": [key]},
+    }
+    world.serve(
+        "credentials.list",
+        "acme",
+        None,
+        {
+            "credentials": [
+                {
+                    "credential_id": "c1",
+                    "kind": "source",
+                    "held_by": "loom",
+                    "value": sealed,
+                    "proof": sealed,
+                    "reference": {"worker_id": "w1", "profile_digest": key},
+                    "uses": [{"kind": "source", "name": "wiki", "secret": sealed}],
+                }
+            ]
+        },
+    )
+    world.serve(
+        "live.source.list",
+        "acme",
+        "team",
+        {
+            "sources": [
+                {
+                    "name": "metrics",
+                    "engine": "clickhouse",
+                    "host": f"reader:{password}@db.example.com",
+                    "login": "reader",
+                    "hop_grant_public_key": key,
+                }
+            ]
+        },
+    )
+
+
+async def test_no_secret_value_reaches_any_byte_of_a_pack(monkeypatch) -> None:
+    """Each access reader runs on reads seeded with a sealed credential, a bot
+    key, a password hash and a DSN with a password, in fields no allowlist names and inside
+    hosts; none of them is in any file of the pack, the manifest included."""
+    fake_audit_key(monkeypatch)
+    capture(monkeypatch)
+    world = World().install(monkeypatch)
+    _seeded(world)
+    monkeypatch.setattr(
+        sections.settings, "pg_dsn", f"postgresql://loom:{SECRETS[3]}@pg.example.com/loom"
+    )
+    files = await pack_files()
+    written = b"".join(files.values())
+    assert [s for s in SECRETS if s.encode() in written] == []
+    # The rows did reach the pack: what was dropped was the secrets, not the rows.
+    assert b'"upstream_host":"db.example.com"' in files["governance.jsonl"]
+    assert b'"host":"pg.example.com"' in files["residency.jsonl"]
+    assert b'"credential_id":"c1"' in files["credentials.jsonl"]
