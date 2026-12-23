@@ -2112,7 +2112,7 @@ def _run_at(world: World, where: str, read: Any) -> speaker_saga.SpeakerRun:
     return _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
 
 
-_AT_REWRITE = [name for name, _ in speaker_saga.SPEAKER_STEPS].index("speaker.rewrite")
+_AT_REWRITE = speaker_saga.SPEAKER_STEP_NAMES.index("speaker.rewrite")
 
 
 async def _steps_before_the_rewrite(run: speaker_saga.SpeakerRun) -> None:
@@ -2121,7 +2121,8 @@ async def _steps_before_the_rewrite(run: speaker_saga.SpeakerRun) -> None:
 
 
 async def _steps_from_the_rewrite(run: speaker_saga.SpeakerRun) -> None:
-    """The resume of a saga that stopped in `speaker.rewrite`: that step and the rest."""
+    """The resume of a saga that stopped in `speaker.rewrite`: that step and the rest, the
+    other half of `_steps_before_the_rewrite`."""
     for _name, step in speaker_saga.SPEAKER_STEPS[_AT_REWRITE:]:
         await step(run)
 
@@ -2278,16 +2279,20 @@ async def test_a_head_written_after_the_pass_read_its_revision_keeps_the_record(
     assert world.head(PLANNING).row.revision == recorded["rev"] + 1
     back = _planning(participants=(Participant("Ana Ruiz", "", ""), BEN), revision=4)
     heads = speaker_documents.version_heads
+    reads: list[list[str]] = []
 
     async def written_after_the_read(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
         found = await heads(org, ns, uris)
-        if world.head(PLANNING) != back:  # the source writes once the revision is read
+        reads.append(list(uris))
+        if len(reads) == 1:  # the source writes once the pass read the revision
             world.below_head(world.live.pop((NS, PLANNING)))
             world.add(back)
         return found
 
     monkeypatch.setattr(speaker_documents, "version_heads", written_after_the_read)
-    await speaker_saga.step_rewrite(run)
+    await speaker_saga._record_kept(run, NS, await run.selection(NS))
+    # The pass's own read, its only one, is the one the write follows.
+    assert reads == [[PLANNING]]
     assert world.head(PLANNING) == back
     assert world.recorded("document", NS)[PLANNING] == recorded
     await speaker_saga.step_purge_versions(run)

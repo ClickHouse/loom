@@ -19949,6 +19949,9 @@ class FactRow(TypedDict, total=False):
     stale: NotRequired[bool]
     current: NotRequired[bool]
     not_current_reason: NotRequired[Optional[str]]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
 
 
 class SourceRef(TypedDict, total=False):
@@ -20038,6 +20041,9 @@ class PathEdge(TypedDict, total=False):
     co_occur: Required[int]
     valid_from: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
 
 
 class FactsRelatedInput(TypedDict, total=False):
@@ -20154,6 +20160,9 @@ class TraversalNode(TypedDict, total=False):
     degree: NotRequired[int]
     via_relation: NotRequired[str]
     via_direction: NotRequired[str]
+    via_inverse: NotRequired[bool]
+    read_from: NotRequired[Optional[str]]
+    relation_stored: NotRequired[Optional[str]]
     via_provenance: NotRequired[str]
     valid_from: NotRequired[str]
     valid_to: NotRequired[str]
