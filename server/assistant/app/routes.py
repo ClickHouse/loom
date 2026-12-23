@@ -417,6 +417,26 @@ def _sent_namespace(row: _Row) -> str:
     return row.sent
 
 
+def _effective_caller(request: Request, bearer: AuthInfo, row: _Row) -> AuthInfo:
+    """Who the answer is for: the token's principal, acting for the person
+    `X-Loom-On-Behalf-Of` names when it names one, bound to the request and to `row`,
+    and refused when the token is org-wide. A refusal is `_refusal`'s."""
+    try:
+        auth = effective_auth(bearer, request.headers.get("X-Loom-On-Behalf-Of") or "")
+    except PermissionError as e:
+        raise _refusal(e) from e
+    set_current_auth(auth)
+    bind_claimed_class(auth)  # a refusal's row carries the token's class claim
+    row.auth = auth
+    runtime.refuse_org_wide(auth)  # before anything reads under the org
+    # The upstream person a trusted caller acting as itself answers, who has no Loom
+    # account, is the row's user on every later exit, so a user erasure of the id finds
+    # it. Not before: an org-wide token's row is under no org, which no erasure reaches.
+    if unmapped := unmapped_person.named(auth, request.headers.get(unmapped_person.HEADER)):
+        row.user_id = unmapped
+    return auth
+
+
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
@@ -436,19 +456,7 @@ async def chat_completions(request: Request) -> Any:
     )
     slots = contextlib.ExitStack()
     try:
-        try:
-            auth = effective_auth(bearer, request.headers.get("X-Loom-On-Behalf-Of") or "")
-        except PermissionError as e:
-            raise _refusal(e) from e
-        set_current_auth(auth)
-        bind_claimed_class(auth)  # a refusal's row carries the token's class claim
-        row.auth = auth
-        runtime.refuse_org_wide(auth)  # before anything reads under the org
-        # The upstream person a trusted caller acting as itself answers, who has no Loom
-        # account, is the row's user on every later exit, so a user erasure of the id finds
-        # it. Not before: an org-wide token's row is under no org, which no erasure reaches.
-        if unmapped := unmapped_person.named(auth, request.headers.get(unmapped_person.HEADER)):
-            row.user_id = unmapped
+        auth = _effective_caller(request, bearer, row)
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         # Refused before anything is spent on the answer.

@@ -104,6 +104,14 @@ class Store(Protocol):
 
     async def close(self) -> None: ...
 
+    async def ping(self) -> None:
+        """One trivial statement; `StoreUnavailable` when the database cannot answer."""
+
+    async def take_owner(self) -> bool:
+        """Whether this process may serve from the store. The embedded file has one
+        owner, which holds an exclusive lock on it for the process's life; a shared
+        store has none, and answers True."""
+
     async def put(self, new: NewTurn) -> bool:
         """Store a new turn; False when the turn exists."""
 

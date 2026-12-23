@@ -176,8 +176,8 @@ Commands fall into three kinds:
   with only the SDK installed), so the server package's `loom` needs
   `pip install clickhouse-loom` for them. `loom` hands their arguments to the SDK before
   it loads a checkout's `.env`, so the checkout's `LOOM_BASE_URL` and `LOOM_API_KEY` do
-  not replace your own session. They are the first rows of the [table](#commands), from
-  `loom login`, as the help of `loom` lists them first.
+  not replace your own session. They follow `loom compliance` at the top of the
+  [table](#commands), from `loom login`, as the help of `loom` lists them.
   - `loom login [--server URL] [--profile NAME] [--no-browser] [--org ORG [--wait S]]`
     signs in with a one-time code, with `--org` at that org's
     [cell](../architecture/cells.md), as the router's lookup names it. `--server` takes
@@ -651,6 +651,8 @@ python scripts/codegen/docs_reference.py
 
 | Command | Summary | Arguments and flags |
 | --- | --- | --- |
+| `loom compliance` | Check the audit checkpoint chain with database access (verify-chain). |  |
+| `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
 | `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile`, `--server`, `--on-behalf-of`, `--audience` |

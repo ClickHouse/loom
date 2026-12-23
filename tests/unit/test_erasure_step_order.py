@@ -388,7 +388,16 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    # each delete after the audit chain's erased markers for its receipts
+    (
+        "read_receipts.delete",
+        (
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts"),
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts_private"),
+        ),
+    ),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -737,7 +746,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    # each delete after the audit chain's erased markers for its receipts
+    (
+        "read_receipts.delete",
+        (
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts"),
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts_private"),
+        ),
+    ),
     (
         "code_search_trace.delete",
         (

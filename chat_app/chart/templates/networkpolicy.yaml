@@ -1,0 +1,66 @@
+{{- /* No ingress: the app's event connection is outbound. An empty egress list would
+render as "nothing" for DNS but leave the app unable to answer, so each list is required
+here as in the schema, which a Helm run can skip. */}}
+{{- $net := .Values.network }}
+{{- if not $net.dns.nameservers }}
+{{- fail "chat app needs at least one DNS nameserver" }}
+{{- end }}
+{{- if not (or $net.httpsCidrs $net.httpsPods) }}
+{{- fail "chat app needs at least one HTTPS egress" }}
+{{- end }}
+{{- $postgres := eq .Values.store.mode "postgres" }}
+{{- if and $postgres (not (or $net.store.cidrs $net.store.pods)) }}
+{{- fail "postgres mode needs a store egress" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "loom-chat-app.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "loom-chat-app.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        {{- range $net.dns.nameservers }}
+        - ipBlock:
+            cidr: {{ printf "%s/32" (include "loom-chat-app.ipv4Address" .) | quote }}
+        {{- end }}
+        {{- range $net.dns.pods }}
+        - {{ include "loom-chat-app.podPeer" . | nindent 10 | trim }}
+        {{- end }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- range $net.httpsCidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ include "loom-chat-app.ipv4Network" .cidr | quote }}
+      ports:
+        - port: {{ required "chat app HTTPS egress needs a port" .port }}
+          protocol: TCP
+    {{- end }}
+    {{- range $net.httpsPods }}
+    - to:
+        - {{ include "loom-chat-app.podPeer" . | nindent 10 | trim }}
+      ports:
+        - port: {{ required "chat app HTTPS egress needs a port" .port }}
+          protocol: TCP
+    {{- end }}
+    {{- if $postgres }}
+    - to:
+        {{- range $net.store.cidrs }}
+        - ipBlock:
+            cidr: {{ include "loom-chat-app.ipv4Network" . | quote }}
+        {{- end }}
+        {{- range $net.store.pods }}
+        - {{ include "loom-chat-app.podPeer" . | nindent 10 | trim }}
+        {{- end }}
+      ports:
+        - port: {{ required "chat app store egress needs a port" $net.store.port }}
+          protocol: TCP
+    {{- end }}

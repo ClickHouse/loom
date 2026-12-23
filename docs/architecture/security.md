@@ -3879,7 +3879,10 @@ The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into
 `loom.audit_checkpoints`, chained by `prev_checkpoint_hash`, so a deleted row shows as a
 short recount. The chain is over windows because per-row chains fork under concurrent
-writers. An audit insert that fails is logged and fails only the two ops that depend on
+writers. A checkpoint also seals the window's read receipts and carries a note signed with
+the [audit key](#audit-key). An erasure and a revocation purge mark each receipt before
+they delete it and retention's reach is marked ahead of it, so a recount tells a lawful
+removal from tampering. An audit insert that fails is logged and fails only the two ops that depend on
 their record (a `memory.restore` that undoes a retirement, and `namespace.restore`;
 [audit limits](../features/observability/audit.md#limits-and-failure-modes)).
 Settings, the verifier's reports and offline verification are in

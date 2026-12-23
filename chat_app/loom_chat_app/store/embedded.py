@@ -4,13 +4,18 @@ Every method is one `BEGIN IMMEDIATE` transaction running the Postgres store's
 statements, with the time passed in from `clock`. The transaction holds the file's write
 lock, so a pick needs no `SKIP LOCKED`. One connection serves every call, on one worker
 thread: calls run one at a time, and a caller that is cancelled never leaves a call
-running beside the next one.
+running beside the next one. The replica that serves from the file holds an exclusive
+lock on `<file>.owner` for its life (`take_owner`), so a second process on the same file
+never takes its events.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
+import os
+import socket
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -225,6 +230,12 @@ WHERE chat_app_meta.updated_at < :cutoff
 RETURNING key
 """
 
+# The lock's holder, for a person to read; the lock itself decides.
+_OWNER = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES ('embedded_owner', :holder, :now)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+"""
+
 _SWEEP_TURNS = """
 DELETE FROM chat_turns WHERE turn_id IN (
     SELECT turn_id FROM chat_turns WHERE created_at < :cutoff LIMIT :batch)
@@ -284,6 +295,7 @@ class EmbeddedStore:
         self._clock = clock
         self._db: sqlite3.Connection | None = None
         self._thread: ThreadPoolExecutor | None = None
+        self._owner: int | None = None  # the descriptor holding the owner lock
 
     async def open(self) -> None:
         if sqlite3.sqlite_version_info < _SQLITE_MIN:
@@ -293,11 +305,38 @@ class EmbeddedStore:
         await self._run(self._migrate)
 
     async def close(self) -> None:
+        if self._owner is not None:
+            os.close(self._owner)
+            self._owner = None
         if self._thread is None:
             return
         await self._call(self._disconnect)
         self._thread.shutdown()
         self._thread = None
+
+    async def ping(self) -> None:
+        def select() -> None:
+            if self._db is None:
+                raise StoreUnavailable("not_open")
+            self._db.execute("SELECT 1").fetchone()
+
+        await self._call(select)
+
+    async def take_owner(self) -> bool:
+        """Take the exclusive lock on `<file>.owner`, kept until `close`; False while
+        another process holds it. The lock ends with the process that held it, so a
+        restarted replica takes it at once."""
+        if self._owner is not None:
+            return True
+        fd = os.open(f"{self._path}.owner", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        self._owner = fd
+        await self._rows(_OWNER, {"holder": socket.gethostname()})
+        return True
 
     def _connect(self) -> None:
         db = sqlite3.connect(self._path, isolation_level=None)

@@ -27,12 +27,14 @@ from server.core import ch_names, key_rewrite, object_store, pg, pg_code_repos, 
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.store import removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
     run_lightweight_delete,
     run_mutation,
 )
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.settings import settings
 
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
@@ -100,6 +102,10 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.entity_hash_key": ("deployment", "the key entity records' match keys are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
     "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
+    "loom.audit_removal_markers": (
+        "deployment",
+        "the audit chain's removal markers: stream, record time and hash, reason, removal id.",
+    ),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
@@ -509,10 +515,13 @@ async def delete_orgs(
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
     for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
     mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
-    reach it."""
+    reach it. A receipt table's erased markers are written first
+    (`removal_markers.mark_erased`)."""
     ch = ch or _default_client()
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
+    if table in RECEIPT_TABLES:
+        await removal_markers.mark_erased(table, where, params, ch=ch)
     with pg_mirrors.publishing():
         if engine == "KeeperMap":
             await run_keeper_delete(table, where=where, params=params, ch=ch)

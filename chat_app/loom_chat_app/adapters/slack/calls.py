@@ -68,6 +68,20 @@ class WebApi:
     async def call(self, method: str, **args: Any) -> dict[str, Any]:
         """The method's answer, once it is `ok`. A method missing from `METHODS` is a
         programming error (`KeyError`); every failure of the call is `PlatformError`."""
+        return (await self._answer(method, args))[0]
+
+    async def granted_scopes(self) -> frozenset[str]:
+        """The bot token's scopes, as `auth.test` names them in its `x-oauth-scopes`
+        header; `invalid_response` when the header is absent."""
+        _, headers = await self._answer("auth.test", {})
+        listed = headers.get("x-oauth-scopes")
+        if listed is None:
+            raise PlatformError("invalid_response")
+        return frozenset(s.strip() for s in listed.split(",") if s.strip())
+
+    async def _answer(
+        self, method: str, args: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], httpx.Headers]:
         spec = METHODS[method]
         headers = {"Authorization": f"Bearer {self._tokens[spec.token]}"}
         for retry in range(self.RATE_RETRIES + 1):
@@ -91,7 +105,7 @@ class WebApi:
         if not isinstance(body, dict) or body.get("ok") is not True:
             error = body.get("error") if isinstance(body, dict) else None
             raise PlatformError(str(error or "invalid_response"), status=resp.status_code)
-        return body
+        return body, resp.headers
 
     async def _send(
         self, spec: Method, url: str, args: Mapping[str, Any], headers: Mapping[str, str]
