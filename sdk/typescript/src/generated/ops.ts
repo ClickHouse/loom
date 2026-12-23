@@ -661,7 +661,7 @@ export interface CodeAgentSessionsInput {
 export interface SessionRow {
   /** The coding agent's session id. */
   session_id: string;
-  /** The client of the session's latest event or call. */
+  /** The client of the session's latest event, call or run. */
   client: string;
   /** Who ran the session: the principal of its latest row. */
   actor: string;
@@ -671,7 +671,7 @@ export interface SessionRow {
   first_ts: string; // date-time
   /** The session's latest activity in the window. */
   last_ts: string; // date-time
-  /** The session's namespaces, the first 16 by name. */
+  /** The session's code namespaces, the first 16 by name; empty when it used only memory. */
   namespaces: string[];
   /** Local reads and searches a code hook checked. */
   checked: number;
@@ -683,6 +683,8 @@ export interface SessionRow {
   worked_around: number;
   /** Code ops the agent called itself. */
   mcp_calls: number;
+  /** Memories Loom served in the session, as far as you may see them. */
+  memories_served?: number;
 }
 
 export interface CodeAgentSessionsOutput {
@@ -692,7 +694,7 @@ export interface CodeAgentSessionsOutput {
   next_cursor?: string;
   /** Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. */
   visible: "all" | "own";
-  /** Why page 1 is empty; '' when it is not. */
+  /** Why page 1 is empty; '' when it is not, or when more pages follow. */
   empty_reason?: string;
 }
 

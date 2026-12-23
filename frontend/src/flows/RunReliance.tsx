@@ -38,10 +38,10 @@ const REVISIONS_SHOWN = 5;
 // What each state the server derives reads as: the recall on record, the agent's report, or
 // both. The only place the dashboard spells a state; one it has no label for draws no badge.
 const LABELS = new Map([
-  ["returned", "Recalled"],
-  ["reported_and_served", "Recalled, and reported as relied on"],
-  ["reported", "Reported as relied on"],
-  ["not_recorded", "Reported as relied on, recall not recorded"],
+  ["returned", "Served"],
+  ["reported_and_served", "Served, and reported as used"],
+  ["reported", "Reported as used"],
+  ["not_recorded", "Reported as used, serving not recorded"],
 ]);
 
 const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Recall and report" }, { label: "Last read" }];
@@ -76,18 +76,18 @@ interface Listing {
   request: boolean;
 }
 
-// The states of an item the run was served, and of one its agent reported relying on. A
+// The states of an item the run was served, and of one its agent reported using. A
 // `reported` item was served too: its report names no version, or another one.
 const SERVED = new Set(["returned", "reported", "reported_and_served"]);
 const REPORTED = new Set(["reported", "reported_and_served", "not_recorded"]);
 
 /** The list's counts: how many items it holds that the run was served, and how many the
- *  agent reported relying on. A cut list keeps every reported item and the newest reads, so
+ *  agent reported using. A cut list keeps every reported item and the newest reads, so
  *  its served count is a floor. */
 export function relianceCounts(items: readonly RunRelianceItem[], cut: boolean): string {
   const served = items.filter((item) => SERVED.has(item.state)).length;
   const reported = items.filter((item) => REPORTED.has(item.state)).length;
-  return `${cut ? "At least " : ""}${fmtInt(served)} served to this run · ${fmtInt(reported)} reported as relied on`;
+  return `${cut ? "At least " : ""}${fmtInt(served)} served to this run · ${fmtInt(reported)} reported as used`;
 }
 
 const others = (n: number) =>
@@ -120,7 +120,7 @@ type Load =
   | { at: "ready"; answer: RunRelianceResponse; named: readonly string[] };
 
 /** What a run read: each item with the revisions the run was served and what the agent
- *  reported relying on. It owns its panel, since a server that does not serve the read
+ *  reported using. It owns its panel, since a server that does not serve the read
  *  gets no section at all. Mount it with the run id as `key`: a late answer for another
  *  run then lands on an unmounted section. `metadata` is the run's: a run that names its
  *  MCP session's run there is said to list that session's reads too. The read names the
@@ -330,8 +330,8 @@ function Answer({
     return (
       <div className="space-y-2">
         <p className="text-sm">
-          No read is on record for this run, and the agent reported no memory it relied on. A read is listed when its
-          request names this run, as the coding-agent plugins and the SDK's run scope do.
+          No read is on record for this run, and the agent reported no memory it used. A read is listed when its request
+          names this run, as the coding-agent plugins and the SDK's run scope do.
         </p>
         <Covers sessionReads={sessionReads} reach={reach} />
         <CoverageLine coverage={answer.coverage} />
@@ -473,7 +473,7 @@ function Items({
       {items.some((item) => item.state === "reported" && !item.reported_version) && (
         <p className="text-xs text-text-muted">
           A report names no revision, so for a reported memory the revisions shown are what this run was served, not
-          which one the agent relied on.
+          which one the agent used.
         </p>
       )}
       {cut && (

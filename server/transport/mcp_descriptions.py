@@ -2328,8 +2328,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "their own code calls; aggregates only, for one repository, a group or all."
     ),
     "code.agent_sessions": (
-        "The coding-agent sessions on the code index you may see, latest first and paged: "
-        "everyone's on repositories you maintain, your own elsewhere, each with its counts."
+        "The coding-agent sessions in the repositories you read, those that used only memory "
+        "too, latest first and paged: everyone's on repositories you maintain, your own "
+        "elsewhere, each with its counts."
     ),
     "code.session_timeline": (
         "One coding-agent session's code calls and code hook decisions in order, paged, "

@@ -1,13 +1,17 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunGetResponse, RunRow } from "../api";
+import runReliance from "../flows/RunReliance.tsx?raw";
+import servedRevisions from "../flows/ServedRevisions.tsx?raw";
 import { useStore } from "../lib/state";
+import { must } from "../test/must";
 import { cleanup, render, screen, within } from "../test/rtl";
 import { Runs } from "./Runs";
+import runsPage from "./Runs.tsx?raw";
 
-// A run's replay links to its session's code lookups on the Repositories page, from the run's
+// A run's replay links to its session's timeline on the Repositories page, from the run's
 // start, with the run as the way back; a run with no session, or with one the timeline
-// refuses, has no link.
+// refuses, has no link. It lists apart the memories the run reported by what it reported.
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -52,6 +56,16 @@ const runs = [
   row({ run_id: "r-dash", session_id: "-", goal: "a run with no session" }),
   row({ run_id: "r-none", session_id: "", goal: "a run that sent none" }),
   row({ run_id: "r-chat", session_id: "chat/42", goal: "a run whose session the timeline refuses" }),
+  row({
+    run_id: "r-told",
+    goal: "a run that reported",
+    misled: ["acme/old-port"],
+    likely_used: ["acme/token-ttl"],
+    private_signals: [
+      { memory_key: "note/used", signal: "used", at: "2026-12-10T10:00:00Z" },
+      { memory_key: "note/wrong", signal: "misled", at: "2026-12-10T10:00:00Z" },
+    ],
+  }),
 ];
 
 const answer = (run: RunRow | null): RunGetResponse => ({
@@ -67,14 +81,14 @@ const answer = (run: RunRow | null): RunGetResponse => ({
   over_budget: [],
 });
 
-const LINK = "Code lookups in this session";
+const LINK = "Session timeline";
 
 function show(runId: string) {
   window.history.replaceState(null, "", `/runs?namespace=ns&runs_tab=history&run=${runId}`);
   return render(<Runs />);
 }
 
-describe("a run's code lookups", () => {
+describe("a run's session and memories", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T12:00:00Z") });
     useStore.setState({
@@ -115,5 +129,39 @@ describe("a run's code lookups", () => {
       expect(within(dialog).queryByRole("button", { name: LINK })).toBeNull();
       page.unmount();
     }
+  });
+
+  /** The section of the replay under `title`, once run.get answered. */
+  async function section(dialog: HTMLElement, title: string) {
+    const heading = await within(dialog).findByRole("heading", { name: title });
+    return must(heading.closest<HTMLElement>(".bg-surface-2"), title);
+  }
+
+  it("misled and likely used are listed apart, and a private signal has the badge", async () => {
+    show("r-told");
+    const dialog = await screen.findByRole("dialog", { name: "a run that reported" });
+    const misled = await section(dialog, "Memories that misled the agent");
+    expect(within(misled).getByRole("button", { name: "acme/old-port" })).toBeInTheDocument();
+    const wrong = within(misled).getByRole("button", { name: "note/wrong" });
+    expect(must(wrong.parentElement, "the note")).toHaveTextContent("note/wrongPrivate");
+    expect(within(misled).getAllByText("Private")).toHaveLength(1);
+    const likely = await section(dialog, "Likely used");
+    expect(within(likely).getByRole("button", { name: "acme/token-ttl" })).toBeInTheDocument();
+    expect(likely).toHaveTextContent("Loom saw a distinctive term of the memory in the agent's work.");
+    const used = await section(dialog, "Memories the agent used");
+    expect(within(used).getByRole("button", { name: "note/used" })).toBeInTheDocument();
+    // It reported on memories, so it is not said to have reported none.
+    expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
+  });
+
+  it("draws no list of a run that reported neither", async () => {
+    show("r-coded");
+    const dialog = await screen.findByRole("dialog", { name: "fix the cart total" });
+    await section(dialog, "Memories the agent used");
+    expect(within(dialog).queryByText(/misled the agent|Likely used/)).toBeNull();
+  });
+
+  it("no text of Runs, RunReliance or ServedRevisions says relied on", () => {
+    for (const source of [runsPage, runReliance, servedRevisions]) expect(source).not.toMatch(/relied on/i);
   });
 });

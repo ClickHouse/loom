@@ -497,6 +497,34 @@ _SCOPE_SESSION_NS_SQL = _session_ns_sql(" AND namespace IN {readable:Array(Strin
 # maintainer of its namespace.
 _SEES = "(actor IN {own:Array(String)} OR namespace IN {admin_ns:Array(String)})"
 
+# Which of `{sids}` have a row of the kind `_SESSIONS_LIST_SQL` reads, whatever its client.
+# With no end: that list's window ends at the last full minute, and a session whose first code
+# call came after it has not used only memory.
+_WITH_CODE_SQL = f"""
+SELECT DISTINCT sid
+FROM
+(
+    SELECT DISTINCT session_id AS sid
+    FROM loom.code_hook_events
+    WHERE org = {{org:String}}
+      AND namespace IN {{ns:Array(String)}}
+      AND session_id IN {{sids:Array(String)}}
+      AND ts >= {{since:DateTime64(3)}}
+      AND {_SEES}
+    UNION ALL
+    SELECT DISTINCT session_id AS sid
+    FROM loom.code_search_trace
+    WHERE org = {{org:String}}
+      AND namespace IN {{ns:Array(String)}}
+      AND session_id IN {{sids:Array(String)}}
+      AND ts >= {{since_s:DateTime}}
+      AND {_DIRECT}
+      AND {_AGENT_TRACE}
+      AND {_SEES}
+)
+LIMIT 1000
+"""
+
 _SESSION_EVENTS_SQL = f"""
 SELECT ts, namespace, client, actor, toString(event_id) AS event_key, tool, path,
        start_line, end_line, toString(decision) AS decision_name, reason,
@@ -801,6 +829,30 @@ class AgentUseMixin(CodeRepoBase):
             )
             for r in rows
         ]
+
+    async def sessions_with_code(
+        self,
+        org: str,
+        since: datetime,
+        sids: list[str],
+        *,
+        namespaces: list[str],
+        admin_ns: list[str],
+        own: list[str],
+    ) -> set[str]:
+        """Those of `sids`, at most 1,000, with a row since `since` of the kind `session_list`
+        reads for the same namespaces and caller."""
+        params = {
+            "org": org,
+            "since": since,
+            "since_s": since,
+            "sids": sids,
+            "ns": namespaces,
+            "admin_ns": admin_ns,
+            "own": own,
+        }
+        rows = await self._ch.query_all(_WITH_CODE_SQL, params, settings=_REPORT)
+        return {str(r["sid"]) for r in rows}
 
     async def session_namespaces(
         self, org: str, sid: str, window: Window, *, readable: list[str] | None

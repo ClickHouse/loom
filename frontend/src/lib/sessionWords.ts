@@ -44,6 +44,8 @@ export const SILENT_WORDS: Record<string, string> = {
 export const SILENT_OTHER = "for another reason";
 
 export const SAME_SECOND = "Order within this second is not recorded.";
+/** What a session was served, in the session list and above its timeline. */
+export const memoriesServed = (n: number): string => `${fmtInt(n)} ${n === 1 ? "memory" : "memories"} served`;
 const NO_MEMORY = "Loom served no memory in this session.";
 export const TRUNCATED = "The session has more than was read, so these numbers may be too low.";
 export const SESSIONLESS = "Memory calls that named no session are not listed.";

@@ -28,6 +28,7 @@ import {
   REQUEST_ID_MAX,
   RUN_LIST_MAX_OFFSET,
   type Coverage,
+  type PrivateSignal,
   type RevisionRunsKind,
   type RunGetResponse,
   type RunGradeFilter,
@@ -115,7 +116,7 @@ export const RUNS_FIELDS = [
  * a request. The run detail dialog opens over either.
  *
  * History has one row per run: what the agent set out to do, how it ended, which
- * memories it RELIED on (its own report), what it wrote (the memories under its run_id,
+ * memories it USED (its own report), what it wrote (the memories under its run_id,
  * as its close counted them), and — in the replay — what it recalled, observed and cost,
  * which run.get derives at read time with what the run wrote so far.
  *
@@ -278,7 +279,7 @@ function OffRecordBadge() {
   );
 }
 
-/** A run with no memory activity: nothing relied on, nothing written under
+/** A run with no memory activity: nothing used, nothing written under
  * its run_id. This holds for an implicit MCP run AND for a run a program opened and
  * closed with nothing threaded in between — thousands of such rows a week can read as
  * green "completed" work. Once closed, both are folded by default and revealed with one
@@ -302,7 +303,7 @@ function reportedNoMemory(r: RunRow): boolean {
  * person who can fix the caller, so every empty says who fills it and how, instead of a
  * dash. */
 export const EMPTY_WHY = {
-  used: "none reported — only the agent can say which memories it relied on; it lists them when it completes the run",
+  used: "none reported — only the agent can say which memories it used; it lists them when it completes the run",
   written: "none — a memory write counts here when the agent tags it with the run",
   observations: "observations tagged with this run (the coding-agent plugins tag what they capture)",
   noSession:
@@ -333,16 +334,66 @@ function budgetText(detail: RunGetResponse): string {
   return parts.length > 0 ? parts.join(" · ") : "—";
 }
 
-/** The memories of a run, each opening in the run's namespace. */
-function KeyChipButtons({ keys, empty, namespace }: { keys: string[]; empty: string; namespace: string }) {
+/** The memories of a run, each opening in the run's namespace, then the reader's own private
+ *  notes: a private key read there answers the note. */
+function KeyChipButtons({
+  keys,
+  notes = [],
+  empty,
+  namespace,
+}: {
+  keys: string[];
+  notes?: string[];
+  empty: string;
+  namespace: string;
+}) {
   const inspect = useStore((s) => s.inspect);
-  if (!keys.length) return <span className="text-xs text-text-muted">{empty}</span>;
+  if (!keys.length && !notes.length) return <span className="text-xs text-text-muted">{empty}</span>;
+  const chip = (k: string) => (
+    <Chip key={k} label={k} mono tip="Open this memory" onClick={() => inspect(k, { agent: "*", namespace })} />
+  );
   return (
     <div className="flex flex-wrap gap-1.5">
-      {keys.map((k) => (
-        <Chip key={k} label={k} mono tip="Open this memory" onClick={() => inspect(k, { agent: "*", namespace })} />
+      {keys.map(chip)}
+      {notes.map((k) => (
+        <span key={`private ${k}`} className="inline-flex min-w-0 items-center gap-1">
+          {chip(k)}
+          <TipBadge text="Private" tip="Your private note: only you see it here." />
+        </span>
       ))}
     </div>
+  );
+}
+
+/** What was reported of the memories a run was served: those the agent used and, when there
+ *  are any, those that misled it and those it likely used. */
+function ReportedMemories({ run, namespace }: { run: RunRow; namespace: string }) {
+  const notes = (signal: PrivateSignal["signal"]) =>
+    (run.private_signals ?? []).filter((s) => s.signal === signal).map((s) => s.memory_key);
+  const [misled, likely] = [run.misled ?? [], run.likely_used ?? []];
+  const [misledNotes, likelyNotes] = [notes("misled"), notes("likely_used")];
+  return (
+    <>
+      <Section title="Memories the agent used">
+        <KeyChipButtons
+          keys={run.memories_used ?? []}
+          notes={notes("used")}
+          empty={EMPTY_WHY.used}
+          namespace={namespace}
+        />
+      </Section>
+      {misled.length + misledNotes.length > 0 && (
+        <Section title="Memories that misled the agent">
+          <KeyChipButtons keys={misled} notes={misledNotes} empty="" namespace={namespace} />
+        </Section>
+      )}
+      {likely.length + likelyNotes.length > 0 && (
+        <Section title="Likely used">
+          <p className="m-0 mb-1 text-xs text-text-muted">{words.LIKELY_USED}</p>
+          <KeyChipButtons keys={likely} notes={likelyNotes} empty="" namespace={namespace} />
+        </Section>
+      )}
+    </>
   );
 }
 
@@ -380,7 +431,7 @@ function bySession(rows: RunRow[]): SessionGroup[] {
 /** The heading of the replay's figures: Retry, which leaves with the error, hands it the focus. */
 const FIGURES_HEADING_ID = "run-figures-heading";
 
-const ABOUT = "One row per agent execution: the goal, how it ended, the memories it relied on and what it wrote.";
+const ABOUT = "One row per agent execution: the goal, how it ended, the memories it used and what it wrote.";
 const ABOUT_MORE =
   "Open a run to replay what it recalled, observed and cost. A session is one connection's worth of runs: group by it to see a whole working sitting.";
 
@@ -423,14 +474,14 @@ const ORDER_LABELS: Record<RunOrder, string> = {
   started_asc: "Oldest first",
   duration_desc: "Longest first",
   duration_asc: "Shortest first",
-  relied_on_desc: "Most relied on",
-  relied_on_asc: "Least relied on",
+  relied_on_desc: "Most used",
+  relied_on_asc: "Least used",
 };
 
 const NUMERIC = "block w-full text-right tabular-nums";
 
 /**
- * The columns. Relied on, Took and Started sort on the server, one at a time: Click UI
+ * The columns. Used, Took and Started sort on the server, one at a time: Click UI
  * draws the arrow, renders a sortable header's label as a button and calls `onSort` from
  * it, and `aria-sort` on the header says which column orders the rows. A header kept only
  * for a screen reader (grouped tables after the first) keeps `aria-sort` but is not
@@ -453,7 +504,7 @@ function runHeaders(order: RunOrder, sortable: boolean): TableColumnConfigProps[
     { label: "Status", width: "140px" },
     { label: "Grade", width: "100px" },
     { label: "Agent", width: "160px" },
-    column("Relied on", "relied_on", "104px", true),
+    column("Used", "relied_on", "104px", true),
     { label: <span className={NUMERIC}>Wrote</span>, width: "140px" },
     column("Took", "duration", "96px", true),
     column("Started", "started", "120px", false),
@@ -524,7 +575,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
       {
         label: (
           <span className={NUMERIC}>
-            {/* The run's close names what it relied on: an open run's list would read 0. */}
+            {/* The run's close names what it used: an open run's list would read 0. */}
             {r.status === "active" ? (
               <TipTarget tip="Named when the run closes">—</TipTarget>
             ) : (
@@ -573,7 +624,7 @@ function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = fals
       onSort={(dir, _header, index) => {
         const key = SORT_AT[index];
         if (!key) return;
-        // A column not sorted yet starts at its largest (newest, longest, most relied on).
+        // A column not sorted yet starts at its largest (newest, longest, most used).
         onOrder(`${key}_${splitOrder(order)[0] === key ? dir : "desc"}` as RunOrder);
       }}
       rows={rows.map((r) => runRow(r, onOpen))}
@@ -1261,7 +1312,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
             ? {
                 title: "No runs with memory activity",
                 description:
-                  "No run with memory activity yet. Runs without any are hidden. A run has memory activity when its agent saves memories under it, or names the memories it relied on when it finishes.",
+                  "No run with memory activity yet. Runs without any are hidden. A run has memory activity when its agent saves memories under it, or names the memories it used when it finishes.",
                 action: {
                   label: "Show runs with no memory activity",
                   // The button leaves with this state: focus goes to the toolbar's toggle, else
@@ -1302,7 +1353,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
                   level={2}
                   id={`runs-session-${i}`}
                   label={truncate(g.label, 32)}
-                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${g.used} relied on · ${g.written} written · ${listTime(g.latest)}`}
+                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${g.used} used · ${g.written} written · ${listTime(g.latest)}`}
                 />
                 {list({ label: `Runs in session ${g.label}`, rows: g.runs, hideHeader: i > 0 })}
               </section>
@@ -1374,7 +1425,7 @@ export function Runs() {
   const [about, aboutMore] = tab === "history" ? [ABOUT, ABOUT_MORE] : [ABOUT_ACTIVE, ABOUT_ACTIVE_MORE];
   const openRecallForRun = useStore((s) => s.openRecallForRun);
   const navigate = useStore((s) => s.navigate);
-  // The session's code lookups, on the Repositories page from the run's start; Back reopens
+  // The session's timeline, on the Repositories page from the run's start; Back reopens
   // this run from the address.
   const openCodeSession = (r: RunRow) =>
     navigate("code", {
@@ -1522,6 +1573,8 @@ export function Runs() {
   const elsewhere = runScope.namespace !== identity.namespace;
   // The run as run.get answers it, with what it wrote as `written` reads it.
   const liveRow = replayed && { ...replayed, memories_written: written };
+  // A run that reported a memory of any other signal is not said to have reported none.
+  const signalled = [replayed?.misled, replayed?.likely_used, replayed?.private_signals].some((l) => l?.length);
   // Grading stays in view for a role that cannot grade, with the role it needs on the run's
   // namespace.
   const gradeReason = callReason(
@@ -1631,10 +1684,10 @@ export function Runs() {
                 <span className="font-mono">session {truncate(open.session_id, 24)}</span>
                 <CopyButton text={open.session_id} label="Copy session id" className="shrink-0" />
                 {/* No read before the click: the timeline says when nothing was recorded. A
-                    session id the timeline refuses names no code call, so it has no link. */}
+                    session id the timeline refuses has nothing to open, so it has no link. */}
                 {isSessionId(open.session_id) && (
                   <Link component="button" type="button" size="sm" onClick={() => openCodeSession(open)}>
-                    Code lookups in this session
+                    Session timeline
                   </Link>
                 )}
               </>
@@ -1658,18 +1711,18 @@ export function Runs() {
         <div className="space-y-3">
           {/* Whether the run wrote anything is run.get's live read, where the list row holds
               what its close counted. */}
-          {liveRow && hasNoMemoryActivity(liveRow) && metaBool(liveRow.metadata, "implicit") && (
+          {liveRow && !signalled && hasNoMemoryActivity(liveRow) && metaBool(liveRow.metadata, "implicit") && (
             <Alert
               state="neutral"
               size="small"
-              text={`This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and ${
+              text={`This run was inferred from a connection: the agent named nothing it used and wrote nothing under it, and ${
                 INFERRED_CLOSE[closedBy(liveRow.metadata)]
               } rather than the agent completing it.${
                 closedBy(liveRow.metadata) ? " Its status is not a reported outcome." : ""
               }`}
             />
           )}
-          {liveRow && reportedNoMemory(liveRow) && !metaBool(liveRow.metadata, "implicit") && (
+          {liveRow && !signalled && reportedNoMemory(liveRow) && !metaBool(liveRow.metadata, "implicit") && (
             <Alert
               state="neutral"
               size="small"
@@ -1677,12 +1730,12 @@ export function Runs() {
                 closedBy(liveRow.metadata)
                   ? "never completed it"
                   : `completed it${liveRow.duration_ms > 0 ? ` ${fmtDuration(liveRow.duration_ms)} later` : ""}`
-              }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
+              }, naming nothing it used, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
           {open && detailLoading && <Loading layout="inline" label={DETAILS_LOADING} />}
           {/* The run's story comes first: what it was asked, how it ended and whether that held
-              up, the memory it relied on and wrote, and what it cost. What it did on the way
+              up, the memory it used and wrote, and what it cost. What it did on the way
               follows. */}
           {replayed?.user_request && (
             <Section title="User request">
@@ -1710,9 +1763,7 @@ export function Runs() {
               <RunGrade key={fetched.run_id} identity={runScope} run={fetched} unavailable={gradeReason} />
             </Section>
           )}
-          <Section title="Memories the agent relied on">
-            <KeyChipButtons keys={open?.memories_used || []} empty={EMPTY_WHY.used} namespace={runScope.namespace} />
-          </Section>
+          {replayed && <ReportedMemories run={replayed} namespace={runScope.namespace} />}
           <Section title="Memories this run wrote">
             <KeyChipButtons keys={written} empty={EMPTY_WHY.written} namespace={runScope.namespace} />
           </Section>

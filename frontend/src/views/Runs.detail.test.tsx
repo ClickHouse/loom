@@ -243,7 +243,7 @@ describe("Runs page", () => {
     const dialog = await screen.findByRole("dialog", { name: "Goal withheld: off the record" });
     await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
     expect(within(dialog).getByText("Off the record")).toBeInTheDocument();
-    // An off-the-record run relied on and wrote nothing by design: it is not said to be hollow.
+    // An off-the-record run used and wrote nothing by design: it is not said to be hollow.
     expect(within(dialog).queryByText(/reported no memory activity/)).toBeNull();
   });
 
@@ -557,7 +557,7 @@ describe("Runs page", () => {
     expect(within(dialog).getByText("key_from_y")).toBeInTheDocument();
   });
 
-  it("shows what the run read after the memories the agent relied on", async () => {
+  it("shows what the run read after the memories the agent used", async () => {
     listRuns.mockResolvedValue([full]);
     getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
     render(<Runs />);
@@ -568,8 +568,8 @@ describe("Runs page", () => {
     const headings = within(dialog)
       .getAllByRole("heading", { level: 3 })
       .map((h) => h.textContent);
-    expect(headings.indexOf("Memories the agent relied on")).toBeGreaterThanOrEqual(0);
-    expect(headings.indexOf("What this run read")).toBeGreaterThan(headings.indexOf("Memories the agent relied on"));
+    expect(headings.indexOf("Memories the agent used")).toBeGreaterThanOrEqual(0);
+    expect(headings.indexOf("What this run read")).toBeGreaterThan(headings.indexOf("Memories the agent used"));
     // The reported key is still a chip of its own section, beside the item's row above.
     expect(within(dialog).getAllByRole("button", { name: "fact_a" })).toHaveLength(2);
   });
@@ -603,7 +603,7 @@ describe("Runs page", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByRole("table", { name: "What this run read" })).toBeInTheDocument();
     const alert = within(dialog).getByText(/inferred from a connection/);
-    expect(alert).toHaveTextContent("the agent named nothing it relied on and wrote nothing under it");
+    expect(alert).toHaveTextContent("the agent named nothing it used and wrote nothing under it");
     expect(dialog).not.toHaveTextContent(/recalled and wrote nothing|did no memory work/);
   });
 
@@ -624,7 +624,7 @@ describe("Runs page", () => {
     render(<Runs />);
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText("3 served to this run · 2 reported as relied on")).toBeInTheDocument();
+    expect(await within(dialog).findByText("3 served to this run · 2 reported as used")).toBeInTheDocument();
     expect(within(dialog).queryByText("Recalled", { selector: "dt" })).toBeNull();
     expect(dialog).not.toHaveTextContent("n/a");
   });
@@ -777,7 +777,7 @@ describe("Runs page", () => {
       "User request",
       "Final response",
       "Did it hold up?",
-      "Memories the agent relied on",
+      "Memories the agent used",
       "Memories this run wrote",
       "Observations and cost",
       "Summary",

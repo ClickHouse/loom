@@ -16978,6 +16978,8 @@ pub struct SessionRow {
     pub re_ran: Integer,
     pub worked_around: Integer,
     pub mcp_calls: Integer,
+    #[serde(default = "default_session_row_memories_served")]
+    pub memories_served: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149378,6 +149380,9 @@ fn default_calibration_get_output_rule_paraphrase_p10() -> f64 {
 }
 fn default_calibration_get_output_rule_distractor_p90() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_session_row_memories_served() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_code_agent_sessions_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")

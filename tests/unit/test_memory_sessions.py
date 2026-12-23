@@ -1,0 +1,139 @@
+"""The sessions of `code.agent_sessions` that used only memory: merged with those that have
+code rows into one order a cursor pages through, with bounded reads, and left out when they
+cannot be read. The handler runs over stubbed reads; every session here has a run."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.code.api.models_agent_use import CodeAgentSessionsInput, CodeAgentSessionsOutput
+from server.code.app import agent_use as app
+from server.code.app import memory_sessions
+from server.code.app.run_links import repo_id_of_entry
+from server.code.domain import agent_use as au
+from server.core import request_work
+from server.observability import degradations
+from server.tasks.app.coding_sessions import RecentSession
+from tests.unit.test_code_agent_sessions import CONFIGS, ORG, READABLE, T0, Memory, _Repo, _row
+from tests.unit.test_code_agent_sessions import memory as memory  # a fixture
+from tests.unit.test_code_agent_sessions import wired as wired  # a fixture
+
+
+class _Code(_Repo):
+    """The session list with its cursor, and which sessions it holds."""
+
+    async def session_list(self, *a: Any, **kw: Any) -> list[au.SessionActivity]:
+        after = kw["after"]
+        rows = sorted(self.rows, key=au.position, reverse=True)
+        self.rows, held = [r for r in rows if after is None or au.position(r) < after], self.rows
+        try:
+            return await super().session_list(*a, **kw)
+        finally:
+            self.rows = held
+
+    async def sessions_with_code(self, org: str, since: Any, sids: list[str], **kw: Any) -> Any:
+        return {r.session_id for r in self.rows}.intersection(sids)
+
+
+def _run(sid: str, last: datetime) -> RecentSession:
+    return RecentSession(sid, "codex", "bob", "acme/api", "main", last, last)
+
+
+def _asked(**kw: Any) -> tuple[CodeAgentSessionsOutput, list[str]]:
+    """One request's answer and its notes."""
+
+    async def run() -> tuple[CodeAgentSessionsOutput, list[str]]:
+        degradations.begin()
+        request_work.begin()
+        out = await app.handle_code_agent_sessions(CodeAgentSessionsInput(org=ORG, **kw))
+        return out, degradations.current()
+
+    return asyncio.run(run())
+
+
+def test_the_merge_pages_without_a_gap_or_a_repeat(wired: Any, memory: Memory) -> None:
+    # Two sessions share each second, so the id breaks ties across the two lists too.
+    at = {f"s{i:03d}": T0 - timedelta(seconds=i // 2) for i in range(120)}
+    code = [_row(sid, last) for i, (sid, last) in enumerate(at.items()) if i % 3]
+    wired(_Code(code), admin=set(READABLE), own=["bob"])
+    memory.sessions = [_run(sid, last) for sid, last in at.items()]
+    memory.served = dict.fromkeys(at, 2)
+    listed, cursor = [], ""
+    while True:
+        out, notes = _asked(limit=7, cursor=cursor)
+        assert notes == [] and out.empty_reason == ""
+        listed += out.sessions
+        if not (cursor := out.next_cursor):
+            break
+        assert len(out.sessions) == 7
+    assert [s.session_id for s in listed] == sorted(at, key=lambda s: (at[s], s), reverse=True)
+    assert {s.memories_served for s in listed} == {2}
+    only = next(s for s in listed if s.session_id == "s000")
+    assert (only.client, only.own, only.namespaces, only.checked) == ("codex", True, [], 0)
+
+
+def test_rounds_stop_and_the_cursor_moves_on(wired: Any, memory: Memory) -> None:
+    # The 31st run alone was served a memory; a page reads four times 2 * (2 + 1) runs.
+    memory.sessions = [_run(f"s{i:02d}", T0 - timedelta(minutes=i)) for i in range(31)]
+    memory.served = {"s30": 1}
+    wired(_Code([_row("code", T0 - timedelta(minutes=29))]), admin=set(READABLE), own=["bob"])
+    out, notes = _asked(limit=2)
+    assert (out.sessions, out.empty_reason) == ([], "") and out.next_cursor
+    assert notes == ["code_index: memory_sessions_capped"]
+    assert len(memory.asked) == 4
+    # The session with code rows, older than what was read, waited for its place.
+    out, notes = _asked(limit=2, cursor=out.next_cursor)
+    assert [s.session_id for s in out.sessions] == ["code", "s30"]
+    assert (out.next_cursor, notes) == ("", [])
+
+
+def test_sessions_that_all_have_code_cost_one_read(wired: Any, memory: Memory) -> None:
+    at = {f"s{i:03d}": T0 - timedelta(seconds=i) for i in range(300)}
+    wired(_Code([_row(sid, last) for sid, last in at.items()]), admin=set(READABLE), own=[])
+    memory.sessions = [_run(sid, last) for sid, last in at.items()]
+    out, notes = _asked()
+    assert len(out.sessions) == 50 and notes == []
+    assert len(memory.asked) == 1
+
+
+def test_the_runs_read_are_of_the_scopes_repository_branch_and_client(
+    wired: Any, memory: Memory
+) -> None:
+    wired(_Code(), admin=set(READABLE), own=["bob"])
+    _asked(namespace="ns-a", branch="ns-a-rel", client="codex")
+    _asked()
+    named, every = memory.asked
+    assert named["repo_ids"] == [repo_id_of_entry(CONFIGS[0])]
+    assert (named["branch"], named["clients"], named["own_actors"]) == (
+        "release",
+        ["codex"],
+        ["bob"],
+    )
+    assert len(every["repo_ids"]) == 2 and (every["branch"], every["clients"]) == ("", ())
+
+
+def test_a_session_id_no_timeline_takes_is_not_listed(wired: Any, memory: Memory) -> None:
+    wired(_Code([]), admin=set(READABLE), own=["bob"])
+    memory.sessions = [_run("my session", T0), _run("s1", T0)]
+    memory.served = {"my session": 1, "s1": 1}
+    assert [s.session_id for s in _asked()[0].sessions] == ["s1"]
+
+
+@pytest.mark.parametrize("fails", ["session_reach", "memories_served"])
+def test_a_failed_memory_half_leaves_the_list(
+    wired: Any, memory: Memory, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    wired(_Code([_row("s1", T0), _row("s2", T0)]), admin=set(READABLE), own=["bob"])
+    memory.sessions, memory.served = [_run("m1", T0)], {"m1": 1, "s1": 3}
+
+    async def down(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("receipts down")
+
+    monkeypatch.setattr(memory_sessions, fails, down)
+    out, notes = _asked(limit=1)
+    assert [(s.session_id, s.memories_served) for s in out.sessions] == [("s2", 0)]
+    assert out.next_cursor and any("memory_sessions_unread" in note for note in notes)

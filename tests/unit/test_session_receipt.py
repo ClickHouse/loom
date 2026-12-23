@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from server.code.app import coding_session_reach
 from server.code.app.call_identity import OwnPrincipals
 from server.core import label_scope, request_work
 from server.core.errors import BackendTimeoutError, ValidationError
@@ -141,9 +142,9 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     async def own_principals(org: str) -> OwnPrincipals:
         return s.own
 
-    monkeypatch.setattr(app, "readable_among", readable_among)
-    monkeypatch.setattr(app, "row_reach", row_reach)
-    monkeypatch.setattr(app, "others_places", others_places)
+    monkeypatch.setattr(coding_session_reach, "readable_among", readable_among)
+    monkeypatch.setattr(coding_session_reach, "row_reach", row_reach)
+    monkeypatch.setattr(coding_session_reach, "others_places", others_places)
     monkeypatch.setattr(app, "own_principals", own_principals)
     monkeypatch.setattr(app, "utc_now", lambda: NOW)
     app._RECEIPTS.clear()

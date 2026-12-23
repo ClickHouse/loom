@@ -81,11 +81,11 @@ const mine = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamesp
   ...over,
 });
 const REPORT_NOTE =
-  "A report names no revision, so for a reported memory the revisions shown are what this run was served, not which one the agent relied on.";
+  "A report names no revision, so for a reported memory the revisions shown are what this run was served, not which one the agent used.";
 const CUT_NOTE =
   "This list is cut: it keeps every reported item, the items read most recently, and the newest revisions of each.";
 const EMPTY =
-  "No read is on record for this run, and the agent reported no memory it relied on. A read is listed when its request names this run, as the coding-agent plugins and the SDK's run scope do.";
+  "No read is on record for this run, and the agent reported no memory it used. A read is listed when its request names this run, as the coding-agent plugins and the SDK's run scope do.";
 const SESSION_NOTE =
   "This run was opened in an MCP session. The list also holds the reads that session made while the run was open, which Loom recorded under the session's run.";
 // An MCP session's run id, as a run opened in that session stores it in its metadata.
@@ -109,8 +109,8 @@ describe("relianceCounts", () => {
   it("counts the served items and the reported ones, a cut list's served as a floor", () => {
     const item = (state: string) => ({ kind: "memory", key: state, state, revisions: [], last_served_at: "" });
     const items = ["returned", "reported_and_served", "reported", "not_recorded"].map(item);
-    expect(relianceCounts(items, false)).toBe("3 served to this run · 3 reported as relied on");
-    expect(relianceCounts(items, true)).toBe("At least 3 served to this run · 3 reported as relied on");
+    expect(relianceCounts(items, false)).toBe("3 served to this run · 3 reported as used");
+    expect(relianceCounts(items, true)).toBe("At least 3 served to this run · 3 reported as used");
   });
 });
 
@@ -283,11 +283,11 @@ describe("RunReliance", () => {
       ]),
     );
     render(<RunReliance identity={identity} runId="r1" />);
-    const label = async (key: string) => within(await rowOf(key)).getByText(/Recalled|Reported/).textContent;
-    expect(await label("k_returned")).toBe("Recalled");
-    expect(await label("k_both")).toBe("Recalled, and reported as relied on");
-    expect(await label("k_reported")).toBe("Reported as relied on");
-    expect(await label("k_missing")).toBe("Reported as relied on, recall not recorded");
+    const label = async (key: string) => within(await rowOf(key)).getByText(/Served|Reported/).textContent;
+    expect(await label("k_returned")).toBe("Served");
+    expect(await label("k_both")).toBe("Served, and reported as used");
+    expect(await label("k_reported")).toBe("Reported as used");
+    expect(await label("k_missing")).toBe("Reported as used, serving not recorded");
   });
 
   it("names a memory revision by the time its lowest version was written", async () => {
@@ -398,7 +398,7 @@ describe("RunReliance", () => {
     getRunReliance.mockResolvedValue(answer([item({ state: "superseded" })]));
     render(<RunReliance identity={identity} runId="r1" />);
     const row = await rowOf("deploy_window");
-    expect(row).not.toHaveTextContent(/superseded|Recalled|Reported/);
+    expect(row).not.toHaveTextContent(/superseded|Served|Reported/);
   });
 
   it("says what the list covers under the table, in view", async () => {
@@ -538,7 +538,7 @@ describe("RunReliance", () => {
     expect(alert).toHaveTextContent("req-9");
     expect(screen.getByRole("heading", { name: "What this run read" })).toBeInTheDocument();
     expect(screen.queryByText(EMPTY)).toBeNull();
-    expect(screen.queryByText(/Recalled|Reported/)).toBeNull();
+    expect(screen.queryByText(/Served|Reported/)).toBeNull();
   });
 
   it.each([
@@ -696,7 +696,7 @@ describe("RunReliance", () => {
       expect(text).not.toContain(state);
     }
     // "reported" is also a plain word of the labels: only the bare state is ruled out.
-    expect(text).not.toMatch(/\breported\b(?! as relied on| item| memory| no memory)/);
+    expect(text).not.toMatch(/\breported\b(?! as used| item| memory| no memory)/);
     const { names } = await opNames();
     expect(names.has("run.get")).toBe(true);
     for (const op of names) expect(text).not.toContain(op);
@@ -981,7 +981,7 @@ describe("RunReliance", () => {
       render(<RunReliance identity={identity} runId="r1" />);
       const user = await report("deploy_window");
       await file(user);
-      // Not the list's "reported as relied on": the confirmation names a problem report.
+      // Not the list's "reported as used": the confirmation names a problem report.
       expect(await screen.findByText("Problem report filed")).toBeVisible();
       expect(sentTo("memory.get")).toEqual([{ ...identity, agent: "*", memory_key: "deploy_window" }]);
       expect(sentTo("knowledge.reports.submit")).toEqual([

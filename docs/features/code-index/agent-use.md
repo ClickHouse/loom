@@ -123,22 +123,25 @@ The net saving of an answer is the local result it replaced, less the answer's s
 
 [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions) lists the coding-agent sessions behind a report, latest activity first; a hook event or code call that names no session is in none, as in the report's `sessions`. It takes the report's scope and filters (`namespace`, `branch`, `repo_group`, `since_days`, `client`) and is served over HTTP and the SDKs, not as an MCP tool. You see every session on a namespace you maintain (admin on it) and your own sessions elsewhere; another person's session on a repository you only read is never listed, and a namespace you cannot read gives an empty list, never a refusal. `visible` is `all` when you maintain every repository in the scope, else `own`, as `sessions_visible` in the report.
 
+The list also holds the sessions that used only memory: a run of the session named a repository of the scope, Loom served the session a memory, and it has no code row you see. Such a session follows the memory namespace it ran in, not the repository: that namespace's administrator sees everyone's, and anyone else sees their own ([who sees what](#who-sees-what)). It is listed for 30 days after its last run report. When these sessions cannot be read, the list holds the others and `degraded` says `code_index: memory_sessions_unread`.
+
 Each session row holds:
 
 | Field                     | Holds                                                                                                  |
 | ------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `session_id`              | the session id the client sent                                                                         |
-| `client`, `actor`         | the client and the principal of the session's latest event or call                                     |
+| `client`, `actor`         | the client and the principal of the session's latest event, call or run                                |
 | `own`                     | `true` when the session is yours: its actor is one of your spellings, folded as the server stores them |
 | `first_ts`, `last_ts`     | the session's first and latest activity in the window                                                  |
-| `namespaces`              | the session's namespaces in the scope, the first 16 by name                                            |
+| `namespaces`              | the session's code namespaces in the scope, the first 16 by name; empty when it used only memory       |
 | `checked`, `answered`     | local reads and searches a code hook checked, and those the index answered                             |
 | `re_ran`, `worked_around` | answers the agent ran again, and answered paths it read another way                                    |
 | `mcp_calls`               | code ops the agent called itself                                                                       |
+| `memories_served`         | memories Loom served in the session, as far as you may see them                                        |
 
-A page holds `limit` sessions (1 to 200, default 50). When more follow, `next_cursor` is set: send it as `cursor` with the same filters for the next page, and change `limit` if you want. Every page reads up to the minute page 1 read up to, so activity after it does not move a session from one page to another. A cursor sent with other filters answers `CURSOR_FILTERS_CHANGED`, and one that cannot be read `CURSOR_INVALID`: start again without it. The cursor holds a position only, so who may see which session is decided again on every page.
+A page holds `limit` sessions (1 to 200, default 50). When more follow, `next_cursor` is set: send it as `cursor` with the same filters for the next page, and change `limit` if you want. Every page reads code events and calls up to the minute page 1 read up to, so activity after it does not move a session from one page to another. A session that used only memory is placed by its run's latest activity: one that goes on while you page moves to the front, where a new page 1 has it. A page can hold fewer sessions than `limit`, or none, with `next_cursor` set, when many sessions had to be passed over to find those that used only memory; `degraded` then says `code_index: memory_sessions_capped`. A cursor sent with other filters answers `CURSOR_FILTERS_CHANGED`, and one that cannot be read `CURSOR_INVALID`: start again without it. The cursor holds a position only, so who may see which session is decided again on every page.
 
-An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repositories`, `no_own_sessions` (you maintain no repository in the scope and none of your sessions is in the window) or `no_hook_events`. A scope too large to list within the op's 2-second budget answers the same 422 `SCOPE_TOO_LARGE` as the report, which names how to narrow it.
+An empty page 1 that no page follows names why in `empty_reason`: `trace_log_off`, `no_readable_repositories`, `no_own_sessions` (you maintain no repository in the scope and none of your sessions is in the window) or `no_hook_events`. A scope too large to list within the op's 2-second budget answers the same 422 `SCOPE_TOO_LARGE` as the report, which names how to narrow it.
 
 ## One session's timeline
 
@@ -258,11 +261,11 @@ A client whose savings are not measured shows "not measured", and a week's total
 
 An empty report says why: no code hook event or code call in the window, with a link to [the clients with a code hook](#clients-with-a-code-hook); a deployment that records no code lookups; or no repository you can read. With a client or branch filter set, it says nothing from that client or on that branch was recorded, and offers to clear the filter.
 
-**Sessions**, at the bottom of the tab, lists the [sessions](#sessions) behind the report with the tab's window, branch and client, latest activity first: each row's session id, client, latest activity, who ran it, its branches, the reads and searches checked and answered, the answers re-ran or worked around, and its code tool calls. A maintainer of the repository sees everyone's sessions; anyone else sees their own, and a line above the list says so. Open a row for [its timeline](#a-sessions-timeline), or select two rows and choose **Compare** to open the first with the second compared. **Load more** reads the next page. A filter change clears the rows and the selection; **Refresh** keeps them on screen until the new list arrives, and when it fails the list keeps them and says so.
+**Sessions**, at the bottom of the tab, lists the [sessions](#sessions) behind the report with the tab's window, branch and client, latest activity first: each row's session id, client, latest activity, who ran it, its branches, the reads and searches checked and answered, the answers re-ran or worked around, its code tool calls, and how many memories it was served. A session that used only memory shows that last count alone. A maintainer of the repository sees everyone's sessions that used the code index; anyone else sees their own, and a line above the list says so. Open a row for [its timeline](#a-sessions-timeline), or select two rows and choose **Compare** to open the first with the second compared; a session that used only memory has no code step to compare. **Load more** reads the next page. A filter change clears the rows and the selection; **Refresh** keeps them on screen until the new list arrives, and when it fails the list keeps them and says so.
 
 ## A session's timeline
 
-The dashboard draws [one session's timeline](#one-sessions-timeline) at `/repositories?session=<id>`, with the memories the session was served and what it cost, from [its receipt](../observability/cost-and-usage.md#one-sessions-receipt). Open it from a row of the **Sessions** list on the Agent use tab, or from **Code lookups in this session** on a run's detail on the **Runs** page, for a run that names its session. **Back** returns to the list or the run it was opened from. Opened from the list or a run, the page reads back to the session's first activity or the run's start; an address without `hours` reads the last 30 days.
+The dashboard draws [one session's timeline](#one-sessions-timeline) at `/repositories?session=<id>`, with the memories the session was served and what it cost, from [its receipt](../observability/cost-and-usage.md#one-sessions-receipt). Open it from a row of the **Sessions** list on the Agent use tab, or from **Session timeline** on a run's detail on the **Runs** page, for a run that names its session. **Back** returns to the list or the run it was opened from. Opened from the list or a run, the page reads back to the session's first activity or the run's start; an address without `hours` reads the last 30 days.
 
 **All**, **Code** and **Memory** above the steps choose which steps the list shows, and `show=code` or `show=memory` in the address keeps the choice. The numbers beside them count the whole session, not only the steps loaded, and **Memory** lists the memory steps past **Load more** too. The list draws 200 memory steps at first, and **Show more** draws the next ones. A session with memory steps and no code step opens on **Memory**. When you see none of a session's memory steps, **Memory** says whose you see ([who sees what](#who-sees-what)).
 
@@ -274,7 +277,7 @@ The line under the session's id says what the session cost: the agent's own mode
 
 **Session unknown**, folded under the steps, lists the code tool calls the session's person made in its time window that named no session. They may belong to this session or to another one that ran at the same time, so they are never counted or compared with the steps.
 
-**Compare with…** picks a second session from the sessions of this repository or of every repository you read over the last 28 days, filtered by person or branch, or takes a pasted session id. The page then lists the files and symbols only one of the two sessions touched, and marks each step that touched one the other did not "only in this session". **Stop comparing** on the compared session's chip removes it, and **Open** opens the compared session's own timeline.
+**Compare with…** picks a second session from those that used the code index, on this repository or on every repository you read, over the last 28 days, filtered by person or branch, or takes a pasted session id. The page then lists the files and symbols only one of the two sessions touched, and marks each step that touched one the other did not "only in this session". **Stop comparing** on the compared session's chip removes it, and **Open** opens the compared session's own timeline.
 
 When the page shows no step, it says why: the deployment records no code lookups, or nothing of the session is recorded in the repositories you read within the window, with **Look back 180 days** to read further back. It also says whose memory steps you see. The code steps and the receipt are two reads: when one is late or fails, the page shows the other and says what is missing. When a read fails after the page has shown the session, the page keeps what it showed, says the read failed, and offers **Try again**.
 
@@ -285,8 +288,8 @@ The tab describes how agents used the index, not whether their tasks succeeded: 
 ## Who sees what
 
 - Every reader of a repository sees its tab's counts, which include everyone's sessions.
-- The **Sessions** list and the timeline show your own sessions; a repository's maintainers (admin on its namespace) see every session on it.
-- The timeline's memory steps and cost follow the memory's namespace, not the repository: its administrator sees every session's, and anyone else sees those of their own calls ([who sees what of a receipt](../observability/cost-and-usage.md#one-sessions-receipt)).
+- The **Sessions** list and the timeline show your own sessions; a repository's maintainers (admin on its namespace) see every session with code steps on it.
+- A session that used only memory, the count of memories served, and the timeline's memory steps and cost follow the memory's namespace, not the repository: its administrator sees every session's, and anyone else sees those of their own calls ([who sees what of a receipt](../observability/cost-and-usage.md#one-sessions-receipt)).
 - A code call's query text is shown only to its author and the repository's maintainers.
 - The paths list leaves out a restricted namespace's files, and a timeline shows no path or query of a restricted repository's steps.
 

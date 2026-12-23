@@ -10,6 +10,13 @@ import type { Coverage, DecisionOrigin, Identity } from "../api";
 
 export type RunStatus = "active" | "completed" | "failed" | "cancelled";
 
+/** PrivateSignal: what a run reported of one private note. */
+export interface PrivateSignal {
+  memory_key: string;
+  signal: "used" | "misled" | "likely_used";
+  at: string;
+}
+
 export interface RunRow {
   run_id: string;
   agent: string;
@@ -29,6 +36,11 @@ export interface RunRow {
   confidence: number;
   memories_used: string[];
   memories_written: string[];
+  /** The memories the run's client said misled the agent, and those it judged likely used. */
+  misled?: string[];
+  likely_used?: string[];
+  /** What the reader, whose run it is, reported of their own private notes. */
+  private_signals?: PrivateSignal[];
   metadata: Record<string, unknown>;
   budget_usd: number; // 0 = none
   budget_seconds: number;

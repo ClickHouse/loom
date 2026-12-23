@@ -526,10 +526,11 @@ describe("Compare with…", () => {
     return screen.getByRole("dialog", { name: "Compare with another session" });
   }
 
-  it("lists this repository's sessions, or every one the caller reads, never this one", async () => {
+  it("lists this repository's sessions, or every one the caller reads, never this one or one without code", async () => {
     const user = userEvent.setup();
+    const recalled = sessionRow({ session_id: "sess-recalled-4", namespaces: [], memories_served: 2 });
     vi.mocked(codeAgentSessions).mockResolvedValue(
-      sessionsPage([own, other, sessionRow({ session_id: SESSION })], { next_cursor: "c2" }),
+      sessionsPage([own, other, sessionRow({ session_id: SESSION }), recalled], { next_cursor: "c2" }),
     );
     const dialog = await openDialog(user);
     await within(dialog).findByRole("button", { name: /^you · Claude Code · main · / });
