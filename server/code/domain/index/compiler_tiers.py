@@ -98,8 +98,10 @@ def named_detail_of(detail: object) -> tuple[str, int, str]:
 def moved_detail(
     batch_id: str, digest: str, past: str = "", *, base: str = "", past_base: str = ""
 ) -> str:
-    """The detail a batch's move writes beside its commit in its tier's watermark
-    (`scip_apply._publish`): its ID and the digest of the parts its apply read
+    """The detail a move writes beside its commit in its tier's watermark. A native pass's
+    names the apply its claim named (`PASS_APPLY` and the commit) as `batch_id`, with no
+    digest and no other field (`entry_lock.pass_move_detail`, `pass_moved`). A batch's
+    (`scip_apply._publish`) names its ID and the digest of the parts its apply read
     (`scip_apply.parts_digest`), so the row names the attempt that moved, which other parts
     sent under the ID do not match (`scip_apply._moved`, `CodeRepo._unmoved_applies`), and
     for a late batch `past`, the later commit whose build it moved the watermark back from:
@@ -121,7 +123,9 @@ def moved_detail(
 
 def moved_detail_of(detail: object) -> tuple[str, str, str]:
     """The batch ID, the parts' digest and the later commit `moved_detail` wrote; "", ""
-    and "" for a detail it did not write, a native pass's or a build's before this one."""
+    and "" for a detail it did not write, as a clear's reason, a native move's that named
+    no apply or a build's before this one. A native pass's move that named its apply reads
+    as that apply (`PASS_APPLY` and the commit), "" and "" (`pass_moved`)."""
     held = _json_object(detail)
     return str(held.get("batch") or ""), str(held.get("digest") or ""), str(held.get("past") or "")
 

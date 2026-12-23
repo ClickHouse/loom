@@ -832,7 +832,9 @@ class Watermark(NamedTuple):
     """A tier's watermark as a pass read it before it built: its commit ('' while unset or
     cleared), the version of its row (0 for none) and its detail: an uploaded batch's move
     writes its ID, its parts' digest and, for a late batch, the later commit there
-    (`moved_detail`), a native pass none or a reason."""
+    (`moved_detail`), a native pass's move the apply its claim named in the ID's place
+    (`PASS_APPLY` and the commit, `entry_lock.pass_move_detail`, read by `pass_moved`),
+    or none where it named no apply, and a clear its reason."""
 
     commit: str
     version: int
