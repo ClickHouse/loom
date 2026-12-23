@@ -834,6 +834,10 @@ function Row({
   served: string | null;
 }) {
   const inspect = useStore((s) => s.inspect);
+  // The drawer reads the row under its whole writer identity, and only that row: a key may
+  // have a live copy under another writer, which a key lookup answers once this row is gone,
+  // and the drawer's Verify or Still true would attest that writer's fact.
+  const writer = { agent: item.agent, userId: item.user_id, sessionId: item.session_id, exact: true };
   const linked = useCardLinked();
   // A proposal opens at its key on the Proposals tab, a duplicate on the Duplicates tab.
   const queued: { query: Record<string, string>; name: string } | null =
@@ -889,12 +893,7 @@ function Row({
     <li className="text-sm" data-row={rowKey} tabIndex={-1}>
       <div className="flex flex-wrap items-center gap-x-2">
         {opens === "drawer" ? (
-          // Opened under its whole writer identity: memory.get reads a row by it, and a key
-          // may have a live copy under another.
-          <CardKey
-            memoryKey={item.memory_key}
-            onInspect={(k) => inspect(k, { agent: item.agent, userId: item.user_id, sessionId: item.session_id })}
-          />
+          <CardKey memoryKey={item.memory_key} onInspect={(k) => inspect(k, writer)} />
         ) : queued && linked ? (
           <Link
             component="button"
@@ -919,7 +918,7 @@ function Row({
             className="min-h-9 pointer-coarse:min-h-11"
             onClick={() => {
               useStore.setState({ inspectedSection: "served" });
-              inspect(item.memory_key, { agent: item.agent, userId: item.user_id, sessionId: item.session_id });
+              inspect(item.memory_key, writer);
             }}
             aria-label={`Runs ${item.memory_key} was served to`}
           >

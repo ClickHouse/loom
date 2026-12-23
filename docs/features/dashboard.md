@@ -2736,9 +2736,10 @@ sentences on what the served count and a grade cover; what each number proves is
 [the worklist](namespaces-and-sharing.md#what-each-number-on-an-item-proves). The card
 shows each number as the server answered it and computes none. It shows no
 value and no version, and the live copies of one key are separate rows told apart by their
-writer. A conflict, a fact under Evidence changed or a stale verification opens in the
-memory drawer under its writer's identity; a proposal opens in the Review queue's
-Proposals tab. A waiting thing that is
+writer. A conflict, a fact under Evidence changed, a stale verification or a memory due for
+a recheck opens in the memory drawer under its writer's identity, and only that row: once
+it is gone, the drawer says it was not found rather than show another writer's copy of the
+key. A proposal opens in the Review queue's Proposals tab. A waiting thing that is
 not a memory row names what it points at, its state and since when it waits: a row under
 Reviews is a memory or a document under stewardship whose review needs a person, and it
 opens the Review queue's Stewardship tab at that item. A row under Disputed definitions
