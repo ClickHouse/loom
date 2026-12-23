@@ -3769,7 +3769,8 @@ out the blocks of a person a keep-out entry on that key names, keeping everyone 
 whole. The [person erasure](../architecture/speaker-erasure.md)'s preview and erasure take
 that id as an upstream id, `notion:<user id>`, and find the person's blocks by it; a
 `notion` source answers `no_author_ids` while the request gives none, since no email
-finds them. A page's windows are cut at its turns' edges, as a meeting's are.
+finds them and no name does either: a block's turn names no speaker. A page's windows are
+cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
 source's sync state, at most 200 per source (more are counted in their parent's

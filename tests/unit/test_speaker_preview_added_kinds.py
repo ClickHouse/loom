@@ -170,8 +170,9 @@ async def test_a_source_keyed_by_account_id_is_one_line_until_its_kinds_id_is_gi
     world: World, kind: str
 ) -> None:
     """An email finds no item of a source that keys its authors by account id: the line
-    names the id to give. A name, or an id of the source's kind, searches its items; an id
-    of another kind does not."""
+    names the id to give. An id of the source's kind searches its items, and so does a
+    name where their turns carry names; a page store's turns carry none, so its line asks
+    for the id alone and stays under a name. An id of another kind searches nothing."""
     _keyed_world(world, kind)
     out = await _preview(world)
     [line] = out.namespaces[0].unchecked
@@ -179,9 +180,12 @@ async def test_a_source_keyed_by_account_id_is_one_line_until_its_kinds_id_is_gi
     spec = source_kinds.spec(kind)
     assert spec is not None
     form = spec.author_id_form
-    assert f"Give the id as {form}, or add the name as it appears there" in line.hint
+    named = kind != "notion"
+    assert spec.names_authors is named
+    ask = f"Give the id as {form}, or add the name" if named else f"Give the id as {form} to"
+    assert ask in line.hint
     out = await _preview(world, identifiers=_ids(speaker_names=["Ana Ruiz"]))
-    assert out.namespaces[0].unchecked == []
+    assert [u.hint for u in out.namespaces[0].unchecked] == ([] if named else [line.hint])
     out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS[kind]]))
     assert out.namespaces[0].unchecked == []
     other = next(v for k, v in ITEM_IDS.items() if k != kind)
@@ -272,6 +276,18 @@ async def test_a_source_whose_items_name_unresolved_accounts_suggests_its_labels
     world.labels = [docs.LabelCount("source:Work", "name:ana ruiz", 4, "issue://9")]
     out = await _preview(world)
     assert [s.label for s in out.namespaces[0].name_suggestions] == ["Ana Ruiz"]
+
+
+async def test_the_unnamed_label_is_never_suggested(world: World) -> None:
+    """Fails when `(unnamed)`, which names no one, becomes a suggestion candidate: a label
+    stored with that spelling would be offered as the person's name."""
+    nameless = Participant("", "ana@acme.com", "")  # an attendee listed by email alone
+    world.docs = [_issue("issue://5", (nameless, BEN), [("Ben", 1, "ok")])]
+    world.labels = [docs.LabelCount("source:Tracker", f"name:{sm.UNNAMED}", 2, "issue://5")]
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert [d.matched_names for d in block.documents] == [[sm.UNNAMED]]
+    assert block.name_suggestions == []
 
 
 async def test_a_first_comment_on_an_issue_with_an_empty_body_makes_no_author(

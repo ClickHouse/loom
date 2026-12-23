@@ -93,6 +93,8 @@ MAX_KEY_CHARS = 16 * 1024  # not a setting: a PEM private key, with room to spar
 # takes (a login holds no `:`), so the upstream id `github:id:<n>` is never a login's
 # `github:<login>`, as the code plane's change history keys the same kind.
 USER_ID_PREFIX = "id:"
+# The user's number after it, written plainly as the API answers it.
+_USER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # Both forms the App's settings page shows, its numeric id and its client id, sign its
 # assertion.
 _APP_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -831,6 +833,8 @@ SPEC = KindSpec(
     # Each turn is keyed `uid:github:id:<n>`, never by login: a login finds the person's
     # change-history rows, and their issues and comments are found by that id.
     author_id_form=f"github:{USER_ID_PREFIX}<number>",
+    author_id_prefix=USER_ID_PREFIX,
+    author_id_re=_USER_NUMBER_RE,
     default_profile=DEFAULT_PROFILE,
     derive_extra=derive_extra,
     links_gate=GITHUB_LINKS_MIGRATION,

@@ -313,7 +313,7 @@ class _Ids:
     chat: tuple[sm.MatchedId, ...]  # by id
     stored_in: frozenset[str]  # the namespaces whose maps store one beside an email (S8)
     logins: tuple[str, ...]  # the code-host logins given, as the histories searched write them
-    # The ids given that key the authors of their kind's items (`sm.keys_items`), as given
+    # The ids given that key the authors of their kind's items (`sm.keys_items`)
     items: tuple[sm.MatchedId, ...]
     names: Mapping[str, str]  # chat member id -> the name its account shows now
     # ns -> its chat sources whose workspace's names were not read in full: a member id
@@ -962,7 +962,10 @@ def _take(
     if holds:
         block.held.append(SpeakerHeld(source_uri=d.source_uri, hold_ids=holds))
     if m_all.basis in sm.STRONG_BASES:
-        block.labels_seen.update(normalize_name(label) for label in m_all.labels)
+        # UNNAMED names no one: no stored label is suggested by it.
+        block.labels_seen.update(
+            normalize_name(label) for label in m_all.labels if label != sm.UNNAMED
+        )
     for ident, labels in sm.labels_by_id(d.turn_map, m_all.turn_ids).items():
         block.labels_by_id.setdefault(ident, set()).update(labels)
     bodies = {t.turn_id: sm.turn_body(d.text, t) for t in d.turn_map.turns}
@@ -1245,22 +1248,29 @@ def _names_lines(ctx: _Ctx, ns: str, matched: Sequence[sm.MatchedId]) -> list[Sp
 
 
 def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[SpeakerUnchecked]:
-    """A source the emails and ids given cannot search: its items key authors by an id of
-    a kind the request gives none of (`KindSpec.author_id_form`), or some or all of them
-    name authors by display name alone."""
-    if not (person.emails or ctx.input.identifiers.upstream_ids):
-        return []
+    """A source the identifiers given cannot search: its items key authors by an id of a
+    kind the request gives none of (`KindSpec.author_id_form`), or some or all of them
+    name authors by display name alone. A request of names and chat member ids alone
+    searches by label, so it is answered such a line only for a kind whose turns carry no
+    names (`KindSpec.names_authors`)."""
+    by_label = not (person.emails or ctx.input.identifiers.upstream_ids)
     given = {m.kind for m in ctx.ids.items}
     out: list[SpeakerUnchecked] = []
     for s in ctx.sources_in(ns).served:
         spec = source_kinds.spec(s.kind)
-        if spec is None or not spec.author_id_form:
+        if spec is None or not spec.author_id_form or (by_label and spec.names_authors):
             continue
         keyed = spec.authors_keyed(s.items)
         if keyed == "all" and s.kind in given:
             continue
         label = _source_label(ctx, ns, s.name)
-        if keyed != "none" and s.kind not in given:
+        if keyed != "none" and s.kind not in given and not spec.names_authors:
+            why = (
+                "its items name their authors by account id alone, so only that id finds "
+                f"the person's items there. Give the id as {spec.author_id_form} to search "
+                "them."
+            )
+        elif keyed != "none" and s.kind not in given:
             why = (
                 "its items name their authors by account id, so the emails and ids given do "
                 f"not find the person's items there. Give the id as {spec.author_id_form}, "

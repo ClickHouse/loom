@@ -30,7 +30,7 @@ export interface SpeakerIdentifiers {
   emails: string[];
   slack_user_ids: string[];
   speaker_names: string[];
-  /** KIND:ID accounts (github:octo, github:id:NUMBER, linear:USER_ID, notion:USER_ID);
+  /** KIND:ID accounts (github:octo, github:id:<number>, linear:<user id>, notion:<user id>);
    *  sent only when there is one. */
   upstream_ids?: string[];
   /** Slack member IDs the preview found from an email that are not this person's: they

@@ -1,9 +1,10 @@
 """In-process seeding of the discussion integration cases: a Zoom transcript, a Meet
 export and a Slack thread written as their sources' sync passes write them, a Slack thread
 rendered from its messages as the Slack sync renders one, and a decision the extractor
-holds from a transcript with one located quote.
+holds from a transcript with one located quote. Also the calls the person erasure cases
+make of the server: an op, its answer, and a saga's status once it ended.
 
-Every call runs with this process's ClickHouse client connected: inside
+Every seeding call runs with this process's ClickHouse client connected: inside
 `_in_process.stores()` in an async test, or `_in_process.run` from a sync one."""
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import httpx
 
 from server.knowledge.app import discussion_writes
 from server.knowledge.app.source_sync_recording import listing_meta
@@ -28,6 +31,7 @@ from server.knowledge.domain.transcripts import (
 from server.memory.domain.lineage import Quote
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _lineage
+from tests.integration._eventually import wait_until
 
 START = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
 _MEET_NOTICE = (
@@ -226,3 +230,30 @@ async def mined(
     quote = Quote(words, turn_id, speaker, None, None, None, "")
     await _lineage.record_mined(org, namespace, key, doc_namespace, uri, scenario, quote)
     return key, str((await _lineage.rows(org, namespace))[key]["memory_id"])
+
+
+def call(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    return httpx.post(
+        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=90
+    )
+
+
+def post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The op's answer, which must be a 200."""
+    r = call(url, token, op, body)
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+    answer: dict[str, Any] = r.json()
+    return answer
+
+
+def finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]:
+    """The saga's status once it ended."""
+    status: dict[str, Any] = {}
+
+    def done() -> bool:
+        status.update(post(url, token, "erasure.status", {"org": org, "erasure_id": erasure_id}))
+        return status.get("status") in ("completed", "failed", "abandoned")
+
+    # The census waits for writes that read the entries before the suppression step.
+    wait_until(done, max_wait=420, interval=2, description="the speaker saga's end")
+    return status

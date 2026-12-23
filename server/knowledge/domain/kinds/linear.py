@@ -54,6 +54,7 @@ from server.knowledge.domain.sources import (
     LINEAR_DATA_SETS,
     LINEAR_LIFECYCLE_MIGRATION,
     MIRRORED_ACCESS,
+    TRACKER_ID_RE,
     KnowledgeSource,
     item_data_sets,
     names_teams,
@@ -673,6 +674,7 @@ SPEC = KindSpec(
     # An issue's turns are keyed `uid:linear:<user id>`; a project item's documents name
     # their authors by display name alone (`authors_keyed`).
     author_id_form="linear:<user id>",
+    author_id_re=TRACKER_ID_RE,
     authors_keyed=authors_keyed,
 )
 

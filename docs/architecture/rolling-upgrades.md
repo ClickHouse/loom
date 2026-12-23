@@ -18274,28 +18274,41 @@ in ClickHouse as before.
      `tests/integration/test_copy_refusal_names_rows.py` check N's side; the
      mixed-version gate does not check this rule.
 
-705. **A person preview finds native items by user id** (no migration): N's
-     `erasure.speaker_preview` takes a `linear` or `notion` upstream id and a code-host
-     user id `github:id:<n>`, keys every block by them (`speaker_match.keys_items`), and
-     answers them in `matched_ids`, so a request built from its answer carries them in
-     `upstream_ids`. N-1 refuses a `linear` or `notion` upstream id with 422 and takes
-     `github:id:<n>` for a login, which no change-history row writes, so it finds none of
-     those items: a preview by user id is run again once every replica runs N. N refuses
-     with 422 a user id its kind's maps never store (`speaker_match.item_id_stored`: a
-     `github:id:` value that is not a plain positive number, a `linear` or `notion` id that
-     is not a lower-case UUID), which N-1 refuses or takes for a login. Both builds'
-     requests accept any `KIND:ID` upstream id, and both builds' sagas and keep-out
-     entries key by it (`uid:<kind>:<id>`). N lists and selects the person's turns that
-     carry no label, a Notion page's blocks, under `(unnamed)` (`speaker_match.UNNAMED`);
-     N-1 selects no such turn, so N-1's saga leaves those blocks in a page that a request
-     from N's answer names, and N-1's writes keep them where N-1's confirmation narrowed
-     the page's keep-out to that label: such an erasure is requested again once every
-     replica runs N. The answer adds no field N-1's clients do not read, and an
-     `unchecked` line's hint, which names the id to give, is text either build's clients
-     show as sent. `tests/unit/test_speaker_preview_added_kinds.py` and
-     `tests/unit/test_speaker_preview_ids.py` check the preview, and
-     `tests/unit/test_native_speaker_keys.py` the unnamed label; the mixed-version gate
-     does not check this rule.
+705. **A person preview finds native items by user id, and an erasure selects what names
+     no speaker** (`367_speaker_unnamed_label_gate.sql`, no statement;
+     `scopes.UNNAMED_LABEL_MIGRATION`): N's `erasure.speaker_preview` takes a `linear` or
+     `notion` upstream id and a code-host user id `github:id:<n>`, keys every block by them
+     (`speaker_match.keys_items`), and answers them in `matched_ids`, so a request built
+     from its answer carries them in `upstream_ids`. N-1 refuses a `linear` or `notion`
+     upstream id with 422 and takes `github:id:<n>` for a login, which no change-history
+     row writes, so it finds none of those items: a preview by user id is run again once
+     every replica runs N. N refuses with 422 a user id its kind's maps never store
+     (`speaker_match.item_id_stored`: a `github:id:` value that is not a plain positive
+     number, a `linear` or `notion` id that is not a lower-case UUID), which N-1 refuses or
+     takes for a login. Both builds' requests accept any `KIND:ID` upstream id, and both
+     builds' sagas and keep-out entries key by it (`uid:<kind>:<id>`). N lists and selects,
+     under `(unnamed)` (`speaker_match.UNNAMED`), the person's turns that carry no label (a
+     Notion page's blocks) and, in a document of any kind, a participant entry of theirs
+     with no name and no turn (an attendee or a mail recipient listed by email alone).
+     N-1 lists such a document with no name, and its confirmation reads it as left out;
+     N-1's saga selects no turn or entry by that label, and its census does not count
+     them. So N's confirmation of a request that selects `(unnamed)` in a document answers
+     503 `OVERLOADED`, `reason: "rollout_incomplete"`, until `machines.require_fleet` says
+     every live replica runs migration 367, erasing nothing; a request that leaves such a
+     document out, or narrows it to other names, is stored as before. Once the gate opens
+     no N-1 replica runs the saga, and no N-1 write reads its keep-out entries. A
+     confirmation that reaches an N-1 replica, which predates the gate, runs as N-1's own
+     erasure and leaves those turns and entries, and so does a saga N-1 finishes after a
+     rollback below 367: an erasure confirmed while the upgrade ran, or finished after
+     such a rollback, is previewed and requested again once every replica runs N. The
+     answer adds no field N-1's clients do not read, and an `unchecked` line's hint, which
+     names the id to give, is text either build's clients show as sent. A `notion` source
+     answers `no_author_ids` under a name alone too (`KindSpec.names_authors`): its blocks
+     name no speaker. `tests/unit/test_speaker_preview_added_kinds.py` and
+     `tests/unit/test_speaker_preview_ids.py` check the preview,
+     `tests/unit/test_native_speaker_keys.py` and `tests/unit/test_speaker_saga_steps.py`
+     the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

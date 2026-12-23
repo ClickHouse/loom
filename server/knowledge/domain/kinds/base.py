@@ -6,6 +6,7 @@ and `server.knowledge.domain.kinds` gathers them.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -111,10 +112,19 @@ class KindSpec:
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
     # The upstream id its items key their authors by (`uid:<kind>:<id>`), as a person
     # preview takes it (`github:id:<number>`): no email finds the person's items of the
-    # kind, and a name finds them only by their turns' labels, so a source the request
-    # gives no such id for is answered `no_author_ids`. '' for a kind whose items the
-    # preview matches by email, chat member id or name.
+    # kind, and a name only by labels its turns may carry (`names_authors`), so a source
+    # the request gives no such id for is answered `no_author_ids`. '' for a kind whose
+    # items the preview matches by email, chat member id or name.
     author_id_form: str = ""
+    # Such an id after `<kind>:` as the kind's maps store it, the one form that can match
+    # an author: what it starts with (GitHub's `id:`, which no login holds; '' when every
+    # id of the kind is one), and the rest. Read only for a kind with an `author_id_form`.
+    author_id_prefix: str = ""
+    author_id_re: re.Pattern[str] | None = None
+    # Whether its items' turns carry their authors' names, so a name given finds them by
+    # label; False for a kind whose turns name their authors by id alone (a wiki's blocks,
+    # its meeting transcripts' labelled paragraphs aside).
+    names_authors: bool = True
     # Given a source's items, how many of the items it syncs key their authors by that id;
     # read only for a kind with an `author_id_form`.
     authors_keyed: Callable[[Sequence[Mapping[str, Any]]], Keyed] = _all_keyed

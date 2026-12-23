@@ -109,8 +109,10 @@ def test_every_native_kind_is_an_upstream_kind_whose_id_keys_items() -> None:
     assert set(BUILDERS) == set(sm.UPSTREAM_KINDS)
     assert set(BUILDERS) | {sm.CHAT_KIND} == set(discussion.UID_KINDS)
     for kind in BUILDERS:
+        # Each says how a request gives its author ids and how its maps store them.
         spec = source_kinds.spec(kind)
-        assert spec is not None and spec.author_id_form.startswith(f"{kind}:")
+        assert spec is not None and spec.author_id_re is not None
+        assert spec.author_id_form.startswith(f"{kind}:{spec.author_id_prefix}<")
     # A code-host login keys change-history rows; its issues key their authors by user id.
     assert sm.keys_items("github", "id:501") and not sm.keys_items("github", "ana")
     assert sm.keys_items("linear", uid(501)) and not sm.keys_items("tracker", "7")

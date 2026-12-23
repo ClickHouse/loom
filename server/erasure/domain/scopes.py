@@ -106,6 +106,15 @@ MIRROR_VERSIONS_MIGRATION = 371
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 SCOPE_VERSIONS_MIGRATION = 380
 
+# The migration whose build lists and selects the person's turns that carry no label, and
+# a participant entry of theirs with no name and no turn, under `(unnamed)`
+# (`speaker_match.UNNAMED`). A confirmation whose preview record selects that label waits
+# until every live replica runs it, in place of SCOPE_VERSIONS_MIGRATION, which it implies:
+# an older build's saga selects no such turn or entry, so it would leave them and its
+# census would not count them.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+UNNAMED_LABEL_MIGRATION = 392
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract

@@ -497,8 +497,9 @@ is the person as `person:<hash>`. Every request then waits until every live repl
 migration 380 (`scopes.SCOPE_VERSIONS_MIGRATION`), which implies 371
 (`scopes.MIRROR_VERSIONS_MIGRATION`) and 327 (`scopes.PERSON_SOURCES_MIGRATION`), and
 answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
-([rolling upgrade](#rolling-upgrade)). The request answers `in_progress` at once: the saga
-runs detached, and `erasure.status` follows it.
+([rolling upgrade](#rolling-upgrade)). One that selects `(unnamed)` in a document waits the
+same way for migration 367 (`scopes.UNNAMED_LABEL_MIGRATION`). The request answers
+`in_progress` at once: the saga runs detached, and `erasure.status` follows it.
 
 Who may erase is who may preview: admin on the one namespace named, or an org admin for
 several. Status and list show a speaker saga by one rule (`speaker_authz.saga_visible`):
@@ -800,7 +801,9 @@ the speaker request's emails, chat member ids and names alone.
   name alone (`KindSpec.authors_keyed`), answers it whatever ids are given. The person's
   login given as a name finds their GitHub issues and comments by their turns' labels when
   it holds at least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may
-  hold); a shorter login finds none. Every write of a `github`, `linear` or `notion` document goes
+  hold); a shorter login finds none. A Notion block's turn names no speaker, so no name
+  finds it, and a `notion` source answers `no_author_ids` under names alone too
+  (`KindSpec.names_authors`). Every write of a `github`, `linear` or `notion` document goes
   through `native_write.write_native`, which runs the speaker suppression first, so a
   commenter or a block's creator an entry matches is left out of every later write and an
   author it matches leaves no `source_author` or `author:` tag. A page whose copy has no
@@ -1057,6 +1060,16 @@ preview takes tracker and wiki user ids refuses a `linear` or `notion` upstream 
 422 and reads `github:id:<n>` as a login, which no history row writes, so a preview of
 those ids is run on N; the request, its saga and its keep-out entries key by any
 upstream id on both builds ([rolling upgrades](rolling-upgrades.md), rule 705).
+
+Migration 367 (`scopes.UNNAMED_LABEL_MIGRATION`, no statement) marks the build that lists
+and selects under `(unnamed)` the person's turns that carry no label and a participant
+entry of theirs with no name and no turn. A build N-1 lists such a document with no name,
+selects nothing by that label in its saga and does not count those turns or entries in
+its census. So a confirmation that selects `(unnamed)` in a document answers 503
+`OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 367, erasing
+nothing. A confirmation N-1 answers, and a saga N-1 finishes after a rollback below 367,
+leave those turns and entries: preview and erase the person again once every replica runs
+N.
 
 Migration 327 (`scopes.PERSON_SOURCES_MIGRATION`, no statement) marks the build whose
 confirmation takes `identifiers.upstream_ids` and `mirrors` and accepts a passage its

@@ -1550,13 +1550,15 @@ the name transcripts show, and Loom answers, per namespace:
   basis (`email`, `uid`, `slack_id`, or `name_only`, which can be another person of the
   same name), the person's role (`spoke`, `authored`, `commented`, or `participant`
   where no turn is theirs, such as a mail thread they only received), the names matched
-  (`(unnamed)` for their passages that name no speaker, such as Notion blocks), the
-  turns, and whether it is deleted (still restorable) or on legal hold (`H-7`);
+  (`(unnamed)` for their passages that name no speaker, such as Notion blocks, and for
+  their entry as an attendee or recipient listed by email alone), the turns, and whether
+  it is deleted (still restorable) or on legal hold (`H-7`);
 - what could not be checked, per source, and why: transcripts without attendee emails or
   participant lists, Meet exports that carry names only, a Slack workspace whose app may
   not read emails or did not answer, a Slack workspace whose member names could not be
   read, a GitHub, Linear or Notion source the request gives no user id of its kind for
-  (an email does not find its items; the hint names the id to give), a Linear source's
+  (an email does not find its items, nor does a name a Notion source's; the hint names
+  the id to give), a Linear source's
   projects and their documents, which name their authors by display name alone, and the
   documents that hold only the person's edits of passages others created, such as a
   Notion block another person created and the person last edited;

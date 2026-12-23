@@ -73,7 +73,7 @@ from server.knowledge.domain.kinds.base import (
     last_complete,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
-from server.knowledge.domain.sources import ITEM_FIELDS, NOTION_UNSHARE_MIGRATION
+from server.knowledge.domain.sources import ITEM_FIELDS, NOTION_UNSHARE_MIGRATION, TRACKER_ID_RE
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.settings import settings
 
@@ -135,8 +135,12 @@ SPEC = KindSpec(
     kind_tag_prefixes=(STATE_TAG, PROPERTY_TAG),
     document_id=document_id,
     synced_at=synced_at,
-    # Each block's turn is keyed `uid:notion:<user id>` by the person who created it.
+    # Each block's turn is keyed `uid:notion:<user id>` by the person who created it, a
+    # lower-case UUID as the tracker's ids are, and names no speaker: the API names a
+    # block's creator by id alone.
     author_id_form="notion:<user id>",
+    author_id_re=TRACKER_ID_RE,
+    names_authors=False,
 )
 
 # Page entries a workspace source's queue holds, at most.

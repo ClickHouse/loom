@@ -1,19 +1,22 @@
 """A native kind's keep-out holds on every path that writes an item, beside the listing of
 changes that test_native_keep_out checks: a code-host issue read again after a wait and
-listed again by a full re-sync, a tracker issue its comment stream reads again by id, and
-a page store's page read again within its revision's minute or by a full re-sync. Each
+listed again by a full re-sync, a tracker issue its comment stream reads again by id or a
+full re-sync fetches, and a page store's page read again within its revision's minute or
+by a full re-sync. Each
 leaves out the turns of the person an entry holds by user id, and holds a version that
 writes one of the person's forms at an address the entry erased whole, retiring any
 earlier copy. Over the same worlds as test_native_keep_out."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from server.erasure.domain import keep_out
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.kinds import linear as linear_kind
 from tests.unit import test_notion_source_sync as page_store
 from tests.unit.clock_fake import ManualClock
@@ -171,6 +174,23 @@ def test_a_tracker_version_writing_the_person_s_form_at_an_erased_address_is_hel
     _late_comment(tracker, 3, FORM)
     _sync()
     # Held, and the earlier copy retired, so no earlier version reads as current.
+    assert uri not in _upserted(world) and uri not in world.docs
+
+
+def test_a_tracker_version_a_full_re_sync_reads_writing_the_person_s_form_is_held(
+    world: _World, tracker: FakeTracker, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = _tracker_issue(world, tracker)
+    tracker.comment(1, 3, updated=13, body=FORM)
+    _sync()
+    assert FORM in _written(world, uri)
+    # The copy is lost, and the stream has nothing newer to read: the full listing finds
+    # the issue without one and fetches it by id after the entry was recorded.
+    world.docs.pop(uri)
+    world.upserts.clear()
+    _keep_out(monkeypatch, _entry(added=(uri,), forms=_forms()))
+    asyncio.run(source_ops.request_full_sync(world.sources[0]))
+    _sync()
     assert uri not in _upserted(world) and uri not in world.docs
 
 

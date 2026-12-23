@@ -10,14 +10,12 @@ one name are never merged by name.
 from __future__ import annotations
 
 import difflib
-import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import chain
 from typing import Any, Literal, Protocol
 
-from server.core.github_values import positive_id
 from server.core.hashing import sha256_text, sha256_value
 from server.core.principals import UNMAPPED, USER
 from server.erasure.domain.person_hash import (
@@ -32,6 +30,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
 )
 from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
+from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import (
     SLACK_ITEM_TYPES,
     UID_KINDS,
@@ -40,7 +39,7 @@ from server.knowledge.domain.discussion import (
     TurnMap,
     speaker_key,
 )
-from server.knowledge.domain.kinds.github import USER_ID_PREFIX
+from server.knowledge.domain.kinds.base import KindSpec
 from server.memory.domain import refusals
 
 QUOTE_RUN = refusals.ANCHOR  # consecutive words that make a decision a quote
@@ -62,9 +61,6 @@ CODE_HOST_KIND = "github"
 # authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
 # member ids.
 UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
-# A tracker or wiki user id as the kind's maps store it: the lower-case UUID its API
-# answers.
-_USER_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # The name a document lists the person's turns that carry no label under (a wiki block's
 # turn names no speaker), and a participant entry of theirs with no name and no turn: a
 # selection keeps or leaves them as it does a name, so a listed document always has one.
@@ -86,24 +82,29 @@ class MatchedId:
     step: Step
 
 
+def _author_ids(kind: str) -> KindSpec | None:
+    """The spec of an upstream kind whose items key their authors by an id, which says how
+    that id is written; None for any other kind."""
+    spec = source_kinds.spec(kind) if kind in UPSTREAM_KINDS else None
+    return spec if spec is not None and spec.author_id_form else None
+
+
 def keys_items(kind: str, ident: str) -> bool:
     """Whether an upstream id given as `<kind>:<ident>` keys the authors of the kind's
-    items (`uid:<kind>:<ident>`): every id of an upstream kind but a code-host login, which
-    keys change-history rows alone."""
-    return kind in UPSTREAM_KINDS and (kind != CODE_HOST_KIND or ident.startswith(USER_ID_PREFIX))
+    items (`uid:<kind>:<ident>`): one of an upstream kind that starts as its author ids do
+    (`KindSpec.author_id_prefix`), so never a code-host login, which keys change-history
+    rows alone."""
+    spec = _author_ids(kind)
+    return spec is not None and ident.startswith(spec.author_id_prefix)
 
 
 def item_id_stored(kind: str, ident: str) -> bool:
     """Whether an id that keys items (`keys_items`) is written as its kind's maps store an
-    author's id, the one form that can match any: a code-host `id:<n>` with `n` a positive
-    number written plainly, a tracker or wiki id a lower-case UUID."""
-    if kind != CODE_HOST_KIND:
-        return _USER_UUID.fullmatch(ident) is not None
-    number = ident.removeprefix(USER_ID_PREFIX)
-    try:
-        return str(positive_id(int(number))) == number
-    except ValueError:  # not a number, or not a user id (`FeedInputError`)
+    author's id (`KindSpec.author_id_re`), the one form that can match any."""
+    spec = _author_ids(kind)
+    if spec is None or spec.author_id_re is None or not ident.startswith(spec.author_id_prefix):
         return False
+    return spec.author_id_re.fullmatch(ident.removeprefix(spec.author_id_prefix)) is not None
 
 
 def resolve(
