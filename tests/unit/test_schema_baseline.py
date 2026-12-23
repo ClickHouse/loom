@@ -431,7 +431,7 @@ def test_the_journal_files() -> None:
         "352_slack_name_rules_gate.sql",
         "353_read_receipts_reserved_names.sql",
         "354_repo_audience.sql",
-        "354_audit_chain_receipts.sql",
+        "355_audit_chain_receipts.sql",
     ]
 
 
