@@ -251,11 +251,11 @@ _LIVE_HITS: Final = "live.results"
 def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
     """`out` with the list at each path of `kept` cut to the items the reply kept, where
     `out` holds a list there of the `held` items the transport names: HTTP's reply is
-    `out`'s dump, MCP's lean shape keeps most lists' items one for one, and where it keeps
-    only a prefix of one (code.search's places) the transport names the answer's length
-    with the items of that prefix the reply kept. A list of another length, one the reply
-    reshaped, is left whole. A cut of the live hits cuts the hits its live legs name with
-    them (`_cut_legs`). Copies are shallow, so private attributes stay."""
+    `out`'s dump, MCP's lean shape keeps most lists' items one for one, and where it
+    shortens one before the fit (code.search's places) the transport names the answer's
+    length with the items of what is left that the reply kept. A list of another length,
+    one the reply reshaped, is left whole. A cut of the live hits cuts the hits its live
+    legs name with them (`_cut_legs`). Copies are shallow, so private attributes stay."""
     for path, (first, end, held) in kept.items():
         out = _cut_at(out, path.split("."), slice(first, end), held)
     if (live := kept.get(_LIVE_HITS)) is not None:

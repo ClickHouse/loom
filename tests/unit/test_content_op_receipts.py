@@ -398,8 +398,8 @@ def test_a_lean_prefix_and_the_fits_cut_combine_into_the_answers_kept_items() ->
     receipts follow the items of that prefix the fit kept, of all the answer held."""
     from server.transport.mcp_outcome import _answer_kept
 
-    answer = {"results": [1, 2, 3, 4], "lessons": [1]}
-    assert _answer_kept({}, {"results": 2}, answer) == {"results": (0, 2, 4)}
-    assert _answer_kept({"results": (0, 1, 2)}, {"results": 2}, answer) == {"results": (0, 1, 4)}
-    # a prefix as long as the answer's list, and a fit that cut another list, stay as they are
-    assert _answer_kept({"lessons": (0, 0, 1)}, {"results": 4}, answer) == {"lessons": (0, 0, 1)}
+    places = {"results": (0, 2, 4)}
+    assert _answer_kept({}, places) == {"results": (0, 2, 4)}
+    assert _answer_kept({"results": (0, 1, 2)}, places) == {"results": (0, 1, 4)}
+    # a list the transport did not shorten, cut by the fit, stays as the fit cut it
+    assert _answer_kept({"lessons": (0, 0, 1)}, {}) == {"lessons": (0, 0, 1)}

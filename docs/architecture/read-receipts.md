@@ -123,8 +123,9 @@ reader as one written with the answer, since the flush reads the identity of the
 request. A refused reply, or one that ends in an error, writes none. Over MCP the
 lean reply of `code.search` in places mode drops the places past its token budget
 before the fit (`_search_places` in `server/transport/code_lean.py`), so the transport
-names the answer's results as cut to the places it kept (`lean_prefixes`), with any cut
-of the fit on top: a unit of a dropped place, and its lessons, get no receipt.
+names the answer's results as cut to the places it kept
+(`request_work.note_reply_carried`, which the op ledger row counts too), with any cut of
+the fit on top: a unit of a dropped place, and its lessons, get no receipt.
 
 The server takes a continuation's position as sent, and cannot tell one a caller sets on
 its first call from one a `cut.next` gave. Such a call is served from that position and

@@ -720,17 +720,6 @@ def search_as_places(arguments: dict[str, Any] | None) -> bool:
     return (arguments or {}).get("bodies") != "auto"
 
 
-def lean_prefixes(op_name: str, arguments: dict[str, Any] | None, lean: Any) -> dict[str, int]:
-    """Each list of a code answer its lean shape keeps only a prefix of, by path, with how
-    many items that prefix holds: code.search's places, whose last ones leave past the
-    token budget (`_search_places`). The read receipts follow the items sent, so the
-    transport cuts the answer's list to that prefix for them. {} for any other shape."""
-    if op_name != "code.search" or not search_as_places(arguments) or not isinstance(lean, dict):
-        return {}
-    places = lean.get("results")
-    return {"results": len(places)} if isinstance(places, list) else {}
-
-
 def _places_budget(arguments: dict[str, Any]) -> int:
     try:
         return max(int(arguments["token_budget"]), 0)
