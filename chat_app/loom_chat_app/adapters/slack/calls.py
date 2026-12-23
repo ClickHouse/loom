@@ -29,8 +29,13 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
         "apps.connections.open": Method("app", frozenset()),
         "auth.test": Method("bot", frozenset()),
+        "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
+        "conversations.info": Method(
+            "bot", frozenset({"channels:read", "groups:read", "im:read", "mpim:read"}), "GET"
+        ),
         "conversations.replies": Method("bot", frozenset({"im:history"}), "GET"),
+        "reactions.add": Method("bot", frozenset({"reactions:write"})),
         "users.info": Method("bot", frozenset({"users:read", "users:read.email"}), "GET"),
     }
 )

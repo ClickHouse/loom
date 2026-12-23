@@ -174,7 +174,9 @@ To check what the current token can access, call
 It lists readable namespaces and the token's highest role in each.
 For a wildcard token, `wildcard_role` gives the default role on standard
 namespaces covered by the wildcard. Restricted namespaces and collections
-have separate access rules.
+have separate access rules. When a read the list needs (a grant, the collections the
+token reads) fails without an outage, it answers 503 `BACKEND_UNAVAILABLE`, retryable,
+rather than a shorter list.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -1099,12 +1101,12 @@ another org grants nothing there.
 A [bot](../operations/sso.md#bots-and-ci) can be registered with a flag that narrows
 every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 
-| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                                                                        |
-| -------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                                                                          |
-| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`.                                                    |
-| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                      |
-| `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`. |
+| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                                                                                                                                                                                                                                                                               |
+| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its op calls that answer content (a write such as `memory.set` included) are answered as for a namespace that does not exist, but the person erasure's preview and export; those, every other op and every route outside the op endpoint, the download and the watch stream among them, are refused 403 `grants_only`. `/v1/whoami` and `/v1/health` stay open to it. |
+| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`; a bot that is grants-only too is refused as grants-only first on both.                                                                                                                               |
 
 A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
 A grants-only bot reads no content, so it cannot also read as consenting people
@@ -1529,8 +1531,97 @@ refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default): the bot's ne
 under the consent is refused within it on every replica, and its next exchange answers
 `delegation_required`.
 
+### Group consent by an org admin
+
+An org admin can consent once for every member of a group, so a bot reads as any of them
+with no approval page: in the dashboard, **Users → Bots**, the bot's **Details** →
+**Group consent**, or from the CLI:
+
+```bash
+# GNU date: 30 days from today, within the range the paragraph below gives.
+loom call delegation.admin_consent.set bot=helpdesk group=support-team \
+  expires_at="$(date -u -d '+30 days' +%Y-%m-%dT00:00:00Z)"
+loom call delegation.admin_consent.list bot=helpdesk
+loom call delegation.admin_consent.revoke bot=helpdesk group=support-team
+```
+
+`group` is the group's id as group grants name it, without `group:`. The consent records
+the bot's roles when it is set, each namespace at the bot's role there, and ends at
+`expires_at`, which must be after now and at most `LOOM_AUTH_DELEGATION_MAX_DAYS` ahead; a
+second `set` for the same bot and group takes the new expiry and roles and keeps the admin
+who created it (`created: false`). The
+three ops answer an org admin of the org on a token they use themselves: a token another
+minted for them, a bot reading as them, an impersonated token or a service account gets
+403 `AUTH_INSUFFICIENT` with `reason: person_required`, and anyone who is no org admin of
+the org gets 403. `set` answers 422 with `reason` `not_delegation_bot` for a bot
+not registered with `--delegation consented`, `no_ceiling` for one that reads no namespace,
+`expires_at` for an end out of range, `group_unknown` for an id no group with members holds,
+and `too_many_group_consents` when the org holds 1000 live group consents; 403
+`delegation_disabled` while `LOOM_AUTH_DELEGATION_ENABLED` is off; and 503
+`rollout_incomplete` until every replica runs the release that stores group consents. `revoke` works with the
+setting off and for a disabled bot, so an admin can always end one, and answers `revoked:
+false` when none was live. The listing pages by `limit` (100 by default, at most 500) and
+`next_cursor`, cuts each consent's namespaces to the admin's own view, and leaves out one
+the view reaches none of.
+
+The bot asks for a token with a person assertion in place of a refresh grant: a JWT signed
+by one of its registered keys, with header `typ: loom-person+jwt` and claims `iss` the bot's
+name, `sub` the person's email address, `aud` the token endpoint, `iat`, `exp` at most five
+minutes after it, and `jti`. Each assertion is taken once.
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange -d client_id=helpdesk \
+  -d subject_token=<person assertion> \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+  -d actor_token=<a fresh assertion signed with the bot's key> \
+  -d actor_token_type=urn:ietf:params:oauth:token-type:jwt
+```
+
+The person is found by that address in the bot's org, and the group consents that cover
+them are those whose group holds them, as their group grants read it. The token reads as
+the person, as a personal consent's does, and also names the group: every request checks
+that the person is still in it, and a person removed from the group gets 401
+`delegation_inactive` within the group cache's poll (`LOOM_ACL_WATERMARK_POLL_SECONDS`, 1 s
+by default). An address that names no person, a person no live group consent of the bot
+covers, and a member who opted out all get the same answer, 400 `invalid_grant` with
+`reason: delegation_required` and, when the exchange sent the consent fields, a
+`consent_link` for that address: the bot cannot tell them apart. A personal consent of the
+same person and bot is served through its refresh grant first, so it outranks the group.
+No renewal link is answered for a group consent: its org admin renews it. Until every
+replica runs the release that checks the group on each request, the exchange answers 503
+`temporarily_unavailable` with `Retry-After: 30` before either assertion is spent.
+
+### Opting out of a group consent
+
+A member's own listing (`delegation.list` with `scope=own`, Connected accounts → Bots that
+read as you) shows each group consent that holds them with `kind: admin_group`, its `group`,
+and `opted_out`. Their `delegation.revoke` of that consent's id opts them out of the bot
+reading as them through any group (`opted_out: true`, `revoked: false`): the consent stands
+for everyone else, the person's group-consent tokens are refused within
+`effective_within_s`, and the bot's next exchange for them answers `delegation_required`.
+Opting out again writes nothing. There is no op to take an opt-out back: a person who wants
+the bot again approves it on the page its consent link opens, which records a personal
+consent the opt-out does not touch. An org admin who names a group consent that does not
+hold them gets 422 `reason: use_admin_consent_revoke`; anyone else gets the 404 of an
+unknown id.
+
 ## Where to use it
 
+- `delegation.admin_consent.list`
+  ([reference](../reference/operations/delegation.md#delegationadmin_consentlist)): in the
+  dashboard, Users → Bots → Group consent for an org admin;
+  `loom call delegation.admin_consent.list`; over MCP through `loom_op`.
+- `delegation.admin_consent.revoke`
+  ([reference](../reference/operations/delegation.md#delegationadmin_consentrevoke)): in the
+  dashboard, Users → Bots → Group consent for an org admin;
+  `loom call delegation.admin_consent.revoke bot=<bot> group=<group>`; not served over MCP,
+  because only an org admin decides.
+- `delegation.admin_consent.set`
+  ([reference](../reference/operations/delegation.md#delegationadmin_consentset)): in the
+  dashboard, Users → Bots → Group consent for an org admin;
+  `loom call delegation.admin_consent.set bot=<bot> group=<group> expires_at=<time>`; not
+  served over MCP, because only an org admin decides.
 - `delegation.consent_link`
   ([reference](../reference/operations/delegation.md#delegationconsent_link)): a bot calls it
   with its own token, with `loom call delegation.consent_link`, or over MCP through
@@ -1544,8 +1635,8 @@ under the consent is refused within it on every replica, and its next exchange a
   `loom call delegation.list` with `scope=own`, or `scope=org` for an org admin; over MCP
   through `loom_op`.
 - `delegation.revoke` ([reference](../reference/operations/delegation.md#delegationrevoke)):
-  in the dashboard, Revoke on Connected accounts → Bots that read as you;
-  `loom call delegation.revoke` with `consent_id=<id>`; over MCP through `loom_op`.
+  in the dashboard, Revoke, or Opt out on a group row, on Connected accounts → Bots that read
+  as you; `loom call delegation.revoke` with `consent_id=<id>`; over MCP through `loom_op`.
 
 ## Related
 

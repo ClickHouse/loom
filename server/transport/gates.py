@@ -18,7 +18,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   `X-Loom-Audience` header or the token's `aud_principal` claim), resolved into the
   request's reach (`server.auth.reach`), which the transport binds from here to the
   response: the gate then admits only what both the caller and the audience read, and
-  the answer echoes it (`handled`). Refused before anything is read for the call.
+  the answer echoes it (`handled`). Refused before anything is read for the call. A call
+  whose handler cuts its namespaces to what the audience reads
+  (`Operation.audience_split`) is checked for the caller alone, and its handler checks
+  each namespace.
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
   the request's, else the code plane's for code.*, else the verified token's own
@@ -104,7 +107,7 @@ from __future__ import annotations
 import contextvars
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from types import SimpleNamespace
@@ -196,21 +199,28 @@ class Target:
     rate limiter's namespace tier keys on it where the gate authorized it, so a
     call that names none never draws a plane's shared bucket. `register_namespace`:
     the namespace the call acts in, named or the plane's default, authorized or not
-    (a first write registers `namespace`, never this one)."""
+    (a first write registers `namespace`, never this one). `caller_only`: the gate
+    checks the caller alone on the target, as the op's handler cuts the call's
+    namespaces to what the request's audience reads (`Operation.audience_split`)."""
 
     org: str | None
     namespace: str | None
     named_namespace: str | None
     register_namespace: str | None
+    caller_only: bool = False
 
 
-def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None) -> Target:
-    """The authorization target of a call whose request carries `org` /
-    `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
-    resolvable org: an authenticated one, and one without a token on a server whose
-    identity provider is not `single-user` (sign-in off under another provider, or MCP in
-    open mode), where `caller_org` gives none and a `code.*` call takes only
-    `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out of an empty org."""
+def authz_target(
+    op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None, payload: Any = None
+) -> Target:
+    """The authorization target of a call whose request carries `org` / `namespace`,
+    checked for the caller alone where the op's handler splits the validated `payload` by
+    the audience itself (`Operation.audience_split`). Raises IdentityIncompleteError when
+    a call names a namespace with no resolvable org: an authenticated one, and one
+    without a token on a server whose identity provider is not `single-user` (sign-in off
+    under another provider, or MCP in open mode), where `caller_org` gives none and a
+    `code.*` call takes only `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out
+    of an empty org."""
     from server.settings import settings
 
     named_ns = present(namespace)
@@ -235,6 +245,9 @@ def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | No
         namespace=authz_ns,
         named_namespace=named_ns,
         register_namespace=resolved_ns,
+        caller_only=payload is not None
+        and op.audience_split is not None
+        and op.audience_split(payload),
     )
 
 
@@ -588,8 +601,13 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
+    # A handler that splits the call's namespaces by the audience checks each one itself.
+    cut = reach.caller_only(reach.current()) if target.caller_only else nullcontext()
     try:
-        await authorize_op(auth, op, org=target.org, namespace=target.namespace, **scope_flags(op))
+        with cut:
+            await authorize_op(
+                auth, op, org=target.org, namespace=target.namespace, **scope_flags(op)
+            )
     except IdentityIncompleteError as e:
         # The gate had no namespace to check because the default was refused: answer
         # with that refusal (in the token's own org), not the incomplete-identity one.

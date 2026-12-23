@@ -509,6 +509,15 @@ person: show `consent_link` to that person alone, never in the channel, since it
 them. Their approval sends the return URL a `code`,
 which the bot redeems once: `await agent.delegation.redeem(code, person=person)`.
 
+Pass `person` as the address the person signs in with. When an org admin gave the bot a
+group consent ([group consent](tokens-and-grants.md#group-consent-by-an-org-admin)),
+`token_for` serves a member of the group with no approval: with no refresh grant for the
+person, it exchanges a person assertion signed by the bot's key, and keeps no grant. The
+same `DelegationRequired` comes back for anyone the group consent does not cover, a member
+who opted out included; their approval then gives a consent of their own, which
+`token_for` uses first from then on. A login handle that is no address is never exchanged
+this way.
+
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
 process's memory, and the SDK logs a warning: a restart, or another replica, asks every
 person again. A bot on several replicas sets its own store once at start, an object with
@@ -567,9 +576,10 @@ reads as nobody by default, so it sees only the copies shared with anyone. Two w
 read more:
 
 - **As a person who consented.** A bot registered with `--delegation consented` reads as
-  each person who approves it, exactly what that person may read
+  each person who approves it, or each member of a group an org admin consented for,
+  exactly what that person may read
   ([bots that read as a person](../architecture/delegation.md)). Use this for a bot that
-  works for one person at a time; mapping a person's email below is a poor substitute.
+  works for one person at a time; the mapping below refuses a person's email.
 - **As a service user or a group, through a mapping.** For a bot that serves a team, an
   operator declares an identity label on the bot and a namespace admin maps it on a
   source:
@@ -579,15 +589,43 @@ read more:
   loom bot create --name triage-bot --org acme --namespace-role support=viewer \
     --public-key bot.pub --reads-as support-desk --replace
 
-  # A namespace admin of `support`, on their own sign-in:
-  loom call knowledge.source.update org=acme namespace=support name=drive \
+  # A namespace admin of `support`, on their own sign-in. The dry run writes nothing:
+  loom call knowledge.source.update org=acme namespace=support name=drive dry_run:=true \
     reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}'
+  # The same mapping again, with the dry run's hash, stores it:
+  loom call knowledge.source.update org=acme namespace=support name=drive \
+    reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}' \
+    preview_sha256=<preview_sha256 of the dry run>
   ```
+
+  The dry run answers, in `reads_as_preview`, each label's targets with how many of the
+  source's copies each one's list names, and the `preview_sha256` that confirms the
+  mapping. A group's copies admit the bot only while the source's last read of the group
+  is recent and found it (below); the dry run counts them either way. A mapping that adds
+  a target needs that hash: without one the call answers 409 `preview_required`, and with
+  a hash of another mapping, or of a source added again since, 409 `preview_changed`, so
+  run the dry run again. A mapping that only removes targets needs no dry run. A target
+  the source already maps counts no copy when it admits nothing: it is marked
+  `refused: reads_as_person` when it has since become a person, and `refused: unchecked`
+  when Loom could not look it up, until a lookup answers. When the namespace's mirror
+  holds more copies than one dry run counts, each count is `null` and the hash still
+  confirms the mapping. Map a service user, a shared mailbox or a group: a `user:` target
+  the mapping adds that is a person's account email, login handle or verified alias is
+  refused with 422 `reads_as_person`.
 
   The answer names, in `labels_without_bot`, each label no active bot of the org
   declares, so a typo shows at once; the mapping is stored either way. Send `reads_as`
-  alone, and `{}` to clear it. `knowledge.source.inspect` shows the mapping to the
-  namespace's admins.
+  alone, with its `dry_run` or `preview_sha256`, and `{}` to clear it.
+  `knowledge.source.inspect` shows the mapping to the namespace's admins, and lists the
+  targets that admit nothing: in `reads_as_person` a target that has become a person
+  since it was mapped, and in `reads_as_unchecked` one Loom could not look up.
+
+  The operator sees what a bot's labels read as before saving it:
+  `loom bot create --name triage-bot --org acme --reads-as support-desk --dry-run` prints
+  each source that maps the label, its targets and the copies each one's list names, and
+  saves nothing. It counts each mirror's copies in one read, with the same limit, and at
+  most 8 mirrors: past either, each target of that mirror's sources prints `not counted`.
+  Users → Bots in the dashboard counts the same for a platform admin who asks.
 
 The bot's own token then reads a copy of that source whose list names a mapped email or
 a mapped group, within the bot's roles: a namespace it holds no role on is never read. A

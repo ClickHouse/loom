@@ -730,7 +730,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   none, nor does one moved into an erased namespace after its erasure. Such a document
   stays once its hold is released, until an erasure requested after the release reaches
   it. Another writer's document that names the user since before is recorded whenever
-  its text was written: the release leg replaces the name and leaves the text. The
+  its text was written: the release leg replaces the name and leaves the text. Another
+  writer's document that does not name the user is recorded, whatever its times, where
+  ClickHouse stores a row of the user's at its address, or Postgres a delivery not yet
+  settled that the user wrote or that names the user: the release erases the user's
+  rows there and leaves the document. The
   cases with no row are for addresses the restored ClickHouse does not list. A document
   it lists is recorded whatever its head's times, and the release then erases at that
   address what the release of the scope erases there, a text written after the erasure

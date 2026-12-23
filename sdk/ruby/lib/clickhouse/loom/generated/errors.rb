@@ -375,7 +375,7 @@ module ClickHouse
       CODE = "CURSOR_FILTERS_CHANGED"
     end
 
-    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again…
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read cannot be read as one this op issued, such as a `next_cursor` of another op: start again without a cursor.
     class CursorInvalid < Error
       CODE = "CURSOR_INVALID"
     end

@@ -21,8 +21,9 @@ holds the ids its settling operation takes; for `link_suggestion`, the listing t
 the hash an accept takes), or the command that settles one: for `channel_pending_notice`
 the server CLI's `loom knowledge source update`, which prints the channel's notice and the
 command that confirms it, with the dashboard place to use without it and how to settle a
-channel without reading it, and for any other kind `loom call <operation>` on its settling
-operation, to which `--help` adds the operation's fields. When no new suggestions are
+channel without reading it, the same for `channel_proposed`, whose channel a person adds
+the app to after confirming it, and for any other kind `loom call <operation>` on its
+settling operation, to which `--help` adds the operation's fields. When no new suggestions are
 being made, a fourth line under `link_suggestion` says why: they are off, or their cost
 limit is reached. Nothing is listed. One line counts the kinds with nothing waiting,
 `nothing waiting in the other N kinds`, or, when nothing waits at all,
@@ -175,6 +176,15 @@ SETTLE_COMMANDS: Mapping[str, tuple[str, str]] = {
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
         " exclude pattern",
+    ),
+    "channel_proposed": (
+        "knowledge source update --namespace {ns} --name SOURCE --confirm-channel REF",
+        "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
+        " channel and the command that confirms it; after confirming, add the app to the"
+        " channel: Loom never joins. It is the server CLI's command (the server package or"
+        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
+        " propose item",
     ),
 }
 

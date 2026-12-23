@@ -8,6 +8,63 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `delegation.admin_consent.list`
+
+List the org's live group consents, each cut to your view of the org.
+
+`POST /v1/delegation.admin_consent.list` · MCP `loom_delegation_admin_consent_list` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org; the token's. |
+| `bot` | `str` | `''` | One bot's only. |
+| `limit` | `int` | `100` | Consents per page; 100 by default, at most 500. |
+| `cursor` | `str` | `''` | The `next_cursor` of the previous page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `consents` | `list[AdminConsent]` |  |
+| `next_cursor` | `str` | Pass as `cursor` for the next page. |
+| `max_days` | `int` | The longest a group consent may last from now (auth_delegation_max_days). |
+
+## `delegation.admin_consent.revoke`
+
+End a bot's group consent for every member of the group.
+
+`POST /v1/delegation.admin_consent.revoke` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org; the token's. |
+| `bot` | `str` | required | The bot. |
+| `group` | `str` | required | The group's id (no `group:`). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `bot` | `str` |  |
+| `group` | `str` |  |
+| `revoked` | `bool` | False: none was live, and nothing changed. |
+| `effective_within_s` | `int` | Seconds within which every server refuses the bot's next request with it. |
+
+## `delegation.admin_consent.set`
+
+Let a consented bot read as any member of one group, with no approval of theirs, until `expires_at`.
+
+`POST /v1/delegation.admin_consent.set` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org; the token's. |
+| `bot` | `str` | required | The bot, registered with delegation consented. |
+| `group` | `str` | required | The group's id, as group grants name it (no `group:`). |
+| `expires_at` | `datetime` | required | When the consent ends: after now, at most auth_delegation_max_days ahead. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `consent` | `AdminConsent` |  |
+| `created` | `bool` | False: a live consent of this bot and group took the new expiry. |
+
 ## `delegation.consent_link`
 
 Ask for a link a person opens to approve this bot reading as them.
@@ -87,5 +144,6 @@ End a consent: the bot no longer reads as the person under it.
 | `consent_id` | `str` |  |
 | `revoked` | `bool` | False: it was revoked already, and nothing changed. |
 | `effective_within_s` | `int` | Seconds within which every server refuses the bot's next request with it. |
+| `opted_out` | `bool` | A group consent's member opted out: the consent stands for everyone else, and the bot no longer reads as you through any group. |
 
 <!-- prettier-ignore-end -->

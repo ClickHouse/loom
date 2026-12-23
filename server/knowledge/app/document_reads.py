@@ -213,6 +213,13 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     return await documents_repo.current_document_tally(org, namespace)
 
 
+async def shared_document_count(org: str, namespace: str) -> int:
+    """How many current documents of the namespace are written for no one user."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.shared_document_count(org, namespace)
+
+
 async def has_shared_document(org: str, namespace: str) -> bool:
     """Whether the namespace holds a current document written for no one user."""
     from server.knowledge.store import documents as documents_repo

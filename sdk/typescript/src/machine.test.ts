@@ -150,6 +150,26 @@ describe("MachineLogin with a key", () => {
     expect(claims.jti).toMatch(/^[0-9a-f]{32}$/);
   });
 
+  it("signs a person assertion over the person's address with its own header", async () => {
+    const { privatePem, publicKey } = pem("ec");
+    const srv = server();
+    const c = clock();
+    const bot = new MachineLogin({
+      baseUrl: BASE,
+      clientId: "ci-bot",
+      key: { source: "LOOM_CLIENT_KEY", value: privatePem },
+      fetch: srv.fetch,
+      now: c.now,
+    });
+    const { header, claims } = verifyAssertion(await bot.personAssertion("ada@example.com"), publicKey);
+    expect(header).toMatchObject({ alg: "ES256", typ: "loom-person+jwt" });
+    expect(claims).toMatchObject({ iss: "ci-bot", sub: "ada@example.com", aud: PUBLIC_ENDPOINT });
+    expect(claims.exp).toBe((claims.iat as number) + 120);
+    expect(verifyAssertion(await bot.clientAssertion(), publicKey).header.typ).toBe("JWT");
+    const keyless = new MachineLogin({ baseUrl: BASE, clientId: "ci-bot", fetch: srv.fetch });
+    await expect(keyless.personAssertion("ada@example.com")).rejects.toThrow(/needs the bot's key/);
+  });
+
   it("caches the token, renews it 5 minutes before expiry, and reads the metadata once", async () => {
     const srv = server();
     const c = clock();
