@@ -89,13 +89,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(upkeep, "utc_now", lambda: NOW)
     monkeypatch.setattr(upkeep, "record_pass", lambda _name: contextlib.nullcontext())
     kept: list[str] = []
+    kept_kids: list[Any] = []
 
-    async def ensure() -> None:
+    async def ensure(*, keep: Any) -> None:
         kept.append("audit_key")
+        kept_kids.append(keep)
+
+    async def signing_kid() -> str | None:
+        return None
 
     monkeypatch.setattr(upkeep.audit_keys, "ensure", ensure)
+    monkeypatch.setattr(upkeep.journal_store, "signing_kid", signing_kid)
     credential_age.forget()
     world["kept"] = kept
+    world["kept_kids"] = kept_kids
     yield world
     credential_age.forget()
 
@@ -130,7 +137,7 @@ async def test_each_pass_keeps_the_audit_key_first_and_counts_when_that_fails(
     await upkeep.run_pass()
     assert world["kept"] == ["audit_key"]
 
-    async def refused() -> None:
+    async def refused(**_kw: Any) -> None:
         raise ConnectionError("store down")
 
     monkeypatch.setattr(upkeep.audit_keys, "ensure", refused)
@@ -148,6 +155,27 @@ async def test_a_pass_with_no_sealing_root_keeps_no_audit_key(
     monkeypatch.setattr(settings, "credential_max_age_days", 30)
     result = await upkeep.run_pass()
     assert world["kept"] == [] and result.overdue == 3
+
+
+@pytest.mark.parametrize(
+    ("signer", "keep"),
+    [("kid-1", ("kid-1",)), (None, ()), (ConnectionError("bucket down"), None)],
+    ids=["journal-signs", "no-journal", "journal-unread"],
+)
+async def test_the_key_the_governance_journal_signs_under_is_kept(
+    monkeypatch: pytest.MonkeyPatch, world: dict[str, Any], signer: Any, keep: Any
+) -> None:
+    """Fails when a pass blanks the private part the journal still needs to co-sign the
+    record of a rotation, or blanks any key while the journal could not be read."""
+
+    async def signing_kid() -> str | None:
+        if isinstance(signer, Exception):
+            raise signer
+        return signer
+
+    monkeypatch.setattr(upkeep.journal_store, "signing_kid", signing_kid)
+    await upkeep.run_pass()
+    assert world["kept_kids"] == [keep]
 
 
 def test_a_reading_older_than_two_intervals_stops_reporting() -> None:

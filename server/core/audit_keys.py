@@ -7,9 +7,11 @@ Each key is a row of `loom.audit_keys`: its private half sealed under the sealin
 workers-lease holder makes the first key (`ensure`, from `credential_upkeep`), and `loom
 secrets rotate --audit-key` makes the next (`rotate`): it signs from two keyring refresh
 intervals on, so every process reads it before any note carries it. A retired key keeps
-its private half for a day, so it can co-sign the note that records its rotation, then
-`ensure` blanks it; its public half stays, so every earlier note still verifies. Every
-process reads the table whole and keeps it for `jwt_keyring_refresh_seconds`.
+its private half for a day, so it can co-sign the note that records its rotation, and for
+as long after as the governance journal still signs under it (its rotation record not yet
+appended), then `ensure` blanks it; its public half stays, so every earlier note still
+verifies. Every process reads the table whole and keeps it for
+`jwt_keyring_refresh_seconds`.
 
 Under the Postgres authority the table is Postgres's (`server.core.pg_audit_keys`), copied
 from ClickHouse at the upgrade's boot (`copy_step`), which then deletes the rows it copied
@@ -24,7 +26,7 @@ import hashlib
 import logging
 import struct
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -45,7 +47,7 @@ STEP: Final = "table_copied:audit_keys"
 _PURPOSE: Final = "audit_key"
 _ALGORITHM: Final = "ed25519"
 _ED25519: Final = b"\x01"  # the signed-note algorithm byte of an Ed25519 key
-_SIG_PREFIX: Final = "\u2014 "  # an em dash and a space open each signature line
+SIG_PREFIX: Final = "\u2014 "  # an em dash and a space open each signature line
 # not a setting: a retired key co-signs its rotation note for a day, then its private part
 # is blanked
 _RETIRED_SIGN_GRACE_S: Final = 86_400
@@ -134,13 +136,16 @@ class _View:
         now = self.now()
         return not any(r.key.activate_at > now and r.key.retired_at is None for r in self.rows)
 
-    def past_grace(self) -> list[_Row]:
-        """The retired keys whose private part outlived its grace."""
+    def past_grace(self, keep: Collection[str] = ()) -> list[_Row]:
+        """The retired keys whose private part outlived its grace, but those of `keep`."""
         cut = self.now() - timedelta(seconds=_RETIRED_SIGN_GRACE_S)
         return [
             r
             for r in self.rows
-            if r.sealed_private and r.key.retired_at is not None and r.key.retired_at <= cut
+            if r.sealed_private
+            and r.key.retired_at is not None
+            and r.key.retired_at <= cut
+            and r.key.kid not in keep
         ]
 
 
@@ -288,7 +293,7 @@ async def sign_note(body: str, *, kids: Sequence[str] | None = None) -> str:
         signers = [_signer(view, kid) for kid in kids]
     data = body.encode()
     lines = [
-        f"{_SIG_PREFIX}{KEY_NAME} "
+        f"{SIG_PREFIX}{KEY_NAME} "
         + base64.b64encode(
             struct.pack(">I", key_hash(r.key.public_key)) + _private(view, r).sign(data)
         ).decode()
@@ -343,9 +348,9 @@ def verify_note(note: str, vkeys: Sequence[str]) -> bool:
     keys = _verifiers(vkeys)
     checked = 0
     for line in block[:-1].split("\n"):
-        if not line.startswith(_SIG_PREFIX):
+        if not line.startswith(SIG_PREFIX):
             return False
-        name, _, encoded = line[len(_SIG_PREFIX) :].partition(" ")
+        name, _, encoded = line[len(SIG_PREFIX) :].partition(" ")
         try:
             raw = base64.b64decode(encoded, validate=True)
         except ValueError:
@@ -361,6 +366,11 @@ def verify_note(note: str, vkeys: Sequence[str]) -> bool:
             return False
         checked += 1
     return checked > 0
+
+
+async def keys() -> list[AuditKey]:
+    """Every key, retired ones included, oldest first."""
+    return [r.key for r in (await _current()).rows]
 
 
 async def public_keys() -> list[tuple[str, str]]:
@@ -412,26 +422,28 @@ async def _held(ch: Any, wait_s: float) -> AsyncIterator[None]:
             yield
 
 
-async def ensure() -> str | None:
+async def ensure(*, keep: Collection[str] | None) -> str | None:
     """Make the first key when none is active or waits to activate, and blank the private
-    part of every key past its grace; the kid made, or None. One process at a time: None
-    while another holds the lease."""
+    part of every key past its grace but those of `keep`, the keys a signer still needs (the
+    governance journal's current key), or of none when `keep` is None (a caller that could
+    not tell which); the kid made, or None. `keep` has no default, so every caller says what
+    it keeps. One process at a time: None while another holds the lease."""
     if pg.enabled():
-        made = await _pg_ensure()
+        made = await _pg_ensure(keep)
     else:
         from server.core.ch import get_client
 
         ch = get_client()
         try:
             async with _held(ch, wait_s=0):
-                made = await _ch_ensure(ch)
+                made = await _ch_ensure(ch, keep)
         except leases.LeaseBusy:
             return None
     _forget()
     return made
 
 
-async def _ch_ensure(ch: Any) -> str | None:
+async def _ch_ensure(ch: Any, keep: Collection[str] | None) -> str | None:
     view = await _read(ch)
     made = None
     if view.needs_key():
@@ -439,7 +451,8 @@ async def _ch_ensure(ch: Any) -> str | None:
         row = _new_row(now, now)
         await ch.insert(TABLE, [row], settings=_WAITED)
         made = str(row["kid"])
-    blank = [_changed(r, sealed_private="") for r in view.past_grace()]
+    past = [] if keep is None else view.past_grace(keep)
+    blank = [_changed(r, sealed_private="") for r in past]
     if blank:
         await ch.insert(TABLE, blank, settings=_WAITED)
         await _drop_older(ch, blank)
@@ -456,7 +469,7 @@ async def _drop_older(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
         )
 
 
-async def _pg_ensure() -> str | None:
+async def _pg_ensure(keep: Collection[str] | None) -> str | None:
     await _step_ready()
     async with pg.transaction() as conn:
         if not await pg_audit_keys.lock(conn):
@@ -468,7 +481,8 @@ async def _pg_ensure() -> str | None:
             row = _new_row(now, now)
             await pg_audit_keys.insert(row, conn)
             made = str(row["kid"])
-        await pg_audit_keys.blank([r.key.kid for r in view.past_grace()], conn)
+        if keep is not None:
+            await pg_audit_keys.blank([r.key.kid for r in view.past_grace(keep)], conn)
     return made
 
 

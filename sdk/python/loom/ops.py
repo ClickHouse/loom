@@ -226,6 +226,7 @@ OpName = Literal[
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -815,6 +816,7 @@ OP_NAMES: tuple[str, ...] = (
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -3231,7 +3233,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        80,
+        150,
         False,
         True,
     ),
@@ -3258,6 +3260,19 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "grants.resolve": OpSpec(
+        "grants.resolve",
+        "GrantsResolveInput",
+        "GrantsResolveBody",
+        "GrantsResolveOutput",
+        True,
+        "admin",
+        "experimental",
+        250,
+        True,
+        False,
+        replays=False,
     ),
     "grants.revoke": OpSpec(
         "grants.revoke",
@@ -8664,6 +8679,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
+    "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
     "memory.import": {"entries[].valid_to": "valid_to_written"},
     "memory.search": {
         "exclude_tags": "",
@@ -8781,7 +8797,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.verify_citations": {"reply_offset": "", "audience": "audience"},
     "code.why": {"reply_offset": "", "audience": "audience"},
     "collection.list": {"reply_offset": "", "audience": "audience"},
-    "compliance.export": {"audience": "audience"},
     "conflicts.allowlist_list": {"reply_offset": "", "audience": "audience"},
     "conflicts.list": {"reply_offset": "", "audience": "audience"},
     "conflicts.propose_revision": {"reply_offset": "", "audience": "audience"},
@@ -8891,7 +8906,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.evidence": {"reply_offset": "", "audience": "audience"},
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
-    "memory.get": {"reply_offset": "", "audience": "audience"},
     "memory.get_by_id": {"reply_offset": "", "audience": "audience"},
     "memory.health": {"reply_offset": "", "audience": "audience"},
     "memory.history": {"reply_offset": "", "audience": "audience"},
@@ -9146,6 +9160,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_grants_list": "grants.list",
     "loom_grants_list_invites": "grants.list_invites",
     "loom_grants_pending_for_me": "grants.pending_for_me",
+    "loom_grants_resolve": "grants.resolve",
     "loom_grants_revoke": "grants.revoke",
     "loom_grants_share_agent": "grants.share_agent",
     "loom_grants_unshare_agent": "grants.unshare_agent",
@@ -15752,7 +15767,7 @@ class ComplianceExportInput(TypedDict, total=False):
     org: Required[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
     read_rows: NotRequired[bool]
 
 
@@ -15762,7 +15777,7 @@ class ComplianceExportBody(TypedDict, total=False):
     org: NotRequired[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
     read_rows: NotRequired[bool]
 
 
@@ -20242,6 +20257,35 @@ class PendingForMeEntry(TypedDict, total=False):
     requested_role: Required[Literal["viewer", "writer", "admin"]]
     pending_since: NotRequired[Optional[str]]
     has_admin: NotRequired[bool]
+
+
+class GrantsResolveInput(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: Required[str]
+    namespace: Required[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveBody(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveOutput(TypedDict, total=False):
+    rows: Required[list["ResolvedGrant"]]
+
+
+class ResolvedGrant(TypedDict, total=False):
+    asked: Required[str]
+    subject: NotRequired[Optional[str]]
+    role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+    status: NotRequired[Optional[Literal["active", "pending"]]]
+    granted_at: NotRequired[Optional[str]]
+    granted_by: NotRequired[Optional[str]]
 
 
 class GrantsRevokeInput(TypedDict, total=False):
@@ -29100,6 +29144,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
     changed: NotRequired[bool]
 
 
@@ -29130,6 +29175,21 @@ class VectorClassDefault(TypedDict, total=False):
     ]
     method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     exact_tables: NotRequired[list[str]]
+
+
+class VectorIvfStatus(TypedDict, total=False):
+    "The clusters of a namespace whose method is `ivf`, read through its coded copy."
+
+    generation: NotRequired[int]
+    clusters: NotRequired[Optional[int]]
+    clusters_capped_by: NotRequired[str]
+    probes: NotRequired[int]
+    codes_multiplier: NotRequired[int]
+    fresh_rows: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    checked_recall_strict: NotRequired[Optional[float]]
+    phase: NotRequired[str]
+    detail: NotRequired[str]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -29193,6 +29253,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -30979,6 +31040,7 @@ class MemoryGetOutput(TypedDict, total=False):
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
     shared: NotRequired[Optional[bool]]
+    embedding_models: NotRequired[Optional[list[str]]]
 
 
 class EventRef(TypedDict, total=False):
@@ -32717,6 +32779,7 @@ class MemoryGetInput(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32743,6 +32806,7 @@ class MemoryGetBody(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

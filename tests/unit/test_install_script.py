@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from scripts.release import build_stack_bundle
+from server.cli import local_llm_preset
 from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER
 from tests.unit.install_versions import GUARD_CASES
 from tests.unit.tracked_files import tracked
@@ -2715,22 +2716,11 @@ def test_a_codex_mcp_entry_on_another_port_is_kept(
 LOCAL_ALLOWED = '{"host.docker.internal":"the model server on this machine"}'
 # The preset writes the model the server would run on `local` with none named.
 LOCAL_MODEL = DEFAULT_MODEL_BY_PROVIDER["local"]
+# Loom Lite's preset, through the host name the container reaches the host by, with the
+# allowance that host needs.
 LOCAL_PRESET = {
-    "LOOM_LLM_PROVIDER": "local",
-    "LOOM_LLM_MODEL": LOCAL_MODEL,
-    "LOOM_LOCAL_LLM_BASE_URL": "http://host.docker.internal:11434/v1",
+    **local_llm_preset.preset("http://host.docker.internal:11434/v1"),
     "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED": LOCAL_ALLOWED,
-    "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED": "false",
-    "LOOM_LLM_REQUEST_TIMEOUT_S": "1800",
-    "LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS": "1",
-    "LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS": "3600",
-    "LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS": "2",
-    "LOOM_ENTITY_EXTRACT_ENABLED": "false",
-    "LOOM_MEMORY_EXTRACT_VERIFY_MODELS": "",
-    "LOOM_SESSION_BRIEF_LLM_MODEL": "",
-    "LOOM_CODE_BISECT_LLM_RERANK_MODEL": "",
-    "LOOM_TRACKER_DUPCHECK_RERANK_MODEL": "",
-    "LOOM_RETRIEVAL_JUDGE_MODEL": "",
 }
 
 
@@ -2739,15 +2729,41 @@ def test_local_models_ollama_sets_every_model_job_on_it(install) -> None:
     out = run(LOOM_LOCAL_MODELS="ollama")
     assert out.returncode == 0, out.stderr
     assert {k: _env(target)[k] for k in LOCAL_PRESET} == LOCAL_PRESET
-    # The stub curl answers nothing, so the model is not there yet.
-    assert f"extraction: `ollama pull {LOCAL_MODEL}`\n" in out.stdout
-    assert "OLLAMA_CONTEXT_LENGTH=32768" in out.stdout
-    assert "entity tagging too" in out.stdout
-    assert "Models & keys wins over .env" not in out.stdout
-    # A rerun over that .env is told a dashboard configuration still wins.
+    # It says what Lite says, in order; the stub curl answers nothing, so the model is
+    # not there yet.
+    said = [
+        local_llm_preset.CHOSEN.format(model=LOCAL_MODEL),
+        local_llm_preset.JOBS_OFF,
+        local_llm_preset.PULL.format(model=LOCAL_MODEL),
+        local_llm_preset.CONTEXT,
+    ]
+    lines = out.stdout.splitlines()
+    assert [line for line in lines if line in said] == said, out.stdout
+    saved_wins = local_llm_preset.SAVED_WINS.format(file=".env")
+    # Said by install.sh alone, which writes the allowance.
+    allowance_wins = (
+        "An Admin → Settings override of LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED wins over .env "
+        "too: restricted content goes to the model only while that override names "
+        "host.docker.internal"
+    )
+    assert saved_wins not in lines
+    assert allowance_wins not in lines
+    # A rerun over that .env is told a configuration saved in Models & keys, or an
+    # Admin → Settings override of a preset key or of the allowance, still wins.
     again = run(LOOM_LOCAL_MODELS="ollama")
     assert again.returncode == 0, again.stderr
-    assert "Models & keys wins over .env" in again.stdout
+    said_again = again.stdout.splitlines()
+    assert said_again.index(saved_wins) + 1 == said_again.index(allowance_wins)
+
+
+def test_the_local_preset_changes_no_other_setting(install) -> None:
+    run, target = install
+    assert run().returncode == 0
+    before = _env(target)
+    assert run(LOOM_LOCAL_MODELS="ollama").returncode == 0
+    after = _env(target)
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    assert changed and changed <= set(LOCAL_PRESET)
 
 
 def test_the_local_preset_loads_with_the_verifier_resolver_and_entity_tagging_off(
@@ -2844,7 +2860,8 @@ def _ollama_answers(installer_env: dict[str, str]) -> None:
 
 def test_a_new_install_on_a_terminal_is_offered_a_running_ollama(installer_env) -> None:
     _ollama_answers(installer_env)
-    seen = _on_terminal(installer_env, [], b"Use it for extraction", b"\n")
+    offer = local_llm_preset.OFFER.format(model=LOCAL_MODEL).encode()
+    seen = _on_terminal(installer_env, [], offer, b"\n")
     assert b"Loom will run its model jobs on Ollama" in seen, seen
     assert b"ollama pull" not in seen
     assert _env(Path(installer_env["LOOM_INSTALL_DIR"]))["LOOM_LLM_PROVIDER"] == "local"

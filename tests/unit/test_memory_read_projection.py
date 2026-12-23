@@ -81,6 +81,7 @@ _NOT_ON_A_PLAIN_READ = {
     "use_guidance",
     "kind_state",
     "shared",  # only on a read with include_shared
+    "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
     "audience",  # only on an answer to a request that named an audience
 }

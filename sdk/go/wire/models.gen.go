@@ -9467,6 +9467,22 @@ type GrantsPendingForMeOutput struct {
 	Rows        []PendingForMeEntry `json:"rows"`
 }
 
+// GrantsResolveInput is the request to grants.resolve.
+type GrantsResolveInput struct {
+	Org       string   `json:"org"`
+	Namespace string   `json:"namespace"`
+	Subjects  []string `json:"subjects"`
+}
+
+// GrantsResolveOutput is the response from grants.resolve.
+type GrantsResolveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Rows        []ResolvedGrant    `json:"rows"`
+}
+
 // GrantsRevokeInput is the request to grants.revoke.
 type GrantsRevokeInput struct {
 	Org       string `json:"org"`
@@ -16620,6 +16636,7 @@ type MemoryGetInput struct {
 	Follow                 *bool            `json:"follow,omitempty"`
 	IncludeReviews         *bool            `json:"include_reviews,omitempty"`
 	IncludeShared          *bool            `json:"include_shared,omitempty"`
+	IncludeEmbeddingModels *bool            `json:"include_embedding_models,omitempty"`
 	IncludePerItem         json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -16716,6 +16733,7 @@ type MemoryGetOutput struct {
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
 	Shared              Optional[bool]              `json:"shared,omitempty"`
+	EmbeddingModels     Optional[[]string]          `json:"embedding_models,omitempty"`
 }
 
 // MemoryHealthFootprint is a model used by Loom operations.
@@ -19301,6 +19319,7 @@ type ModelMemoryGetOutput struct {
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
 	Shared              Optional[bool]              `json:"shared,omitempty"`
+	EmbeddingModels     Optional[[]string]          `json:"embedding_models,omitempty"`
 }
 
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
@@ -23328,6 +23347,16 @@ type ResolutionActionWire struct {
 	Kind   string  `json:"kind"`
 	Ref    *string `json:"ref,omitempty"`
 	Reason *string `json:"reason,omitempty"`
+}
+
+// ResolvedGrant is a model used by Loom operations.
+type ResolvedGrant struct {
+	Asked     string           `json:"asked"`
+	Subject   Optional[string] `json:"subject,omitempty"`
+	Role      Optional[string] `json:"role,omitempty"`
+	Status    Optional[string] `json:"status,omitempty"`
+	GrantedAt Optional[string] `json:"granted_at,omitempty"`
+	GrantedBy Optional[string] `json:"granted_by,omitempty"`
 }
 
 // ResourceIdentity is a model used by Loom operations.
@@ -28019,6 +28048,20 @@ type VectorIndexSkip struct {
 	Reason    string `json:"reason"`
 }
 
+// VectorIvfStatus is a model used by Loom operations.
+type VectorIvfStatus struct {
+	Generation          *int64            `json:"generation,omitempty"`
+	Clusters            Optional[int64]   `json:"clusters,omitempty"`
+	ClustersCappedBy    *string           `json:"clusters_capped_by,omitempty"`
+	Probes              *int64            `json:"probes,omitempty"`
+	CodesMultiplier     *int64            `json:"codes_multiplier,omitempty"`
+	FreshRows           *int64            `json:"fresh_rows,omitempty"`
+	CheckedRecall       Optional[float64] `json:"checked_recall,omitempty"`
+	CheckedRecallStrict Optional[float64] `json:"checked_recall_strict,omitempty"`
+	Phase               *string           `json:"phase,omitempty"`
+	Detail              *string           `json:"detail,omitempty"`
+}
+
 // VectorLeg is a model used by Loom operations.
 type VectorLeg struct {
 	Namespace string           `json:"namespace"`
@@ -28080,6 +28123,7 @@ type VectorSearchSetOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
 	Changed         *bool                           `json:"changed,omitempty"`
 }
 
@@ -28122,6 +28166,7 @@ type VectorSearchStatusOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -156,9 +156,11 @@ async def _key_head(
     """The live row of the key under a concrete agent with a `*` user or session, as
     memory.list accepts: every axis but a `*` one, '-' matched as written. Extracted
     memories carry the extraction's session_id, which a caller auditing a namespace does
-    not know. Still inside the read scope. Several identities may hold the key: the row a
-    key read with an open axis serves answers (`WILDCARD_KEY_ORDER`)."""
-    params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
+    not know. Still inside the read scope and the namespace's label scope. Several
+    identities may hold the key: the row a key read with an open axis serves answers
+    (`WILDCARD_KEY_ORDER`)."""
+    params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     axes = ""
     for column, value in (
         ("agent", input.agent),
@@ -171,7 +173,7 @@ async def _key_head(
     hit = await ch.query_all(
         "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
         "session_id, source_resource_id FROM loom.memory FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
+        f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
         "AND tombstoned_at IS NULL"
         + axes
         + scope_and(scope, params)
@@ -242,11 +244,12 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     if src_ids:
         # A derived row (consolidation) cites the memories it compressed; the "evidence" is
         # their text, which is what a drift audit of the derived row compares against.
-        src_params: dict[str, Any] = {"o": input.org, "n": input.namespace, "ids": src_ids}
+        src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
+        in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
         src_rows = await ch.query_all(
             "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at "
             "FROM loom.memory FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} "
+            f"WHERE org = {{o:String}} AND {in_label} "
             "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
             # a cited memory that is high is readable by key only
             "AND sensitivity != 'high'" + scope_and(scope, src_params),

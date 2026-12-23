@@ -234,6 +234,7 @@ class KindHead:
     version: int
     sensitivity: str
     text: str  # the decoded value, at most 400 characters
+    reach_removed: tuple[str, ...] = ()  # the removal entries it carries (`assesses`)
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -410,6 +411,16 @@ def reaches(evidence: tuple[str, str], target: tuple[str, str]) -> bool:
     user's row, a row of that user, and of that session when the row is a session's."""
     user, session = target
     return user == "-" or (evidence[0] == user and (session == "-" or evidence[1] == session))
+
+
+def assesses(experiment: KindHead, row: KindHead) -> bool:
+    """Whether the `experiment` row counts for the hypothesis `row` of its namespace:
+    every reader of the row can read it, by user and session (`reaches`) and by label,
+    since it carries only removal entries the row carries too. Neither depends on who
+    asks."""
+    return reaches(
+        (experiment.user_id, experiment.session_id), (row.user_id, row.session_id)
+    ) and set(experiment.reach_removed) <= set(row.reach_removed)
 
 
 def slug(name: str) -> str:

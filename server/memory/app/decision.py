@@ -332,10 +332,14 @@ async def _write_decision(
     if_match_sha256: str = "",
     pinned: bool = False,
     revises: WriterRecord | None = None,
+    entities: Sequence[str] = (),
 ) -> WrittenDecision:
     """Memory row + record under one key; returns the record's id and the row as stored.
     The row goes first: a delete keeps the record only while its writer's row is live, so
-    that row must exist before the record does. `if_match_sha256` makes the row write
+    that row must exist before the record does. `entities` go on the row as memory.set
+    stores a writer's, but never on a 'high' row, as the entity extractor mines no 'high'
+    text; with none, memory.set keeps the head's when the text is the head's, and the
+    entity extractor reads the row otherwise. `if_match_sha256` makes the row write
     conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
     otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
@@ -397,6 +401,7 @@ async def _write_decision(
             sensitivity=sensitivity,
             if_match_sha256=if_match_sha256,
             pinned=pinned,
+            entities=[] if sensitivity == "high" else list(entities),
         )
     )
     count_attribute_tags(added)
@@ -507,11 +512,15 @@ def _resting_detail(key: str, resting: RestingDocuments) -> tuple[str, dict[str,
 
 
 async def handle_decision_record(
-    input: DecisionRecordInput, *, provenance: DecisionProvenance | None = None
+    input: DecisionRecordInput,
+    *,
+    provenance: DecisionProvenance | None = None,
+    entities: Sequence[str] = (),
 ) -> DecisionRecordOutput:
     """Record a decision. The transport passes `input` alone, and the server works out how
     the answer came from the call (`record_provenance`); a handler that answers a
-    question in process passes the `provenance` it proved."""
+    question in process passes the `provenance` it proved, and the decision extractor the
+    `entities` its model read in the decision's quotes (`_write_decision`)."""
     if input.supersedes and input.stage == "proposed":
         # An undecided row retires nothing (`key_supersession.same_key_victims`).
         raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
@@ -569,7 +578,7 @@ async def handle_decision_record(
         statement,
         op="decision.record",
     )
-    written = await _record(input, key, payload, tags)
+    written = await _record(input, key, payload, tags, entities)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
     evidence = [f"decision.record: {payload['scenario'][:200]}"]
@@ -716,10 +725,14 @@ async def _resting(org: str, namespace: str, keys: list[str]) -> RestingDocument
 
 
 async def _record(
-    input: DecisionRecordInput, key: str, payload: dict[str, Any], tags: list[str]
+    input: DecisionRecordInput,
+    key: str,
+    payload: dict[str, Any],
+    tags: list[str],
+    entities: Sequence[str],
 ) -> WrittenDecision:
-    """The decision's row and record, written; their ids. A pinned row refuses with the
-    advice to unpin it."""
+    """The decision's row, with `entities`, and record, written; their ids. A pinned row
+    refuses with the advice to unpin it."""
     try:
         return await _write_decision(
             org=input.org,
@@ -736,6 +749,7 @@ async def _record(
             files=input.files if input.files is not None else svc.decision_files(payload),
             source_class=input.source_class,
             source_resource_id=input.source_resource_id,
+            entities=entities,
         )
     except HTTPException as e:
         refusal = _pin_refusal(e)
@@ -931,7 +945,13 @@ async def rewrite_decision(
     retired or replaced since `writer` was read, found before the row write or the record
     write, refuses with NoActiveDecisionError or DecisionChangedError; memory.set's hash
     check or fence, or a row found deleted once the record is written, refuses with
-    HTTPException 409 PRECONDITION_FAILED. Each caller answers them in its own terms."""
+    HTTPException 409 PRECONDITION_FAILED. Each caller answers them in its own terms.
+
+    The row keeps its names but those the rewrite takes out of the record's text
+    (`svc.kept_names`). A rewrite leaves the decision's quotes alone, so a name only a
+    quote writes, such as a speaker's, stays; with none sent, the new text would store
+    none and the entity extractor would tag it from the statement alone."""
+    before = svc.label_fields(svc.parse_record_json(writer.record_json))
     return await _write_decision(
         org=row.org,
         namespace=row.namespace,
@@ -949,6 +969,7 @@ async def rewrite_decision(
         if_match_sha256=if_match_sha256,
         pinned=row.pinned,
         revises=writer,
+        entities=svc.kept_names(row.entities, before, svc.label_fields(payload)),
     )
 
 

@@ -241,8 +241,11 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
 
     A relation verb also describes links: its inverse, direction, authority class,
     endpoint types, typed attributes and upstream spellings. Those relation fields apply
-    to a relation_verb only, each left out (null) keeps the stored value, and memory verbs
-    ignore them."""
+    to a relation_verb only and each left out (null) keeps the stored value. A memory
+    verb's aliases count for declared cardinality, for a closure and for the ontology
+    warnings. A closure also accepts the verb's inverse, which walks the verb's facts the
+    other way; facts stated under the inverse are not walked. The other relation fields
+    apply to links only."""
 
     org: str
     namespace: str

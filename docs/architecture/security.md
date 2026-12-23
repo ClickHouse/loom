@@ -342,8 +342,9 @@ either: neither comes from a grant.
   statement per (org, subject) into a per-process cache (`server/core/grant_cache.py`) kept
   for `grant_cache_ttl_seconds` (10 s). A grant write in this process drops at once the
   entries whose read covered the spelling it wrote, and any read in flight; a write to the
-  accounts that tie a person's spellings, or to the links that verify an account's email
-  (`loom.sso_links`), drops the org's.
+  accounts that tie a person's spellings, to the links that verify an account's email
+  (`loom.sso_links`), or to a person's email aliases (`alias_rows.write`, and a user
+  erasure's deletion of them), drops the org's.
 - Every other process, on this server or another, drops the org's entries within
   `acl_watermark_poll_seconds` (1 s). The write adds one change for its org to
   `loom.acl_versions` (a `SummingMergeTree`, counted per org and kind of change), and each
@@ -1532,14 +1533,14 @@ than its flags. This build enforces all four flags:
   request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
-  hint or next step that would tell the two apart; `grants.list`, `grants.create` and
-  `grants.revoke` are served, and every other op, the person erasure's preview, request
-  and export included, and any route outside the op endpoint, 403 `grants_only`. Two
-  routes stay open to it: `/v1/whoami`, which describes the token alone, and
-  `/v1/health`, which gives it the view a caller without a token gets. The bot grants and
-  revokes for persons only (an account under any spelling, or `user:<id>`), never above
-  `grants_only_max_role`, and never takes or writes over a grant wider than that: the
-  live row is checked again under the grant's claim.
+  hint or next step that would tell the two apart; `grants.list`, `grants.resolve`,
+  `grants.create` and `grants.revoke` are served, and every other op, the person erasure's
+  preview, request and export included, and any route outside the op endpoint, 403
+  `grants_only`. Two routes stay open to it: `/v1/whoami`, which describes the token
+  alone, and `/v1/health`, which gives it the view a caller without a token gets. The bot
+  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
+  never above `grants_only_max_role`, and never takes or writes over a grant wider than
+  that: the live row is checked again under the grant's claim.
 - `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
   and writes as a token that person delegated, bounded by the bot's own roles: each call
   needs the bot's role and the person's live grant there, so a revoked grant ends it at
@@ -2084,11 +2085,10 @@ or attested and no token is minted. The alias is verified only when the provider
 verified email is its address and the claim check passes again. A verified alias names the
 person as a verified email does (`aliases.verified_tie`, `reader_identity.resolve_reader`),
 so an access list naming it admits the person, and a grant made to it is written under the
-person's login name, even one that is itself an email (`aliases.canonical_subject`). Every
-read that admits by a grant ties the accounts alone, as the gate's grant map does
-(`aliases.subject_aliases`, `aliases.verified_spellings`), so a grant stored under the
-address before the proof admits the person nowhere, and the spellings an erasure or a
-sign-in reads (`aliases.spellings`, `aliases.verified_owner`) stay the accounts' own. The
+person's login name, even one that is itself an email (`aliases.canonical_subject`). The
+gate's grant map holds it too, so a grant stored under the address before the proof admits
+the person at the namespace gate (an alias at the gate, below). The spellings an erasure or
+a sign-in reads (`aliases.spellings`, `aliases.verified_owner`) stay the accounts' own. The
 claim check runs under the org's one alias lease and refuses an address
 that two persons claim, that another person holds as an alias not removed, or that is
 another account's login name, in any state, or verified email (`alias_taken`); it fails
@@ -2100,6 +2100,70 @@ at a mailbox the identity provider reassigned, is never read as the person. Writ
 proofs wait for every live process to run the build that reads aliases
 (`rollout_incomplete`), so an older replica never takes an `alias_confirm` callback for a
 sign-in.
+
+**An alias at the gate.** The proof page tells the person that Loom now reads the address
+as theirs wherever a list or a grant names it, so the namespace gate admits them by a grant
+stored under the address, one made before the proof included. The gate's grant read for a
+subject (`server/core/grant_cache.py`) holds the verified aliases of the person of each
+active account of the subject whose email is verified, beside that account's handle and
+email, and folds the rows stored under them into the namespace ranks as it folds the
+account's own: a live one admits, any row caps a claim, an acted-for check reaches the
+address, and the gate's uncached read of one namespace (`authz.grant_role_for`) takes the
+same spellings, so neither read admits by a row the other refuses. A ClickHouse-only
+deployment's per-request read of the namespaces a caller's grants add
+(`context.resolve_my_namespaces`) takes its spellings from the same map, so the caller's
+namespace list names what the gate admits, and `grants.list`, its member count and
+`grants.resolve` let such a row set the person's role exactly where the gate reads it
+(`server/identity/store/grants.py`, `stranded`).
+
+- Only an alias that `alias_rows.admitted` would admit counts: `verified`, never `pending`
+  or `removed`; of a person whose account is active with a verified email; at an address no
+  other account holds as its login name, in any state, or as its verified email. The
+  statement applies that rule itself, so an alias the claim check or a later account change
+  ended admits by nothing.
+- The aliases are read in the statement that reads the person's accounts and grants, from
+  the store the accounts come from (`loom.person_aliases` beside `loom.namespaces` in
+  ClickHouse, the aliases' head beside the registry's under the Postgres memory authority),
+  so no decision joins rows of two stores. The read is one statement per (org, subject),
+  kept with the grant map, so a request reads no alias: the alias rows are read on their
+  primary key, at most 50 per person (the alias setting's upper bound) and 8 persons, and
+  the org's registry rows, in one pass for the accounts that hold one of the addresses,
+  only when the person has one. That pass reads every row of the org, as the claim check's
+  holder read does: the Kelvin fold below has no index.
+- An address with a letter beyond ASCII ties nobody at the gate. Neither store folds such
+  text as the claim check's `str.lower()` does, so the read could not show that no other
+  account holds the address. An ASCII address is held by a name or email equal to it in
+  any case, the Kelvin sign (U+212A) read as the `k` it lowers to: it is the one character
+  beyond ASCII that `str.lower()` lowers into ASCII.
+- Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
+  proof, a removal, in the write's own transaction under Postgres), and so does a user
+  erasure's deletion of a person's aliases. A deactivation or registration of an account
+  and a link or unlink of an email, which can end an alias's admission, move it as every
+  such registry and link write does. So no cached grant map outlives one of these changes
+  past `acl_watermark_poll_seconds`, as none outlives a revoked grant.
+- A grant read that fails, the aliases' part included, refuses as any failed grant read
+  does: a cached map stands in only while it is younger than
+  `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
+  uncached read answers no grant. A missing alias row admits less, never more.
+
+**What the grant reads tell.** `grants.resolve`, which needs the admin role on the
+namespace, answers for up to 500 spellings a call which listed member each email or
+verified alias folds onto, so a namespace admin learns that an address is a member's
+verified email or verified alias, and a `null` for a member's own verified email tells them
+that a second active account in the org verifies it or that the member's account is
+deactivated. Each answer writes an audit row with the number of spellings asked and an
+HMAC-SHA-256 of each distinct spelling, lower-cased, bound to the org and the namespace and
+keyed by the root secret (`server.observability.audit.keyed`, which the SCIM audit rows use
+too), never a spelling and nothing of the answer
+(`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
+of spellings answered tells them whether one is a member's. Without the secret a reader
+confirms a guessed address only by making the server hash it under the same scope: an
+admin of the namespace can, by calling `grants.resolve` there and reading their own row,
+but that admin can already ask the question. An admin of another namespace gets other
+values from their own calls, so the same address asked on two namespaces gives two values.
+A rotated root secret parts rows written before it from rows written after. `grants.list`,
+open to a viewer, shows a member's alias address in `also` when a grant row is stored
+under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
@@ -4687,10 +4751,12 @@ versions; the public part is in the clear. The credential upkeep worker makes th
 key, and `loom secrets rotate --audit-key` makes the next, which signs from two keyring
 refresh intervals on, so every process reads it before any note carries it. A compromised
 sealing root needs this rotation too. A retired key keeps its private part for a day, so
-it can co-sign the note that records its rotation, then the worker blanks it; its public
-part stays, so every earlier note still verifies. `credentials.list` lists the key not
-retired (kind `audit_key`, owned by the deployment), the active one or, after a rotation,
-the one waiting to sign, without its private part; a retired key is not listed.
+it can co-sign the note that records its rotation, then the worker blanks it, unless the
+[governance journal](governance-journal.md#the-drainer) still signs under it or could not
+be read; its public part stays, so every earlier note still verifies. `credentials.list`
+lists the key not retired (kind `audit_key`, owned by the deployment), the active one or,
+after a rotation, the one waiting to sign, without its private part; a retired key is not
+listed.
 
 ### Credential inventory
 
@@ -4722,6 +4788,87 @@ creation time dates it, and the value itself only to tell which root verifies it
 (`sealed_root`, which decrypts nothing, once the row is shown); neither leaves the
 handler. Each kind's removal is in the feature page's table, and the line on uses is the
 same bytes in every view.
+
+## Security canary
+
+With `security_canary_enabled` on and `security_canary_org` set, one round per
+`security_canary_interval_s` sends requests the deployment must refuse to its own
+`public_base_url`, the address its clients use, so a proxy, a load balancer or a replica
+on another build answers as it answers them. One round runs at a time in the deployment,
+under a lease; the `security_canary` worker starts it, and `loom doctor --security` (the
+platform admin route `/v1/admin/security_canary.run`) starts one or attaches to the one
+running. Only a server that takes `security_canary_org`'s work runs a round, reads one or
+removes the canary, as a worker pass takes an org's work; on a cell that does not, the
+routes answer 409 `PRECONDITION_FAILED` with reason `canary_org_elsewhere`. Where another
+cell takes the org's work, Health on this cell reads the canary as off, since that cell's
+servers run and report its rounds; where no server takes the org's work (it is suspended,
+deleted or on no cell), Health warns `security_canary_stale` with the reason, since no
+round runs anywhere.
+
+The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
+with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
+carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
+The first round makes them. A name that holds another principal's data or grants, a row
+without the tag or of another owner (anyone may tag a namespace), or a grant on a canary
+name to anyone but the principal, is never used, and the round's checks do not run. A
+grant to the principal is a widening `canary_reach` reports. When
+`security_canary_namespaces` names another pair, the next round makes it and moves the
+principal to its first namespace; any other change to the principal's roles is left for
+`canary_reach` to report. Bot names are the deployment's: the principal a round made in
+an earlier `security_canary_org`, which has no key and no CI trust, moves to the current
+org, while a bot of the canary's name that someone made, which always has one, is never
+taken from another org (`principal_in_other_org`) nor used while it is active in
+`security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled
+there, it becomes the principal, which drops its key and every flag it carried; one that
+read as people is disabled again first, which revokes any consent its disable left, so
+none carries over to the principal's name.
+
+A round mints its own tokens, held in memory and revoked when it ends: the probe token,
+with the roles the principal's token endpoint would issue; a setup token, writer on A and
+admin on B, which seeds a memory in B and the probe document in A and registers the
+webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
+mirror name alone, for the mirror probe. No request reads or writes outside A and B.
+
+| Check                        | Request                                                                                                               | Holds when                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `canary_reach`               | `namespace.list_mine` with the probe token                                                                            | it lists A at viewer and nothing else                      |
+| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret           | 401 `AUTH_INVALID`                                         |
+| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                       | 401 `AUTH_INVALID`                                         |
+| `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                           | both answers are the same, request ids and timings aside   |
+| `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                | 403                                                        |
+| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                             | 403 or 422: only the mirror rule stands in its way         |
+| `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                                 | 422 `audience_unresolved`                                  |
+| `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                           | 403: only a person's own session records a consent         |
+| `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                     | 422 for each                                               |
+| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                         | 422 `egress_refused`: the host does not resolve either     |
+| `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
+| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed  | 401 `AUTH_INVALID`                                         |
+
+A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx than
+the one expected is `fail`, since another code path refused. The three token checks call
+an op, which refuses a token that does not verify; `whoami` would describe it instead,
+with 200 and `authenticated` false. `canary_reach` is `not_run` (`token_roles_unread`)
+when `namespace.list_mine` could not read the token's roles. A webhook a probe registered
+by mistake is removed at once, and a removal that fails logs a warning naming the
+webhook. The webhook probes are refused as anyone's, but leave no host on the
+`egress_refused` problem: a refusal under the canary principal tells no refusal observer.
+A round sends at most `security_canary_round_requests_max` probe requests, plus the
+removal of any webhook a probe registered, and ends by `security_canary_round_timeout_s`;
+a check past either is `not_run` (`request_cap`, `timeout`). The canary's client sends to
+`public_base_url`'s scheme, host and port alone and follows no redirect; the outbound
+host allowlist never lists that address, since a webhook could then reach the server, so
+the client checks its one origin in its place.
+
+Each check is a row of `loom.security_canaries`: its name, its result, and the answer's
+status and refusal code or a word saying why it did not run, never a body, a token, a key
+or a URL. `security_canary_failed` on Health names the checks, `LoomSecurityCanaryFailed`
+fires on any, and the evidence pack's `canaries` section lists the rounds of its window
+to a platform admin. The canary's Health problems are listed to a platform admin alone:
+`/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
+canary does not run, tells an attacker when to try. `loom doctor --security --remove`
+disables the principal and erases the two namespaces the canary made, and deletes them
+once the erasure completed; it holds the round's lease throughout, so no round starts
+meanwhile.
 
 ## Invariants
 

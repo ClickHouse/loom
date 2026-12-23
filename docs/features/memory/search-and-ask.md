@@ -722,10 +722,16 @@ unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
 there is more.
 
 `memory.related` finds rows that share entities with a known `memory_key`, ranked by the
-number shared (`min_overlap`, default 1). It depends on entity extraction
+number shared (`min_overlap`, default 1). It leaves out the rows a search leaves out by
+default for their status or their time: a superseded, rejected, proposed or duplicate
+row, and one past its `expires_at` or `valid_to`. It depends on entity extraction
 (`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
-`results=[]` with `reason="source_has_no_entities"`. For multi-hop walks use the
-[entity graph](../entity-graph.md).
+`results=[]` with `reason="source_has_no_entities"`. Decisions are among the rows it
+finds: a mined decision holds the names its quotes write, and the `entity_extractor`
+worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
+decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
+them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)).
+For multi-hop walks use the [entity graph](../entity-graph.md).
 
 ## `memory.recall`
 

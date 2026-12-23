@@ -981,11 +981,13 @@ class KnowledgeSearchOutput(AudienceEcho):
     # authority the older version of a document being replaced.
     stale_dropped: int = 0
     # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
-    # namespace's vector index, approximate) or both; empty when no vector leg ran.
+    # namespace's vector index, approximate), `ivf` (a namespace's clusters,
+    # approximate), or more than one; empty when no vector leg ran.
     vector_methods: list[str] = Field(default_factory=list)
-    # Each searched namespace whose method is `hnsw` that this search ranked by brute
-    # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
-    # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
+    # Each searched namespace whose method is `hnsw` or `ivf` that this search ranked by
+    # brute force, as `{namespace, reason}` with the reason `building`, `merging`,
+    # `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is
+    # none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty

@@ -54,6 +54,7 @@ import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
+import { GovernanceJournalRow } from "./GovernanceJournalRow";
 
 // The worker whose counts are drawn in its row (`counts`, `counts_28d`).
 const RETIRE_WORKER = "knowledge_source_retire";
@@ -728,6 +729,7 @@ export function WorkersPanel() {
       <div className="mb-3">
         <ScopeBadge kind="loom-wide" />
       </div>
+      <GovernanceJournalRow />
       <ListToolbar
         label="Workers status"
         search={false}
