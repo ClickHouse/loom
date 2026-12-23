@@ -14,22 +14,21 @@ commands under server/cli/ run on an operator's machine, not in a server process
   decorator, no base or metaclass), the target class holds only its fields, and no class
   extends either; the other target builders pass their own pin on; each function that
   builds a target took the pin, once, from `registrations.pin` or `checklist.reach`, which
-  vet its host (`vet_host_addresses`), and
-  returns on a refused pin before building it. Those two modules are the ones imported from
-  `server.live.app`, and bound nowhere else. No pin is made, no `replace` changes a pin's
-  host or address or a target's pin or base, no call calls another call's result or holds a
-  type, no special method that makes or changes an object is used, and no builder call sits
-  outside a function. The builders and the target class are only called and `Pinned` only
-  annotates; none of them, nor `replace`, is passed as a value or imported under another
-  name. No other module reads the engine's private names, or writes or deletes any name of
-  the engine or of a module that leads to it, through an import or any chain of
-  module-level names other modules bind, or holds a module that leads to the engine other
-  than to reach a name in it. These checks also refuse the spellings that would carry a
-  target or a pin past them (a partial, a call of a type, a special method, a re-exported
-  module), so a live engine's sends stay pinned short of `getattr`, `importlib`,
-  `__import__`, a star import, a type-checker override, a patch of the vetters, or a value
-  the checks see only as an expression: what follows a target's base in its URL, a base
-  that reads more than its pin's address, or a target typed `Any`.
+  vet its host (`vet_host_addresses`), and returns on a refused pin before building it.
+  Those two modules are the ones imported from `server.live.app`, and bound nowhere else.
+  No pin is made, no `replace` changes a pin's host or address or a target's pin or base, no
+  call calls another call's result or holds a type, no special method that makes or changes
+  an object is used, and no builder call sits outside a function. The builders and the
+  target class are only called and `Pinned` only annotates; none of them, nor `replace`, is
+  passed as a value or imported under another name. No other module reads the engine's
+  private names, or writes or deletes any name of the engine or of a module that leads to
+  it, through an import or any chain of module-level names other modules bind, or holds a
+  module that leads to the engine other than to reach a name in it. These checks also refuse
+  the spellings that would carry a target or a pin past them (a partial, a call of a type, a
+  special method, a re-exported module), so a live engine's sends stay pinned short of
+  `getattr`, `importlib`, `__import__`, a star import, a type-checker override, a patch of
+  the vetters, or a value the checks see only as an expression: what follows a target's base
+  in its URL, a base that reads more than its pin's address, or a target typed `Any`.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -553,10 +552,12 @@ def _annotation_nodes(tree: ast.Module) -> set[int]:
 
 
 def _class_named(tree: ast.Module, name: str) -> ast.ClassDef | None:
-    """The module-level class `name`, the last of that name, which the module binds; None
-    when there is none."""
-    classes = (n for n in reversed(tree.body) if isinstance(n, ast.ClassDef) and n.name == name)
-    return next(classes, None)
+    """The module-level class `name` when it is the name's one binding (`_binding_sites`), so
+    the name holds that class; None when there is no such class, or the module binds the
+    name again (another class, an assignment, an import, a class in a block)."""
+    sites = _binding_sites(tree, name)
+    one = sites[0] if len(sites) == 1 else None
+    return one if isinstance(one, ast.ClassDef) and one in tree.body else None
 
 
 def _fields(cls: ast.ClassDef | None) -> list[str]:
@@ -597,7 +598,12 @@ def _frozen_with_slots(tree: ast.Module, cls: ast.ClassDef) -> bool:
     if cls.bases or cls.keywords or len(cls.decorator_list) != 1:
         return False
     d = cls.decorator_list[0]
-    if not (isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == "dataclass"):
+    if not (
+        isinstance(d, ast.Call)
+        and isinstance(d.func, ast.Name)
+        and d.func.id == "dataclass"
+        and not d.args
+    ):
         return False
     on = {k.arg for k in d.keywords if isinstance(k.value, ast.Constant) and k.value.value is True}
     imported = [
@@ -622,6 +628,8 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     fields = _fields(node)
     shaped = {"base", "pin"} <= set(fields)
     faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
+    if len(_binding_sites(tree, target_class)) > 1:
+        faults.append(f"{target_class} is bound other than by its one class")
     if node is not None:
         if not _frozen_with_slots(tree, node):
             faults.append(
@@ -1285,10 +1293,11 @@ def test_binding_sites_counts_each_form_it_reads() -> None:
     ]  # fmt: skip
 
 
-# The plain frozen class `_frozen_with_slots` accepts, then each it must refuse: under
-# another decorator, with a `dataclass` imported from elsewhere, spelled through its module
-# or bound again, frozen without slots, with a base, with a metaclass, and declared again
-# below without the decorator, which is the class the module binds.
+# The plain frozen class `_frozen_with_slots` accepts, then each it or `_class_named` must
+# refuse: under another decorator, with a `dataclass` imported from elsewhere, spelled
+# through its module or bound again, given a class to process (which makes the decorator
+# that class), frozen without slots, with a base, with a metaclass, and a class whose name
+# is bound again, by a second class, an assignment or a class in a block.
 _IMPORT = "from dataclasses import dataclass\n"
 _FROZEN = "@dataclass(frozen=True, slots=True)\n"
 _CLASS = "class C:\n    x: int\n"
@@ -1298,10 +1307,13 @@ _FROZEN_CASES = [
     ("from attrs import dataclass\n" + _FROZEN + _CLASS, False),
     ("import dataclasses\n@dataclasses.dataclass(frozen=True, slots=True)\n" + _CLASS, False),
     (_IMPORT + "dataclass = wrap(dataclass)\n" + _FROZEN + _CLASS, False),
+    (_IMPORT + "@dataclass(M, frozen=True, slots=True)\n" + _CLASS, False),
     (_IMPORT + "@dataclass(frozen=True)\n" + _CLASS, False),
     (_IMPORT + _FROZEN + "class C(Mixin):\n    x: int\n", False),
     (_IMPORT + _FROZEN + "class C(metaclass=M):\n    x: int\n", False),
     (_IMPORT + _FROZEN + _CLASS + _CLASS, False),
+    (_IMPORT + _FROZEN + _CLASS + "C = Loose\n", False),
+    (_IMPORT + _FROZEN + _CLASS + "if not TYPE_CHECKING:\n    class C:\n        x: int\n", False),
 ]
 
 
@@ -1309,7 +1321,7 @@ def test_the_frozen_check_accepts_only_the_plain_frozen_class() -> None:
     for source, frozen in _FROZEN_CASES:
         tree = ast.parse(source)
         cls = _class_named(tree, "C")
-        assert cls is not None and _frozen_with_slots(tree, cls) is frozen, source
+        assert (cls is not None and _frozen_with_slots(tree, cls)) is frozen, source
 
 
 def test_the_vetter_rule_finds_planted_vetter_faults() -> None:
