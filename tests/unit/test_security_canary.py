@@ -22,6 +22,8 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from scripts.gates import check_no_secrets
+from server.core.ch import sequential_reads_active
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.leases import HolderRow
 from server.insights.app import compliance as pack
@@ -693,6 +695,19 @@ def _results(env: dict[str, Any]) -> dict[str, tuple[str, str]]:
     return {r["check"]: (r["result"], r["detail"]) for r in env["rows"]}
 
 
+async def test_a_round_is_written_as_a_quorum_insert_with_its_timeout() -> None:
+    # A replica down refuses the insert in seconds, not after the server's default wait.
+    sent: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+
+    class _Client:
+        async def insert(self, table, rows, *, settings):
+            sent.append((table, rows, settings))
+
+    await app.store.insert_round([], ch=_Client())  # type: ignore[arg-type]
+    await app.store.insert_round([{"check": "egress"}], ch=_Client())  # type: ignore[arg-type]
+    assert sent == [(app.store.TABLE, [{"check": "egress"}], sequential_quorum_insert_settings())]
+
+
 async def test_a_round_against_a_deployment_that_refuses_passes_every_check(round_env) -> None:
     await app.run_round(ORG, ROUND)
     got = _results(round_env)
@@ -938,6 +953,7 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
         "bot": None,
         "disabled": [],
         "consents": 0,
+        "sequential": [],
     }
 
     @asynccontextmanager
@@ -945,6 +961,7 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
         yield
 
     async def namespace_row(org, ns):
+        env["sequential"].append(sequential_reads_active())
         return env["rows"].get(ns)
 
     class _Directory:
@@ -1154,6 +1171,8 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
         ("delete", A, True),
         ("release",),
     ]
+    # Whose each namespace is, read as every replica acknowledged it.
+    assert ensure_env["sequential"] == [True, True]
     # An erasure that did not complete leaves the namespace in place, and says so.
     erased["status"] = "failed"
     done.clear()

@@ -11,18 +11,20 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE: Final = "loom.security_canaries"
-# Every replica holds the round before a reader (Health, `loom doctor --security`) asks.
-_WAITED: Final = {"async_insert": 0, "insert_quorum": "auto", "insert_quorum_parallel": 0}
 _SINCE: Final = "started_at >= now64(3) - toIntervalSecond({window_s:UInt32})"
 
 
 async def insert_round(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
-    """A round's rows, in one insert."""
+    """A round's rows, in one insert that a majority of the replicas hold before a reader
+    (Health, `loom doctor --security`) asks, or that is refused within the quorum timeout."""
     if rows:
-        await (ch or _default_client()).insert(TABLE, list(rows), settings=_WAITED)
+        await (ch or _default_client()).insert(
+            TABLE, list(rows), settings=sequential_quorum_insert_settings()
+        )
 
 
 async def latest_round(

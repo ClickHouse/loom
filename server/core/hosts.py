@@ -300,9 +300,9 @@ def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
     """ "" when a call to `host` may go; in enforce mode, the refusal sentence for a host
     the allowlist does not admit. In report and enforce mode an unlisted host is told to
     the refusal observers, with `component` (this process's, by default), outside
-    `expected_refusals`. `live_org`: the
-    org a live source's call is for, whose approved live source hosts are listed for it
-    and for no other call, while `outbound_hosts_implicit` is true."""
+    `expected_refusals`. `live_org`: the org a live source's call is for, whose approved
+    live source hosts are listed for it and for no other call, while
+    `outbound_hosts_implicit` is true."""
     mode: EgressMode = settings.outbound_hosts_mode
     if mode == "off":
         return ""

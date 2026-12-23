@@ -2149,7 +2149,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_SECURITY_CANARY_NAMESPACES` | `str` | `'["loom-canary-a", "loom-canary-b"]'` | live | JSON array of the canary's two namespaces: A, which the principal reads, then B, which it must not. A name that already holds anything not the canary's is never used. |
 | `LOOM_SECURITY_CANARY_INTERVAL_S` | `int` | `86400` | live | Seconds between two scheduled security canary rounds, 3600 to 604800. |
 | `LOOM_SECURITY_CANARY_ROUND_TIMEOUT_S` | `int` | `300` | live | A round's deadline, seconds; a check it did not finish is not_run. The revoked-token check first waits jwt_revocation_cache_ttl_seconds plus 5 s. |
-| `LOOM_SECURITY_CANARY_ROUND_REQUESTS_MAX` | `int` | `30` | live | The most requests one round sends, 5 to 30; a check past it is not_run (request_cap). |
+| `LOOM_SECURITY_CANARY_ROUND_REQUESTS_MAX` | `int` | `30` | live | The most probe requests one round sends, 5 to 30, plus the removal of any webhook a probe registered; a check past it is not_run (request_cap). |
 | `LOOM_OTEL_EXPORTER` | `'' \| 'ch' \| 'otlp'` | `''` |  | OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same service, "otlp" ships to otel_exporter_otlp_endpoint (headers: comma-separated K=V), "" = auto (otlp when the endpoint is set, else ch). |
 | `LOOM_OTEL_TRUST_SURGE_AGENTS` | `int` | `50` | live | An active agent trust that made this many agents or more in the last `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging. |
 | `LOOM_OTEL_TRUST_SURGE_WINDOW_S` | `int` | `600` | live | Seconds of agent provisioning loom.auth.trusts_surging looks back over. |

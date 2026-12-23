@@ -6904,8 +6904,8 @@ settings:
   # check first waits jwt_revocation_cache_ttl_seconds plus 5 s. [live]
   # security_canary_round_timeout_s: 300
 
-  # The most requests one round sends, 5 to 30; a check past it is not_run
-  # (request_cap). [live]
+  # The most probe requests one round sends, 5 to 30, plus the removal of any webhook a
+  # probe registered; a check past it is not_run (request_cap). [live]
   # security_canary_round_requests_max: 30
 
   # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and

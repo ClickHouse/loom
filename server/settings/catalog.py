@@ -6315,7 +6315,8 @@ class ObservabilitySettings(BaseModel):
     # A round's deadline, seconds; a check it did not finish is not_run. The revoked-token
     # check first waits jwt_revocation_cache_ttl_seconds plus 5 s.
     security_canary_round_timeout_s: Annotated[int, LIVE] = Field(default=300, ge=30, le=1800)
-    # The most requests one round sends, 5 to 30; a check past it is not_run (request_cap).
+    # The most probe requests one round sends, 5 to 30, plus the removal of any webhook a
+    # probe registered; a check past it is not_run (request_cap).
     security_canary_round_requests_max: Annotated[int, LIVE] = Field(default=30, ge=5, le=30)
 
     @field_validator("security_canary_namespaces")

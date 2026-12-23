@@ -8918,7 +8918,7 @@
           "maximum": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "The most requests one round sends, 5 to 30; a check past it is not_run (request_cap)."
+          "description": "The most probe requests one round sends, 5 to 30, plus the removal of any webhook a probe registered; a check past it is not_run (request_cap)."
         },
         "security_canary_round_timeout_s": {
           "default": 300,

@@ -4733,10 +4733,11 @@ under a lease; the `security_canary` worker starts it, and `loom doctor --securi
 platform admin route `/v1/admin/security_canary.run`) starts one or attaches to the one
 running. Only a server that takes `security_canary_org`'s work runs a round, reads one or
 removes the canary, as a worker pass takes an org's work; on a cell that does not, the
-routes answer 409 `PRECONDITION_FAILED` with reason `canary_org_elsewhere`. A cell another
-cell's org leaves out reads the canary as off for Health; where no server takes the org's
-work (it is suspended, deleted or on no cell), Health warns `security_canary_stale` with
-the reason, since no round runs anywhere.
+routes answer 409 `PRECONDITION_FAILED` with reason `canary_org_elsewhere`. Where another
+cell takes the org's work, Health on this cell reads the canary as off, since that cell's
+servers run and report its rounds; where no server takes the org's work (it is suspended,
+deleted or on no cell), Health warns `security_canary_stale` with the reason, since no
+round runs anywhere.
 
 The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
 with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
@@ -4777,20 +4778,20 @@ mirror name alone, for the mirror probe. No request reads or writes outside A an
 | `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
 | `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed  | 401 `AUTH_INVALID`                                         |
 
-A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx
-than the one expected is `fail`, since another code path refused. The three token checks
-call an op, which refuses a token that does not verify; `whoami` would describe it
-instead, with 200 and `authenticated` false. `canary_reach` is `not_run`
-(`token_roles_unread`) when `namespace.list_mine` could not read the token's
-roles. A webhook a probe registered by mistake is removed at once, and a removal that
-fails logs a warning naming the webhook. The webhook probes are refused as anyone's, but
-leave no host on the `egress_refused` problem: a refusal under the canary principal tells
-no refusal observer. A round sends at most
-`security_canary_round_requests_max` requests and ends by
-`security_canary_round_timeout_s`; a check past either is `not_run` (`request_cap`,
-`timeout`). The canary's client sends to `public_base_url`'s scheme, host and port alone
-and follows no redirect; the outbound host allowlist never lists that address, since a
-webhook could then reach the server, so the client checks its one origin in its place.
+A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx than
+the one expected is `fail`, since another code path refused. The three token checks call
+an op, which refuses a token that does not verify; `whoami` would describe it instead,
+with 200 and `authenticated` false. `canary_reach` is `not_run` (`token_roles_unread`)
+when `namespace.list_mine` could not read the token's roles. A webhook a probe registered
+by mistake is removed at once, and a removal that fails logs a warning naming the
+webhook. The webhook probes are refused as anyone's, but leave no host on the
+`egress_refused` problem: a refusal under the canary principal tells no refusal observer.
+A round sends at most `security_canary_round_requests_max` probe requests, plus the
+removal of any webhook a probe registered, and ends by `security_canary_round_timeout_s`;
+a check past either is `not_run` (`request_cap`, `timeout`). The canary's client sends to
+`public_base_url`'s scheme, host and port alone and follows no redirect; the outbound
+host allowlist never lists that address, since a webhook could then reach the server, so
+the client checks its one origin in its place.
 
 Each check is a row of `loom.security_canaries`: its name, its result, and the answer's
 status and refusal code or a word saying why it did not run, never a body, a token, a key

@@ -807,11 +807,14 @@ async def _remove(org: str, by: str) -> CanaryRemoveOutput:
     if found is not None and found["org"] == org and canary.own_principal(found):
         out.principal_disabled = await account_admin.disable_bot(canary.BOT_NAME, by=by)
     own = []
-    for ns in namespaces():
-        taken, row = await _holds_other(org, ns)
-        # One removed before (its erasure ran first) is done.
-        if not taken and row is not None and row.get("active"):
-            own.append(ns)
+    # Reads what every replica acknowledged: a grant just written elsewhere keeps its
+    # namespace out of the erasure.
+    with own_write_reads():
+        for ns in namespaces():
+            taken, row = await _holds_other(org, ns)
+            # One removed before (its erasure ran first) is done.
+            if not taken and row is not None and row.get("active"):
+                own.append(ns)
     if not own:
         return out
     erased = await erase_namespaces(org, own, requester=by, external=True)
