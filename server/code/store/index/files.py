@@ -44,11 +44,12 @@ def _own_chunk_rows(org: str, ns: str, embedding_model: str) -> tuple[str, str]:
     """The table that holds the chunk rows `ns` owns under `embedding_model`, and the model
     they carry: the chunk table's for a branch with rows of its own; for a shared branch its
     member rows, read as they stand, not through the store's content, which the freeing deletes
-    while the member row (a retirement, a repair's evidence) stays."""
+    while the member row (a retirement, a repair's evidence) stays. A member row carries no
+    model (`content_store.NO_MODEL`): it holds the chunk for every model."""
     from server.code.store.index import content_store
 
     if content_store.chunk_source(org, ns).shared:
-        return "loom.code_chunk_members", content_store.member_model(embedding_model)
+        return "loom.code_chunk_members", content_store.NO_MODEL
     return _chunk_table(embedding_model), embedding_model
 
 
@@ -88,9 +89,7 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
         )
 
-    async def live_member_rows_for_path(
-        self, org: str, ns: str, path: str, embedding_model: str
-    ) -> list[dict[str, Any]]:
+    async def live_member_rows_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         """The live member rows of a shared branch for `path`, as they stand, whether or not
         the store holds a row of the chunk: an interrupted write put the member row in and not
         the store row, and a view of the two does not show it. A shared branch's
@@ -98,11 +97,10 @@ class FilesMixin(CodeRepoBase):
         return await self._ch.query_all(
             """
             SELECT * FROM loom.code_chunk_members FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND embedding_model = {model:String} AND path = {path:String}
+            WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}
               AND tombstoned_at IS NULL
             """,
-            {"org": org, "ns": ns, "model": embedding_model, "path": path},
+            {"org": org, "ns": ns, "path": path},
         )
 
     async def live_chunks_for_paths(

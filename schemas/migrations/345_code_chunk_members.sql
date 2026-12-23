@@ -1,9 +1,11 @@
 -- The chunks a branch of a repository holds when its chunk content lives once in the
 -- repository's store (loom.code_repos.content_store names the store namespace).
 -- One row per (branch, chunk): the branch's own lines, kind, doc rows and indexed commit
--- of a chunk whose content, vector and description are the store's row of the same
--- (embedding_model, path, chunk_id). A chunk the branch no longer holds is a newer row
--- with tombstoned_at set. A branch with rows of its own has rows here when its repository
+-- of a chunk whose content, vector and description are the store's rows of the same
+-- chunk_id, under every model the store holds it for. `embedding_model` is always '':
+-- a member row names a chunk whatever model it is embedded with, so a second model's
+-- rows and a model switch need no member row of their own. A chunk the branch no longer
+-- holds is a newer row with tombstoned_at set. A branch with rows of its own has rows here when its repository
 -- holds it in the store too (it is not pinned or restricted), and none when it is.
 CREATE TABLE IF NOT EXISTS loom.code_chunk_members
 (

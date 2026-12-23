@@ -68,11 +68,13 @@ _own_since: dict[tuple[str, str], float] = {}
 
 _UNNAMED = (
     "org = {org:String} AND namespace = {store:String}"
-    f" AND ({content_store.MODEL_OF}, chunk_id) NOT IN"
-    " (SELECT embedding_model, chunk_id FROM loom.code_chunk_members FINAL"
+    " AND chunk_id NOT IN"
+    " (SELECT chunk_id FROM loom.code_chunk_members FINAL"
     " WHERE org = {org:String} AND namespace NOT IN {dropped:Array(String)}"
     " AND tombstoned_at IS NULL)"
 )
+
+_DOC_STATS = "loom.code_doc_stats"
 
 
 def _lets_go(row: dict[str, Any]) -> bool:
@@ -126,12 +128,16 @@ async def _dropped(ch: Any, org: str, store: str) -> list[str]:
 
 
 def _letting_go_entries() -> list[Any]:
-    """The operator entries that let go of the store: restricted, so never shared, and no
-    process reads them through their member rows (`_lets_go`)."""
+    """The operator entries that let go of the store: restricted and decided to have rows of
+    their own (`_lets_go`). One that holds member rows from before its configuration restricted
+    it is left undecided (`repo_registry`): its member rows keep counting, so that the rows they
+    name stay until it is listed as it was or removed."""
+    routes = repos.operator_routes()
     return [
         c
         for c in repos.config_entries()
         if c.source == "config"
+        and routes.get((c.org, c.namespace)) == ""
         and _lets_go({"content_store": c.content_store, "classification": c.classification})
     ]
 
@@ -231,6 +237,14 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
             check_held()
             await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
             freed += n
+    # The lexical leg's statistics of a chunk the store no longer holds, which an insert view
+    # fills (`code_doc_stats`), go with it. `code_term_freq` holds no row per chunk: a term's
+    # document count keeps a freed chunk, as it keeps a chunk a branch with rows of its own
+    # retired.
+    row = await ch.query_one(f"SELECT count() AS n FROM {_DOC_STATS} WHERE {_UNNAMED}", params)
+    if row and int(row["n"]):
+        check_held()
+        await ch.execute(f"DELETE FROM {_DOC_STATS} WHERE {_UNNAMED}", params)
     if names:
         check_held()
         await ch.execute(

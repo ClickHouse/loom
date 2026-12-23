@@ -517,12 +517,7 @@ async def _register(
             own = pinned or classification == "restricted" or indexer == "external"
             columns = {
                 **(columns or {}),
-                "content_store": await _content_store(
-                    org,
-                    repo,
-                    shared=not own,
-                    embed_exclude=(columns or {}).get("embed_exclude", ()),
-                ),
+                "content_store": await _content_store(org, repo, shared=not own),
                 "pinned": int(pinned),
             }
             # Rows a removed namespace of this name left (N-1 clears none; the purge is
@@ -1569,23 +1564,14 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-async def _content_store(
-    org: str, repo: str, *, shared: bool, embed_exclude: Sequence[str] = ()
-) -> str:
+async def _content_store(org: str, repo: str, *, shared: bool) -> str:
     """The store a new branch of `repo` reads its chunk content from: its repository's when it
-    `shared`, only once every live server reads the shared form; "" for rows of its own. A
-    branch whose settings differ from those of the repository's branches is refused
-    (`repos.store_settings_differ`)."""
-    from server.code.domain.index.repos import store_settings_differ
-
+    `shared`, only once every live server reads the shared form; "" for rows of its own. Its
+    own `embed_exclude` decides what its ingest embeds; a chunk another branch embeds keeps
+    its vector in the store."""
     if not shared:
         return ""
     store = content_stores.store_namespace(org, repo)
-    if why := store_settings_differ(org, repo, embed_exclude):
-        raise ValidationError(
-            f"Adding the branch to {quoted_name(repo)} is refused: {why}",
-            code="STORE_SETTINGS_DIFFER",
-        )
     from server.core.ch import get_client
 
     await machines.require_fleet(get_client(), content_stores.CONTENT_STORE_MIGRATION)

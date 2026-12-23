@@ -326,8 +326,8 @@ async def test_a_file_that_still_wants_a_chunk_without_its_store_row_keeps_it_to
     repos._content_stores[(ORG, ns)] = "crs-" + "f" * 24
     row = _row(ns, 1, "a.py", 6, "one")
     await repo.insert_rows("code_chunk_members", [content_store._member_row(row)])
-    assert await content_store.retired_member_rows(repo, ORG, ns, "a.py", MODEL, {IDS[1]}) == []
-    assert len(await content_store.retired_member_rows(repo, ORG, ns, "a.py", MODEL)) == 1
+    assert await content_store.retired_member_rows(repo, ORG, ns, "a.py", {IDS[1]}) == []
+    assert len(await content_store.retired_member_rows(repo, ORG, ns, "a.py")) == 1
 
 
 async def test_a_chunk_another_branch_supplied_after_the_first_read_is_retired_with_its_file(
@@ -360,8 +360,9 @@ async def test_a_repair_that_retires_a_shared_chunk_leaves_its_receipt_once_it_f
     repo: Any, monkeypatch: pytest.MonkeyPatch, finished: bool
 ) -> None:
     """A branch's repair retires the chunk another branch shares: the tombstone is its member
-    row, which the branch diff compares with a receipt of `code_chunks` by the member's model
-    and chunk id. The head's receipt settles it when the repair finished, and not before."""
+    row, which the branch diff compares with a receipt of `code_chunks` by the member's model,
+    which is none, and chunk id. The head's receipt settles it when the repair finished, and
+    not before."""
     from server.code.store.index.repair_evidence import capture_repair
 
     store, head = "crs-" + "c" * 24, "a" * 40
@@ -378,7 +379,7 @@ async def test_a_repair_that_retires_a_shared_chunk_leaves_its_receipt_once_it_f
         await write_chunk_rows(
             repo, ORG, "repair-a", gone=[CodeRepo.tombstone_of("code_chunks", r) for r in live]
         )
-    assert {(r.source, r.model, r.row_id) for r in retired} == {("code_chunks", MODEL, IDS[0])}
+    assert {(r.source, r.model, r.row_id) for r in retired} == {("code_chunks", "", IDS[0])}
     assert await repo.rows_after_head(ORG, "repair-a", head, "", MODEL)
 
     if finished:
@@ -682,7 +683,7 @@ async def test_a_store_row_no_branch_names_is_not_sent_to_the_provider(
         "embedding_dim": 0,
     }
     await write_chunk_rows(repo, ORG, ns, new=[stub])
-    live = await repo.live_member_rows_for_path(ORG, ns, "a.py", MODEL)
+    live = await repo.live_member_rows_for_path(ORG, ns, "a.py")
     await write_chunk_rows(
         repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
     )
@@ -711,7 +712,7 @@ async def test_only_a_vector_that_lands_is_counted(
     embedder = _Counting(get_embedder())
 
     async def deleted_meanwhile() -> None:  # the branch drops the chunk while the call is out
-        live = await repo.live_member_rows_for_path(ORG, ns, "a.py", MODEL)
+        live = await repo.live_member_rows_for_path(ORG, ns, "a.py")
         await write_chunk_rows(
             repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
         )
@@ -857,3 +858,123 @@ async def test_nothing_landed_when_the_store_was_held(
         await leases.release_shielded(lease)
 
     assert result.chunks_landed == set() and er._unpublished == set()
+
+
+async def test_a_second_models_campaign_embeds_a_store_chunk_once_and_reaches_a_branch_added_meanwhile(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom code reembed` runs per branch. It starts on `a`; `b` is added meanwhile and
+    indexed under the served model, as any branch is. Each chunk of the store is embedded once
+    under the new model, whichever branch's run reaches it first, and both branches read every
+    chunk under either model, before the switch and after it."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import reembed_model
+
+    store, a, b = "crs-" + "9" * 24, "camp-a", "camp-b"
+    _branches(monkeypatch, store, a, b)
+    target, sent = "fake-target-model", []
+
+    async def vectors(_embedder: Any, texts: list[str], path: str) -> list[list[float]]:
+        sent.extend(texts)
+        return [[1.0] + [0.0] * 3071 for _ in texts]
+
+    async def clip(texts: list[str], _embedder: Any) -> list[str]:
+        return list(texts)
+
+    monkeypatch.setattr(reembed_model, "document_vectors", vectors)
+    monkeypatch.setattr(reembed_model, "clip_for_embedding", clip)
+
+    async def run(ns: str, prefix: str = "") -> Any:
+        with content_store.routed(ORG, ns, store):
+            return await reembed_model.reembed_namespace(
+                repo,
+                ORG,
+                ns,
+                source_model=MODEL,
+                embedder=SimpleNamespace(model_name=target),
+                path_prefix=prefix,
+            )
+
+    async def paths(ns: str, model: str) -> list[str]:
+        rows = await repo.chunk_query_all(
+            ORG,
+            ns,
+            "SELECT path FROM loom.code_chunks FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND embedding_model = {model:String}"
+            " AND embedding_dim > 0 AND tombstoned_at IS NULL ORDER BY path",
+            {"org": ORG, "ns": ns, "model": model},
+        )
+        return [str(r["path"]) for r in rows]
+
+    one = _row(a, 1, "b.py", 1, "one")
+    await write_chunk_rows(repo, ORG, a, new=[_row(a, 0, "a.py", 1, "zero"), one])
+    await run(a, "a.py")
+    await write_chunk_rows(
+        repo, ORG, b, new=[{**one, "namespace": b}, _row(b, 2, "c.py", 1, "two")]
+    )
+    assert await paths(b, MODEL) == ["b.py", "c.py"], "the added branch reads whole meanwhile"
+
+    await run(a)
+    done = await run(b)
+
+    assert sorted(sent) == ["one", "two", "zero"], "each chunk of the store embedded once"
+    assert (done.rows_written, done.rows_skipped) == (1, 1)
+    for model in (MODEL, target):
+        assert await paths(a, model) == ["a.py", "b.py"]
+        assert await paths(b, model) == ["b.py", "c.py"]
+
+
+async def test_a_store_stub_marked_by_a_branch_that_excludes_it_is_embedded_for_one_that_does_not(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`excl` leaves `test_x.py` unembedded and wrote the chunk's stub with the marker; `plain`
+    names the chunk too and embeds its path. The recovery scan finds the store's stub and
+    sends it, and both read the vector; a stub only `excl` names is not sent."""
+    from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
+    from server.code.workers import embed_recovery as er
+    from server.embedding.embedder import get_embedder
+
+    store, excl, plain = "crs-" + "0" * 24, "excl-a", "plain-b"
+    entries = [
+        repo_config(
+            org=ORG, namespace=excl, repo="x/y", content_store=store, embed_exclude=("test_*.py",)
+        ),
+        repo_config(org=ORG, namespace=plain, repo="x/y", content_store=store),
+    ]
+    for c in entries:
+        monkeypatch.setitem(repos._content_stores, (ORG, c.namespace), store)
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(er.erasing, "being_erased", _never)
+
+    def marked(ns: str, i: int, path: str, text: str, id_: str) -> dict:
+        return {
+            **_stub(ns, i, text, id_),
+            "path": path,
+            "embed_last_error": UNEMBEDDED_EMBED_EXCLUDE,
+        }
+
+    both = marked(excl, 0, "pkg/test_x.py", "shared test", "00000000-0000-4000-8000-0000000000b1")
+    alone = marked(excl, 1, "pkg/test_y.py", "excl only", "00000000-0000-4000-8000-0000000000b2")
+    await write_chunk_rows(repo, ORG, excl, new=[both, alone])
+    await write_chunk_rows(repo, ORG, plain, new=[{**both, "namespace": plain}])
+
+    keys = await repo.pending_embed_keys("code_chunks", [(ORG, store)], MODEL, 3, 10)
+    assert {str(k["chunk_id"]) for k in keys} == {both["chunk_id"], alone["chunk_id"]}
+    embedder = _Counting(get_embedder())
+    await _recover(repo, store, embedder)
+
+    assert embedder.sent == ["shared test"]
+    for ns in (excl, plain):
+        rows = await repo.chunk_query_all(
+            ORG,
+            ns,
+            "SELECT embedding_dim FROM loom.code_chunks FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND path = 'pkg/test_x.py' AND tombstoned_at IS NULL",
+            {"org": ORG, "ns": ns},
+        )
+        assert [int(r["embedding_dim"]) > 0 for r in rows] == [True]
+
+
+async def _never(_org: str, _ns: str) -> bool:
+    return False

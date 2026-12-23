@@ -6,10 +6,23 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN, UNEMBEDDED_EMBED_EXCLUDE
 from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
+from server.core.naming import store_name_sql
 from server.core.repo_base import query_all_sliced
+
+
+def _unembedded(marker: str) -> str:
+    """Whether a row whose `embed_last_error` is `marker` is unembedded by design, as a
+    ClickHouse term over the row's `namespace`: a store's row is only when it is a reference
+    fixture. The `embed_exclude` marker on a store row is the rule of the branch that wrote it,
+    and another branch that names the chunk may want its vector: the recovery sends it when one
+    does (`embed_recovery._named`). A branch's own reads keep the marker as written."""
+    return (
+        f"(startsWith({marker}, {{unembedded:String}})"
+        f" AND NOT ({marker} = {{embed_excluded:String}} AND {store_name_sql()}))"
+    )
 
 
 class EmbedQueueMixin(CodeRepoBase):
@@ -41,7 +54,7 @@ class EmbedQueueMixin(CodeRepoBase):
         # member's version in for the row's), and the rows come back as the store's, which is
         # where the vector goes.
         src = content_store.chunk_source(org, ns)
-        scope = src.namespace_sql(model=model)
+        scope = src.namespace_sql()
         params = {
             "org": org,
             "ns": ns,
@@ -49,7 +62,7 @@ class EmbedQueueMixin(CodeRepoBase):
             "max_attempts": max_attempts,
             "limit": limit,
             "unembedded": UNEMBEDDED_BY_DESIGN,
-            **src.params(model),
+            **src.params(),
         }
         # Two phases, as the memory store's find_embedding_stubs: a FINAL read
         # filters after the merge and so reads every column of the (org, namespace,
@@ -155,7 +168,7 @@ class EmbedQueueMixin(CodeRepoBase):
               AND embedding_model = {{model:String}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL
               AND embed_attempts < {{max_attempts:UInt16}} AND embed_failed_at IS NULL
-              AND NOT startsWith(embed_last_error, {{unembedded:String}})
+              AND NOT {_unembedded("embed_last_error")}
               AND version > {{min_version:UInt64}}
             ORDER BY version, org, namespace, {key_cols}
             LIMIT {{limit:UInt32}}
@@ -165,6 +178,7 @@ class EmbedQueueMixin(CodeRepoBase):
                 "model": model,
                 "max_attempts": int(max_attempts),
                 "unembedded": UNEMBEDDED_BY_DESIGN,
+                "embed_excluded": UNEMBEDDED_EMBED_EXCLUDE,
                 "min_version": int(min_version),
                 "limit": int(limit),
             },
@@ -201,12 +215,13 @@ class EmbedQueueMixin(CodeRepoBase):
               AND argMax(tombstoned_at IS NULL, version) = 1
               AND argMax(embed_attempts, version) < {{max_attempts:UInt16}}
               AND argMax(embed_failed_at IS NULL, version) = 1
-              AND NOT startsWith(argMax(embed_last_error, version), {{unembedded:String}})
+              AND NOT {_unembedded("argMax(embed_last_error, version)")}
             """,
             {
                 "keys": tuples,
                 "max_attempts": int(max_attempts),
                 "unembedded": UNEMBEDDED_BY_DESIGN,
+                "embed_excluded": UNEMBEDDED_EMBED_EXCLUDE,
             },
         )
         # `newest`, not `version`: aliasing an aggregate to its source column
@@ -245,12 +260,13 @@ class EmbedQueueMixin(CodeRepoBase):
                   IN {{keys:Array({self._PENDING_EMBED_KEY_TYPES[table]})}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL
               AND embed_attempts < {{max_attempts:UInt16}} AND embed_failed_at IS NULL
-              AND NOT startsWith(embed_last_error, {{unembedded:String}})
+              AND NOT {_unembedded("embed_last_error")}
             ORDER BY created_at, org, namespace, {", ".join(key_cols)}
             """,
             {
                 "keys": tuples,
                 "max_attempts": int(max_attempts),
                 "unembedded": UNEMBEDDED_BY_DESIGN,
+                "embed_excluded": UNEMBEDDED_EMBED_EXCLUDE,
             },
         )

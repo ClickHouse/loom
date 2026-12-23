@@ -14,7 +14,6 @@ from server.code.app.index import repo_registry as reg
 from server.code.app.index import store_pin
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo
-from server.code.store.index.rows import build_row, version_now
 from server.core.errors import ValidationError
 from tests.integration.store_writes import write_chunk_rows
 from tests.integration.test_code_content_store_live import IDS, MODEL, ORG, _row, chunk_clone
@@ -97,32 +96,6 @@ async def test_a_pin_waits_for_the_pass_of_the_branch(pin_env: Any) -> None:
     assert written == []
 
 
-async def test_a_member_row_of_another_model_hides_nothing_of_this_ones(pin_env: Any) -> None:
-    repo, cfg, _written, _mp = pin_env
-    ns = cfg.namespace
-    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
-
-    def other_model(tombstoned: bool, version: int) -> dict[str, Any]:
-        live = build_row(
-            "code_chunk_members",
-            org=ORG,
-            namespace=ns,
-            embedding_model="other",
-            path="a.py",
-            chunk_id=IDS[0],
-            version=version,
-        )
-        return {**live, "tombstoned_at": live["created_at"] if tombstoned else None}
-
-    async def read() -> list[str]:
-        return [r["content"] for r in await repo.chunks_for_paths(ORG, ns, MODEL, ["a.py"])]
-
-    await repo._fenced_insert("loom.code_chunk_members", [other_model(True, 1)])
-    assert await read() == ["zero"], "an older tombstone under another model hides nothing"
-    await repo._fenced_insert("loom.code_chunk_members", [other_model(True, version_now() + 10**9)])
-    assert await read() == ["zero"], "nor does a newer one: a chunk's id has no model in it"
-
-
 async def test_a_second_pin_that_carries_the_old_config_deletes_nothing(pin_env: Any) -> None:
     """Two requests passed the check before either took the locks. The first finished and the
     registry row says the branch has rows of its own: the second reads the live row under the
@@ -202,7 +175,7 @@ async def test_the_copy_of_a_pin_that_failed_to_publish_is_not_sent_to_the_provi
     mp.setattr(CodeRepo, "insert_code_repo_row", refused)
     with pytest.raises(ValidationError):
         await store_pin.pin(cfg)
-    live = await repo.live_member_rows_for_path(ORG, ns, "a.py", MODEL)
+    live = await repo.live_member_rows_for_path(ORG, ns, "a.py")
     await write_chunk_rows(
         repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
     )

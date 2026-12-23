@@ -72,15 +72,15 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/content_store.py:holds_member_rows": (
         "asks whether a configuration entry holds member rows, which decides its route"
     ),
-    "server/insights/app/provider_rebuild_snapshot.py:snapshot_rebuild_manifest": (
-        "counts every live member row: each names its chunk under the model it was written by"
-    ),
     "server/code/store/index/content_store.py:drop_chunk_rows": _OWN,
     "server/code/store/index/content_store.py:write_chunk_rows": (
         "the write: member rows and the store's rows of new chunks for a shared branch"
     ),
     "server/code/store/index/content_store.py:naming_branches": (
         "reads the member rows of the branches it is given that name the store rows it is given"
+    ),
+    "server/code/store/index/content_store.py:_own_models": (
+        "reads the models of the branch's own rows, under which a pin writes its retirements"
     ),
     "server/code/store/index/content_store.py:own_tombstones": (
         "reads the branch's member retirements as they stand and writes them as chunk "

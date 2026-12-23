@@ -1252,7 +1252,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 | `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
 
-| `code_chunk_members` | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)` | A shared branch's own lines, kind, doc rows and commit of a chunk whose content is its store's row. |
+| `code_chunk_members` | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)` | A shared branch's own lines, kind, doc rows and commit of a chunk whose content is its store's rows, of every model (`embedding_model` is `''`). |
 
 A branch whose `loom.code_repos.content_store` names a store holds no `code_chunks` row. Every
 statement that reads its chunks (`CodeRepoBase.chunk_query_all`, `content_store.bind`) reads the

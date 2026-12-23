@@ -678,7 +678,14 @@ _PATHS: dict[str, PathRule] = {
     # could not read, so its deletes are the cache's own and on neither removal's path.
     "code.store_sweep": PathRule(
         "housekeeping",
-        frozenset({"loom.code_chunks", "loom.code_chunks_prefix", "loom.code_chunk_members"}),
+        frozenset(
+            {
+                "loom.code_chunks",
+                "loom.code_chunks_prefix",
+                "loom.code_chunk_members",
+                "loom.code_doc_stats",
+            }
+        ),
         "worker",
         reason=(
             "deletes a repository stores chunk rows that no branchs member row names, and the "

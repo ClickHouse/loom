@@ -23,6 +23,7 @@ import shutil
 from typing import Any
 
 from server.code.domain.index.repos import externally_indexed
+from server.code.store.index.content_store import chunk_tables
 
 logger = logging.getLogger("loom.code_index.retire")
 
@@ -49,7 +50,9 @@ _REFRESH_APPEND = r"\\bREFRESH\\b[^(]*\\bAPPEND\\b"
 
 async def code_tables_keyed_by_namespace(ch: Any) -> list[str]:
     """Every loom.code_* table that carries both org and namespace — read from
-    the live schema so a table added tomorrow is purged without a code change.
+    the live schema so a table added tomorrow is purged without a code change — and every
+    chunk table the vector mapping names, whatever its name (`LOOM_CODE_VECTOR_TABLES`): a
+    second model's rows, and a pin's copy of a branch's chunks there.
 
     Views are left out: a mutation on a `TO` view is forwarded to its target. So is a
     table a refreshable view replaces whole: a mutation on it never finishes (the
@@ -59,7 +62,8 @@ async def code_tables_keyed_by_namespace(ch: Any) -> list[str]:
         f"""
         SELECT table, groupUniqArray(name) AS cols
         FROM system.columns
-        WHERE database = currentDatabase() AND table LIKE 'code\\_%'
+        WHERE database = currentDatabase()
+          AND (table LIKE 'code\\_%' OR table IN {{mapped:Array(String)}})
           AND table IN (
             SELECT name FROM system.tables
             WHERE database = currentDatabase() AND engine NOT LIKE '%View%'
@@ -73,7 +77,8 @@ async def code_tables_keyed_by_namespace(ch: Any) -> list[str]:
           )
         GROUP BY table
         ORDER BY table
-        """
+        """,
+        {"mapped": [t.removeprefix("loom.") for t in chunk_tables()]},
     )
     out: list[str] = []
     for r in rows:

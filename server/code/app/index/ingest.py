@@ -561,7 +561,6 @@ async def _chunk_stage(
         org,
         ns,
         path,
-        embedding_model,
         {str(i) for i in ids} | {str(t["chunk_id"]) for t in tombstones},
     )
     stats.chunks_moved = len(moved_rows)
@@ -896,7 +895,7 @@ async def tombstone_file(
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
     gone = [CodeRepo.tombstone_of("code_chunks", r) for r in chunks]
     gone += await content_store.retired_member_rows(
-        repo, org, ns, path, embedding_model, {str(g["chunk_id"]) for g in gone}
+        repo, org, ns, path, {str(g["chunk_id"]) for g in gone}
     )
     await content_store.write_chunk_rows(repo, org, ns, gone=gone)
     stats.chunks_tombstoned = len(gone)

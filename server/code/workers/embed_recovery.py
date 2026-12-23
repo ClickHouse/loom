@@ -38,6 +38,7 @@ from typing import Any, NamedTuple
 
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.code.app.index import erasing, store_fill
+from server.code.app.index.denylist import Denylist
 from server.code.store.index import content_store
 from server.core import org_registry
 from server.core.ch import sequential_reads
@@ -666,29 +667,39 @@ async def _embed_rows(
     )
 
 
-async def _eligible(org: str, store: str) -> list[str]:
-    """The branches whose chunk content `store` holds that are not being erased: the shared
-    ones, and the indexes with rows of their own that the repository holds in it
-    (`store_fill.store_of`)."""
+async def _eligible(org: str, store: str) -> dict[str, Denylist]:
+    """The branches whose chunk content `store` holds that are not being erased, each with the
+    rules of its own embedding exclusions: the shared ones, and the indexes with rows of their
+    own that the repository holds in it (`store_fill.store_of`)."""
     from server.code.domain.index.repos import configured_repos
 
-    return [
-        c.namespace
+    return {
+        c.namespace: Denylist(embed_patterns=tuple(c.embed_exclude))
         for c in configured_repos()
         if c.org == org
         and (c.content_store or store_fill.store_of(c)) == store
         and not await erasing.being_erased(org, c.namespace)
-    ]
+    }
 
 
 async def _named(
     repo: Any, org: str, store: str, rows: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], set[str]]:
-    """The `rows` of `store` that a live member row of an eligible branch names, and the
-    branches that name the ones that hold a vector: the counts and coverage rows those vectors
-    change are theirs."""
-    named = await content_store.naming_branches(repo, org, rows, await _eligible(org, store))
-    kept = [r for r in rows if content_store.row_key(r) in named]
+    """The `rows` of `store` that a live member row of an eligible branch names and that one of
+    those branches embeds (its `embed_exclude` does not name the path, whatever marker the row
+    was written with: a branch that excludes it writes its stub with the marker, and another
+    may want its vector), and the branches that name the ones that hold a vector: the counts
+    and coverage rows those vectors change are theirs."""
+    eligible = await _eligible(org, store)
+    named = await content_store.naming_branches(repo, org, rows, eligible)
+    kept = [
+        r
+        for r in rows
+        if any(
+            not eligible[ns].embed_excluded(str(r["path"]))
+            for ns in named.get(content_store.row_key(r), ())
+        )
+    ]
     return kept, {
         ns
         for r in kept

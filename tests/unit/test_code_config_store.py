@@ -90,14 +90,28 @@ async def test_an_entry_with_no_chunk_rows_of_its_own_reads_the_store_and_one_wi
     assert repos.content_store_of(ORG, "code-api-dev") == ""
 
 
-async def test_a_restricted_entry_keeps_rows_of_its_own_and_is_not_asked(configured) -> None:
+async def test_a_restricted_entry_keeps_rows_of_its_own(configured) -> None:
     entries = await configured["configure"](
         _entry("code-api-main", classification="restricted"),
         _entry("code-api-dev", indexer="external"),
     )
 
     assert {c.content_store for c in entries.values()} == {""}
-    assert configured["asked"] == []
+
+
+async def test_an_entry_that_shared_and_is_now_restricted_is_left_undecided(configured) -> None:
+    """`main` was built as a branch of the store (member rows, no rows of its own) and is
+    listed restricted after a restart. Rows of its own would be empty, and the freeing would
+    take what its member rows name: it is refused instead, and its member rows keep counting."""
+    await configured["configure"](
+        _entry("code-api-main", classification="restricted"),
+        _entry("code-api-dev", indexer="external"),
+        member=("code-api-main",),
+    )
+
+    assert repos.route_undecided(ORG, "code-api-main")
+    assert repos.content_store_of(ORG, "code-api-dev") == ""
+    assert [c.namespace for c in store_sweep._letting_go_entries()] == []
 
 
 async def test_the_decision_is_made_once_per_entry(configured) -> None:
@@ -330,39 +344,18 @@ async def test_a_new_entry_shares_only_once_every_live_server_reads_the_shared_f
     assert repos.content_store_of(ORG, "code-api-main") == STORE
 
 
-async def test_an_entry_whose_embedding_exclusions_differ_from_the_store_is_refused(
+async def test_entries_of_one_repository_with_other_embedding_exclusions_share_its_store(
     configured,
 ) -> None:
-    """A repository's branches share one set of settings: two new entries that leave other
-    chunks unembedded are each held against the other, so neither is given rows of its own
-    or the store; both are refused and wait. With the same exclusions both share it."""
-    await configured["configure"](
-        _entry("code-api-main"), _entry("code-api-dev", embed_exclude=["test_*.py"])
-    )
-
-    assert repos.route_undecided(ORG, "code-api-main")
-    assert repos.route_undecided(ORG, "code-api-dev")
-
-    await configured["configure"](
-        _entry("code-api-main", embed_exclude=["test_*.py"]),
-        _entry("code-api-dev", embed_exclude=["test_*.py"]),
-    )
-    assert repos.content_store_of(ORG, "code-api-main") == STORE
-    assert repos.content_store_of(ORG, "code-api-dev") == STORE
-
-
-async def test_the_stores_first_branch_keeps_it_whatever_the_order_of_the_entries(
-    configured,
-) -> None:
-    """`main` holds member rows; `dev`, listed before it, has other exclusions and nothing
-    written yet. `main` reads the store and `dev` is refused, also when `main`'s read failed
-    first: `dev` is held against `main` whether `main` was read or not."""
+    """A branch's `embed_exclude` decides what its own ingest embeds, not where it reads: two
+    new entries with different exclusions both share, whatever their order, and an entry that
+    holds member rows keeps reading the store when another one's read fails."""
     from server.code.app.index import grants
 
     dev, main = _entry("code-api-dev", embed_exclude=["test_*.py"]), _entry("code-api-main")
-    await configured["configure"](dev, main, member=("code-api-main",))
+    await configured["configure"](dev, main)
     assert repos.content_store_of(ORG, "code-api-main") == STORE
-    assert repos.route_undecided(ORG, "code-api-dev")
+    assert repos.content_store_of(ORG, "code-api-dev") == STORE
 
     down = {"code-api-main"}
 
@@ -374,15 +367,14 @@ async def test_the_stores_first_branch_keeps_it_whatever_the_order_of_the_entrie
     configured["monkeypatch"].setattr(content_store, "holds_own_rows", holds)
     await configured["configure"](dev, main, member=("code-api-main",))
     assert repos.route_undecided(ORG, "code-api-main")
-    assert repos.route_undecided(ORG, "code-api-dev"), "it waits for the entry not read"
+    assert repos.content_store_of(ORG, "code-api-dev") == STORE, "it waits for no other entry"
 
     down.clear()
     assert await grants.route_decided(ORG, "code-api-main")
     assert repos.content_store_of(ORG, "code-api-main") == STORE
-    assert repos.route_undecided(ORG, "code-api-dev")
 
 
-async def test_a_branch_added_with_other_embedding_exclusions_is_refused(
+async def test_a_branch_added_with_other_embedding_exclusions_shares_the_store(
     configured, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.code.app import repo_admin
@@ -399,18 +391,7 @@ async def test_a_branch_added_with_other_embedding_exclusions_is_refused(
     repos.set_registry_repos([sibling], frozenset())
     monkeypatch.setattr(repo_admin.machines, "require_fleet", _nothing)
 
-    with pytest.raises(ValidationError) as refused:
-        await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=[])
-    assert refused.value.to_detail()["code"] == "STORE_SETTINGS_DIFFER"
-    # The refusal names the setting with the repository's values and the requested ones, and
-    # the way to add the branch with these settings anyway.
-    said = str(refused.value)
-    assert "embed_exclude: repository ['test_*.py'] / requested []" in said
-    assert "under a new repository name, which starts a separate repository" in said
-    assert (
-        await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=["test_*.py"])
-        == STORE
-    )
+    assert await repo_admin._content_store(ORG, REPO, shared=True) == STORE
 
 
 async def _nothing(*_: Any, **__: Any) -> None:

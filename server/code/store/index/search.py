@@ -474,7 +474,7 @@ class SearchMixin(CodeRepoBase):
                    content, symbol_ids, context_description,
                    cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
             FROM {table} FINAL
-            WHERE org = {{org:String}} AND {src.namespace_sql(model=model)}
+            WHERE org = {{org:String}} AND {src.namespace_sql()}
               AND embedding_model = {{model:String}} AND embedding_dim > 0
               AND tombstoned_at IS NULL
               {where_prefix}
@@ -491,10 +491,10 @@ class SearchMixin(CodeRepoBase):
                 "pool": pool,
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
-                **src.params(model),
+                **src.params(),
             },
         )
-        rows = await content_store.with_member_lines(self._ch, src, rows, model)
+        rows = await content_store.with_member_lines(self._ch, src, rows)
         return _nearest_first(rows, "path", "start_line", "chunk_id")
 
     async def vector_shortlist_ids(
@@ -524,7 +524,7 @@ class SearchMixin(CodeRepoBase):
             SELECT chunk_id, path,
                    cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
             FROM {table} FINAL
-            WHERE org = {{org:String}} AND {src.namespace_sql(model=model)}
+            WHERE org = {{org:String}} AND {src.namespace_sql()}
               AND embedding_model = {{model:String}} AND embedding_dim > 0
               AND tombstoned_at IS NULL
               {where_prefix}
@@ -541,7 +541,7 @@ class SearchMixin(CodeRepoBase):
                 "n": n,
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
-                **src.params(model),
+                **src.params(),
             },
         )
 
@@ -623,7 +623,7 @@ class SearchMixin(CodeRepoBase):
         # the keys whose newest version is live (the null-safe idiom: a
         # re-inserted key reads live, not its old tombstone)
         live = {(str(r["path"]), str(r["chunk_id"])) for r in tombs} & set(uniq)
-        rows = await content_store.with_member_lines(self._ch, src, rows, model)
+        rows = await content_store.with_member_lines(self._ch, src, rows)
         if src.shared:  # the store's order of equal distances is by its lines, not the branch's
             rows.sort(
                 key=lambda r: (

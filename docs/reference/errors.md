@@ -1531,10 +1531,6 @@ Raised in `server/knowledge/app/sources.py`.
 
 Raised in `server/knowledge/app/assigned_sources.py`.
 
-#### `STORE_SETTINGS_DIFFER`
-
-Raised in `server/code/app/repo_admin.py`.
-
 #### `SUBSTRING_NOT_FOUND`
 
 Raised in `server/memory/app/profile.py`, `server/memory/app/working_memory.py`.

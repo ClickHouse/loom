@@ -68,20 +68,13 @@ _ORDINALS = 1000  # the repeats of one chunk in one file whose ordinal is looked
 
 def store_of(cfg: Any) -> str:
     """The store `cfg` is held in: its repository's, when `cfg` has rows of its own, is not
-    pinned or restricted, the repository has a shared branch (a registry row's or an operator
-    entry's) and `cfg` is indexed with the settings of its branches (`settings_refusal`); ""
-    otherwise."""
+    pinned or restricted and the repository has a shared branch (a registry row's or an
+    operator entry's); "" otherwise."""
     if cfg.content_store or cfg.pinned or cfg.classification == "restricted":
         return ""
-    if not repos.shares_store(cfg.org, cfg.repo) or settings_refusal(cfg):
+    if not repos.shares_store(cfg.org, cfg.repo):
         return ""
     return content_stores.store_namespace(cfg.org, cfg.repo)
-
-
-def settings_refusal(cfg: Any) -> str:
-    """Why `cfg` is not copied into its repository's store, "" when it may be: its settings
-    differ from those of the repository's branches (`repos.store_settings_differ`)."""
-    return repos.store_settings_differ(cfg.org, cfg.repo, cfg.embed_exclude, cfg.namespace)
 
 
 async def _newest(repo: Any, org: str, ns: str, tables: list[str]) -> int:
@@ -101,8 +94,6 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
     """The copy, when rows are newer than its marker, until the pass budget is spent. Never
     raises: the pass goes on."""
     if not store_of(cfg):
-        if why := repos.shares_store(cfg.org, cfg.repo) and settings_refusal(cfg):
-            logger.info("%s is not copied into its store: %s", cfg.label, why)
         return
     org, ns = cfg.org, cfg.namespace
     twins = [label for label in mapping() if is_prefix_twin(label)]
@@ -138,13 +129,12 @@ class _Conditions:
 
     marker: int
     claimable: bool
-    settings: str = ""  # why its settings keep it out of the store, "" when they do not
 
 
 async def _conditions(cfg: Any, repo: Any) -> _Conditions:
     """With the index claimed: the marker, and whether the index is active, with rows of its
-    own, not pinned, restricted or being erased, its repository still has a shared branch and
-    its settings are those of the store's branches (the registry, read again now)."""
+    own, not pinned, restricted or being erased and its repository still has a shared branch
+    (the registry, read again now)."""
     org, ns = cfg.org, cfg.namespace
     live = await reg.live_row(cfg, repo._ch) or {}
     await reg.refresh_db_repos(force=True, strict=True)
@@ -157,13 +147,10 @@ async def _conditions(cfg: Any, repo: Any) -> _Conditions:
             or live.get("classification") == "restricted"
             or await erasing.being_erased(org, ns)
         ),
-        settings_refusal(cfg),
     )
 
 
 def _refusal(found: _Conditions) -> str:
-    if found.settings:
-        return found.settings
     return "" if found.claimable else "pinned, restricted, shared, alone or being erased"
 
 
@@ -271,9 +258,10 @@ def _store_ids(
 async def _page(
     repo: Any, org: str, ns: str, store: str, tables: list[str], paths: list[str]
 ) -> int:
-    """One group of files: the member rows, then the store rows; the chunks copied."""
+    """One group of files: the member rows, one a chunk whatever the models its rows are
+    embedded with, then the store rows of every model; the chunks copied."""
     ch = repo._ch
-    wanted: dict[tuple[str, str, str], dict[str, Any]] = {}
+    wanted: dict[tuple[str, str], dict[str, Any]] = {}
     copies: dict[tuple[str, str], list[tuple[str, str]]] = {}
     unmatched = 0
     for table in tables:
@@ -293,7 +281,7 @@ async def _page(
             if (sid := ids[(model, r["path"], own)]) is None:
                 unmatched += 1
                 continue
-            wanted[(model, str(r["path"]), sid)] = r
+            wanted[(str(r["path"]), sid)] = r
             copies.setdefault((table, model), []).append((own, sid))
     if unmatched:
         logger.warning("%s/%s: %d chunk(s) have no id in the store", org, ns, unmatched)
@@ -304,7 +292,7 @@ async def _page(
         " AND tombstoned_at IS NULL",
         {"org": org, "ns": ns, "paths": paths},
     )
-    held = {(str(m["embedding_model"]), str(m["path"]), str(m["chunk_id"])): m for m in members}
+    held = {(str(m["path"]), str(m["chunk_id"])): m for m in members}
     cols = content_store.MEMBER_COLUMNS
     write = [
         content_store._member_row(
@@ -312,7 +300,7 @@ async def _page(
                 **r,
                 "org": org,
                 "namespace": ns,
-                "chunk_id": key[2],
+                "chunk_id": key[1],
                 "tombstoned_at": None,
                 "created_at": naive_utc_now(),
                 "version": version_now(),

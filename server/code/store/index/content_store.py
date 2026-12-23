@@ -62,19 +62,11 @@ def _chunk_tables() -> tuple[str, ...]:
 _RETIRED_COLUMNS = ("tombstoned_at", "created_at", "version")
 _ROW_COLUMNS = (*MEMBER_COLUMNS, *_RETIRED_COLUMNS)
 
-# The model a row of a chunk table stands for: a prefix twin's rows carry the twin's label
-# (`prefix:<dim>:<model>`), its member rows those of the model.
-MODEL_OF = "replaceRegexpOne(embedding_model, '^prefix:[0-9]+:', '')"
-MODEL_PARAM = "content_model"
-
-
-def member_model(label: str) -> str:
-    """The model whose member rows a read of `label` takes: a prefix twin's label stands for
-    its served model."""
-    from server.core.vectors.prefix import parse_prefix_label
-
-    parsed = parse_prefix_label(label)
-    return parsed[1] if parsed else label
+# A member row names a chunk whatever model the store's rows of it are embedded with: a chunk
+# id is made from the text, not the model, so the rows of every label (a second model's, a
+# prefix twin's, the ones a re-embed writes) serve every branch that names it. Its
+# `embedding_model` is always this.
+NO_MODEL = ""
 
 
 _MEMBERS = (
@@ -97,27 +89,23 @@ class ChunkSource:
     def shared(self) -> bool:
         return bool(self.store)
 
-    def params(self, model: str = "") -> dict[str, Any]:
-        """The parameters `namespace_sql` and `table_sql` reference ({} when not shared);
-        with `model`, the one `namespace_sql(model=...)` names."""
+    def params(self) -> dict[str, Any]:
+        """The parameters `namespace_sql` and `table_sql` reference ({} when not shared)."""
         if not self.store:
             return {}
-        out = {"org": self.org, STORE_PARAM: self.store, MEMBER_PARAM: self.namespace}
-        return {**out, MODEL_PARAM: member_model(model)} if model else out
+        return {"org": self.org, STORE_PARAM: self.store, MEMBER_PARAM: self.namespace}
 
-    def namespace_sql(self, ns_param: str = "ns", model: str = "") -> str:
+    def namespace_sql(self, ns_param: str = "ns") -> str:
         """The namespace predicate of a scan of the chunk table itself, for the statements
         whose shape must stay a bare scan (the vector legs, whose codes-first rewrite needs
         one table): `namespace = {ns}` when not shared; the store's partition limited to the
         member's chunks when shared. The rows it returns carry the store's lines
-        (`with_member_lines`). The scan is of one model's rows (`model`, a label or a prefix
-        twin's): it takes the chunks the branch holds for that model."""
+        (`with_member_lines`), of every model: the statement names the one it reads."""
         if not self.store:
             return f"namespace = {{{ns_param}:String}}"
-        of_model = f" AND embedding_model = {{{MODEL_PARAM}:String}}" if model else ""
         return (
             f"namespace = {{{STORE_PARAM}:String}} AND chunk_id IN ("
-            f"SELECT chunk_id {_LIVE_MEMBERS}{of_model})"
+            f"SELECT chunk_id {_LIVE_MEMBERS})"
         )
 
     def table_sql(self, table: str = "loom.code_chunks", *, final: bool = True) -> str:
@@ -129,13 +117,12 @@ class ChunkSource:
         if not self.store:
             return f"{table} FINAL" if final else table
         replaced = ", ".join(f"m.{c} AS {c}" for c in _ROW_COLUMNS)
-        model_of_c = MODEL_OF.replace("embedding_model", "c.embedding_model")
         return (
             f"(SELECT c.* REPLACE ({{{MEMBER_PARAM}:String}} AS namespace, {replaced}) "
             f"FROM {table} AS c{' FINAL' if final else ''} "
-            f"INNER JOIN (SELECT embedding_model, chunk_id, {', '.join(_ROW_COLUMNS)} "
-            f"{_MEMBERS} ORDER BY version DESC LIMIT 1 BY embedding_model, chunk_id) AS m "
-            f"ON c.chunk_id = m.chunk_id AND {model_of_c} = m.embedding_model "
+            f"INNER JOIN (SELECT chunk_id, {', '.join(_ROW_COLUMNS)} "
+            f"{_MEMBERS} ORDER BY version DESC LIMIT 1 BY chunk_id) AS m "
+            f"ON c.chunk_id = m.chunk_id "
             f"WHERE c.org = {{org:String}} AND c.namespace = {{{STORE_PARAM}:String}})"
         )
 
@@ -302,13 +289,37 @@ async def own_tombstones(repo: Any, org: str, ns: str) -> int:
         " AND namespace = {ns:String} AND tombstoned_at IS NOT NULL",
         {"org": org, "ns": ns},
     )
-    keep = ("org", "namespace", "embedding_model", "path", *MEMBER_COLUMNS, *_RETIRED_COLUMNS)
+    keep = ("org", "namespace", "path", *MEMBER_COLUMNS, *_RETIRED_COLUMNS)
+    models = await _own_models(repo, org, ns) if members else []
     rows = [
-        build_row("code_chunks", chunk_id=str(m["chunk_id"]), **{c: m[c] for c in keep})
+        build_row(
+            "code_chunks",
+            chunk_id=str(m["chunk_id"]),
+            embedding_model=model,
+            **{c: m[c] for c in keep},
+        )
         for m in members
+        for model in models
     ]
     await repo.insert_rows("code_chunks", rows)
     return len(rows)
+
+
+async def _own_models(repo: Any, org: str, ns: str) -> list[str]:
+    """The models of `ns`'s own rows, the copy of a pin among them, prefix twins left out: a
+    member row carries no model, and its retirement is one under each model the branch reads;
+    the served one when it has none."""
+    from server.embedding.embedder import get_embedder
+
+    found: set[str] = set()
+    for table in own_tables():
+        rows = await repo._ch.query_all(
+            f"SELECT DISTINCT embedding_model FROM {table} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND embedding_model NOT IN {twins:Array(String)}",
+            {"org": org, "ns": ns, "twins": twin_labels()},
+        )
+        found |= {str(r["embedding_model"]) for r in rows}
+    return sorted(found) or [get_embedder().model_name]
 
 
 async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:
@@ -329,22 +340,21 @@ def chunk_source(org: str, namespace: str) -> ChunkSource:
 
 
 async def with_member_lines(
-    ch: Any, src: ChunkSource, rows: list[dict[str, Any]], model: str = ""
+    ch: Any, src: ChunkSource, rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """`rows`, read by `namespace_sql` or from the store (its rows' own lines),
     with the member's lines, kind, doc rows and commit, by one read of its member rows for
-    the chunks the rows name, of `model`, the model the rows were scanned for. A row the
-    member no longer names is dropped. Unchanged when not shared."""
+    the chunks the rows name. A row the member no longer names is dropped. Unchanged when
+    not shared."""
     if not src.store or not rows:
         return rows
     own = await ch.query_all(
         f"SELECT chunk_id, {', '.join(MEMBER_COLUMNS)} {_LIVE_MEMBERS} "
-        f"AND embedding_model = {{{MODEL_PARAM}:String}} AND chunk_id IN {{ids:Array(UUID)}} "
+        "AND chunk_id IN {ids:Array(UUID)} "
         "ORDER BY version DESC LIMIT 1 BY chunk_id",
         {
             "org": src.org,
             MEMBER_PARAM: src.namespace,
-            MODEL_PARAM: member_model(model),
             "ids": sorted({str(r["chunk_id"]) for r in rows}),
         },
     )
@@ -361,7 +371,7 @@ def _member_row(row: dict[str, Any]) -> dict[str, Any]:
         "code_chunk_members",
         org=row["org"],
         namespace=row["namespace"],
-        embedding_model=row["embedding_model"],
+        embedding_model=NO_MODEL,
         path=row["path"],
         chunk_id=row["chunk_id"],
         kind=row["kind"],
@@ -430,40 +440,37 @@ def ranked_version(row: dict[str, Any]) -> int:
     return clock | VECTORED if held else clock
 
 
-def row_key(row: dict[str, Any]) -> tuple[str, str]:
-    """The (model, chunk id) a member row of a branch names a store row by."""
-    return member_model(str(row["embedding_model"])), str(row["chunk_id"])
+def row_key(row: dict[str, Any]) -> str:
+    """The chunk id a member row of a branch names a store row by, whatever its model."""
+    return str(row["chunk_id"])
 
 
 async def naming_branches(
     repo: Any, org: str, rows: Sequence[dict[str, Any]], branches: Collection[str]
-) -> dict[tuple[str, str], set[str]]:
+) -> dict[str, set[str]]:
     """For each chunk of the store `rows` that a live member row of one of `branches` names
     (`row_key`), the branches that name it: a chunk no branch of `branches` names is no key."""
     from server.core.repo_base import query_all_sliced
 
-    pairs = sorted({row_key(r) for r in rows})
-    if not pairs or not branches:
+    ids = sorted({row_key(r) for r in rows})
+    if not ids or not branches:
         return {}
     found = await query_all_sliced(
         repo._ch,
-        "SELECT embedding_model, chunk_id, namespace FROM loom.code_chunk_members FINAL "
+        "SELECT chunk_id, namespace FROM loom.code_chunk_members FINAL "
         "WHERE org = {org:String} AND tombstoned_at IS NULL "
-        "AND namespace IN {branches:Array(String)} "
-        "AND (embedding_model, chunk_id) IN {pairs:Array(Tuple(String, UUID))}",
-        {"org": org, "branches": sorted(branches), "pairs": pairs},
-        "pairs",
+        "AND namespace IN {branches:Array(String)} AND chunk_id IN {ids:Array(UUID)}",
+        {"org": org, "branches": sorted(branches), "ids": ids},
+        "ids",
     )
-    named: dict[tuple[str, str], set[str]] = {}
+    named: dict[str, set[str]] = {}
     for f in found:
-        named.setdefault((str(f["embedding_model"]), str(f["chunk_id"])), set()).add(
-            str(f["namespace"])
-        )
+        named.setdefault(str(f["chunk_id"]), set()).add(str(f["namespace"]))
     return named
 
 
 async def retired_member_rows(
-    repo: Any, org: str, ns: str, path: str, model: str, wanted: Collection[str] = ()
+    repo: Any, org: str, ns: str, path: str, wanted: Collection[str] = ()
 ) -> list[dict[str, Any]]:
     """The tombstones of the live member rows of `path` that the file no longer wants
     (`wanted`: chunk ids, which include the ones a reconcile retires already), whether or not
@@ -473,7 +480,7 @@ async def retired_member_rows(
     therefore cannot come back when another branch writes the same content."""
     if not chunk_source(org, ns).shared:
         return []
-    rows = await repo.live_member_rows_for_path(org, ns, path, model)
+    rows = await repo.live_member_rows_for_path(org, ns, path)
     return [
         repo.tombstone_of("code_chunk_members", r) for r in rows if str(r["chunk_id"]) not in wanted
     ]

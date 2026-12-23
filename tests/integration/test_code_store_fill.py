@@ -318,12 +318,13 @@ async def test_a_copied_chunk_has_the_id_the_shared_branch_gives_it_signature_an
     assert int(rows["n"]) == len(written), "each chunk once"
 
 
-async def test_an_index_whose_embedding_exclusions_differ_from_the_store_is_not_copied(
+async def test_an_index_with_other_embedding_exclusions_is_copied_and_its_vector_serves_the_store(
     env: Any,
 ) -> None:
     """A shared branch leaves `pkg/test_x.py` unembedded, an index with rows of its own embeds
-    it: the store holds one set of settings, so the index is not copied and the shared branch
-    keeps reading the chunk unembedded."""
+    it. Each branch's exclusions decide what its own ingest embeds: the index is copied, its
+    vector wins over the shared branch's stub, and the shared branch reads it, as a branch with
+    rows of its own keeps a vector written before a glob was added."""
     from dataclasses import replace
 
     repo, org, store, own, entries = env
@@ -339,8 +340,16 @@ async def test_an_index_whose_embedding_exclusions_differ_from_the_store_is_not_
 
     await store_fill.fill_when_owed(own, repo, pass_budget())
 
-    assert await _store_rows(repo, org, store) == {"x": 0}
-    assert await _members(repo, org, "own") == set()
+    assert await _store_rows(repo, org, store) == {"x": 3072}
+    assert len(await _members(repo, org, "own")) == 1
+    read = await repo.chunk_query_all(
+        org,
+        "shared",
+        "SELECT embedding_dim FROM loom.code_chunks FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND tombstoned_at IS NULL",
+        {"org": org, "ns": "shared"},
+    )
+    assert [int(r["embedding_dim"]) for r in read] == [3072]
 
 
 async def test_a_row_embedded_with_an_older_signature_leaves_the_shared_branchs_chunks_alone(
@@ -398,29 +407,6 @@ async def test_the_reads_of_the_existing_index_stay_the_statement_it_was_given(e
     _repo, org, _store, _own_cfg, _entries = env
     sql, params = "SELECT 1 FROM loom.code_chunks FINAL", {"org": org}
     assert content_store.chunk_source(org, "own").bind(sql, params) == (sql, params)
-
-
-async def test_a_branch_with_other_exclusions_is_refused_after_the_last_shared_branch_left(
-    env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The existing index is copied into the store, then the repository's last shared branch
-    is removed: a branch added with other exclusions is still refused, since the existing
-    index is a branch of the repository and the store holds what was copied of it."""
-    from server.code.app import repo_admin
-    from server.core.errors import ValidationError
-
-    repo, org, store, own, entries = env
-    await repo.insert_rows("code_chunks", [_own(org, "pkg/test_x.py", "f", "x")])
-    await store_fill.fill_when_owed(own, repo, pass_budget())
-    assert await _store_rows(repo, org, store) == {"x": 3072}
-
-    del entries[1]
-    monkeypatch.setattr(repos, "_content_stores", {})
-
-    with pytest.raises(ValidationError) as refused:
-        await repo_admin._content_store(org, REPO, shared=True, embed_exclude=["test_*.py"])
-    assert refused.value.to_detail()["code"] == "STORE_SETTINGS_DIFFER"
-    assert "embed_exclude: repository [] / requested ['test_*.py']" in str(refused.value)
 
 
 def _registry_of(monkeypatch: pytest.MonkeyPatch, org: str, own: dict[str, Any]) -> None:

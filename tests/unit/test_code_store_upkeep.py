@@ -92,10 +92,10 @@ async def test_vectors_written_to_a_store_republish_the_branches_that_name_them(
 ) -> None:
     """A branch whose chunks are all embedded does not count as landed for the vectors of
     another's, and a stub that no branch names counts for none."""
-    a = SimpleNamespace(org="o", namespace="a", content_store=STORE)
-    b = SimpleNamespace(org="o", namespace="b", content_store=STORE)
-    own = SimpleNamespace(org="o", namespace="own", content_store="")
-    erased = SimpleNamespace(org="o", namespace="erased", content_store=STORE)
+    a = SimpleNamespace(org="o", namespace="a", content_store=STORE, embed_exclude=())
+    b = SimpleNamespace(org="o", namespace="b", content_store=STORE, embed_exclude=())
+    own = SimpleNamespace(org="o", namespace="own", content_store="", embed_exclude=())
+    erased = SimpleNamespace(org="o", namespace="erased", content_store=STORE, embed_exclude=())
     monkeypatch.setattr(repos, "configured_repos", lambda: [a, b, own, erased])
     monkeypatch.setattr(store_fill, "store_of", lambda cfg: STORE if cfg is own else "")
 
@@ -107,15 +107,15 @@ async def test_vectors_written_to_a_store_republish_the_branches_that_name_them(
 
     async def naming_branches(
         repo: Any, org: str, rows: list[dict[str, Any]], branches: Any
-    ) -> dict[tuple[str, str], set[str]]:
+    ) -> dict[str, set[str]]:
         asked.append(sorted(branches))
-        return {("m", "1"): {"b"}, ("m", "2"): {"b", "own"}}
+        return {"1": {"b"}, "2": {"b", "own"}}
 
     monkeypatch.setattr(content_store, "naming_branches", naming_branches)
     rows = [
-        {"embedding_model": "m", "chunk_id": "1", "embedding_dim": 3},
-        {"embedding_model": "m", "chunk_id": "2", "embedding_dim": 0},
-        {"embedding_model": "m", "chunk_id": "3", "embedding_dim": 3},
+        {"embedding_model": "m", "path": "a.py", "chunk_id": "1", "embedding_dim": 3},
+        {"embedding_model": "m", "path": "a.py", "chunk_id": "2", "embedding_dim": 0},
+        {"embedding_model": "m", "path": "a.py", "chunk_id": "3", "embedding_dim": 3},
     ]
 
     kept, branches = await embed_recovery._named(None, "o", STORE, rows)
@@ -123,6 +123,36 @@ async def test_vectors_written_to_a_store_republish_the_branches_that_name_them(
     assert asked == [["a", "b", "own"]], "the branches not being erased, the held index with them"
     assert kept == rows[:2], "a chunk no eligible branch names is dropped"
     assert branches == {"b"}, "the branches that name a vector, not a stub"
+
+
+async def test_a_store_stub_is_embedded_when_one_branch_that_names_it_embeds_its_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`excl` leaves `test_x.py` unembedded and wrote its stub with the marker; `plain` names the
+    same chunk and embeds it, so the recovery sends it whatever marker the store's row carries.
+    A stub only `excl` names is not sent."""
+    excl = SimpleNamespace(
+        org="o", namespace="excl", content_store=STORE, embed_exclude=("test_*.py",)
+    )
+    plain = SimpleNamespace(org="o", namespace="plain", content_store=STORE, embed_exclude=())
+    monkeypatch.setattr(repos, "configured_repos", lambda: [excl, plain])
+    monkeypatch.setattr(embed_recovery.erasing, "being_erased", AsyncMock(return_value=False))
+
+    async def naming_branches(
+        repo: Any, org: str, rows: list[dict[str, Any]], branches: Any
+    ) -> dict[str, set[str]]:
+        return {"1": {"excl", "plain"}, "2": {"excl"}}
+
+    monkeypatch.setattr(content_store, "naming_branches", naming_branches)
+    marker = "unembedded by design: reference (embed_exclude)"
+    rows = [
+        {"path": "pkg/test_x.py", "chunk_id": "1", "embedding_dim": 0, "embed_last_error": marker},
+        {"path": "pkg/test_y.py", "chunk_id": "2", "embedding_dim": 0, "embed_last_error": marker},
+    ]
+
+    kept, _branches = await embed_recovery._named(None, "o", STORE, rows)
+
+    assert kept == rows[:1]
 
 
 async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_its_chunk(

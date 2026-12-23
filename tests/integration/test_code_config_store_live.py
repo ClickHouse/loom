@@ -230,36 +230,77 @@ async def test_a_second_entry_takes_its_vectors_from_the_first_and_the_store_hol
     ), "the two branches name one chunk"
 
 
-async def test_an_entry_listed_first_with_other_settings_leaves_the_store_to_its_branch(
+async def test_entries_with_other_embedding_exclusions_share_and_a_vector_serves_both(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`main` is built into the store alone; after a restart `near`, listed before it, says
-    other embedding exclusions. `main` keeps reading the store, and `near` is refused."""
+    """`main` is built into the store alone; after a restart `near`, listed before it, leaves
+    `src/a.py` unembedded. Both read the store, whatever the order: `near`'s build writes its
+    stub of the chunk, which does not replace `main`'s vector, and both read the vector."""
     from server.embedding.embedder import get_embedder
 
     repo, e = env
     _commit(e.work, _MAIN)
     _git(e.work, "checkout", "-q", "-b", "near")
-    _commit(e.work, _NEAR)
+    _commit(e.work, {"src/b.py": b"def b_fn():\n    return 'b v2'\n"})  # src/a.py as on main
     main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
     await _backfill(e, main)
     model = get_embedder().model_name
 
-    async def read() -> list[str]:
-        rows = await repo.chunks_for_paths(e.org, main.namespace, model, ["src/a.py"])
-        return [r["path"] for r in rows]
+    async def read(ns: str) -> list[tuple[str, int]]:
+        rows = await repo.chunk_query_all(
+            e.org,
+            ns,
+            "SELECT path, embedding_dim FROM loom.code_chunks FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND embedding_model = {model:String}"
+            " AND path = 'src/a.py' AND tombstoned_at IS NULL",
+            {"org": e.org, "ns": ns, "model": model},
+        )
+        return [(str(r["path"]), int(r["embedding_dim"]) > 0) for r in rows]
 
-    assert await read() == ["src/a.py"]
+    assert await read(main.namespace) == [("src/a.py", True)]
 
     cfgs = await e.configure(
         monkeypatch,
         e.entry("near", "near", embed_exclude=["src/a.py"]),
         e.entry("main", "main"),
     )
+    assert cfgs["main"].content_store == cfgs["near"].content_store == e.store
+    await _backfill(e, cfgs["near"])
 
-    assert cfgs["main"].content_store == e.store
-    assert await read() == ["src/a.py"]
-    assert repos.route_undecided(e.org, cfgs["near"].namespace)
+    assert await read(main.namespace) == [("src/a.py", True)]
+    assert await read(cfgs["near"].namespace) == [("src/a.py", True)]
+
+
+async def test_an_entry_that_shared_and_is_listed_restricted_keeps_what_its_members_name(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`main` is built into the store, then listed restricted after a restart. Rows of its
+    own would be empty: it is left undecided instead, and the freeing keeps every store row
+    its member rows name."""
+    from server.code.app.index import store_sweep
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+    await _backfill(e, main)
+
+    async def held() -> tuple[int, int]:
+        rows = await repo._ch.query_one(
+            "SELECT (SELECT count() FROM loom.code_chunks FINAL WHERE org = {o:String}"
+            " AND namespace = {s:String} AND tombstoned_at IS NULL) AS chunks,"
+            " (SELECT count() FROM loom.code_chunk_members FINAL WHERE org = {o:String}"
+            " AND namespace = {n:String} AND tombstoned_at IS NULL) AS members",
+            {"o": e.org, "s": e.store, "n": main.namespace},
+        )
+        return int(rows["chunks"]), int(rows["members"])
+
+    before = await held()
+    assert before[0] and before[1]
+    cfgs = await e.configure(monkeypatch, e.entry("main", "main", classification="restricted"))
+
+    assert repos.route_undecided(e.org, cfgs["main"].namespace)
+    assert await store_sweep.free_store(e.org, e.store) == 0
+    assert await held() == before
 
 
 async def test_a_fork_entry_from_another_remote_shares_the_store(

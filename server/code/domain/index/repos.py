@@ -490,29 +490,6 @@ def shares_store(org: str, repo: str) -> bool:
     )
 
 
-def store_settings_differ(
-    org: str, repo: str, embed_exclude: Iterable[str], namespace: str = ""
-) -> str:
-    """Why a branch of `repo` indexed with `embed_exclude` may not join the repository's
-    store, "" when it may: the branches of a repository share one set of chunking and
-    embedding settings, so every live entry of it counts, an existing index whose rows were
-    copied into the store as much as a shared branch (no I/O; `namespace`, a branch of it, is
-    not held against itself). The others (the chunk size, the chunker, the embedding model)
-    are the deployment's, the same for every branch; `embed_exclude` is an entry's own."""
-    mine = sorted(set(embed_exclude))
-    for c in _configured_entries():
-        if c.org != org or c.repo != repo or c.namespace == namespace:
-            continue
-        if sorted(set(c.embed_exclude)) != mine:
-            return (
-                "its embedding settings differ from those of the repository's other branches,"
-                f" which share one set (embed_exclude: repository {sorted(set(c.embed_exclude))}"
-                f" / requested {mine}). It can still be added with these settings under a new"
-                " repository name, which starts a separate repository."
-            )
-    return ""
-
-
 def page_namespaces() -> frozenset[tuple[str, str]]:
     """(org, namespace) of every branch added from the page, removed ones too, and of every
     operator entry retired there (no I/O); empty while self-service is off."""

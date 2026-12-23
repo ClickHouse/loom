@@ -223,32 +223,36 @@ async def test_the_member_rows_of_a_pinned_branch_go_when_this_process_has_read_
     assert await _store_ids(repo) == set()
 
 
-async def test_a_chunk_of_two_models_is_read_and_freed_per_model(repo: Any) -> None:
-    """`chunk_id` has no model in it, a member row has: the model a branch retires does not
-    hide the one it keeps, and its store row is freed while the other's stays."""
-    keep, retired = (
-        _row(A, 0, "a.py", 1, "zero"),
-        {**_row(A, 0, "a.py", 1, "zero"), "embedding_model": "model-b"},
-    )
-    await write_chunk_rows(repo, ORG, A, new=[keep, retired])
-    gone = CodeRepo.tombstone_of("code_chunks", retired)
-    await write_chunk_rows(repo, ORG, A, gone=[gone])
+async def test_a_chunk_of_two_models_is_read_under_both_and_freed_with_its_member_row(
+    repo: Any,
+) -> None:
+    """A member row names a chunk whatever its model: a branch reads the store's rows of the
+    chunk under each model, with one member row, and when it retires the chunk the rows of both
+    models go."""
+    zero = _row(A, 0, "a.py", 1, "zero")
+    await write_chunk_rows(repo, ORG, A, new=[zero, {**zero, "embedding_model": "model-b"}])
 
-    read = await repo.chunk_query_all(
-        ORG,
-        A,
-        "SELECT embedding_model FROM loom.code_chunks FINAL WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND tombstoned_at IS NULL",
-        {"org": ORG, "ns": A},
+    async def models() -> list[str]:
+        read = await repo.chunk_query_all(
+            ORG,
+            A,
+            "SELECT embedding_model FROM loom.code_chunks FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND tombstoned_at IS NULL ORDER BY embedding_model",
+            {"org": ORG, "ns": A},
+        )
+        return [str(r["embedding_model"]) for r in read]
+
+    assert await models() == sorted([MODEL, "model-b"])
+    members = await repo._ch.query_all(
+        "SELECT embedding_model FROM loom.code_chunk_members FINAL WHERE org = {o:String}",
+        {"o": ORG},
     )
-    assert [r["embedding_model"] for r in read] == [MODEL]
-    assert await store_sweep.free_store(ORG, STORE) == 1
-    left = await repo._ch.query_all(
-        "SELECT embedding_model FROM loom.code_chunks FINAL WHERE org = {o:String} "
-        "AND namespace = {s:String}",
-        {"o": ORG, "s": STORE},
-    )
-    assert [r["embedding_model"] for r in left] == [MODEL]
+    assert [r["embedding_model"] for r in members] == [""]
+    await write_chunk_rows(repo, ORG, A, gone=[CodeRepo.tombstone_of("code_chunks", zero)])
+
+    assert await models() == []
+    assert await store_sweep.free_store(ORG, STORE) == 2
+    assert not await _store_ids(repo)
 
 
 async def test_the_member_rows_of_another_repositorys_pinned_branch_stay(repo: Any) -> None:
@@ -315,8 +319,8 @@ async def test_free_org_finds_a_store_whose_rows_sit_in_a_mapped_table(
 async def test_a_prefix_twin_of_a_shared_branch_is_read_and_kept_through_its_models_member_rows(
     repo: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A twin's rows carry the twin's label, the branch's member rows the model's: the view
-    joins them by the model the label stands for, and the freeing names them the same way."""
+    """A twin's rows carry the twin's label, the branch's member rows no model: the view joins
+    them by the chunk id, and the freeing names them the same way."""
     import json
 
     from server.core.vectors import code_tables
@@ -413,6 +417,56 @@ async def test_free_org_frees_a_mapped_table_whose_name_is_no_code_table(
     finally:
         code_tables.reset()
         await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+async def test_a_pin_copy_in_a_mapped_table_is_purged_with_its_namespace(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin copies a branch's chunks into the table its model maps to, whatever its name: the
+    purge of the branch's namespace lists that table, so the copy goes with the namespace."""
+    import json
+
+    from server.code.app.index import retire
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    table = f"loom.alt_chunks_review_{ORG[-8:].replace('-', '_')}"
+    await live.chunk_clone(repo._ch, table, coded=False)
+    monkeypatch.setattr(
+        settings, "code_vector_tables", json.dumps({MODEL: {"table": table, "dim": 0}})
+    )
+    code_tables.reset()
+    try:
+        await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
+        assert await content_store.own_chunk_rows(repo, ORG, A, table, STORE) == 1
+        assert table in await retire.code_tables_keyed_by_namespace(repo._ch)
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+async def test_a_freed_chunk_takes_its_lexical_statistics_with_it(repo: Any) -> None:
+    """The insert view fills `code_doc_stats` for each store row with lexemes: a freed chunk's
+    row goes with it, and a chunk a branch still names keeps its own."""
+
+    async def stats() -> set[str]:
+        rows = await repo._ch.query_all(
+            "SELECT chunk_id FROM loom.code_doc_stats FINAL WHERE org = {o:String}"
+            " AND namespace = {s:String}",
+            {"o": ORG, "s": STORE},
+        )
+        return {str(r["chunk_id"]) for r in rows}
+
+    kept, gone = (
+        {**_row(A, i, "a.py", 1 + 5 * i, t), "lexemes": f"{t} uniqueword"}
+        for i, t in enumerate(["zero", "one"])
+    )
+    await write_chunk_rows(repo, ORG, A, new=[kept, gone])
+    assert await stats() == {IDS[0], IDS[1]}
+    await write_chunk_rows(repo, ORG, A, gone=[CodeRepo.tombstone_of("code_chunks", gone)])
+
+    assert await store_sweep.free_store(ORG, STORE) == 1
+    assert await stats() == {IDS[0]}
 
 
 async def test_free_org_frees_a_table_the_vector_mapping_no_longer_names(

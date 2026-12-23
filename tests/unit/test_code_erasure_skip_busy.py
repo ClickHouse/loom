@@ -59,11 +59,7 @@ class _World:
         )
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        if (
-            "startsWith(namespace, 'crs-')" in sql
-            or "system.columns" in sql
-            or "loom.code_repos" in sql
-        ):
+        if "^crs-" in sql or "system.columns" in sql or "loom.code_repos" in sql:
             return []  # the tables and stores the purge then frees: none
         assert "code_index_state" in sql and "code_paths_batches" in sql
         asked = params["ns"]
