@@ -7,24 +7,26 @@ else yes. It runs between the refresher's registry reads, never before the proce
 serves, and one replica decides at a time (a cluster lease), at most `_PER_PASS` branches
 a pass. Each decision copies the row whole under the account claim every whole-row writer
 holds, so a maintainer's value set meanwhile is never overwritten, decides on the branch's
-rows as read under that claim, and is journalled (`CodeRepo.decide_inheritance`) as
-`ACTOR`. docs/architecture/branch-inheritance.md.
+rows and its trunk's as read under their claims, writes to its end within them, and is
+journalled (`CodeRepo.decide_inheritance`) as `ACTOR`.
+docs/architecture/branch-inheritance.md.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Final
 
 from server.auth.directory import ClassificationUnavailable
-from server.auth.grant_claims import accounts_change
+from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.code.domain import inheritance
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo
 from server.core import leases
-from server.core.ch import decision_reads, sequential_reads
-from server.core.errors import GrantBusyError
+from server.core.ch import decision_reads, mark_write_in_flight, sequential_reads
+from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.logging_config import log_value
 from server.identity.app import namespace_classification as nc
 from server.identity.app.registration import namespace_row
@@ -103,11 +105,12 @@ async def run(ch: Any | None = None) -> int:
 
 async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any | None) -> int:
     """1 once `cfg`'s row is decided, 0 when it is left for a later pass: another writer
-    holds its account claim or its trunk's, the row was decided or removed meanwhile, or a
-    directory row is no code namespace's now."""
+    holds its account claim or its trunk's, the row was decided or removed meanwhile, a
+    directory row is no code namespace's now, its trunk reads as no repository
+    (`_registered`), or the write was cut off and may be in force."""
     try:
         # The trunk's claim with the branch's: every access change of the repository holds
-        # the trunk's, so the trunk's row read here stands until the value is written, and
+        # the trunk's, so the trunk's rows read here stand until the value is written, and
         # no restriction of the trunk lands beside a yes. A writer that holds either claim
         # is not waited for: the next pass decides the row.
         async with accounts_change(cfg.org, [trunk.namespace, cfg.namespace], wait_s=0):
@@ -122,20 +125,43 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any |
                 # Decided on the rows as they read now, not on the snapshot: a branch
                 # restricted, or given a stricter join rule, since it was read gets no.
                 branch = await _access(cfg, str(row.get("classification") or ""), ch)
-                # The trunk's registry classification is the snapshot's, as this pass
-                # listed the entry, not a read under the claim. A restriction writes the
-                # trunk's directory row before its registry row, and that row is read
-                # here under the claim; a trunk with none is not decided against. So a
-                # copy that lags a restriction decides by the restricted directory row,
-                # and one that still holds an opened trunk restricted only decides no.
-                trunk_access = await _access(trunk, trunk.classification, ch)
-                if branch is None or trunk_access is None:
+                # The trunk's registry row is read under its claim, as an access change
+                # reads it: an opening that stopped after the directory row leaves the
+                # registry row alone restricted, which the pass's copy may not hold.
+                registered = _registered(
+                    trunk, await store.code_repo_row(trunk.org, trunk.namespace)
+                )
+                if branch is None or registered is None:
+                    return 0
+                trunk_access = await _access(trunk, registered, ch)
+                if trunk_access is None:
                     return 0
                 decided = inheritance.decided_value(branch, trunk_access)
                 value = inheritance.YES if decided else inheritance.NO
-                if not await store.decide_inheritance(row, value):
+                # To its end within the claims: a write cut off can still land, so it
+                # keeps the claims until it ended or leaves them to expire, and no
+                # restriction of the trunk reads the branch undecided beside it.
+                try:
+                    wrote = await to_its_end_within_claims(
+                        store.decide_inheritance(row, value),
+                        name=f"code.repo.inheritance_decide {cfg.namespace}",
+                    )
+                except asyncio.CancelledError as e:
+                    mark_write_in_flight(e)
+                    raise
+                if not wrote:
                     return 0
     except GrantBusyError:
+        return 0
+    except BackendUnavailableError as e:
+        if not e.extra.get("outcome_unknown"):
+            raise
+        log.warning(
+            "branch inheritance: the decision of %s/%s was cut off at its write and may "
+            "be in force",
+            log_value(cfg.org),
+            log_value(cfg.namespace),
+        )
         return 0
     await audit.emit(
         "code.repo.inheritance_decided",
@@ -145,6 +171,20 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any |
         subject={"inherits_trunk_access": decided},
     )
     return 1
+
+
+def _registered(trunk: RepoConfig, row: dict[str, Any] | None) -> str | None:
+    """The classification `trunk`'s registry row `row` gives it, as an access change reads
+    that row (`repo_registry.live_row`): the active row's, or with none an operator
+    entry's own, whose configuration then stands. None for a trunk that reads as no
+    repository: an entry added from the page whose row is gone or inactive, or an operator
+    entry whose namespace holds a page row."""
+    operator = trunk.source == "config"
+    if operator and (row or {}).get("row_kind") == "page":
+        return None
+    if row and row.get("active"):
+        return str(row.get("classification") or "")
+    return str(trunk.classification) if operator else None
 
 
 async def _access(

@@ -1623,7 +1623,8 @@ def _own_claims(monkeypatch: pytest.MonkeyPatch, take: Any) -> None:
 
 
 class _Registry:
-    """The world's registry rows as the refresher's store reads and decides them."""
+    """The world's registry rows as the refresher's store reads and decides them, the
+    trunk's as the branch's."""
 
     def __init__(self, world: World) -> None:
         self.world = world
@@ -1643,6 +1644,20 @@ class _Registry:
         return True
 
 
+def _refresher_reads_the_world(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refresher's decision reads the world's directory rows and writes no audit
+    event."""
+
+    async def directory_row(org: str, ns: str, **_k: Any) -> dict[str, Any] | None:
+        return await h._directory_row(None, org, ns)
+
+    async def emitted(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(inheritance_decide, "namespace_row", directory_row)
+    monkeypatch.setattr(inheritance_decide.audit, "emit", emitted)
+
+
 @pytest.mark.asyncio
 async def test_the_refresher_s_decision_and_a_restriction_leave_no_branch_wider_in_any_order(
     world: World, monkeypatch: pytest.MonkeyPatch
@@ -1655,8 +1670,8 @@ async def test_the_refresher_s_decision_and_a_restriction_leave_no_branch_wider_
     claim through `grant_claims`, over leases held in process memory. A yes that lands
     before the trunk's write is read by that write, which refuses and, sent again,
     restricts the branch. A decision that finds a claim held waits for no writer and
-    leaves the branch to a later pass, which decides no by the trunk's directory row
-    whatever classification its copy of the trunk's entry still holds."""
+    leaves the branch to a later pass, which decides no by the trunk's rows, read under
+    its claim, whatever classification its copy of the trunk's entry still holds."""
     claims = MemoryClaims()
 
     async def take(name: str, *, wait_s: float = 0.0, **_k: Any) -> Any:
@@ -1665,20 +1680,13 @@ async def test_the_refresher_s_decision_and_a_restriction_leave_no_branch_wider_
             await world.step(waits_for=name if wait_s > 0 else "")
         return await claims.take(name)
 
-    async def directory_row(org: str, ns: str, **_k: Any) -> dict[str, Any] | None:
-        return await h._directory_row(None, org, ns)
-
-    async def emitted(*_a: Any, **_k: Any) -> str:
-        return ""
-
     def setup(w: World) -> None:
         w.held = claims.held  # the schedule reads the claims held
         w.branches = [B1]
         w.fields[B1] = inheritance.UNDECIDED
 
     _own_claims(monkeypatch, take)
-    monkeypatch.setattr(inheritance_decide, "namespace_row", directory_row)
-    monkeypatch.setattr(inheritance_decide.audit, "emit", emitted)
+    _refresher_reads_the_world(monkeypatch)
     setup(world)
     # The entries as the refresher's pass listed them: the trunk standard.
     decide = partial(inheritance_decide._decide, _Registry(world), world.cfg(B1), world.cfg(TRUNK))
@@ -1701,11 +1709,35 @@ async def test_the_refresher_s_decision_and_a_restriction_leave_no_branch_wider_
     assert orders > 10 and left and read_again
 
 
-def _unanswered_registry_write(
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[asyncio.Event, list[Any]]:
-    """The registry write is sent and never answered: the event set once it is sent, and
-    the task that sent it. A cancel that cuts it carries the mark the client puts on the
+@pytest.mark.asyncio
+async def test_the_refresher_decides_no_under_a_trunk_its_registry_row_alone_restricts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refresher decides yes for an undecided branch of a trunk that stands
+    restricted: its pass listed the trunk standard, a restriction of the trunk landed,
+    and an opening stopped by an error between the trunk's directory row and its registry
+    row. The directory row and the pass's copy of the entry then say standard, and the
+    registry row restricted. The refresher reads that row under the trunk's claim, so
+    either row restricts the trunk for it as for an access change."""
+    _own_claims(monkeypatch, MemoryClaims().take)
+    _refresher_reads_the_world(monkeypatch)
+    world.branches = [B1]
+    world.fields[B1] = inheritance.UNDECIDED
+    listed = world.cfg(B1), world.cfg(TRUNK)  # as the pass listed them: the trunk standard
+    restricted = await _call(TRUNK, classification="restricted")
+    assert (restricted.applied_to, restricted.left_unchanged) == ([], [B1])
+    world.fail_on = TRUNK
+    with pytest.raises(BackendUnavailableError):
+        await _call(TRUNK, classification="standard", confirm=TRUNK)
+    world.directory[TRUNK] = ("standard", "approval")  # the opening's directory row landed
+    assert listed[1].classification == "standard" and world.restricted(TRUNK)
+    assert await inheritance_decide._decide(_Registry(world), *listed, None) == 1
+    assert world.fields[B1] == inheritance.NO and not _left_wider(world, B1)
+
+
+def _unanswered_write() -> tuple[Callable[..., Awaitable[Any]], asyncio.Event, list[Any]]:
+    """A write that is sent and never answered, the event set once it is sent, and the
+    task that sent it. A cancel that cuts it carries the mark the client puts on the
     cancel of a write statement whose attempt had started."""
     sent = asyncio.Event()
     senders: list[Any] = []
@@ -1719,8 +1751,71 @@ def _unanswered_registry_write(
             e.write_in_flight = True  # type: ignore[attr-defined]
             raise
 
+    return unanswered, sent, senders
+
+
+def _unanswered_registry_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[asyncio.Event, list[Any]]:
+    """The registry write of an access change, sent and never answered
+    (`_unanswered_write`)."""
+    unanswered, sent, senders = _unanswered_write()
     monkeypatch.setattr(reg, "upsert_access", unanswered)
     return sent, senders
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["at-the-claims-end", "by-a-stop", "by-the-worker-s-stop"])
+async def test_the_refresher_s_decision_cut_off_at_its_write_leaves_its_claims_to_expire(
+    world: World, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    """Fails when the refresher's decision of an undecided branch, cut off at its write,
+    releases a claim it holds: the statement may still land. It is cut at the end of its
+    claims' time, by a stop that does not wait for the write, or by a stop of the worker,
+    which waits for the write to the end of the claims' time. A restriction of the trunk
+    started meanwhile would read the branch undecided, leave it and restrict the trunk,
+    and the yes would land after: the branch standard and set to take the readers of a
+    restricted trunk. Both claims are left to expire, so the restriction answers
+    GRANT_BUSY and writes nothing. Fails too when a decision cut at the claims' end is
+    not left for a later pass, or a stop does not stop the worker."""
+    claims = MemoryClaims()
+    _own_claims(monkeypatch, claims.take)
+    _refresher_reads_the_world(monkeypatch)
+    world.branches = [B1]
+    world.fields[B1] = inheritance.UNDECIDED
+    registry: Any = _Registry(world)
+    registry.decide_inheritance, sent, senders = _unanswered_write()
+    with monkeypatch.context() as short:
+        if cut != "by-a-stop":
+            # The claims' end half a second after the first take.
+            short.setattr(grant_claims, "TTL_S", 2 * grant_claims._STATEMENT_S + 0.5)
+        if cut == "at-the-claims-end":
+            short.setattr(grant_claims, "CHANGE_S", 0.05)  # the change's bound
+        decision = asyncio.create_task(
+            inheritance_decide._decide(registry, world.cfg(B1), world.cfg(TRUNK), None)
+        )
+        try:
+            await asyncio.wait_for(sent.wait(), 30)
+            if cut == "by-a-stop":
+                senders[0].cancel()  # the server stops without waiting for the answer
+            elif cut == "by-the-worker-s-stop":
+                decision.cancel()
+            (answer,) = await asyncio.wait_for(asyncio.gather(decision, return_exceptions=True), 30)
+        finally:
+            decision.cancel()
+    both = {grant_claims._account(ORG, ns)[0] for ns in (TRUNK, B1)}
+    assert claims.held == set(claims.taken) == both
+    if cut == "at-the-claims-end":
+        assert answer == 0
+    else:
+        assert isinstance(answer, asyncio.CancelledError)
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0.05)
+    with pytest.raises(GrantBusyError):
+        await _call(TRUNK, classification="restricted")
+    assert world.writes == [] and not world.restricted(TRUNK)
+    world.fields[B1] = inheritance.YES  # the statement lands
+    assert not _left_wider(world, B1)
+    assert claims.held == set(claims.taken)
 
 
 _CUT_AT_A_WRITE = {

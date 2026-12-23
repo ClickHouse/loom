@@ -110,13 +110,25 @@ its trunk's, which every change of the trunk's classification or join rule holds
 reads the registry row again under them and writes only a row still undecided, so a value
 a maintainer wrote meanwhile is kept, and no restriction of the trunk lands beside a 1; a
 branch whose claim or whose trunk's claim another writer holds is left for the next pass.
-The value is decided on the branch's registry row and directory row and the trunk's
-directory row as read under those claims, not on the snapshot: a branch restricted, or
-given a stricter join rule, since the snapshot was read gets 0. A branch is left
+The value is decided on the registry row and directory row of the branch and of its
+trunk, as read under those claims, not on the snapshot: a branch restricted, or given a
+stricter join rule, since the snapshot was read gets 0. Each is restricted where either
+of its rows says so, as an access change reads it, so a trunk that an opening stopped
+part way left restricted by its registry row alone gives the branch 0. An operator trunk
+with no registry row stands as its entry classifies it. A branch is left undecided while
+its trunk is no repository: one added from the page whose registry row is gone or
+inactive, or an operator entry whose namespace holds a page row. A branch is left
 undecided, with no lease taken for it, while its repository has no trunk, when its trunk
 was registered after it, and while either join rule is not in the org's snapshot: a
 directory row not registered yet, or not of kind `code`, would otherwise close the branch
 for good.
+
+The decision is written to its end within its claims (`to_its_end_within_claims`), as
+the rows of an access change are. A write cut off at the end of the claims' time, or by
+a stop that does not wait for it, can still land, so both claims are left to expire and
+no restriction of the trunk reads the branch undecided beside it. A stop of the
+refresher waits for a write in flight until it ends or the claims' time does. A decision
+cut off at its write is left for a later pass, which reads the row.
 
 Each decision goes through the governance journal (`governed_write`), as the writer
 `process:code_inheritance`. A 0 is a restrictive record written before the change, and a 1
@@ -286,9 +298,11 @@ leaves out and decides the order. Each write checks it again under its claims
   every branch of the trunk again under the trunk's claims, in order
   (`_require_branches_narrowed`), and where one does, the call answers 503 `GRANT_BUSY`
   before it writes the trunk. Every write that opens a branch, changes its join rule or
-  has it take its trunk's readers holds the trunk's account claim. So one that landed
-  since the call tried the branch is in that read, and none lands between the read and
-  the trunk's write. Sent again, the call narrows that branch.
+  has it take its trunk's readers holds the trunk's account claim, except
+  `namespace.register`, which writes a repository's directory row, its join rule
+  included, under that namespace's account claim alone. So one that landed since the
+  call tried the branch is in that read, and none but a `namespace.register` lands
+  between the read and the trunk's write. Sent again, the call narrows that branch.
 
 The writes run one target at a time, in the order that never leaves a branch wider than
 its trunk. Each holds the trunk's account claim, and a branch's write holds the branch's
@@ -315,10 +329,10 @@ own with it:
 After the last write the process reads the registry once and syncs each written
 repository's maintainers.
 
-Every change of a repository's classification, join rule or value holds its trunk's
-account claim, except the one that stops a branch taking the trunk's readers
-(`_access_claims`). A change of its audience grants holds the account claim of the
-namespace it names alone (`_set_audience`):
+Every change `code.repo.set_access` makes to a repository's classification, join rule
+or value holds its trunk's account claim, except the one that stops a branch taking the
+trunk's readers (`_access_claims`). A change of its audience grants holds the account
+claim of the namespace it names alone (`_set_audience`):
 
 | Write                                                        | Account claims                          |
 | ------------------------------------------------------------ | --------------------------------------- |
@@ -406,11 +420,13 @@ call is bounded (`server/auth/grant_claims.py`):
 - A write cut off that way can still land, so its claims are left to expire, up to 60
   seconds (`TTL_S`) after the change took them, and no other change reads or writes
   beside it. An access change cut off at its write holds the trunk's account claim, and
-  until then every other change of the repository's access, except stopping a branch
-  taking the trunk's readers, answers 503 `GRANT_BUSY`. It holds the two admins claims
-  as well, which a maintainer sync of the repository and a revoke of an admin grant on
-  the namespace wait for. A branch add cut off at its write, added from the trunk, holds
-  the trunk's claim the same way.
+  until then every other change of the repository's access, except stopping another
+  branch from taking the trunk's readers, answers 503 `GRANT_BUSY`. A stop on the branch
+  whose own write was cut off is busy too: that branch's claim is left to expire as
+  well. The change holds the two admins claims as well, which a maintainer sync of the
+  repository and a revoke of an admin grant on the namespace wait for. A branch add cut
+  off at its write, added from the trunk, holds the trunk's claim the same way, and so
+  does the refresher's decision of a branch cut off at its write.
 - So each target takes up to about 30 seconds and a trunk with n branches up to about
   30 × (n + 1) seconds, before the registry read and the maintainer syncs. A write that
   runs on past its 20 seconds ends the call within 20 more. No write of the call starts

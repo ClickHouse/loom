@@ -1252,15 +1252,16 @@ rules, which can be 30 seconds old: it tries every branch of the trunk and chang
 one that takes the trunk's readers by its own rows. A restriction also restricts a branch
 that is set to take the trunk's readers and is standard under a stricter join rule, as a
 tightening of the trunk's rule leaves one when it stops part way. That branch keeps its
-stricter rule and is named in `applied_to`; it keeps its own readers until its rule is
-loosened by a call on its own namespace. A repository is restricted where its directory
-row or its registry row is, and its join rule is its directory row's or, with no
-directory row, its registry row's. The server's copy of an entry counts only for an
-operator entry with no registry row. A branch the change would have to open is left as
-it is, with no `confirm` asked for it, and is opened only by a call on its own namespace.
-A widening change writes the trunk first, so a call that stops part way leaves each
-branch it had not reached with its own, narrower access: repeated, the call names those
-branches in `left_unchanged` and leaves them, and each is opened or loosened on its own.
+stricter rule and is named in `applied_to`; it keeps its own readers until a call on its
+own namespace loosens its rule, or a tightening of the trunk gives the trunk that rule. A
+repository is restricted where its directory row or its registry row is, and its join
+rule is its directory row's or, with no directory row, its registry row's. The server's
+copy of an entry counts only for an operator entry with no registry row. A branch the
+change would have to open is left as it is, with no `confirm` asked for it, and is opened
+only by a call on its own namespace. A widening change writes the trunk first, so a call
+that stops part way leaves each branch it had not reached with its own, narrower access:
+repeated, the call names those branches in `left_unchanged` and leaves them, and each is
+opened or loosened on its own.
 
 A call answers 503 `GRANT_BUSY`, and is safe to send again, where:
 
@@ -1293,9 +1294,10 @@ A write that has started is not cut off at the 20 seconds: the call waits for it
 A write still running then is cut off, as is one whose server stops without waiting for
 it. It can still land, so the change keeps its claims, the trunk's among them, for up to
 60 seconds after it took them. Until they expire the repository's other access changes
-answer 503 `GRANT_BUSY`, except a call that stops a branch taking the trunk's readers. A
-branch add cut off at its write holds its entry's claim the same way, the trunk's when
-the branch is added from the trunk.
+answer 503 `GRANT_BUSY`, except a call that stops another branch from taking the trunk's
+readers: on the branch whose own write was cut off, that call is busy too. A branch add
+cut off at its write holds its entry's claim the same way, the trunk's when the branch
+is added from the trunk.
 
 Before a narrowing change writes the trunk, it reads each branch of the trunk once more
 under the trunk's claim, within the trunk's 20 seconds. So the time it takes grows with

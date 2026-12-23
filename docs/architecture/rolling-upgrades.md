@@ -15805,7 +15805,8 @@ in ClickHouse as before.
      and a call that has a branch take its trunk's readers, which decides by both
      entries' rows read under the two claims. A call that stops a branch taking them
      holds the branch's claim alone. N's refresher decides an undecided branch's value
-     under the trunk's account claim and the branch's. Where the claims of a branch's
+     under the trunk's account claim and the branch's, by the two rows of each entry
+     read under them, as an access change reads them. Where the claims of a branch's
      write stay busy for the claim wait, N answers 503 `GRANT_BUSY`. Where they cannot
      be taken, or the branch's change does not finish in time, N answers 503
      `BACKEND_UNAVAILABLE`, with `outcome_unknown` where the change was cut off at a
@@ -15836,12 +15837,14 @@ in ClickHouse as before.
      an access change N serves on a branch of that entry, where the entry is the trunk,
      except one that stops the branch taking the trunk's readers. An access change that
      N serves writes its rows to their end within its claims and, cut off at that write,
-     leaves them to expire the same way. One that an N-1 replica serves is cut off at
-     its bound and releases its claims while its statement can still land. A call is
-     answered by the build of the replica it reaches. Nothing is stored, so a rollback
-     needs no step. `tests/unit/test_code_repo_self_service.py` and
-     `tests/unit/test_set_access_inheritance.py` check N's side; the mixed-version gate
-     does not check this rule.
+     leaves them to expire the same way, and so does a decision of N's refresher. One
+     that an N-1 replica serves or decides is cut off at its bound and releases its
+     claims while its statement can still land. A call is answered by the build of the
+     replica it reaches. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_set_access_inheritance.py` and
+     `tests/unit/test_inheritance_decide.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
