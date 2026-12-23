@@ -2234,12 +2234,22 @@ def test_a_bundle_coming_home_writes_only_what_was_edited(
         "alice",
         "imported",
     )
+    # b's file stops naming its source: one write, which leaves the row without one
+    named = "sources:\n- resource: doc://runbook\n  id: src\n"
+    sourced = repo / "semantic" / "b.md"
+    assert named in sourced.read_text()
+    sourced.write_text(sourced.read_text().replace(named, ""))
+    loom.calls.clear()
+    assert _run(repo, agent=None) == 0
+    sent = [b for op, b in loom.calls if op == "memory.set"]
+    assert [b["memory_key"] for b in sent] == ["b"] and "source_resource_id" not in sent[0]
+    assert loom.rows[("claude", "-", "b")]["source_resource_id"] == ""
 
 
 def test_a_bundle_coming_home_leaves_a_row_changed_since_the_export(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    for key in ("a", "b"):  # rows written in this Loom, not by an import
+    for key in ("a", "b", "c", "d"):  # rows written in this Loom, not by an import
         loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
         loom.rows[("claude", "-", key)].update(
             source_trace="mcp:loom_memory_set",
@@ -2247,21 +2257,33 @@ def test_a_bundle_coming_home_leaves_a_row_changed_since_the_export(
             content_sha256=sha256_value(f"{key} holds"),
             updated_at="2026-09-01T00:00:00",
         )
+    # d names a source, which its file carries as `sources:`; c's file names none
+    loom.rows[("claude", "-", "d")]["source_resource_id"] = "doc://runbook"
     repo = tmp_path / "repo"
     _export(repo)
-    # After the export an agent revises b, and someone edits a's file.
+    assert "doc://runbook" in (repo / "semantic" / "d.md").read_text()
+    # After the export an agent revises b, c gains a source and d loses its own, and
+    # someone edits a's file.
     loom.rows[("claude", "-", "b")].update(tags=["lesson", "revised"], updated_at="2026-09-02")
+    loom.rows[("claude", "-", "c")].update(
+        source_resource_id="doc://handbook", updated_at="2026-09-02"
+    )
+    loom.rows[("claude", "-", "d")].update(source_resource_id="", updated_at="2026-09-02")
     edited = repo / "semantic" / "a.md"
     edited.write_text(edited.read_text().replace("a holds", "a holds twice"))
     loom.calls.clear()
     assert _run(repo, "--dry-run", agent=None) == 1
-    assert "(0 unchanged, 1 changed in Loom since the export)" in capsys.readouterr().out
+    assert "(0 unchanged, 3 changed in Loom since the export)" in capsys.readouterr().out
     assert loom.writes() == []
     assert _run(repo, agent=None) == 1
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["a"]
     assert loom.rows[("claude", "-", "b")]["tags"] == ["lesson", "revised"]
-    line = "semantic/b.md: changed in Loom since the export, not written: export again"
-    assert line in capsys.readouterr().err
+    sources = {key: loom.rows[("claude", "-", key)]["source_resource_id"] for key in "cd"}
+    assert sources == {"c": "doc://handbook", "d": ""}
+    err = capsys.readouterr().err
+    for key in "bcd":
+        line = f"semantic/{key}.md: changed in Loom since the export, not written: export again"
+        assert line in err
 
 
 def test_a_bundle_coming_home_leaves_a_row_only_the_server_tagged_since_the_export(
@@ -2604,13 +2626,12 @@ def test_the_source_is_asked_for_of_every_bundle_in_the_one_read_by_key(
         assert loom.writes() == []
         return [b["fields"] for op, b in loom.calls if op == "memory.bulk_get"]
 
-    listed = ["valid_to", "source_class", "content_sha256", "entities", "source_resource_id"]
-    assert asked(_bundle(tmp_path / "1", [_entry("a"), _entry("b")])) == [listed]
+    assert asked(_bundle(tmp_path / "1", [_entry("a"), _entry("b")])) == [_BULK]
     assert {row["source_resource_id"] for row in loom.rows.values()} == {""}
     sourced = _entry("a", source_resource_id="doc://runbook")
-    assert asked(_bundle(tmp_path / "2", [sourced, _entry("b")])) == [listed]
+    assert asked(_bundle(tmp_path / "2", [sourced, _entry("b")])) == [_BULK]
     with_files = [sourced, _entry("b", files=["src/retry.py"])]
-    assert asked(_bundle(tmp_path / "3", with_files)) == [[*listed, "files"]]
+    assert asked(_bundle(tmp_path / "3", with_files)) == [[*_BULK, "files"]]
 
 
 def test_an_emptied_list_of_files_clears_the_rows(tmp_path: Path, loom: _FakeLoom) -> None:
