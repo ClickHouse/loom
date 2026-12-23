@@ -908,19 +908,22 @@ per-job models, or an Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` o
 server meters. A proxy at the local root that adds its own provider key is invisible to the
 run and to the server's ledger, and both price its model at $0.
 
-**Timeouts.** Each POST the run sends may take `--capture-timeout-s` (default 300 seconds),
-an inline capture's included; a capture on a model on a CPU can need far more. Each LLM call
-inside a capture is also bounded by the server's `LOOM_LLM_REQUEST_TIMEOUT_S` (default 300,
-1800 under the local-LLM preset), which must fit one call. The run posts `--concurrency`
-captures at once (default 8) to one model server, so run a slow model one at a time. With
-`--deferred` the run polls each batch for at most 900 seconds whatever the flag says, so run
-a slow model inline. `make bench-capture-precision` does not pass these flags; run the
-harness directly to set them:
+**Timeouts.** `--capture-timeout-s` is how long a capture may take. Inline, it bounds each
+POST, the capture's reply included (default 300 seconds), but the server stores nothing from
+a capture that outlasts its 600-second write deadline (`server/core/write_deadline.py`),
+whatever the flag says. Each LLM call inside a capture is also bounded by the server's
+`LOOM_LLM_REQUEST_TIMEOUT_S` (default 300, 1800 under the local-LLM preset). A model too
+slow for the write deadline runs with `--deferred`: a worker extracts each batch with no
+request deadline, and the flag sets how long the run polls it (default 900 seconds). The
+preflight capture is inline either way, so it must fit the write deadline. The run posts
+`--concurrency` captures at once (default 8) to one model server, so run a slow model one at
+a time. `make bench-capture-precision` passes none of these flags; run the harness directly
+to set them:
 
 ```bash
 LOOM_ENV_FILE=... PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py \
-  --base-url http://localhost:7777 --token ... --concurrency 1 --capture-timeout-s 3600 \
-  --out /tmp/cp.csv
+  --base-url http://localhost:7777 --token ... --deferred --concurrency 1 \
+  --capture-timeout-s 3600 --out /tmp/cp.csv
 ```
 
 **Before and after a change.** Two runs of one model at temperature are not comparable

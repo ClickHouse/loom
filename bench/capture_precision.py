@@ -143,6 +143,7 @@ from bench.bench_namespaces import (
 from bench.extraction_eval import _norm
 from bench.models_used import env_var, snapshot
 from server.core.llm_provider import provider_of
+from server.core.write_deadline import DEADLINE_S
 from server.llm.local import is_free_local_server
 from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
@@ -1688,6 +1689,7 @@ class LiveRun:
     total_captures: int
     compact_max_chars: int
     deferred: bool = False
+    batch_wait_s: float | None = None  # --capture-timeout-s; else DEFERRED_WAIT_S
     keep: bool = False
     withheld: str = ""
     tiers: Counter[str] = field(default_factory=Counter)
@@ -1813,8 +1815,9 @@ class LiveRun:
 
     async def _wait_for_batch(self, body: Mapping[str, Any], queue_id: str) -> None:
         """Poll a deferred capture's batch until it is done; CaptureError when it failed, the
-        server does not know it, or it is still not done after DEFERRED_WAIT_S."""
-        deadline = time.monotonic() + DEFERRED_WAIT_S
+        server does not know it, or it is still not done after `batch_wait_s`."""
+        wait_s = self.batch_wait_s or DEFERRED_WAIT_S
+        deadline = time.monotonic() + wait_s
         while True:
             status = await self.post(
                 "/v1/memory.extraction_status_mine",
@@ -1833,9 +1836,7 @@ class LiveRun:
                     f"deferred batch {queue_id} failed: {batches[0].get('last_error', '')}"
                 )
             if time.monotonic() >= deadline:
-                raise CaptureError(
-                    f"deferred batch {queue_id} still {state} after {DEFERRED_WAIT_S:g}s"
-                )
+                raise CaptureError(f"deferred batch {queue_id} still {state} after {wait_s:g}s")
             await asyncio.sleep(DEFERRED_POLL_S)
 
     def tiers_line(self) -> str:
@@ -1865,7 +1866,7 @@ def billed_as(model: str, health: Mapping[str, Any], settings: Mapping[str, Any]
     """The price-table name the server bills a call on `model` under: LOCAL_MODEL_PRICE ($0)
     when the server runs it on its `local` provider and the settings mark that server free
     (`local_llm_free`), else `named_price`'s. A local root set at runtime is not in these
-    settings (bench/README.md, Cost)."""
+    settings (bench/README.md, A local model)."""
     main = str(health.get("llm_model") or "")
     provider = provider_of(model, main, str(health.get("llm_provider") or ""))
     if provider == "local" and settings.get("local_llm_free"):
@@ -1997,7 +1998,7 @@ async def run_live(
         require_priced(model, health, settings)
         if hosted := hosted_models(health, settings):
             raise SetupError(MSG_HOSTED_MODELS.format(url=url, models=", ".join(hosted)))
-        post = _make_post(client, url, args.token, args.capture_timeout_s)
+        post = _make_post(client, url, args.token, args.capture_timeout_s or CAPTURE_TIMEOUT_S)
         preflight_scope = {
             "org": args.org,
             "namespace": f"bench-capprec-preflight-{uuid.uuid4().hex[:8]}",
@@ -2014,6 +2015,7 @@ async def run_live(
             total_captures=fixture.captures * args.repeats,
             compact_max_chars=int(settings.get("memory_extract_compact_prompt_max_chars", 0)),
             deferred=args.deferred,
+            batch_wait_s=args.capture_timeout_s,
             keep=args.keep_namespaces,
             read_events=fixture.counts_corrections,
         )
@@ -2112,9 +2114,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--capture-timeout-s",
         type=_positive_seconds,
-        default=CAPTURE_TIMEOUT_S,
-        help="seconds each POST may take, an inline capture's included; a model on a CPU "
-        "needs more",
+        help=f"seconds a capture may take: each POST, an inline capture's reply included "
+        f"(default {CAPTURE_TIMEOUT_S:g}; the server stores nothing from one past its "
+        f"{DEADLINE_S:g}-second write deadline), and with --deferred each batch (default "
+        f"{DEFERRED_WAIT_S:g})",
     )
     p.add_argument("--max-usd", type=float, default=6.0, help="stop before the spend passes this")
     p.add_argument(

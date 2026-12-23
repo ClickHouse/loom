@@ -13,6 +13,7 @@ import subprocess
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -1779,11 +1780,21 @@ def test_the_settings_say_whether_the_local_server_is_free(
     assert cp.server_settings()["local_llm_free"] is (not header)
 
 
+@pytest.mark.parametrize(
+    ("flags", "timeout_s"),
+    [((), cp.CAPTURE_TIMEOUT_S), (("--capture-timeout-s", "500"), 500.0)],
+    ids=["default", "set"],
+)
 async def test_capture_timeout_s_bounds_every_post(
-    tmp_path: Path, env_file: None, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+    timeout_s: float,
 ) -> None:
     """--capture-timeout-s is the timeout of each POST the run sends, for a model on a CPU
-    that answers after the default: fails when a POST keeps the default."""
+    that answers after the default, CAPTURE_TIMEOUT_S: fails when a POST keeps the default
+    past the flag."""
     seen: list[float] = []
     real = cp.apost_json
 
@@ -1792,10 +1803,32 @@ async def test_capture_timeout_s_bounds_every_post(
         return await real(*args, timeout_s=timeout_s, **kwargs)
 
     monkeypatch.setattr(cp, "apost_json", recording)
-    flags = ("--repeats", "1", "--concurrency", "1", "--capture-timeout-s", "1800")
-    await run_live(tmp_path, StubServer(), *flags)
-    assert seen and set(seen) == {1800.0}
-    assert cp.parse_args([]).capture_timeout_s == cp.CAPTURE_TIMEOUT_S
+    await run_live(tmp_path, StubServer(), "--repeats", "1", "--concurrency", "1", *flags)
+    assert seen and set(seen) == {timeout_s}
+
+
+async def test_capture_timeout_s_bounds_a_deferred_batch(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With --deferred, --capture-timeout-s is how long the run polls a batch, in place of
+    DEFERRED_WAIT_S: a model too slow for the server's write deadline runs deferred, as a
+    worker pass draws none. Fails when the wait keeps DEFERRED_WAIT_S."""
+    ticks = itertools.count(step=100.0)  # each clock read moves 100 s
+    monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(cp, "DEFERRED_POLL_S", 0)
+    server = StubServer()
+    _defer_cases(server)
+    server.status = lambda body: {"batches": [{"status": "pending"}]}
+    flags = ("--repeats", "1", "--concurrency", "1", "--deferred", "--capture-timeout-s", "1200")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    reason = "deferred batch q1 still pending after 1200s"
+    assert (
+        _withheld_line(capsys.readouterr().out)
+        == f"  withheld          case task repeat 0: {reason}"
+    )
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "nan", "soon"])
