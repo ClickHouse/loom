@@ -157,6 +157,7 @@ CACHE_NAMES = frozenset(
         "code.pr_overlay",
         "code.pr_walk_failed",
         "code.py_layout",
+        "code.readable",
         "code.recent_commits",
         "code.recent_dirs",
         "code.refresh_locks",

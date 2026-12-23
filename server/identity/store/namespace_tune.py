@@ -13,46 +13,60 @@ formatted into SQL.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL, TYPE_HOLDER_SQL
 
-_LIVE = (
-    "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND tombstoned_at IS NULL"
-)
 _IDENTITY = "agent, user_id, session_id, memory_key"
 
 
-def _held_value(rows: str, holder: str, scope_sql: str) -> str:
-    """A link row whose `(memory_id, content_sha256)` a row passing `holder` holds now: a
-    graph holder (`GRAPH_HOLDER_SQL`, the test the facts reads count a row's triples by),
-    or for a type row `TYPE_HOLDER_SQL`, the test the type read counts by. The read of
-    `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s) and `scope_sql`,
-    a `scope_and` clause."""
-    return (
-        "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory "
-        f"FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {holder} "
-        f"AND memory_id IN ({rows}){scope_sql})"
+@dataclass(frozen=True, slots=True)
+class _Label:
+    """The namespace's terms under the request's label scope: `live` and `held` read
+    `loom.memory` rows under the whole condition; `stated`, `typed`, `stating` and
+    `key` name the namespace alone, for the entity graph's tables and the categories
+    beside them, which hold no label column."""
+
+    live: str
+    held: str
+    key: str
+    stated: str
+    typed: str
+    stating: str
+
+    def held_value(self, rows: str, holder: str, scope_sql: str) -> str:
+        """A link row whose `(memory_id, content_sha256)` a row passing `holder` holds now:
+        a graph holder (`GRAPH_HOLDER_SQL`, the test the facts reads count a row's triples
+        by), or for a type row `TYPE_HOLDER_SQL`, the test the type read counts by. The
+        read of `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s) and
+        `scope_sql`, a `scope_and` clause."""
+        return f"{self.held} AND {holder} AND memory_id IN ({rows}){scope_sql})"
+
+
+async def _label(params: dict[str, Any], org: str, namespace: str) -> _Label:
+    """`_Label` of the request's scope over `namespace`, its values bound in `params`."""
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    return _Label(
+        live=f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
+        "AND tombstoned_at IS NULL",
+        held="(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory "
+        f"FINAL WHERE org = {{org:String}} AND {names}",
+        key=key,
+        stated="SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
+        f"AND {key} AND NOT inferred",
+        typed="SELECT memory_id FROM loom.entity_type_rows WHERE org = {org:String} "
+        f"AND {key} AND entity_type IN {{types:Array(String)}}",
+        stating="SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
+        f"AND {key} AND (subject IN {{ents:Array(String)}} "
+        "OR object IN {ents:Array(String)})",
     )
 
 
-_STATED = (
-    "SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
-    "AND namespace = {ns:String} AND NOT inferred"
-)
-_TYPED = (
-    "SELECT memory_id FROM loom.entity_type_rows WHERE org = {org:String} "
-    "AND namespace = {ns:String} AND entity_type IN {types:Array(String)}"
-)
-_STATING = (
-    "SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
-    "AND namespace = {ns:String} AND (subject IN {ents:Array(String)} "
-    "OR object IN {ents:Array(String)})"
-)
 # Spellings of one name a category draft names.
 MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
 # Past this many rows read a graph read throws, and its section is named in `skipped`.
@@ -74,10 +88,12 @@ async def writing_agents(
 ) -> list[dict[str, Any]]:
     """(agent, rows, total): the agents that wrote the namespace's live rows, most rows
     first; `total` counts every one, past the limit."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT agent, count() AS rows, count() OVER () AS total {_LIVE}{scope_and(scope, params)}
+        SELECT agent, count() AS rows, count() OVER () AS total
+        {label.live}{scope_and(scope, params)}
         GROUP BY agent ORDER BY rows DESC, agent LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -96,14 +112,14 @@ async def extraction_writers(
     every such row, past the limit."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "trace": EXTRACTION_TRACE,
         "lim": int(limit),
     }
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT agent, count() AS rows, count() OVER () AS total,
-               sum(count()) OVER () AS total_rows {_LIVE}
+               sum(count()) OVER () AS total_rows {label.live}
           AND startsWith({TRACE_BODY_SQL}, {{trace:String}}){scope_and(scope, params)}
         GROUP BY agent ORDER BY rows DESC, agent LIMIT {{lim:UInt32}}
         """,
@@ -125,14 +141,14 @@ async def written_by_extraction(
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "trace": EXTRACTION_TRACE,
         "ids": [tuple(i) for i in identities],
         "lim": len(identities),
     }
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT {_IDENTITY} {_LIVE}
+        SELECT {_IDENTITY} {label.live}
           AND startsWith({TRACE_BODY_SQL}, {{trace:String}})
           AND ({_IDENTITY}) IN {{ids:Array(Tuple(String, String, String, String))}}
           {scope_and(scope, params)}
@@ -158,15 +174,15 @@ async def key_prefixes(
     compared with every prefix that could be drafted, not only the most used."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "min": int(min_rows),
         "pattern": name_pattern,
         "lim": int(limit),
     }
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT splitByChar('/', memory_key)[1] AS prefix, count() AS rows
-        {_LIVE} AND position(memory_key, '/') > 0{scope_and(scope, params)}
+        {label.live} AND position(memory_key, '/') > 0{scope_and(scope, params)}
         GROUP BY prefix
         HAVING rows >= {{min:UInt32}} AND match(prefix, {{pattern:String}})
         ORDER BY rows DESC, prefix LIMIT {{lim:UInt32}}
@@ -190,15 +206,15 @@ async def plain_tags(
     is found however many provenance tags rank above it."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "min": int(min_rows),
         "pattern": name_pattern,
         "lim": int(limit),
     }
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT tag, count() AS rows
-        FROM (SELECT arrayJoin(tags) AS tag {_LIVE}{scope_and(scope, params)})
+        FROM (SELECT arrayJoin(tags) AS tag {label.live}{scope_and(scope, params)})
         GROUP BY tag
         HAVING rows >= {{min:UInt32}} AND match(tag, {{pattern:String}})
         ORDER BY rows DESC, tag LIMIT {{lim:UInt32}}
@@ -219,14 +235,14 @@ async def tag_spellings(
     carry it, up to `MAX_SPELLINGS` per name."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "names": list(names),
         "per": MAX_SPELLINGS,
     }
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT tag, count() AS rows
-        FROM (SELECT arrayJoin(tags) AS tag {_LIVE}{scope_and(scope, params)})
+        FROM (SELECT arrayJoin(tags) AS tag {label.live}{scope_and(scope, params)})
         WHERE lower(tag) IN {{names:Array(String)}}
         GROUP BY tag ORDER BY rows DESC, tag
         LIMIT {{per:UInt32}} BY lower(tag)
@@ -245,10 +261,11 @@ async def tagged_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live rows carrying `tag`, by identity: the rows a category would hold."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "tag": tag, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "tag": tag, "lim": int(limit)}
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT {_IDENTITY} {_LIVE} AND has(tags, {{tag:String}}){scope_and(scope, params)}
+        SELECT {_IDENTITY} {label.live} AND has(tags, {{tag:String}}){scope_and(scope, params)}
         ORDER BY updated_at DESC, {_IDENTITY} LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -259,15 +276,16 @@ async def tagged_in_other_categories(
     org: str, namespace: str, tag: str, *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> int:
     """How many live rows with `tag` are already filed under some category."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "tag": tag}
+    params: dict[str, Any] = {"org": org, "tag": tag}
+    label = await _label(params, org, namespace)
     row = await (ch or _default_client()).query_one(
         f"""
         SELECT count() AS rows
-        FROM (SELECT memory_key {_LIVE} AND has(tags, {{tag:String}}){scope_and(scope, params)})
-             AS m
+        FROM (SELECT memory_key {label.live}
+              AND has(tags, {{tag:String}}){scope_and(scope, params)}) AS m
         WHERE m.memory_key IN (
             SELECT memory_key FROM loom.memory_categories FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL)
+            WHERE org = {{org:String}} AND {label.key} AND tombstoned_at IS NULL)
         """,
         params=params,
     )
@@ -293,20 +311,20 @@ async def relation_verbs(
     `row_identities` reads the identities of the samples a caller cites."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "min": int(min_rows),
         "pattern": name_pattern,
         "per": int(per),
         "lim": int(limit),
     }
+    label = await _label(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT relation, uniqExact(memory_id) AS memories,
                uniqExact(subject, object) AS triples,
                groupUniqArray({{per:UInt32}})(memory_id) AS sample_ids
         FROM loom.entity_triple_rows
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-          AND {_held_value(_STATED, GRAPH_HOLDER_SQL, scope_and(scope, params))}
+        WHERE org = {{org:String}} AND {label.key} AND NOT inferred
+          AND {label.held_value(label.stated, GRAPH_HOLDER_SQL, scope_and(scope, params))}
         GROUP BY relation
         HAVING memories >= {{min:UInt32}} AND triples >= {{min:UInt32}}
            AND match(relation, {{pattern:String}})
@@ -331,11 +349,12 @@ async def row_identities(
     if not ids:
         return {}
     unique = sorted(set(ids))
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": unique, "lim": len(unique)}
+    params: dict[str, Any] = {"org": org, "ids": unique, "lim": len(unique)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT toString(memory_id) AS id, {_IDENTITY} FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND memory_id IN {{ids:Array(UUID)}} {scope_and(scope, params)}
         LIMIT {{lim:UInt32}}
         """,
@@ -366,20 +385,21 @@ async def untyped_entities(
     one of `types`, most rows first, up to `limit`. Not the co-occurrence edges: a delete
     ends none of its row's edges, and they also join a fact's topics and files, which
     extraction never types."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "types": list(types), "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "types": list(types), "lim": int(limit)}
+    label = await _label(params, org, namespace)
     held = scope_and(scope, params)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT entity, uniqExact(memory_id) AS d FROM (
             SELECT arrayJoin([subject, object]) AS entity, memory_id
             FROM loom.entity_triple_rows
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-              AND {_held_value(_STATED, GRAPH_HOLDER_SQL, held)})
+            WHERE org = {{org:String}} AND {label.key} AND NOT inferred
+              AND {label.held_value(label.stated, GRAPH_HOLDER_SQL, held)})
         WHERE entity NOT IN (
             SELECT entity FROM loom.entity_type_rows
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {label.key}
               AND entity_type IN {{types:Array(String)}}
-              AND {_held_value(_TYPED, TYPE_HOLDER_SQL, held)})
+              AND {label.held_value(label.typed, TYPE_HOLDER_SQL, held)})
         GROUP BY entity ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -403,10 +423,10 @@ async def relation_profiles(
     counts once however many unmerged copies of its link there are."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "ents": list(entities),
         "pattern": name_pattern,
     }
+    label = await _label(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT side.1 AS entity, relation, side.2 AS role, uniqExact(memory_id, side.3) AS n
@@ -414,10 +434,10 @@ async def relation_profiles(
             SELECT arrayJoin([(subject, 'subject', object), (object, 'object', subject)]) AS side,
                    relation, memory_id
             FROM loom.entity_triple_rows
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
+            WHERE org = {{org:String}} AND {label.key} AND NOT inferred
               AND (subject IN {{ents:Array(String)}} OR object IN {{ents:Array(String)}})
               AND match(relation, {{pattern:String}})
-              AND {_held_value(_STATING, GRAPH_HOLDER_SQL, scope_and(scope, params))})
+              AND {label.held_value(label.stating, GRAPH_HOLDER_SQL, scope_and(scope, params))})
         WHERE side.1 IN {{ents:Array(String)}}
         GROUP BY entity, relation, role
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity

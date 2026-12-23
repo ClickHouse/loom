@@ -41,7 +41,8 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
-from server.core.vectors.index import pg_state
+from server.core.vectors.index import methods, pg_state
+from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, MEMORY_PRINCIPALS, RESOLVER, WRITER
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
@@ -1053,33 +1054,54 @@ async def delete_document_centroids(
     )
 
 
-# What is left of the fence since the newest fill start the `terms` rows of an org
-# hold, or of some of its namespaces: the postings worker records the start of each
-# fill statement there before it sends it.
-_TERMS_FILL_WAIT = fill_wait_sql("loom.chunk_vector_state", slot=TERMS, limit_s=FENCE_SECONDS)
-TERMS_FILL_WAIT = _TERMS_FILL_WAIT.replace("<of>", " AND namespace IN {ns:Array(String)}")
-TERMS_FILL_WAIT_ORG = _TERMS_FILL_WAIT.replace("<of>", "")
+class FillWait(NamedTuple):
+    """A state slot whose rows record when each fill began, the limit a fill that began
+    is waited out for, and the statements of what is left of it in some namespaces of an
+    org and in every one."""
+
+    slot: str
+    limit_s: int
+    of_namespaces: str
+    of_org: str
 
 
-async def chunk_terms_fill_wait_seconds(
-    org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
+def _fill_wait(slot: str, limit_s: int) -> FillWait:
+    sql = fill_wait_sql("loom.chunk_vector_state", slot=slot, limit_s=limit_s)
+    return FillWait(
+        slot,
+        limit_s,
+        sql.replace("<of>", " AND namespace IN {ns:Array(String)}"),
+        sql.replace("<of>", ""),
+    )
+
+
+# The postings worker records the start of each fill statement on the `terms` row before
+# it sends it; the copy back-fill records the start of each batch and of each training on
+# the `copy/documents` row before it reads chunk rows.
+TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
+COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
+
+
+async def fill_wait_seconds(
+    wait: FillWait, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
 ) -> float:
-    """How long until no fill statement of the postings worker in these namespaces can
-    still write a posting, or in any namespace of the org for None: what is left of
-    `FENCE_SECONDS` since the newest fill start their `terms` rows hold, by the clock
-    of the store that holds them (Postgres's under its authority). 0.0 with no such
-    row or none that filled inside the fence."""
-    client = ch or _default_client()
+    """How long until no fill of `wait`'s slot in these namespaces, or in any namespace
+    of the org for None, can still write: what is left of its limit since the newest
+    fill start their rows hold, by the clock of the store that holds them (Postgres's
+    under its authority). 0.0 with no such row or none that began inside the limit."""
     if namespaces is not None and not namespaces:
         return 0.0
     if pg.enabled():
-        return await pg_state.fill_wait_seconds(org, namespaces, slot=TERMS, limit_s=FENCE_SECONDS)
+        return await pg_state.fill_wait_seconds(
+            org, namespaces, slot=wait.slot, limit_s=wait.limit_s
+        )
+    client = ch or _default_client()
     with own_write_reads():
         if namespaces is None:
-            row = await client.query_one(TERMS_FILL_WAIT_ORG, params={"org": org})
+            row = await client.query_one(wait.of_org, params={"org": org})
         else:
             row = await client.query_one(
-                TERMS_FILL_WAIT, params={"org": org, "ns": list(namespaces)}
+                wait.of_namespaces, params={"org": org, "ns": list(namespaces)}
             )
     return int((row or {}).get("wait_ms") or 0) / 1000
 

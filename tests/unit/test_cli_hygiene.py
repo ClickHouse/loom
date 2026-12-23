@@ -188,8 +188,8 @@ def test_an_offline_native_mint_refuses_without_enrollment(
 
 def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     """ClickHouse answers the doctor's HTTP probes; its session-search, outbound-host,
-    capped-source, setting-notice, governance-journal and sealed-value reads, made with the
-    server's client, report nothing."""
+    capped-source, setting-notice, governance-journal, sealed-value and vector-copy reads,
+    made with the server's client, report nothing."""
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
@@ -203,6 +203,8 @@ def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor, "_doctor_governance_journal_check", lambda: journal)
     sealed = ("sealing_root", doctor.PASS, "sealed under the sealing root; 0 value(s)")
     monkeypatch.setattr(doctor, "_doctor_sealing_check", lambda: sealed)
+    copies = ("vector_copy", doctor.PASS, "no namespace holds document vectors")
+    monkeypatch.setattr(doctor, "_doctor_vector_copy_check", lambda _settings: copies)
 
 
 def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:

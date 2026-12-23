@@ -736,17 +736,20 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`): its rewrite's, and its prune's.
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's, and the
+    # copy back-fill's of the generations it trains
+    # (`server/knowledge/app/vector_copy_backfill.py`).
     "vector_index.ivf_build": PathRule(
         "housekeeping",
         frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
         "worker",
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
-            "cluster, which serve in their place, and the centroid generations below the one "
-            "the namespace serves, once no read routes by them; both are copies or means of "
-            "vectors loom.chunks holds, and a removal of chunk rows deletes their copy rows "
-            "on its own path"
+            "cluster, which serve in their place; the centroid generations below the one "
+            "the namespace serves, once no read routes by them; and a generation the copy "
+            "back-fill trained that failed its recall check or was named past an erasure's "
+            "wait, which no read routes by; all are copies or means of vectors loom.chunks "
+            "holds, and a removal of chunk rows deletes their copy rows on its own path"
         ),
     ),
     "conflict.unallow": PathRule(

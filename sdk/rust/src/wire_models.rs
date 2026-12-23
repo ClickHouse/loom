@@ -3241,7 +3241,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_turns", ""),
             ("kinds", ""),
             ("lifecycle", ""),
+            ("linked_to", ""),
             ("machine_authored", ""),
+            ("not_linked", ""),
             ("page", ""),
             ("recheck_permissions", ""),
             ("reply_chars", ""),
@@ -3405,9 +3407,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_turns", ""),
             ("kinds", ""),
             ("lifecycle", ""),
+            ("linked_to", ""),
             ("live_deadline_ms", ""),
             ("match", ""),
             ("namespaces", ""),
+            ("not_linked", ""),
             ("order", ""),
             ("recheck_permissions", ""),
             ("reply_chars", ""),
@@ -9395,6 +9399,140 @@ pub enum KnowledgeSearchInputDate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum LinkedToDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinkedToAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkedTo {
+    pub address: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<LinkedToDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<LinkedToAuthority>,
+}
+impl LinkedTo {
+    pub fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            namespace: None,
+            relations: None,
+            direction: None,
+            authority: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn relations(mut self, relations: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.relations = Some(Some(relations.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn direction(mut self, direction: LinkedToDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn authority(mut self, authority: LinkedToAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NotLinkedDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NotLinkedAuthority {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NotLinked {
+    pub relations: Vec<String>,
+    pub direction: NotLinkedDirection,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub authority: Option<NotLinkedAuthority>,
+}
+impl NotLinked {
+    pub fn new(
+        relations: impl IntoIterator<Item = impl Into<String>>,
+        direction: NotLinkedDirection,
+    ) -> Self {
+        Self {
+            relations: relations.into_iter().map(Into::into).collect(),
+            direction,
+            authority: None,
+        }
+    }
+    pub fn authority(mut self, authority: NotLinkedAuthority) -> Self {
+        self.authority = Some(authority);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSearchInputNamespaceScope {
     #[serde(rename = "this")]
     This,
@@ -9695,6 +9833,18 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub linked_to: Option<Option<LinkedTo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub not_linked: Option<Option<NotLinked>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub top_k: Option<Integer>,
@@ -9957,6 +10107,8 @@ impl KnowledgeSearchInput {
             date: None,
             sources: None,
             kinds: None,
+            linked_to: None,
+            not_linked: None,
             top_k: None,
             namespace_scope: None,
             namespaces: None,
@@ -10077,6 +10229,22 @@ impl KnowledgeSearchInput {
     }
     pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn linked_to(mut self, linked_to: LinkedTo) -> Self {
+        self.linked_to = Some(Some(linked_to));
+        self
+    }
+    pub fn linked_to_null(mut self) -> Self {
+        self.linked_to = Some(None);
+        self
+    }
+    pub fn not_linked(mut self, not_linked: NotLinked) -> Self {
+        self.not_linked = Some(Some(not_linked));
+        self
+    }
+    pub fn not_linked_null(mut self) -> Self {
+        self.not_linked = Some(None);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -78554,6 +78722,37 @@ pub struct VectorIvfStatus {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorCopyStatusState {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "ready")]
+    Ready,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorCopyStatus {
+    pub state: VectorCopyStatusState,
+    #[serde(default = "default_vector_copy_status_copied")]
+    pub copied: Integer,
+    #[serde(default = "default_vector_copy_status_total")]
+    pub total: Integer,
+    #[serde(default = "default_vector_copy_status_progress")]
+    pub progress: Integer,
+    #[serde(default = "default_vector_copy_status_started_at")]
+    pub started_at: Option<String>,
+    #[serde(default = "default_vector_copy_status_ready_at")]
+    pub ready_at: Option<String>,
+    #[serde(default = "default_vector_copy_status_reason")]
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetOutput {
@@ -78597,6 +78796,8 @@ pub struct VectorSearchSetOutput {
     pub class_defaults: Vec<VectorClassDefault>,
     #[serde(default = "default_vector_search_set_output_ivf")]
     pub ivf: Option<VectorIvfStatus>,
+    #[serde(default = "default_vector_search_set_output_vector_copy")]
+    pub vector_copy: Option<VectorCopyStatus>,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
 }
@@ -78768,6 +78969,8 @@ pub struct VectorSearchStatusOutput {
     pub class_defaults: Vec<VectorClassDefault>,
     #[serde(default = "default_vector_search_status_output_ivf")]
     pub ivf: Option<VectorIvfStatus>,
+    #[serde(default = "default_vector_search_status_output_vector_copy")]
+    pub vector_copy: Option<VectorCopyStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125253,6 +125456,10 @@ pub struct RunCompleteOutput {
     pub evidence_applied: Integer,
     #[serde(default = "default_run_complete_output_harm_applied")]
     pub harm_applied: Integer,
+    #[serde(default = "default_run_complete_output_misled_applied")]
+    pub misled_applied: Integer,
+    #[serde(default = "default_run_complete_output_likely_used_applied")]
+    pub likely_used_applied: Integer,
     #[serde(default = "default_run_complete_output_memories_written")]
     pub memories_written: Vec<String>,
     #[serde(default = "default_run_complete_output_recalled")]
@@ -125713,6 +125920,18 @@ pub struct RunCompleteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub memories_misled: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memories_likely_used: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub used_versions: Option<Vec<RunCompleteInputUsedVersionsItem>>,
     #[serde(
         default,
@@ -125799,6 +126018,8 @@ impl RunCompleteInput {
             final_response: None,
             confidence: None,
             memories_used: None,
+            memories_misled: None,
+            memories_likely_used: None,
             used_versions: None,
             memories_delivered: None,
             recalled_keys: None,
@@ -125843,6 +126064,21 @@ impl RunCompleteInput {
         memories_used: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.memories_used = Some(memories_used.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn memories_misled(
+        mut self,
+        memories_misled: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.memories_misled = Some(memories_misled.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn memories_likely_used(
+        mut self,
+        memories_likely_used: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.memories_likely_used =
+            Some(memories_likely_used.into_iter().map(Into::into).collect());
         self
     }
     pub fn used_versions(mut self, used_versions: Vec<RunCompleteInputUsedVersionsItem>) -> Self {
@@ -126084,6 +126320,18 @@ pub struct RunRow {
         deserialize_with = "present_value"
     )]
     pub used_versions: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub misled: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub likely_used: Option<Vec<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -127704,6 +127952,10 @@ pub struct RunRelianceItem {
     pub last_served_at: String,
     #[serde(default = "default_run_reliance_item_reported_version")]
     pub reported_version: String,
+    #[serde(default = "default_run_reliance_item_misled")]
+    pub misled: bool,
+    #[serde(default = "default_run_reliance_item_likely_used")]
+    pub likely_used: bool,
     #[serde(default = "default_run_reliance_item_now")]
     pub now: Option<RunRelianceNow>,
 }
@@ -127923,6 +128175,10 @@ pub struct RunRetractCreditOutput {
     pub evidence_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_harm_retracted")]
     pub harm_retracted: Integer,
+    #[serde(default = "default_run_retract_credit_output_misled_retracted")]
+    pub misled_retracted: Integer,
+    #[serde(default = "default_run_retract_credit_output_likely_used_retracted")]
+    pub likely_used_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_events_written")]
     pub events_written: Integer,
     #[serde(default = "default_run_retract_credit_output_more")]
@@ -128939,6 +129195,18 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub linked_to: Option<Option<LinkedTo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub not_linked: Option<Option<NotLinked>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub order: Option<Option<SearchInputOrder>>,
     #[serde(
         default,
@@ -129174,6 +129442,8 @@ impl SearchInput {
             date: None,
             sources: None,
             kinds: None,
+            linked_to: None,
+            not_linked: None,
             order: None,
             recipe: None,
             bodies: None,
@@ -129352,6 +129622,22 @@ impl SearchInput {
     }
     pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn linked_to(mut self, linked_to: LinkedTo) -> Self {
+        self.linked_to = Some(Some(linked_to));
+        self
+    }
+    pub fn linked_to_null(mut self) -> Self {
+        self.linked_to = Some(None);
+        self
+    }
+    pub fn not_linked(mut self, not_linked: NotLinked) -> Self {
+        self.not_linked = Some(Some(not_linked));
+        self
+    }
+    pub fn not_linked_null(mut self) -> Self {
+        self.not_linked = Some(None);
         self
     }
     pub fn order(mut self, order: SearchInputOrder) -> Self {
@@ -154939,6 +155225,27 @@ fn default_vector_ivf_status_detail() -> String {
 fn default_vector_search_set_output_ivf() -> Option<VectorIvfStatus> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_vector_copy_status_copied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_progress() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_copy_status_started_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_copy_status_ready_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_copy_status_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_set_output_vector_copy() -> Option<VectorCopyStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -154989,6 +155296,9 @@ fn default_vector_search_status_output_class_defaults() -> Vec<VectorClassDefaul
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_status_output_ivf() -> Option<VectorIvfStatus> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_vector_copy() -> Option<VectorCopyStatus> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_learnings_list_output_audience() -> Option<String> {
@@ -160834,6 +161144,12 @@ fn default_run_complete_output_evidence_applied() -> Integer {
 fn default_run_complete_output_harm_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_run_complete_output_misled_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_complete_output_likely_used_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_run_complete_output_memories_written() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -161215,6 +161531,12 @@ fn default_run_reliance_item_last_served_at() -> String {
 fn default_run_reliance_item_reported_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_run_reliance_item_misled() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_reliance_item_likely_used() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_run_reliance_now_found() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -161252,6 +161574,12 @@ fn default_run_retract_credit_output_evidence_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_harm_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_retract_credit_output_misled_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_retract_credit_output_likely_used_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_events_written() -> Integer {

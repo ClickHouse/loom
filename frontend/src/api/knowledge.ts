@@ -1736,6 +1736,27 @@ export interface VectorSearchStatus {
   /** For a namespace whose method row says `ivf`: its clusters; null otherwise, and absent
    *  from a server one release behind. */
   ivf?: VectorIvfStatus | null;
+  /** The namespace's coded copy of its vectors, which searches rescore from once it is
+   *  ready; null for a namespace with no documents and no copy, absent from a server one
+   *  release behind. */
+  vector_copy?: VectorCopyStatus | null;
+}
+
+/** The back-fill of a namespace's coded copy of its document vectors. */
+export interface VectorCopyStatus {
+  /** `waiting` (the upgrade is not on every replica yet), `queued`, `backfilling` or
+   *  `ready`. */
+  state: "waiting" | "queued" | "backfilling" | "ready";
+  /** Rows copied, and rows to copy. */
+  copied: number;
+  total: number;
+  /** Whole percent of copied over total, rounded down: the figure the command line
+   *  prints too. */
+  progress: number;
+  started_at?: string | null;
+  ready_at?: string | null;
+  /** Why a copy that was ready is filled again: `copy_rows_missing`, or "". */
+  reason?: string;
 }
 
 /** A namespace's document vector search method and the status of its index

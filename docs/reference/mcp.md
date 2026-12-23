@@ -464,14 +464,40 @@ What a client gets with and without a plugin is in
   names no configured, readable repository adds no tag, and an explicit `repo:` tag
   always stays. On a `coding` connection whose URL carries `schema_profile=compact`
   the header also narrows `tools/list`, `prompts/list`, `resources/list` and the
-  startup instructions to the code tools ([Endpoint](#endpoint)).
+  startup instructions to the code tools ([Endpoint](#endpoint)). The entry that sends it,
+  per client, is in
+  [Bind a client to a repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository).
 - **The repository of an unnamed code read.** A `code.*` read that names no namespace
   takes the code scope, else the repository `X-Loom-Repo` names, when it is a
-  repository the caller may be told of, else the deployment's default. The answer's
-  `source_basis` says which: `scope` for the first two, `deployment_default` for the
-  last. Where there is none and the connection named its checkout, the call answers
-  that the repository is not indexed
+  repository the caller may be told of, else the deployment's default, else, on a
+  connection bound to none (the next item), the only repository the caller can read.
+  The answer's `source_basis` says which: `scope` for the first two,
+  `deployment_default` or `only_readable`. Where there is none and the connection named
+  its checkout, the call answers that the repository is not indexed
   ([code reads that find nothing](#code-reads-that-find-nothing)).
+- **A connection bound to no repository.** A client that sends no `X-Loom-Code-Scope`,
+  no `X-Loom-Repo` and no coding-agent plugin's `X-Loom-Client` says nothing of the
+  checkout it works in. When its token reads one repository, that one answers its
+  unnamed code reads; the branches of a repository count as one. With several, such a
+  call is refused: the message names up to three of the caller's code namespaces and
+  tells the user to set `X-Loom-Code-Scope` in the project's own MCP config, not in a
+  user-wide one, and `namespaces` lists up to 20. On a toolset other than `assistant`
+  whose listing has code tools, the startup instructions say which repository answers,
+  or that none is bound and up to three the caller can read, each with its namespace and
+  its `repo:` tag. Where the namespace does not index the
+  [repository's trunk](../architecture/branch-inheritance.md#the-trunk) (the entry the
+  operator marked `trunk`, else the one on `main` or `master`), they name the branch too,
+  and so does each answer from a default. They say nothing of a repository to a caller
+  with no token, no readable repository or a suspended org, nor where the deployment has
+  a default, which each answer names. What a caller can read is looked up within the
+  rate limit of `code.repos` and kept for 60 seconds, and authorization still runs on
+  every call. An `audience` may read less than the caller, so a call that names one, or
+  whose token is bound to one, is refused rather than answered from the only readable
+  repository, in the names both can read. The startup instructions name no repository to
+  a token bound to an audience, nor to a bot that must name one. `loom_search` and
+  `memory.set` take nothing from either default. A plugin's connection that names no
+  checkout is refused in the words of [any other
+  call](../features/code-index/operations.md#calling-a-code-op).
 - **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
   on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
   repository (`owner/name`), its name, or a code namespace without its `code-` prefix
@@ -526,8 +552,12 @@ What a client gets with and without a plugin is in
   naming no run, which takes the run `X-Loom-Run-Id` claims when that run is the
   caller's active run in the default namespace; on a connection that declares
   `x-loom-caller-type: sdk` every call naming no run or naming that run takes it, a
-  read as its label), and reads are
-  labelled with it but not filtered, the reads that write a read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
+  read as its label). A `run.complete` naming no run, in a call to the default namespace,
+  takes the claimed run too, [unchecked](../features/runs.md#mcp-sessions), and leaves it
+  open, whoever began it: a run the caller cannot reach answers as not found, and with no
+  claim the call is refused for its missing `run_id`. It never takes the session's own
+  run. Reads are labelled with the session's run but not filtered, the reads that write a
+  read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
   of its own and records the session's run in `metadata.session_run`, so the
   reads filed under the session's run while it is open are tied to it. The session's run closes on
@@ -849,6 +879,8 @@ does.
 | `reply_chars`         | yes    | At most this many characters in the reply.                                                        |
 | `format`              | yes    | `table` sends each section's hits as columns and rows.                                            |
 | `live`                | yes    | Also search the asker's connected sources.                                                        |
+| `linked_to`           | yes    | Only documents with a visible link to one item, `direction` read from the item's side.            |
+| `not_linked`          | yes    | Only documents with no visible link of these relations, `direction` read from the document's.     |
 | `uri_prefix`          | hidden | Documents whose address starts with one of these prefixes.                                        |
 | `literal`             | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
 | `min_similarity`      | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
@@ -920,7 +952,11 @@ does.
 and `limit`, since listing each nested option's schema would cost the tool more than the
 sentence does. Every option of `links`, `authority`, `cursor`, `as_of` and `derived`
 included, is served when sent, and a value past a bound is refused by name. A read serves
-strong links unless `authority` is `all`.
+strong links unless `authority` is `all`. `loom_search` lists its `linked_to` and
+`not_linked` the same way: the sentence of `linked_to` names `address`, `namespace`,
+`relations` and `direction`, and that of `not_linked` names `relations` and `direction`,
+which it requires. `authority` is served on both when sent
+([link filters](../features/knowledge.md#link-filters)).
 
 #### `loom_query` on `context`
 
@@ -1045,21 +1081,21 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `coding`, `plugin`                             |    21 |  26,754 |  26.8 |  6,688 |
 | `coding`, `plugin`, `mode=memory`              |     7 |  10,436 |  10.4 |  2,609 |
 | `coding`, `plugin`, `mode=code`                |    14 |  16,185 |  16.2 |  4,046 |
-| `atomic`, `standard`                           |    11 |  23,387 |  23.4 |  5,846 |
+| `atomic`, `standard`                           |    11 |  23,644 |  23.6 |  5,911 |
 | `tasks`, `standard`                            |    16 |  19,434 |  19.4 |  4,858 |
 | `tracker`, `standard`                          |    16 |  24,454 |  24.5 |  6,113 |
 | `readonly`, `standard`                         |    47 |  55,944 |  55.9 | 13,986 |
 | `assistant`, `standard`                        |    36 |  59,123 |  59.1 | 14,780 |
-| `all`, `standard`                              |    80 | 117,197 | 117.2 | 29,299 |
+| `all`, `standard`                              |    80 | 117,489 | 117.5 | 29,372 |
 | `context`, `standard`                          |     4 |  12,499 |  12.5 |  3,124 |
 | `core+context`, `standard`                     |    11 |  29,581 |  29.6 |  7,395 |
 | `coding+context`, `standard`                   |    26 |  51,204 |  51.2 | 12,801 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
-without a `compact` row, `compact` is `atomic` 18,467 bytes, `tasks` 14,126,
-`tracker` 14,583, `readonly` 43,466, `assistant` 47,435, `all` 86,875, `context` 10,649,
-`core+context` 21,141 and `coding+context` 39,247. `full` on `all` is 498,568 bytes
-(124,642 tokens).
+without a `compact` row, `compact` is `atomic` 18,540 bytes, `tasks` 14,126,
+`tracker` 14,583, `readonly` 43,466, `assistant` 47,435, `all` 86,918, `context` 10,649,
+`core+context` 21,141 and `coding+context` 39,247. `full` on `all` is 499,092 bytes
+(124,773 tokens).
 
 What selects the array:
 
@@ -1078,12 +1114,12 @@ What selects the array:
 - `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
-  139,961 bytes, 34,990 tokens, `readonly` 64 tools, 78,708 bytes, 19,677 tokens, and
+  140,253 bytes, 35,063 tokens, `readonly` 64 tools, 78,708 bytes, 19,677 tokens, and
   `core+context` 19 tools, 43,446 bytes, 10,861 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
-  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 140,996
-  bytes, 35,249 tokens). No curated roster lists them.
+  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 141,288
+  bytes, 35,322 tokens). No curated roster lists them.
 - `X-Loom-Tool-Loading: on-demand` and `LOOM_MCP_ALWAYS_LOAD_TOOLS` change which
   schemas a client is asked to load up front. The listed tools stay the same. On the 21-tool
   `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,640 bytes,
@@ -1181,7 +1217,9 @@ An answer about another repository than the connection's checkout starts with a
 `source_note` that names the repository. Under a code scope it has the note only when
 `X-Loom-Repo` is the id of another repository the caller may be told of. Any other id says
 nothing there: a remote written with an SSH alias, or an index that reads a mirror, gives
-one repository two ids.
+one repository two ids. An answer from a default, on a connection that names no checkout,
+starts with a `source_note` that names the repository, and its branch when that is
+not the trunk, and says that its paths and lines may not be those of the client's files.
 
 A code namespace the caller is told of but may not read is an error ([errors](#errors)),
 and so is an unknown namespace on a code tool that writes or on a tracker tool. While the

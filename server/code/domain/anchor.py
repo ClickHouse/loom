@@ -372,7 +372,7 @@ def language(path: str) -> str:
     return lang_for_path(path) or detect_by_extension(path)
 
 
-def _pathless(path: str) -> bool:
+def pathless(path: str) -> bool:
     """A C or C++ file: its names never carry the path, so a namespace named like its file
     is still a namespace."""
     return language(path) == "cpp"
@@ -383,7 +383,7 @@ def local_name(qualified_name: str, path: str) -> str:
     Go the package (its directory and name: a file has one package clause, and a move
     may rename it); for Rust the crate and module path; whole for C and C++."""
     file, ext = path.rsplit("/", 1)[-1], extension(path)
-    if _pathless(path):
+    if pathless(path):
         return qualified_name.replace("::", ".")
     if ext == ".go":
         scope = go_dir_scope(path.rsplit("/", 1)[0] if "/" in path else "") + "."
@@ -459,7 +459,7 @@ def locate(
     if renamed is not None:
         return renamed
     paths = {d.path: d for d in elsewhere if d.qualified_name == link.qualified_name}
-    if len(paths) == 1 and not _pathless(link.read_path):
+    if len(paths) == 1 and not pathless(link.read_path):
         return next(iter(paths.values()))
     # moved, unchanged, into another module: the one with its name and its text
     texts = {link.body_hash, link.checked_hash} - {""}
