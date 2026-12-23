@@ -1434,3 +1434,221 @@ def test_a_head_owed_under_an_active_hold_and_handed_in_as_covered_is_one_docume
     held = scope(owed)
     assert sorted(held.docs) == [(ns, uri, "plans") for ns, uri in _OWED_ADDRESSES]
     assert held == scope()
+
+
+def _held_and_uploads(tmp_path: Path, *rows: str, more: tuple[str, ...] = ()) -> Any:
+    """The tables a held scope and a release runner read, with `rows` stored."""
+    from server.erasure.store import steps_held
+
+    tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    kept_tables = ("legal_holds", "knowledge_mirrors", "blob_uploads", *more)
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        *map(clickhouse_local.ddl, (*tables, *kept_tables)),
+    )
+    for statement in rows:
+        asyncio.run(ch.execute(statement))
+    return ch
+
+
+def _upload_records(*of: tuple[str, str]) -> str:
+    """Upload records in team: each (user, letters of the originals)."""
+    return "INSERT INTO loom.blob_uploads (org, namespace, sha256, user_id) VALUES " + ", ".join(
+        f"('acme', 'team', '{_o(letter)}', '{user}')" for user, letters in of for letter in letters
+    )
+
+
+def _records_taken(ch: Any, f: Any, user: str = "ana") -> list[str]:
+    """The originals of the user's upload records a delete under the filter `f` takes."""
+    from server.erasure.store.predicates import ORG_UID
+
+    condition, bound = f.predicate("blob")
+    rows = asyncio.run(
+        ch.query_all(
+            f"SELECT toString(sha256) AS sha FROM loom.blob_uploads WHERE {ORG_UID}{condition} "
+            "ORDER BY sha",
+            {"org": ORG, "uid": user, **bound},
+        )
+    )
+    return [str(r["sha"]) for r in rows]
+
+
+# In team, bo's documents under H-1: docs://theirs (t), docs://plain (p) and docs://old,
+# whose replaced version names o and whose head names n. ana's docs://free (f) is under
+# no hold. ana has an upload record of t, f and o, bo of t and p.
+_RECORDED_DOCUMENTS = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, version, superseded_at, ingested_at, user_id, blob_path)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://theirs', 'Theirs', 1, NULL, '2026-12-01 10:00:00', 'bo', '{_o("t")}'),
+  ('acme', 'team', 'docs://plain', 'Plain', 1, NULL, '2026-12-01 10:00:00', 'bo', '{_o("p")}'),
+  ('acme', 'team', 'docs://old', 'Old', 1, '2026-12-02 10:00:00', '2026-12-01 10:00:00',
+   'bo', '{_o("o")}'),
+  ('acme', 'team', 'docs://old', 'New', 2, NULL, '2026-12-02 10:00:00', 'bo', '{_o("n")}'),
+  ('acme', 'team', 'docs://free', 'Free', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("f")}')
+"""
+_RECORDED_HOLD = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'team', 1, 'active', 'M',
+        [('document', 'docs://theirs', ''), ('document', 'docs://plain', ''),
+         ('document', 'docs://old', '')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', 1)
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_held_document_that_names_an_original_of_a_users_upload_record_is_a_held_document_of_the_scope(
+    tmp_path: Path,
+) -> None:
+    """Beside a hold on another writer's documents, the held documents of a user's scope
+    are those with a stored version that names an original of the user's upload records,
+    a replaced version among them, each with its key: not a held document whose original
+    the user has no record of. The user's erasable originals are their own that no held
+    version names, and the delete of their upload records under the filter takes the
+    records of those alone."""
+    from server.erasure.store import steps_held
+
+    ch = _held_and_uploads(
+        tmp_path,
+        _RECORDED_DOCUMENTS,
+        _upload_records(("ana", "tfo"), ("bo", "tp")),
+        _RECORDED_HOLD,
+    )
+    held = asyncio.run(
+        steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+    )
+    named = [("team", "docs://old"), ("team", "docs://theirs")]
+    assert sorted((ns, uri) for ns, uri, _ in held.docs) == named
+    assert held.doc_keys == tuple(sorted(asyncio.run(steps_held._keys_of(ORG, named, ch=ch))))  # type: ignore[arg-type]
+    assert held.erasable_blobs == (("team", _o("f")),)
+    exclude = steps_held.exclusion(held)
+    assert exclude is not None
+    assert _records_taken(ch, exclude) == [_o("f")]
+
+
+# In team, ana's docs://held (k), docs://held2 (j) and docs://held3 (m), under H-1, which
+# is released. Each original is named by one more document: k by bo's docs://same, under
+# no hold, j by bo's docs://kept, under H-2, and m by ana's docs://mine, under no hold.
+# Each writer has an upload record of every original their documents name.
+_SHARED_DOCUMENTS = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, version, superseded_at, ingested_at, user_id, blob_path)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://held', 'Held', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("k")}'),
+  ('acme', 'team', 'docs://same', 'Same', 1, NULL, '2026-12-01 10:00:00', 'bo', '{_o("k")}'),
+  ('acme', 'team', 'docs://held2', 'Held 2', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("j")}'),
+  ('acme', 'team', 'docs://kept', 'Kept', 1, NULL, '2026-12-01 10:00:00', 'bo', '{_o("j")}'),
+  ('acme', 'team', 'docs://held3', 'Held 3', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("m")}'),
+  ('acme', 'team', 'docs://mine', 'Mine', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("m")}')
+"""
+_SHARED_HOLDS = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES
+  ('acme', 'team', 1, 'released', 'M',
+   [('document', 'docs://held', ''), ('document', 'docs://held2', ''),
+    ('document', 'docs://held3', '')],
+   'human:ana@acme.com', '2026-12-03 09:30:00', 2),
+  ('acme', 'team', 2, 'active', 'M', [('document', 'docs://kept', '')],
+   'human:ana@acme.com', '2026-12-03 09:30:00', 1)
+"""
+_SHARED_RELEASED = ["docs://held", "docs://held2", "docs://held3"]
+
+
+def _shared_world(tmp_path: Path) -> Any:
+    return _held_and_uploads(
+        tmp_path,
+        _SHARED_DOCUMENTS,
+        _upload_records(("ana", "kjm"), ("bo", "kj")),
+        _SHARED_HOLDS,
+        more=("knowledge_uploads", "knowledge_ingestions"),
+    )
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_release_takes_the_record_of_an_original_another_writers_unheld_document_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's release runner carries, of the originals its documents name, the one
+    that only another writer's unheld document also names: not one a document still
+    held names, nor one another document the user wrote names. Under its filter the
+    delete of the user's upload records takes the record of that original, and the read
+    of the user's own originals answers none, since another writer's live document
+    names the bytes."""
+    from server.core import pg
+    from server.erasure.store import mutations, steps_held, steps_memory
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _shared_world(tmp_path)
+    keys = asyncio.run(
+        steps_held.release_keys(ORG, "team", _SHARED_RELEASED, user_id="ana", ch=ch)  # type: ignore[arg-type]
+    )
+    assert keys.originals == {("team", _o("k")): ("docs://held",)}
+    assert _records_taken(ch, keys.filter) == [_o("k")]
+    with mutations.doc_filter_scope(keys.filter):
+        sql, bound = steps_memory._users_own_originals()
+    assert asyncio.run(ch.query_all(sql, {"org": ORG, "uid": "ana", **bound})) == []
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_namespaces_release_keeps_out_an_original_any_other_head_names(tmp_path: Path) -> None:
+    """A namespace's release runner carries no original that the head of a document
+    outside its own also names, whoever wrote that document and whether a hold covers
+    it."""
+    from server.erasure.store import steps_held
+
+    ch = _shared_world(tmp_path)
+    keys = asyncio.run(steps_held.release_keys(ORG, "team", _SHARED_RELEASED, ch=ch))  # type: ignore[arg-type]
+    assert [uri for _, uri in keys.filter.docs] == _SHARED_RELEASED
+    assert keys.originals == {} and keys.filter.blobs == ()
+
+
+# In team, where H-1 holds the source plans. ClickHouse stores bo's docs://owed under no
+# source tag, naming w: the head that brings it under the source is committed in
+# Postgres and not yet published, and names no original. ana's docs://mine, under no
+# hold, names w too, and ana has an upload record of w.
+_OWED_SAME_BYTES = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, version, ingested_at, user_id, blob_path)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://owed', 'Owed', [], 1, '2026-12-01 10:00:00', 'bo', '{_o("w")}'),
+  ('acme', 'team', 'docs://mine', 'Mine', [], 1, '2026-12-01 10:00:00', 'ana', '{_o("w")}')
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_release_keeps_what_a_version_stored_at_an_unpublished_held_heads_address_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document held only through a head committed in Postgres and not yet published
+    is not among the documents ClickHouse lists as held. A user's release runner keeps
+    out of its filter the original a version stored at that head's address names, though
+    another writer wrote that version and a released document of the user's names the
+    same bytes: the delete of the user's upload records under the filter takes none.
+    The hold and the stored versions are read from ClickHouse; the head Postgres holds
+    is a stand-in."""
+    from server.core import pg
+    from server.erasure.store import steps_held, steps_pg
+
+    ch = _held_and_uploads(tmp_path, _OWED_SAME_BYTES, _upload_records(("ana", "w")), _SOURCE_HOLD)
+
+    async def nothing(_sql: str, *_args: Any) -> list[dict[str, Any]]:
+        return []  # no mirror, and no delivery that names an original
+
+    async def owed_heads(org: str, namespaces: Any, tags: Any, *_a: Any, **_k: Any) -> Any:
+        assert (org, list(namespaces), list(tags)) == (ORG, ["team"], ["source:plans"])
+        head = {"namespace": "team", "source_uri": "docs://owed", "tags": ["source:plans"]}
+        answered = {"mine": True, "theirs": False, "users_delivery": False}
+        return [{**head, "blob_path": "", "artifact_sha256": "", **answered}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", nothing)
+    monkeypatch.setattr(steps_pg, "held_unpublished_heads", owed_heads)
+    keys = asyncio.run(
+        steps_held.release_keys(ORG, "team", ["docs://mine"], user_id="ana", ch=ch)  # type: ignore[arg-type]
+    )
+    assert [uri for _, uri in keys.filter.docs] == ["docs://mine"]
+    assert keys.originals == {}
+    assert _records_taken(ch, keys.filter) == []

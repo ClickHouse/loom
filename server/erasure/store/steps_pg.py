@@ -1184,16 +1184,19 @@ async def covered_heads(
 async def unsettled_originals_at(
     org: str, addresses: Sequence[tuple[str, str]]
 ) -> list[dict[str, Any]]:
-    """(namespace, sha) of the originals and artifacts that the deliveries not yet
-    settled at `addresses` (namespace, source_uri) name, any writer's: versions Postgres
-    holds that ClickHouse does not store yet. Beside a legal hold an erasure keeps them
-    at the address of a held head not yet published (`steps_held._stored_at`)."""
+    """(namespace, source_uri, sha) of the originals and artifacts that the deliveries
+    not yet settled at `addresses` (namespace, source_uri) name, any writer's: versions
+    Postgres holds that ClickHouse does not store yet. Beside a legal hold an erasure
+    keeps them at the address of a held head not yet published (`steps_held._stored_at`),
+    and a release runner leaves a document with one at its address to a later pass
+    (`steps_held.release_keys`)."""
     # No delivery holds an org, a namespace or an address Postgres cannot store.
     pairs = _storable_pairs(addresses)
     if not pg.enabled() or pg.unstorable(org) or not pairs[0]:
         return []
     rows = await pg.fetch(
-        f"SELECT DISTINCT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "SELECT DISTINCT namespace, source_uri, sha "
+        f"FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
         "WHERE org = $1 AND NOT settled AND (namespace, source_uri) IN "
         "(SELECT * FROM unnest($2::text[], $3::text[]))",
         org,

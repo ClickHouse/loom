@@ -1640,7 +1640,9 @@ async def record_held_waits(
     in_force_from: datetime | None = None,
 ) -> int:
     """The `erasure_hold_waits.record` step: one wait row per held document of the scope
-    that still holds a row in it, with the holds covering it, so the release leg finishes
+    (`held_scope`: one that still holds a row in it, and for a user's scope also one
+    that names an original of the user's upload records, whoever wrote it), with the
+    holds covering it, so the release leg finishes
     the erasure for it once they are released. A `waiting` row is written again above its
     version, and a `done` row stays done. `before`: a replay's bound, the second after
     the one its erasure completed in; a held head a delivery still owes is recorded only
