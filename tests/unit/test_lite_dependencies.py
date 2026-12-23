@@ -80,13 +80,19 @@ def test_pillow_source_is_scoped_to_the_local_embedder() -> None:
     )
 
 
+def _runs(job: dict[str, Any]) -> list[str]:
+    return [str(s.get("run", "")) for s in job.get("steps", [])]
+
+
 def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first() -> None:
     """The lock builds Pillow from source for this extra: on a runner without the JPEG and
     zlib headers the install fails before a test runs."""
     # The Debian packages the build compiles against (docs/development/local-development.md).
     headers = {"libjpeg-dev", "zlib1g-dev"}
-    # The extra as an option of `uv sync`, among all of them, and in a requirement's brackets.
-    extra = re.compile(r"--extra[ =]local-embedder|--all-extras|\[[^]\n]*local-embedder[^]\n]*\]")
+    # The extra by name, with every extra, and in a requirement's brackets.
+    extra = re.compile(
+        r"--extra[ =]local-embedder|--all-extras|[\w.]\[[\w, -]*local-embedder[\w, -]*\]"
+    )
     installing, unprepared = [], []
     for workflow in sorted((paths.REPO_ROOT / ".github/workflows").glob("*.yml")):
         for name, job in yaml.safe_load(workflow.read_text())["jobs"].items():
@@ -168,10 +174,6 @@ def test_manual_lite_integration_only_needs_the_engine(
     assert lite_engine.main([""]) == 0
     assert lite_engine.main(["--release"]) == 1
     assert output.read_text().split()[-2:] == ["published=unknown"] * 2
-
-
-def _runs(job: dict[str, Any]) -> list[str]:
-    return [str(s.get("run", "")) for s in job.get("steps", [])]
 
 
 def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships() -> None:
