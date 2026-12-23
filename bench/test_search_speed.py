@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 import random
 import socket
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from bench import search_speed
@@ -25,8 +27,8 @@ from bench.search_speed import (
     stage_ms,
     statements,
 )
+from bench.test_scale_load import _LocalCH
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import ddl, view
 
 needs_local = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse-local")
 
@@ -47,35 +49,21 @@ def test_stage_ms_reads_the_retrieval_work_clock() -> None:
     assert stage_ms({}) == {}
 
 
-class _Local:
-    """A client over clickhouse-local with the tables a load writes, kept under `path`."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        tables = [ddl("memory"), ddl("memory_versions"), view("memory_versions_mv")]
-        clickhouse_local.run([*clickhouse_local.EMBEDDINGS, *tables], "SELECT 1", path=path)
-
-    def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
-        clickhouse_local.run([sql], "SELECT 1", path=self.path)
-
-    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
-        rows = clickhouse_local.run([], sql, parameters, path=self.path)
-        return SimpleNamespace(result_rows=[list(r.values()) for r in rows])
-
-    def rows(self, sql: str) -> list[dict[str, Any]]:
-        return clickhouse_local.run([], sql, path=self.path)
+def _rows(ch: _LocalCH, sql: str) -> list[dict[str, Any]]:
+    return clickhouse_local.run([], sql, path=ch.path)
 
 
 @needs_local
 def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: Path) -> None:
-    ch = _Local(tmp_path / "ch")
+    ch = _LocalCH(tmp_path / "ch")
 
     load(argparse.Namespace(sizes="4,6", batch=4), ch=ch)
 
-    keys = ch.rows(
+    keys = _rows(
+        ch,
         "SELECT namespace, count() AS n, uniqExact(memory_key) AS keys, "
         "uniqExact(memory_id) AS ids FROM loom.memory_versions GROUP BY namespace "
-        "ORDER BY namespace"
+        "ORDER BY namespace",
     )
     assert [(k["namespace"], int(k["keys"]), int(k["ids"])) for k in keys] == [
         ("speed-4", 4, 4),
@@ -84,17 +72,19 @@ def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: P
     # Every version a key has, 1 to 4 of them, not one each.
     assert all(int(k["n"]) > int(k["keys"]) for k in keys)
     # The same key number in two namespaces is two memories.
-    (shared,) = ch.rows(
+    (shared,) = _rows(
+        ch,
         "SELECT count() AS n FROM (SELECT memory_id FROM loom.memory_versions "
-        "GROUP BY memory_id HAVING uniqExact(namespace) > 1)"
+        "GROUP BY memory_id HAVING uniqExact(namespace) > 1)",
     )
     assert int(shared["n"]) == 0
-    vectors = ch.rows(
+    vectors = _rows(
+        ch,
         "SELECT e.version AS version, arrayUniq(e.embedding) AS distinct_values, "
         "e.embedding = e.memory_key_embedding AS same, "
         "length(e.memory_key_embedding) AS key_width, v.head AS head "
         "FROM loom.memory_embeddings AS e JOIN (SELECT namespace, memory_key, max(version) "
-        "AS head FROM loom.memory_versions GROUP BY ALL) AS v USING (namespace, memory_key)"
+        "AS head FROM loom.memory_versions GROUP BY ALL) AS v USING (namespace, memory_key)",
     )
     assert len(vectors) == 10
     for v in vectors:
@@ -103,7 +93,7 @@ def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: P
         assert int(v["version"]) == int(v["head"])
         assert int(v["distinct_values"]) > 1000 and not int(v["same"])
         assert int(v["key_width"]) == 3072
-    (distinct,) = ch.rows("SELECT uniqExact(embedding) AS n FROM loom.memory_embeddings")
+    (distinct,) = _rows(ch, "SELECT uniqExact(embedding) AS n FROM loom.memory_embeddings")
     assert int(distinct["n"]) == 10
 
 
@@ -111,7 +101,7 @@ def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: P
 def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path) -> None:
     """Two statements of one request that overlap by a fraction of a millisecond are one
     round of the chain; a start row and another op's statement are not counted."""
-    ch = _Local(tmp_path / "ch")
+    ch = _LocalCH(tmp_path / "ch")
     ch.command(
         "CREATE TABLE qlog (type String, event_date Date, log_comment String, "
         "query_start_time_microseconds DateTime64(6), event_time_microseconds DateTime64(6)) "
@@ -172,7 +162,31 @@ def test_report_names_the_build_the_paired_difference_and_the_tail() -> None:
         "| serial depth | 12.0 | 13.0 |",
         "| stage vector_legs ms | 50.0 | 70.0 |",
         "| stage embed ms | 5.0 | 7.0 |",
+        "",
+        # Two differences bound their median on neither side.
+        "The paired median's 95% interval: -inf to inf ms.",
     ]
+
+
+@pytest.mark.parametrize(("n", "tail"), [(200, "max"), (563, "p99")])
+def test_report_shows_the_slowest_request_until_a_p99_is_bounded(n: int, tail: str) -> None:
+    walls = [float(i) for i in range(1, n + 1)]
+    t = Timings(build="aaa", walls=walls)
+
+    lines = report("memory.search", {"http://a": t}).splitlines()
+
+    assert lines[2] == f"| | p50 | {tail} |"
+    high = walls[-1] if tail == "max" else walls[math.ceil(0.99 * n) - 1]
+    assert lines[4] == f"| wall ms | {walls[math.ceil(n / 2) - 1]:.1f} | {high:.1f} |"
+
+
+def test_report_names_a_query_log_that_holds_none_of_the_requests() -> None:
+    t = Timings(build="aaa", walls=[10.0], unlogged="localhost:8123")
+
+    lines = report("memory.get", {"http://a": t}).splitlines()
+
+    assert "No statement of these requests is in the query log of localhost:8123." in lines
+    assert not any(line.startswith("| statements") for line in lines)
 
 
 def test_payloads_read_as_a_measurement_reader() -> None:
@@ -223,24 +237,79 @@ async def test_the_proxy_delays_a_new_connection_and_each_round_trip() -> None:
     proxy = asyncio.create_task(
         search_speed._serve_proxy(listen, f"127.0.0.1:{target_port}", 60.0, 300.0)
     )
+    took = []
     try:
-        for _ in range(50):
-            try:
-                reader, writer = await asyncio.open_connection("127.0.0.1", listen)
-                break
-            except OSError:
-                await asyncio.sleep(0.02)
-        took = []
-        for message in (b"one", b"two"):
-            t0 = time.perf_counter()
-            writer.write(message)
-            await writer.drain()
-            assert await reader.readexactly(len(message)) == message
-            took.append(time.perf_counter() - t0)
-        writer.close()
+        async with asyncio.timeout(5):
+            while True:
+                try:
+                    reader, writer = await asyncio.open_connection("127.0.0.1", listen)
+                    break
+                except OSError:
+                    await asyncio.sleep(0.02)
+            for message in (b"one", b"two"):
+                t0 = time.perf_counter()
+                writer.write(message)
+                await writer.drain()
+                assert await reader.readexactly(len(message)) == message
+                took.append(time.perf_counter() - t0)
+            writer.close()
+            await writer.wait_closed()
     finally:
         proxy.cancel()
+        await asyncio.gather(proxy, return_exceptions=True)
         target.close()
+        await target.wait_closed()
 
     assert took[0] >= 0.36
     assert 0.06 <= took[1] < 0.3
+
+
+def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The warm requests are dropped, every server answers every measured request, and each
+    server keeps its own build, request ids and stage clocks in request order."""
+    seen: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"build_commit": f"build-{host}"})
+        seen.append((host, request.read().decode()))
+        n = sum(1 for h, _ in seen if h == host)
+        stages = {"embed": float(n)}
+        return httpx.Response(
+            200,
+            json={"retrieval_work": {"stage_ms": stages}},
+            headers={"x-request-id": f"{host}-{n}"},
+        )
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        search_speed.httpx,
+        "Client",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    args = argparse.Namespace(
+        op="memory.search",
+        org="o",
+        namespace="n",
+        agent="a",
+        top_k=10,
+        keys=10,
+        extra="",
+        n=3,
+        warm=2,
+        seed=7,
+        env="",
+        base_url=["http://a", "http://b"],
+    )
+
+    out = search_speed._measure(args)
+
+    assert [t.build for t in out.values()] == ["build-a", "build-b"]
+    # Five requests each, the first two warm: the same five bodies reached both servers.
+    assert [b for h, b in seen if h == "a"] == [b for h, b in seen if h == "b"]
+    assert len(seen) == 10
+    for host, t in zip("ab", out.values(), strict=True):
+        assert t.request_ids == [f"{host}-3", f"{host}-4", f"{host}-5"]
+        assert t.stages == {"embed": [3.0, 4.0, 5.0]}
+        assert len(t.walls) == 3 and not t.statements

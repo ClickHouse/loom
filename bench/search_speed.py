@@ -8,32 +8,36 @@ versions and two random vectors each, as `bench/scale_load.py` shapes them, unde
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load --sizes 10000,80000,340000
 
-`proxy` puts a network round trip in front of that ClickHouse: each request and each
-response waits `--rtt-ms / 2` before its first byte goes on, and a new connection waits
-`--connect-ms` (a TLS handshake) before its first byte. The event loop sleeps whole
-milliseconds, so each half is rounded up to one: model a round trip of 2 ms or more. Point a
-server's `LOOM_CH_PORT` at `--listen`:
+`proxy` puts a network round trip in front of that ClickHouse: each request waits `--rtt-ms`
+before its first byte goes on, and a new connection waits `--connect-ms` (TCP and TLS)
+before its first byte. The event loop sleeps whole milliseconds, so a fraction rounds up.
+The defaults, 3 ms and 25 ms, model a ClickHouse Cloud service as measured from a host in
+its region: a `SELECT 1` on an open connection took 3.9 ms there against 1.2 ms on a local
+server, and a new connection 25 ms before its first byte. Point a server's `LOOM_CH_PORT` at
+`--listen`:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \\
-        --target 127.0.0.1:18471 --rtt-ms 2 --connect-ms 40
+        --target 127.0.0.1:18471
 
-`measure` sends the same requests to each `--base-url` in turn, in a shuffled order per
-request, as the measurement reader `latency-bench`, which no served row or recall credit
-follows. It prints, per server: the build that answered, the client wall and its paired
-difference from the first server, each stage `retrieval_work.stage_ms` reports at p50 and
-p99, and the ClickHouse statements each request sent (`system.query_log` of the ClickHouse
-`--env` names, joined by the `x-request-id` its answer carries) with the longest chain of
-them that ran one after another:
+`measure` sends `--warm` requests (5) to each server and drops them, then sends the same
+requests to each `--base-url` in turn, in a shuffled order per request, as the measurement
+reader `latency-bench`, which no served row or recall credit follows. It prints, per server:
+the build that answered (`LOOM_BUILD_COMMIT`), the client wall, its paired difference from
+the first server with the 95% interval of that difference's median, each stage
+`retrieval_work.stage_ms` reports, and the ClickHouse statements each request sent
+(`system.query_log` of the ClickHouse `--env` names, joined by the `x-request-id` its answer
+carries) with the longest chain of them that ran one after another:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \\
         --namespace speed-80000 --n 60 \\
         --base-url http://127.0.0.1:7872 --base-url http://127.0.0.1:7871
 
-Run each server from its own checkout with its `LOOM_CH_PORT` on the proxy and
-`LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off LOOM_EMBEDDING_MODEL=fake-ngram-3072
-LOOM_EMBEDDING_DIM=3072`, so the clocks measure Loom's own time on the loaded vectors, and
-warm each with a few requests first (`--warm`). Below 563 requests a server's p99 is its
-slowest request (`scale_load.bounded_samples`), and the report names it `max`.
+Run each server from its own checkout with its `LOOM_CH_PORT` on the proxy,
+`LOOM_BUILD_COMMIT` set to its commit and `LOOM_AUTH_REQUIRED=false
+LOOM_BACKGROUND_WORKERS=off LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072`, so
+the clocks measure Loom's own time on the loaded vectors. Each value is shown at p50 and at
+p99, or at its maximum when fewer than 563 requests leave the p99's 95% interval unbounded
+above (`scale_load.bounded_samples`).
 """
 
 from __future__ import annotations
@@ -57,9 +61,11 @@ from bench.scale_load import (
     _pct,
     bounded_samples,
     ch_client,
+    ch_kwargs,
     flush_logs,
     harness_env,
     own_stores,
+    quantile_ci,
 )
 
 ORG = "scale-speed"
@@ -111,10 +117,7 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
 
 # A key vector of its own for every row, as a memory written with a key carries: the
 # expression text differs from `RANDOM_VECTOR`'s, so ClickHouse draws it apart.
-KEY_VECTOR = (
-    "arrayMap(j -> toBFloat16(randNormal(0, 1, cityHash64(memory_key, j, 'key'))), "
-    f"range({EMBED_DIM}))"
-)
+KEY_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j, 'key'))), range({EMBED_DIM}))"
 
 
 def load(args: argparse.Namespace, ch: Any = None) -> None:
@@ -138,8 +141,8 @@ def load(args: argparse.Namespace, ch: Any = None) -> None:
 
 @dataclass
 class _Link:
-    """One proxied connection: which side spoke last, so each request and each answer waits
-    half a round trip once, before its first byte."""
+    """One proxied connection: which side spoke last, so a request waits the round trip
+    once, before its first byte, however many reads carry it."""
 
     last: str = ""
 
@@ -149,13 +152,14 @@ async def _pipe(
     writer: asyncio.StreamWriter,
     link: _Link,
     side: str,
-    half_rtt_s: float,
+    wait_s: float,
 ) -> None:
     try:
         while data := await reader.read(65536):
             if link.last != side:
                 link.last = side
-                await asyncio.sleep(half_rtt_s)
+                if wait_s:
+                    await asyncio.sleep(wait_s)
             writer.write(data)
             await writer.drain()
     except ConnectionError:
@@ -165,16 +169,17 @@ async def _pipe(
 
 
 async def _serve_proxy(listen: int, target: str, rtt_ms: float, connect_ms: float) -> None:
+    """The whole round trip is spent before the request goes on: an answer starts as late
+    as with half of it each way, and a whole number of milliseconds stays whole."""
     host, port = target.rsplit(":", 1)
-    half_rtt_s = rtt_ms / 2000
 
     async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
         await asyncio.sleep(connect_ms / 1000)
         server_r, server_w = await asyncio.open_connection(host, int(port))
         link = _Link()
         await asyncio.gather(
-            _pipe(client_r, server_w, link, "request", half_rtt_s),
-            _pipe(server_r, client_w, link, "answer", half_rtt_s),
+            _pipe(client_r, server_w, link, "request", rtt_ms / 1000),
+            _pipe(server_r, client_w, link, "answer", 0.0),
         )
 
     server = await asyncio.start_server(handle, "127.0.0.1", listen)
@@ -197,14 +202,16 @@ class Timings:
     statements: list[int] = field(default_factory=list)
     depths: list[int] = field(default_factory=list)
     request_ids: list[str] = field(default_factory=list)
+    # The ClickHouse whose query log holds none of these requests' statements: `--env` names
+    # another one than the servers read, or the op sent none there.
+    unlogged: str = ""
 
 
 def payload(op: str, args: argparse.Namespace, query: str, rnd: random.Random) -> dict[str, Any]:
     base: dict[str, Any] = {"org": args.org, "namespace": args.namespace, "consumer": CONSUMER}
     if op == "memory.search":
-        base |= measurement_fields(op)
-        base |= {"agent": args.agent, "query": query, "top_k": args.top_k}
-        base["namespace_scope"] = "this"
+        search = {"agent": args.agent, "query": query, "top_k": args.top_k}
+        base |= measurement_fields(op) | search | {"namespace_scope": "this"}
     elif op == "context.pack":
         base |= {"agent": args.agent, "query": query}
     elif op == "memory.get":
@@ -264,9 +271,13 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
                 for stage, ms in stage_ms(answer.json()).items():
                     t.stages.setdefault(stage, []).append(ms)
     if args.env:
-        ch = ch_client(harness_env(args.env))
+        env = harness_env(args.env)
+        ch = ch_client(env)
         for t in out.values():
             spans = statements(ch, args.op, t.request_ids)
+            if not spans:
+                t.unlogged = "{host}:{port}".format(**ch_kwargs(env))
+                continue
             t.statements = [len(spans.get(r, [])) for r in t.request_ids]
             t.depths = [serial_depth(spans.get(r, [])) for r in t.request_ids]
     return out
@@ -278,14 +289,15 @@ def report(op: str, results: dict[str, Timings]) -> str:
     lines: list[str] = []
     first = next(iter(results.values()), None)
     for url, t in results.items():
-        tail = "p99" if len(t.walls) >= bounded_samples(0.99) else "max"
+        high = 0.99 if len(t.walls) >= bounded_samples(0.99) else 1.0
         lines += [
             f"{op} at {url}, build {t.build or 'unknown'}, {len(t.walls)} requests",
             "",
-            f"| | p50 | {tail} |",
+            f"| | p50 | {'p99' if high < 1 else 'max'} |",
             "|---|---|---|",
         ]
         rows = [("wall ms", t.walls)]
+        paired: list[float] = []
         if first is not None and t is not first:
             paired = [b - a for a, b in zip(first.walls, t.walls, strict=True)]
             rows += [("wall minus the first server's ms", paired)]
@@ -295,7 +307,12 @@ def report(op: str, results: dict[str, Timings]) -> str:
         busiest = sorted(t.stages.items(), key=lambda kv: -_pct(kv[1], 0.5))
         rows += [(f"stage {name} ms", values) for name, values in busiest]
         for name, values in rows:
-            lines.append(f"| {name} | {_pct(values, 0.5):.1f} | {_pct(values, 0.99):.1f} |")
+            lines.append(f"| {name} | {_pct(values, 0.5):.1f} | {_pct(values, high):.1f} |")
+        if paired:
+            low, _, top = quantile_ci(paired, 0.5)
+            lines += ["", f"The paired median's 95% interval: {low:.1f} to {top:.1f} ms."]
+        if t.unlogged:
+            lines += ["", f"No statement of these requests is in the query log of {t.unlogged}."]
         lines.append("")
     return "\n".join(lines)
 
@@ -315,8 +332,8 @@ def main(argv: list[str] | None = None) -> None:
     px = sub.add_parser("proxy", help="a round trip in front of a ClickHouse")
     px.add_argument("--listen", type=int, required=True)
     px.add_argument("--target", required=True, help="host:port of the ClickHouse HTTP port")
-    px.add_argument("--rtt-ms", type=float, default=2.0)
-    px.add_argument("--connect-ms", type=float, default=40.0)
+    px.add_argument("--rtt-ms", type=float, default=3.0)
+    px.add_argument("--connect-ms", type=float, default=25.0)
     px.set_defaults(fn=proxy)
     me = sub.add_parser("measure", help="paired requests to each server")
     me.add_argument("--base-url", action="append", required=True)

@@ -212,11 +212,14 @@ async def own_pg_stores(pg: Any) -> None:
 
 
 # A random unit-variance vector of each key, every element drawn on its own. `randNormal`'s
-# last argument is ignored: naming the row's key and the element there makes ClickHouse draw
-# for each of them, where `range` alone is one constant array, drawn once for a whole block.
-RANDOM_VECTOR = (
-    f"arrayMap(j -> toBFloat16(randNormal(0, 1, cityHash64(memory_key, j))), range({EMBED_DIM}))"
-)
+# last argument is ignored: naming the key's number `n` and the element there makes
+# ClickHouse draw for each of them, where `range` alone is one constant array, drawn once
+# for a whole block. The key's number, not its name: the lambda copies what it names once
+# per element.
+RANDOM_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j))), range({EMBED_DIM}))"
+# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory, and
+# 8,192 rows keep a load with two random vectors a key under 1 GiB.
+_VECTOR_BLOCK_ROWS = 8192
 # The same constant key vector for every key.
 CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
 
@@ -263,7 +266,7 @@ def _insert_keys(
             lower(hex(SHA256(concat('"', text, '"'))))
         FROM ({keys})
         """,
-        settings={"max_insert_threads": 8, "max_threads": 16},
+        settings={"max_insert_threads": 8, "max_threads": 16, "max_block_size": _VECTOR_BLOCK_ROWS},
     )
 
 

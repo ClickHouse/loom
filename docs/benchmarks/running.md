@@ -1349,29 +1349,35 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
   --concurrency 8 --search-queries 100 --out /tmp/locomo_latency.csv
 ```
 
+`memory.set` and `knowledge.add` load runs write into a fresh `bench-…` namespace and leave
+the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
+and assigned traffic class; exit 0 means at least one call succeeded.
+
 `bench/search_speed.py` compares builds on the same data, offline: `load` writes memory
 namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `proxy` adds a
-network round trip in front of it (each direction's wait rounded up to a whole millisecond),
-and `measure` sends the same requests to each server as the measurement reader
-`latency-bench` and prints the build that answered, each stage's p50 and p99, the wall's
-paired difference from the first server, and the statements a request sent with how many of
-them ran one after another. Run each server from its own checkout, with its `LOOM_CH_PORT`
-on the proxy:
+network round trip in front of it (by default 3 ms a request and 25 ms a new connection, as
+measured against a ClickHouse Cloud service from its region), and `measure` sends the same
+requests to each server as the measurement reader `latency-bench`. It prints the build that
+answered, each stage at p50 and at p99 (the maximum below 563 requests), the wall's paired
+difference from the first server with the 95% interval of its median, and the statements a
+request sent with how many of them ran one after another. With the harness ClickHouse on
+port 18471, start each server from its own checkout on a port of its own, with its
+`LOOM_CH_PORT` on the proxy:
 
 ```bash
-export LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
-    LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
+export LOOM_CH_PORT=18471   # load and measure read the harness ClickHouse
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
-    --target 127.0.0.1:18471
+    --target 127.0.0.1:18471 &
+# in each checkout, on 7871 and on 7872:
+LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) \
+    LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
+    LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 \
+    .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7871 --loop asyncio &
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
     --namespace speed-80000 --base-url http://127.0.0.1:7872 \
     --base-url http://127.0.0.1:7871
 ```
-
-`memory.set` and `knowledge.add` load runs write into a fresh `bench-…` namespace and leave
-the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
-and assigned traffic class; exit 0 means at least one call succeeded.
 
 ### Documents load mix
 

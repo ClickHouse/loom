@@ -303,9 +303,11 @@ jobs:
 
   unit-coverage:
     name: pytest unit coverage, floors and bench
-    needs: [validate-ref, unit]
+    needs: [validate-ref, clickhouse, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,6 +343,14 @@ jobs:
       # and supervisor modules (tests/inventory/coverage_floors.toml).
       - name: branch-coverage floors
         run: python -m tests.inventory.coverage_floors coverage.json
+      # The clickhouse binary, as clickhouse-local, for the harness tests that run their
+      # load and query-log SQL; the run's release, as in the unit job.
+      - name: Install the clickhouse binary
+        run: |
+          id=$(docker create "$LOOM_CLICKHOUSE_IMAGE")
+          sudo docker cp -L "$id:/usr/bin/clickhouse" /usr/local/bin/clickhouse
+          docker rm "$id" >/dev/null
+          clickhouse local --query "SELECT version()"
       # The published benchmark harnesses' scoring and dataset readers.
       - name: pytest bench harnesses
         run: pytest bench -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
