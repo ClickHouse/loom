@@ -8,9 +8,10 @@ worker an operator runs `scripts/scip_harness/run_python_delta.sh` against
 the server with a writer token by hand. For a repository entry whose
 `scip_producer` is "python" (explicit, or inferred from its manifests) this
 worker compares `git_head` with `scip_commit_py` and,
-when the head has moved, runs scip-python and converts the index to a delta
-bounded to the Python files the window touched (a first run indexes the
-whole tree) in DELTA_OUT mode, then applies it in process — the TypeScript
+when the head has moved, runs scip-python over the Python files the window
+touched and the files they import (a first run indexes the whole tree),
+converts the index to a delta of the touched files in DELTA_OUT mode, then
+applies it in process — the TypeScript
 worker's shape without an install step: scip-python reads
 the repository's own modules from the tree and third-party packages from an
 environment file the operator may leave empty.

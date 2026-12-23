@@ -912,6 +912,16 @@ fails with one of node's or V8's out-of-memory messages, the harness ends its ou
 that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and inside the
 sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 
+**Python deltas.** A Python delta does not index the whole tree. The harness writes a
+temporary `scip-pyrightconfig.json`, which scip-python reads before `pyrightconfig.json`:
+the checkout's `pyrightconfig.json` with `include` set to the window's changed `.py` files.
+scip-python indexes those and the files of the tree they import, and no other, so a pass's
+memory and time follow the window and its imports rather than the size of the tree. The file is removed when the pass ends, and a pass
+removes one a killed pass left behind before it indexes. A first run indexes the whole
+tree, and so does a delta when the checkout has its own `scip-pyrightconfig.json`, or a
+`pyrightconfig.json` that names an `include` or is not plain JSON, since a list of changed
+files cannot stand in for what that config selects.
+
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
 before the pass's deadline. The first entry of a pass always runs. When a later one's last

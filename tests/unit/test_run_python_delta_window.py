@@ -1,0 +1,205 @@
+"""run_python_delta.sh narrows a delta with a base to its window: scip-python reads a
+scip-pyrightconfig.json that is the checkout's pyrightconfig.json with `include` set to
+the window's changed .py files, and the file is gone when the pass ends, failed or not. A
+first run reads the whole tree, as does a delta whose checkout has a config that selects
+the files itself. A window config a killed pass left behind is removed before the next
+pass indexes."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
+_WINDOW_CONFIG = "scip-pyrightconfig.json"
+
+# the stub indexer keeps the window config it was given and writes an empty index
+_INDEXER = """#!/usr/bin/env bash
+echo ran >>"$CALLS"
+if [[ -f scip-pyrightconfig.json ]]; then cp scip-pyrightconfig.json "$SEEN"; fi
+while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
+exit "${INDEXER_EXIT:-0}"
+"""
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _commit(repo: Path, msg: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _window_config(text: str) -> dict:
+    """The window config as pyright reads it: the harness's comment line, then JSON."""
+    first, _, rest = text.partition("\n")
+    assert first.startswith("//")
+    return json.loads(rest)
+
+
+class _Tree:
+    """A checkout with src/a.py, src/b.py and src/c.py, the harness in the worker's mode
+    and the stub indexer."""
+
+    def __init__(self, tmp_path: Path, files: dict[str, str] | None = None) -> None:
+        self.tmp = tmp_path
+        self.repo = tmp_path / "repo"
+        (self.repo / "src").mkdir(parents=True)
+        for name in ("a", "b", "c"):
+            (self.repo / "src" / f"{name}.py").write_text(f"x_{name} = 1\n")
+        for rel, text in (files or {}).items():
+            (self.repo / rel).write_text(text)
+        _git(tmp_path, "init", "-q", str(self.repo))
+        self.base = _commit(self.repo, "init")
+        indexer = tmp_path / "scip-python"
+        indexer.write_text(_INDEXER)
+        indexer.chmod(0o755)
+        self.calls = tmp_path / "calls"
+        self.seen = tmp_path / "seen.json"
+        self.delta = tmp_path / "delta.json"
+        self.env = {
+            **os.environ,
+            "CALLS": str(self.calls),
+            "SEEN": str(self.seen),
+            "DELTA_OUT": str(self.delta),
+            "PYTHON": sys.executable,
+            "SCIP_PYTHON": str(indexer),
+        }
+
+    def run(self, base: str, head: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(_HARNESS / "run_python_delta.sh"), str(self.repo), base, head],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @property
+    def indexed(self) -> bool:
+        return self.calls.exists()
+
+    @property
+    def left_behind(self) -> bool:
+        return (self.repo / _WINDOW_CONFIG).exists()
+
+
+@pytest.mark.parametrize(
+    "own",
+    [None, '{"exclude": ["build"], "extraPaths": ["lib"]}'],
+    ids=["harness's pyrightconfig", "checkout's pyrightconfig"],
+)
+def test_a_delta_reads_the_windows_changed_files_and_removes_the_config(
+    tmp_path: Path, own: str | None
+) -> None:
+    t = _Tree(tmp_path, {"pyrightconfig.json": own} if own else None)
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    (t.repo / "src" / "d.py").write_text("from src.a import x_a\n")
+    (t.repo / "src" / "c.py").unlink()
+    (t.repo / "README.md").write_text("docs\n")
+    done = t.run(t.base, _commit(t.repo, "edit a, add d, delete c"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert t.indexed and t.seen.exists()
+    # every setting of the config scip-python would read, `include` the window's .py files
+    pyright = json.loads((t.repo / "pyrightconfig.json").read_text())
+    assert "include" not in pyright
+    assert _window_config(t.seen.read_text()) == {**pyright, "include": ["src/a.py", "src/d.py"]}
+    assert not t.left_behind
+    delta = json.loads(t.delta.read_text())
+    assert delta["base"] == t.base and delta["deleted_files"] == ["src/c.py"]
+
+
+def test_a_failed_delta_removes_the_config_too(tmp_path: Path) -> None:
+    t = _Tree(tmp_path)
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    done = t.run(t.base, _commit(t.repo, "edit a"), INDEXER_EXIT="1")
+    assert done.returncode == 1
+    assert _window_config(t.seen.read_text())["include"] == ["src/a.py"]
+    assert not t.left_behind and not t.delta.exists()
+
+
+def test_a_first_run_reads_the_whole_tree(tmp_path: Path) -> None:
+    t = _Tree(tmp_path)
+    done = t.run("--full", t.base)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert t.indexed and not t.seen.exists() and not t.left_behind
+
+
+@pytest.mark.parametrize("first_run", [True, False], ids=["first run", "delta"])
+def test_a_window_config_a_killed_pass_left_is_removed_before_indexing(
+    tmp_path: Path, first_run: bool
+) -> None:
+    """Read by the next pass, it would narrow that pass to the killed pass's window: a
+    first run to those files alone."""
+    t = _Tree(tmp_path)
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    head = _commit(t.repo, "edit a")
+    assert t.run(t.base, head).returncode == 0
+    # what a pass over another window wrote, as a pass killed before its exit hook leaves it
+    (t.repo / _WINDOW_CONFIG).write_text(t.seen.read_text().replace("src/a.py", "src/b.py"))
+    t.seen.unlink()
+    done = t.run("--full" if first_run else t.base, head)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not t.left_behind
+    if first_run:
+        assert not t.seen.exists()
+    else:
+        assert _window_config(t.seen.read_text())["include"] == ["src/a.py"]
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (_WINDOW_CONFIG, '{"exclude": ["build"]}\n'),
+        ("pyrightconfig.json", '{"include": ["src"]}\n'),
+        ("pyrightconfig.json", '// the checkout\'s settings\n{"exclude": ["build"]}\n'),
+    ],
+    ids=["own scip-pyrightconfig", "own include", "not plain JSON"],
+)
+def test_a_delta_whose_checkout_selects_its_files_reads_the_whole_tree(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    """A list of changed files cannot stand in for what the checkout's config selects:
+    the pass reads its config untouched, as a first run does."""
+    t = _Tree(tmp_path, {name: text})
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    done = t.run(t.base, _commit(t.repo, "edit a"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "indexing the whole tree" in done.stdout
+    assert t.indexed and (t.repo / name).read_text() == text
+    if name == _WINDOW_CONFIG:
+        assert t.seen.read_text() == text
+    else:
+        assert not t.seen.exists() and not t.left_behind
+
+
+def test_a_delete_only_window_writes_the_empty_index_and_no_config(tmp_path: Path) -> None:
+    t = _Tree(tmp_path)
+    (t.repo / "src" / "c.py").unlink()
+    done = t.run(t.base, _commit(t.repo, "delete c"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not t.indexed and not t.left_behind
+    delta = json.loads(t.delta.read_text())
+    assert delta["files"] == [] and delta["deleted_files"] == ["src/c.py"]
+
+
+def test_a_link_at_the_window_configs_name_is_left_alone(tmp_path: Path) -> None:
+    """The repository names what is at the name: a link to a file yet to exist is the
+    checkout's own config, and nothing is written through it."""
+    t = _Tree(tmp_path)
+    outside = tmp_path / "outside.json"
+    (t.repo / _WINDOW_CONFIG).symlink_to(outside)
+    (t.repo / "src" / "a.py").write_text("x_a = 2\n")
+    done = t.run(t.base, _commit(t.repo, "edit a beside a link"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "indexing the whole tree" in done.stdout
+    assert t.indexed and not outside.exists() and (t.repo / _WINDOW_CONFIG).is_symlink()
