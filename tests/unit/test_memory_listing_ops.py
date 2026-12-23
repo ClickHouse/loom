@@ -115,7 +115,7 @@ async def test_learnings_quality_without_a_namespace_sees_only_member_namespaces
 ) -> None:
     fake = ch({"loom.learnings_queue": [_QUALITY_ROW]})
 
-    async def _mine(org: str) -> set[str]:
+    async def _mine(org: str, **_: Any) -> set[str]:
         return {"ns", "other"}
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", _mine)
@@ -133,7 +133,7 @@ async def test_learnings_quality_with_no_member_namespace_reads_nothing(
 ) -> None:
     fake = ch({"loom.learnings_queue": [_QUALITY_ROW]})
 
-    async def _none(org: str) -> set[str]:
+    async def _none(org: str, **_: Any) -> set[str]:
         return set()
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", _none)

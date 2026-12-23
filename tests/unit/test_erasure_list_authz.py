@@ -8,6 +8,7 @@ must short-circuit on the wildcard rather than narrow to an empty set). CH-free.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -48,7 +49,7 @@ async def test_wildcard_token_gets_org_wide_view(monkeypatch) -> None:
         ctx, "current_auth", lambda: _auth("svc", ("*",), (Role.ADMIN, Role.WRITER))
     )
 
-    async def _mine(org, subject=None):  # pragma: no cover - wildcard shouldn't call it
+    async def _mine(org, subject=None, **_k):  # pragma: no cover - wildcard shouldn't call it
         raise AssertionError("wildcard token must not be narrowed via resolve_my_namespaces")
 
     monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
@@ -71,7 +72,7 @@ async def test_non_admin_with_no_namespaces_is_empty(monkeypatch) -> None:
 
     monkeypatch.setattr(ctx, "current_auth", lambda: _auth("bob", ("bobs-ns",), (Role.VIEWER,)))
 
-    async def _mine(org, subject=None):
+    async def _mine(org, subject=None, **_k):
         return []
 
     monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
@@ -110,7 +111,7 @@ async def _list(monkeypatch, auth, *, hidden=(), mine=()):
     async def _hidden(org):
         return list(hidden)
 
-    async def _mine(org, subject=None):
+    async def _mine(org, subject=None, **_k):
         return list(mine)
 
     monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
@@ -179,18 +180,35 @@ _SAGAS = [
 ]
 
 
+async def _rows_listed(scope, sagas) -> list[str]:
+    """The scope values of `sagas`, (scope_type, scope_value, requester) rows, that
+    `_list_scope`'s answer `scope` lists, run on clickhouse-local; none for None."""
+    from tests.unit.clickhouse_local import LocalCH
+
+    if scope is None:
+        return []
+    where, params = scope
+    rows = await LocalCH().query_all(
+        "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
+        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
+        " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
+        f" WHERE 1 {where}",
+        {**params, "sagas": list(sagas)},
+    )
+    return sorted(r["scope_value"] for r in rows)
+
+
 async def _listed(monkeypatch, auth, *, hidden=(), member=(), sagas=None) -> list[str]:
     """The scope values of `sagas` (`_SAGAS` by default) that `auth`'s erasure.list rows
     keep."""
     import server.auth.context as ctx
     from server.auth import sharing
     from server.erasure.app import handlers as h
-    from tests.unit.clickhouse_local import LocalCH
 
     async def _hidden(org):
         return list(hidden)
 
-    async def _member(org):
+    async def _member(org, **_k):
         return list(member)
 
     async def _readable(auth, org):
@@ -200,15 +218,7 @@ async def _listed(monkeypatch, auth, *, hidden=(), member=(), sagas=None) -> lis
     monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
     monkeypatch.setattr(ctx, "rollup_member_namespaces", _member)
     monkeypatch.setattr(sharing, "readable", _readable)
-    where, params = await h._list_scope("dev")
-    rows = await LocalCH().query_all(
-        "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
-        " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
-        f" WHERE 1 {where}",
-        {**params, "sagas": sagas or _SAGAS},
-    )
-    return sorted(r["scope_value"] for r in rows)
+    return await _rows_listed(await h._list_scope("dev"), sagas or _SAGAS)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -675,7 +685,7 @@ async def test_a_person_list_reads_the_admin_namespaces_once(monkeypatch) -> Non
 
     monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ana", ("eng",), (Role.ADMIN,)))
 
-    async def _members(org):
+    async def _members(org, **_k):
         return ["eng"]
 
     async def _hidden(org):
@@ -683,7 +693,7 @@ async def test_a_person_list_reads_the_admin_namespaces_once(monkeypatch) -> Non
 
     reads: list[str] = []
 
-    async def _admins(org):
+    async def _admins(org, names):
         reads.append(org)
         return ["eng"]
 
@@ -702,14 +712,62 @@ async def test_a_person_list_reads_the_admin_namespaces_once(monkeypatch) -> Non
     assert seen and "{person:String}" in seen[0]
 
 
+@pytest.mark.asyncio
+async def test_a_person_list_whose_hidden_set_cannot_be_told_reads_the_shares_once(
+    monkeypatch,
+) -> None:
+    """Fails when the person list's admin test resolves the caller's namespaces again,
+    reading the shares a second time. While the restricted namespaces cannot be told the
+    scope binds no admin namespaces, and the admin test reads the ones it resolved."""
+    import server.auth.context as ctx
+    from server.auth import authz, sharing
+    from server.erasure.api.erasure import ErasureListInput
+    from server.erasure.app import handlers as h
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ana", ("eng",), (Role.ADMIN,)))
+    reads: list[str] = []
+    resolved: list[list[str] | None] = []
+    checked: list[str] = []
+
+    async def readable(auth, org):
+        reads.append(org)
+        return ["col-team"]
+
+    async def members(org, *, shares=None):
+        resolved.append(shares)
+        return ["eng", *(shares or [])]
+
+    async def hidden(org):
+        return ["*"]
+
+    async def admin_of(org, ns, role):
+        checked.append(ns)
+        return ns == "eng"
+
+    monkeypatch.setattr(sharing, "readable", readable)
+    monkeypatch.setattr(ctx, "rollup_member_namespaces", members)
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", hidden)
+    monkeypatch.setattr(authz, "row_in_scope", admin_of)
+    seen: list[str] = []
+    _rows_ch(monkeypatch, seen)
+    await h.handle_erasure_list(ErasureListInput(org="dev", person_email="ana@acme.com"))
+    assert (reads, resolved) == (["dev"], [["col-team"]])
+    assert sorted(checked) == ["col-team", "eng"]
+    assert seen and "{person:String}" in seen[0]
+
+
 # ---- speaker sagas: listed exactly when erasure.status serves them ----
 
 _COL_READ = "col-team"  # a collection every caller below may read
 _COL_OTHER = "col-board"  # one none of them may
+# A stored scope that names its namespaces with a key, or at a version, this build does
+# not know, as a later build may write one in a rolling upgrade: the parser refuses it.
+_UNKNOWN_KEY = "unknown key"
+_UNKNOWN_VERSION = "unknown version"
 # A speaker saga's stored scope per namespace set; R is restricted and hidden from every
-# caller below, and the repositories are the `classified` fixture's. The last is a scope
-# that does not parse.
-_SPEAKER_SCOPES = [
+# caller below, and the repositories are the `classified` fixture's. Then a scope that is
+# not JSON, and scopes the parser refuses though they name namespaces, R among them.
+_SPEAKER_SCOPES: list[Any] = [
     ["A"],
     ["B"],
     ["A", "R"],
@@ -719,6 +777,9 @@ _SPEAKER_SCOPES = [
     ["A", "code-private"],
     ["A", "code-open"],
     None,
+    (_UNKNOWN_KEY, ["A"]),
+    (_UNKNOWN_KEY, ["A", "R"]),
+    (_UNKNOWN_VERSION, ["A"]),
 ]
 _SPEAKER_CALLERS = {
     "org_admin": (_auth("ops", ("*",), (Role.ORG_ADMIN,)), set(), []),
@@ -752,12 +813,17 @@ _CUT_BY = {
 _SPEAKER_CALLERS |= {cut: _SPEAKER_CALLERS[who] for cut, (who, _) in _CUT_BY.items()}
 
 
-def _speaker_value(namespaces: list[str] | None) -> str:
+def _speaker_value(scope: Any) -> str:
     from tests.unit import speaker_world as sw
 
-    if namespaces is None:
+    if scope is None:
         return '{"v": 2, "namespaces": '
-    return sw.stored(sw.request(namespaces=namespaces))
+    if isinstance(scope, tuple):
+        kind, namespaces = scope
+        value = json.loads(sw.stored(sw.request(namespaces=namespaces)))
+        value.update({"added_later": True} if kind == _UNKNOWN_KEY else {"v": "speaker:v9"})
+        return json.dumps(value)
+    return sw.stored(sw.request(namespaces=scope))
 
 
 def _speaker_world(monkeypatch, who: str) -> None:
@@ -775,7 +841,7 @@ def _speaker_world(monkeypatch, who: str) -> None:
             fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
         return ["R"]
 
-    async def _member(org):
+    async def _member(org, **_k):
         return list(member)
 
     async def _readable(auth, org):
@@ -801,53 +867,33 @@ def _speaker_world(monkeypatch, who: str) -> None:
     monkeypatch.setattr(service_accounts, "_creator_row", registry)
 
 
-async def _served(namespaces: list[str] | None) -> bool:
-    return await _served_value(_speaker_value(namespaces))
-
-
-async def _served_value(scope_value: str) -> bool:
+async def _served(scope: Any) -> bool:
     from server.erasure.app import handlers as h
 
-    row = {"org": "dev", "scope_type": "speaker", "scope_value": scope_value}
+    row = {"org": "dev", "scope_type": "speaker", "scope_value": _speaker_value(scope)}
     return await h._authorize_status_read(row)
-
-
-async def _speaker_listed(scope: tuple[str, dict] | None, values: list[str]) -> set[str]:
-    """The speaker scope values of `values` that `_list_scope`'s answer lists, run on
-    clickhouse-local."""
-    from tests.unit.clickhouse_local import LocalCH
-
-    if scope is None:
-        return set()
-    where, params = scope
-    sagas = [("speaker", v, "human:ops") for v in values]
-    rows = await LocalCH().query_all(
-        "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
-        " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
-        f" WHERE 1 {where}",
-        {**params, "sagas": sagas},
-    )
-    return {r["scope_value"] for r in rows}
 
 
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
 # by its view alone (R hidden, the unreadable collection refused, a platform admin reads
 # every collection), an admin of a scope namespace when its view reaches all of them. A
 # view leaves out a repository the gate does not admit the caller to; only a `*` claim that
-# is not delegated reads `code-private` unasked.
+# is not delegated reads `code-private` unasked. A scope the parser refuses, the last four,
+# is served to an org-wide admin by its role, whatever it names, and to no one else.
+_REFUSED_BY_ROLE = [True] * 4
+_REFUSED_ELSE = [False] * 4
 _SERVED = {
-    "org_admin": [True, True, False, True, True, False, True, True, True],
-    "platform_admin": [True, True, False, True, True, True, True, True, True],
-    "wildcard_admin": [True, True, False, True, True, False, True, True, False],
-    "admin_of_a": [True, False, False, True, True, False, False, True, False],
-    "admin_of_a_and_b": [True, True, False, True, True, False, False, True, False],
-    "viewer_of_a": [False, False, False, False, False, False, False, False, False],
-    "delegated_star": [True, False, False, True, True, False, False, True, False],
-    # A cut view serves none, but an org admin is served a scope that does not parse.
-    "org_admin_grant_unread": [False] * 8 + [True],
-    "admin_of_a_grant_unread": [False] * 9,
-    "bot_registry_unread": [False] * 9,
+    "org_admin": [True, True, False, True, True, False, True, True, *_REFUSED_BY_ROLE],
+    "platform_admin": [True, True, False, True, True, True, True, True, *_REFUSED_BY_ROLE],
+    "wildcard_admin": [True, True, False, True, True, False, True, True, *_REFUSED_ELSE],
+    "admin_of_a": [True, False, False, True, True, False, False, True, *_REFUSED_ELSE],
+    "admin_of_a_and_b": [True, True, False, True, True, False, False, True, *_REFUSED_ELSE],
+    "viewer_of_a": [False] * 8 + _REFUSED_ELSE,
+    "delegated_star": [True, False, False, True, True, False, False, True, *_REFUSED_ELSE],
+    # A cut view serves none, but an org admin is served a scope the parser refuses.
+    "org_admin_grant_unread": [False] * 8 + _REFUSED_BY_ROLE,
+    "admin_of_a_grant_unread": [False] * 8 + _REFUSED_ELSE,
+    "bot_registry_unread": [False] * 8 + _REFUSED_ELSE,
 }
 
 
@@ -871,34 +917,10 @@ async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(
     from server.erasure.app import handlers as h
 
     _speaker_world(monkeypatch, who)
-    values = [_speaker_value(ns) for ns in _SPEAKER_SCOPES]
-    listed = await _speaker_listed(await h._list_scope("dev"), values)
+    values = [_speaker_value(scope) for scope in _SPEAKER_SCOPES]
+    sagas = [("speaker", v, "human:ops") for v in values]
+    listed = await _rows_listed(await h._list_scope("dev"), sagas)
     assert [v in listed for v in values] == _SERVED[who]
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("who", "listed"),
-    [("org_admin", True), ("platform_admin", True), ("org_admin_grant_unread", False)],
-)
-async def test_an_unparsable_scope_is_served_by_role_and_dropped_from_the_list_under_a_cut(
-    monkeypatch, classified, who, listed
-) -> None:
-    """A stored scope that names namespaces but holds a key the parser does not know:
-    status serves it to an org-wide admin by its role (`saga_visible` reads no view for
-    it). The list decides by the namespaces the scope names: it keeps the saga while the
-    view reads whole, and drops it under a cut view, which drops every saga that names a
-    namespace. There the list shows less than status serves: it fails closed."""
-    from server.erasure.app import handlers as h
-    from tests.unit import speaker_world as sw
-
-    unparsable = json.loads(sw.stored(sw.request(namespaces=["A"])))
-    unparsable["added_later"] = True
-    value = json.dumps(unparsable)
-    _speaker_world(monkeypatch, who)
-    assert await _served_value(value)
-    assert (value in await _speaker_listed(await h._list_scope("dev"), [value])) is listed
 
 
 @pytest.mark.asyncio
@@ -932,15 +954,18 @@ async def test_a_failed_sharing_read_lists_no_saga_it_would_cut_and_says_so(
     """Fails when a sharing read that fails with no outage, which keeps only the caller's
     own collection, is bound as the collections the caller reads: a speaker saga naming
     one it reads, and for a `*` claim a collection's namespace saga, would drop out
-    unmarked. The list leaves out every speaker saga the view decides, as erasure.status
-    then serves none; a `*` claim whose namespace sagas the collections filter is listed
-    no saga of any type; each answer is the server's."""
+    unmarked. The list leaves out every speaker saga whose stored scope names a namespace
+    (`_NO_SPEAKER_SAGA`) while the view cannot be told; a `*` claim whose namespace sagas
+    the collections filter is listed no saga of any type; each answer is the server's,
+    marked once, after one read."""
     from server.auth import fail_closed, sharing
     from server.erasure.app import handlers as h
 
     marks: list[None] = []
+    reads: list[str] = []
 
     async def own_only(auth, org):
+        reads.append(org)
         fail_closed.note_unreadable()
         return []
 
@@ -950,46 +975,104 @@ async def test_a_failed_sharing_read_lists_no_saga_it_would_cut_and_says_so(
         monkeypatch.setattr(h, "note_answered_unverified", lambda: marks.append(None))
         where, params = await h._list_scope("dev")
         assert where.endswith(h._NO_SPEAKER_SAGA) and "sp_col_readable" not in params, who
-        assert len(marks) == 1, who
+        assert (len(marks), len(reads)) == (1, 1), who
         marks.clear()
+        reads.clear()
     _speaker_world(monkeypatch, "wildcard_admin")
     monkeypatch.setattr(sharing, "readable", own_only)
-    assert await h._list_scope("dev") is None and len(marks) == 1
+    assert await h._list_scope("dev") is None and (len(marks), len(reads)) == (1, 1)
 
 
 @pytest.mark.asyncio
-async def test_a_member_who_administers_nothing_reads_no_shares_for_speaker_sagas(
+@pytest.mark.parametrize(
+    ("who", "read"),
+    [
+        ("org_admin", 1),
+        ("platform_admin", 0),
+        ("wildcard_admin", 1),
+        ("admin_of_a", 1),
+        ("admin_of_a_and_b", 1),
+        ("delegated_star", 1),
+        ("viewer_of_a", 1),
+    ],
+)
+async def test_a_list_reads_the_callers_shares_once_for_every_filter(
+    monkeypatch, classified, who, read
+) -> None:
+    """Fails when a filter reads the shares again: a second read could answer otherwise
+    than the first, and a failure of the first would go unmarked. A `*` claim's collection
+    filter and its speaker view take one read; a member's namespaces (`shares` of
+    `rollup_member_namespaces`) and its speaker view take one; a platform admin reads every
+    collection and reads none."""
+    import server.auth.context as ctx
+    from server.auth import sharing
+    from server.erasure.app import handlers as h
+
+    _speaker_world(monkeypatch, who)
+    member = _SPEAKER_CALLERS[who][2]
+    reads: list[str] = []
+    resolved: list[list[str] | None] = []
+
+    async def readable(auth, org):
+        reads.append(org)
+        return [_COL_READ]
+
+    async def members(org, *, shares=None):
+        resolved.append(shares)
+        return list(member)
+
+    monkeypatch.setattr(sharing, "readable", readable)
+    monkeypatch.setattr(ctx, "rollup_member_namespaces", members)
+    scope = await h._list_scope("dev")
+    assert len(reads) == read
+    assert resolved == ([[_COL_READ]] if member else [])
+    if scope is not None and "sp_col_readable" in scope[1]:
+        assert scope[1]["sp_col_readable"] == [_COL_READ]
+
+
+@pytest.mark.asyncio
+async def test_a_member_who_administers_nothing_binds_no_speaker_term_on_its_one_shares_read(
     monkeypatch, classified
 ) -> None:
-    """A member who administers no namespace binds no speaker term, so a sharing read that
-    fails with no outage neither changes its list nor marks it, as erasure.status reads no
-    view for it."""
+    """A member who administers no namespace binds no speaker term, and reads the shares
+    once, for its namespaces. When that read fails with no outage, its namespaces hold only
+    its own collection, which may leave out one it reads: the answer is marked once."""
+    import server.auth.context as ctx
     from server.auth import fail_closed, sharing
     from server.erasure.app import handlers as h
 
     marks: list[None] = []
+    reads: list[str] = []
+    resolved: list[list[str] | None] = []
 
     async def own_only(auth, org):
+        reads.append(org)
         fail_closed.note_unreadable()
         return []
 
+    async def members(org, *, shares=None):
+        resolved.append(shares)
+        return ["A"]
+
     _speaker_world(monkeypatch, "viewer_of_a")
     monkeypatch.setattr(sharing, "readable", own_only)
+    monkeypatch.setattr(ctx, "rollup_member_namespaces", members)
     monkeypatch.setattr(h, "note_answered_unverified", lambda: marks.append(None))
     where, params = await h._list_scope("dev")
     assert "scope_type = 'speaker'" not in where and params["admin_ns"] == []
-    assert marks == []
+    assert (reads, resolved, len(marks)) == (["dev"], [[]], 1)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", sorted(_CUT_BY))
-async def test_a_hidden_set_a_failed_read_cut_lists_no_speaker_saga_it_decides_and_says_so(
+async def test_a_hidden_set_a_failed_read_cut_lists_no_speaker_saga_naming_a_namespace(
     monkeypatch, classified, who
 ) -> None:
     """Fails when the list binds a hidden set a failed read cut as whole (a restricted
     namespace's grant read, the bot's registry read): erasure.status serves no speaker saga
     by the cut view, but the list would list those naming no hidden namespace, unmarked.
-    Neither shows one, and each answer is the server's (the SQL agreement:
+    Neither shows one whose stored scope names a namespace (`_NO_SPEAKER_SAGA`) while the
+    view cannot be told, and each answer is the server's (the SQL agreement:
     `test_a_speaker_saga_is_listed_exactly_when_its_status_is_served`)."""
     from server.erasure.app import handlers as h
     from server.erasure.app import speaker_authz
@@ -1002,8 +1085,49 @@ async def test_a_hidden_set_a_failed_read_cut_lists_no_speaker_saga_it_decides_a
     assert where.endswith(h._NO_SPEAKER_SAGA) and "sp_hidden" not in params
     assert marks == ["list"]
     marks.clear()
-    assert [await _served(ns) for ns in _SPEAKER_SCOPES] == _SERVED[who]
+    assert [await _served(scope) for scope in _SPEAKER_SCOPES] == _SERVED[who]
     assert marks and set(marks) == {"status"}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_listed_speaker_scope_reads_as_its_status_shows_it(tmp_path) -> None:
+    """The list's page shows a speaker scope as erasure.status does: its namespaces and
+    counts, and `{}` for one the parser refuses, so an org admin listed a refused scope
+    that names a namespace hidden from it reads no name, as in its status."""
+    from datetime import UTC, datetime
+
+    from server.erasure.app import handlers as h
+    from server.erasure.domain.scopes import shown_scope
+    from server.erasure.store import ledger
+    from tests.unit.clickhouse_local import KeptCH, ddl
+
+    org_admin = _SPEAKER_CALLERS["org_admin"][0]
+    values = [_speaker_value(["A", "B"]), _speaker_value((_UNKNOWN_KEY, ["A", "R"]))]
+    ch = KeptCH(tmp_path, ddl("erasure_requests"), ddl("erasure_reversals"))
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None).isoformat(sep=" ")
+    await ch.insert(
+        "loom.erasure_requests",
+        [
+            {
+                "id": f"00000000-0000-4000-8000-00000000000{i}",
+                "org": "dev",
+                "scope_type": "speaker",
+                "scope_value": value,
+                "requester": "human:ops",
+                "status": "completed",
+                "requested_at": now,
+                "version": 1,
+            }
+            for i, value in enumerate(values, start=1)
+        ],
+    )
+    rows = await ledger.list_requests(
+        "dev", status=None, limit=10, scope_where="", scope_params={}, ch=ch
+    )
+    shown = {str(r["id"])[-1]: h._shown_scope_of_row(org_admin, r) for r in rows}
+    assert shown == {str(i): shown_scope("speaker", v) for i, v in enumerate(values, start=1)}
+    assert shown["2"] == "{}" and json.loads(shown["1"])["namespaces"] == ["A", "B"]
 
 
 @pytest.mark.asyncio

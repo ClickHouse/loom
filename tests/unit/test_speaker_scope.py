@@ -10,6 +10,7 @@ import pytest
 
 from server.erasure.domain import scopes
 from server.erasure.domain.speaker_match import HashedPerson, label_hash
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
 PREVIEW_ID = "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20"
 _REQUEST: dict[str, Any] = {
@@ -207,3 +208,59 @@ def test_a_requests_person_is_hashed_as_its_stored_scope_names_them() -> None:
     held = HashedPerson.of_scope("o", scopes.parse_speaker_scope(_stored()))
     assert (clear.emails, clear.slack_ids, clear.names) == (held.emails, held.slack_ids, held.names)
     assert held.selection_key("Ana R.") == label_hash("o", "Ana R.") != ""
+
+
+def _with(value: str, **changes: Any) -> str:
+    return json.dumps({**json.loads(value), **changes})
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_scope() -> None:
+    """`SPEAKER_SCOPE_NAMESPACES` names a scope's namespaces exactly where
+    `parse_speaker_scope` accepts its shape, version, keys and namespaces, and none
+    elsewhere: a scope a later build wrote with a key or a version this one does not know
+    names none, as the parser refuses it."""
+    stored, request = _stored(), _request()
+    most = ["eng", *(f"n{i}" for i in range(scopes.MAX_SPEAKER_NAMESPACES - 1))]
+    values = {
+        "stored": stored,
+        "request": request,
+        "request ignoring preview_turns": _request(preview_turns=[]),
+        "stored with an unknown key": _with(stored, added_later=True),
+        "request with an unknown key": _request(added_later=True),
+        "request with a stored key": _request(narrowed={}),
+        "stored at an unknown version": _with(stored, v="speaker:v2"),
+        "stored whose version is no string": _with(stored, v=1),
+        "an array": json.dumps([_REQUEST]),
+        "no JSON": '{"v": "speaker:v1", "namespaces": ',
+        "no namespaces": json.dumps({k: v for k, v in _REQUEST.items() if k != "namespaces"}),
+        "no namespace": _request(namespaces=[]),
+        "a blank namespace": _request(namespaces=["eng", ""]),
+        "stored with a blank namespace": _with(stored, namespaces=["eng", ""]),
+        "every namespace": _request(namespaces=["eng", "*"]),
+        "a namespace that is no string": _request(namespaces=["eng", 1]),
+        "namespaces as a string": _request(namespaces="eng"),
+        "namespaces as an object": _request(namespaces={"eng": "eng"}),
+        "the most namespaces": _request(namespaces=most),
+        "a namespace too many": _request(namespaces=[*most, "n_last"]),
+    }
+    rows = await LocalCH().query_all(
+        f"SELECT name, {scopes.SPEAKER_SCOPE_NAMESPACES} AS namespaces"
+        " FROM (SELECT tupleElement(p, 1) AS name, tupleElement(p, 2) AS scope_value"
+        " FROM (SELECT arrayJoin({values:Array(Tuple(String, String))}) AS p))",
+        {"values": list(values.items())},
+    )
+    read = {r["name"]: r["namespaces"] for r in rows}
+
+    def parsed(value: str) -> list[str]:
+        try:
+            return list(scopes.parse_speaker_scope(value).namespaces)
+        except ValueError:
+            return []
+
+    assert read == {name: parsed(value) for name, value in values.items()}
+    assert read["stored"] == read["request"] == ["eng", "support"]
+    assert read["stored with an unknown key"] == read["stored at an unknown version"] == []
+    assert read["the most namespaces"] == most
+    assert read["a namespace that is no string"] == read["a namespace too many"] == []

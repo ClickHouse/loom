@@ -27,7 +27,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.erasure.domain.receipts import receipt_version
-from server.erasure.domain.scopes import census_scope_type
+from server.erasure.domain.scopes import SPEAKER_SCOPE_NAMESPACES, census_scope_type
 from server.erasure.store.rows import (
     CheckpointRow,
     LedgerRow,
@@ -352,11 +352,11 @@ async def list_requests(
                e.n_slack AS n_slack, e.n_names AS n_names, e.n_upstream AS n_upstream
         FROM (
             -- A speaker scope is read as its fence form and identifier counts: a page
-            -- never carries a selection map.
+            -- never carries a selection map. One the parser refuses names no namespace.
             SELECT id, scope_type, {FENCE_SCOPE_VALUE} AS fence_value, requester, status,
                    requested_at, completed_at, failure_reason, steps_completed,
                    residue_count, verified_at, mirror_marked, reference, detail,
-                   JSONExtract(scope_value, 'namespaces', 'Array(String)') AS speaker_namespaces,
+                   {SPEAKER_SCOPE_NAMESPACES} AS speaker_namespaces,
                    JSONLength(scope_value, 'identifiers', 'emails') AS n_emails,
                    JSONLength(scope_value, 'identifiers', 'slack_user_ids') AS n_slack,
                    JSONLength(scope_value, 'identifiers', 'speaker_names') AS n_names,

@@ -455,15 +455,20 @@ whose view reaches every one of them. A restricted namespace hidden from the cal
 a collection the caller may not read, hides the saga from an org admin too. While the
 view cannot be told, or a read it needs failed and cut it (a restricted namespace's grant,
 the service-account registry, a repository's check or the caller's shares), no speaker
-saga is shown by it: `erasure.status` answers as for an unknown id, `erasure.list` lists
-none, and a cut view's answer counts as the server's failure. A `*` claim that is no org
-admin's gets no saga of any type from `erasure.list` while its shares cannot be read,
-since the collections it reads filter its namespace sagas. `erasure.status` serves a scope
-it cannot parse to org admins only, by their role; `erasure.list` decides by the namespaces
-the stored scope names, and lists one that names none to org admins only. A cut view drops
-one that names namespaces from the list though status serves it to an org admin, so the
-list shows less. `erasure.list` with `person_email` finds the speaker sagas of one person
-by the email's hash; the ledger holds no email.
+saga whose stored scope names a namespace is shown by it: `erasure.status` answers as for
+an unknown id, `erasure.list` lists none, and a cut view's answer counts as the server's
+failure. A `*` claim that is no org admin's gets no saga of any type from `erasure.list`
+while its shares cannot be read, since the collections it reads filter its namespace
+sagas. A member's list reads its shares once, for its namespaces and its speaker sagas
+alike. A stored scope this build's parser refuses for its shape, version, keys or
+namespaces, as it refuses a scope a later build wrote with a key it does not know, names
+no namespace: both ops show it to org-wide admins alone, by their role and whatever their
+view, as `{}`, and to no namespace admin. The list's SQL reads a scope's namespaces
+through those checks (`scopes.SPEAKER_SCOPE_NAMESPACES`); the rest of a scope, which it
+does not read, Loom writes through the parser. The list lists no saga at all while the
+restricted namespaces or the repository registry cannot be read, so then it lists no
+such scope either, though status shows it. `erasure.list` with `person_email` finds the
+speaker sagas of one person by the email's hash; the ledger holds no email.
 
 ### Steps
 
@@ -850,10 +855,11 @@ the CLI or SDK before previewing again, since a preview from the same client wou
 the same request. A scope N-1 stored has no `preview_id` and lists every selected
 document, which N's saga reads as is. An N saga resumed by N-1 fails on the
 unknown key and N's `loom erasure-re-verify --resume` finishes it. N-1's `erasure.status`
-and `erasure.list` read the same key as an unreadable scope and show the erasure only to
-an org-wide admin, so a namespace admin sees an erasure N started only on N until the
-rollout ends: it fails closed and names nothing ([rolling upgrades](rolling-upgrades.md),
-rule 539).
+reads the same key as an unreadable scope and shows the erasure only to an org-wide admin,
+so a namespace admin reads the status of an erasure N started only on N until the rollout
+ends: it fails closed and names nothing. N-1's `erasure.list` reads the namespaces without
+the parser and lists the erasure, as N does, to an admin of a namespace it names whose
+view reaches them all ([rolling upgrades](rolling-upgrades.md), rule 539).
 
 The upstream ids, change-history rows and mirror lines need no migration. A build N-1
 refuses `identifiers.upstream_ids` and `identifiers.left_out_slack_user_ids` with 422,
