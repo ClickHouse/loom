@@ -29,7 +29,7 @@ import { notApplied, requireApplied } from "../lib/notApplied";
 import { Loading, SectionHeading } from "../components/ui";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
-import type { PolicyControlsHandle, Reread, ReviewPolicy } from "./NamespacePolicyControls";
+import type { PolicyControlsHandle, RereadOr, ReviewPolicy } from "./NamespacePolicyControls";
 import { AnswersTab } from "./namespaceSettings/AnswersTab";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
 import type { Hold } from "./namespaceSettings/fields";
@@ -213,7 +213,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         refused = ROLLOUT_UNFINISHED;
       else refused = refusalLine(e);
     }
-    await reread(stored ? rule : {});
+    await rereadOr(stored ? rule : {});
     setSaving(false);
     return refused;
   };
@@ -224,7 +224,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       return true;
     });
   const saveMemoryProtection = (value: MemoryProtection) =>
-    saveRule({ memory_protection: value }, (row) => saveProtection({ org, namespace }, row.owner_email, value));
+    saveRule({ memory_protection: value }, (row) => saveProtection({ org, namespace }, row, value));
 
   // A document rule's own save, as the review rule's: the refusal's words for the control,
   // and the row read again either way. `change` builds the fields from the row read just
@@ -256,14 +256,16 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   };
 
   // The namespace read again after a save; the dialog shows it unless it moved on.
-  const reread: Reread = async (taken) => {
+  const reread = async () => {
     const savedKey = key;
-    const next = await getNamespace({ org, namespace }).catch((e: unknown) => {
-      if (!taken || !ns) throw e;
-      return { ...ns, ...taken };
-    });
+    const next = await getNamespace({ org, namespace });
     if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
     return next;
+  };
+  const rereadOr: RereadOr = async (stored) => {
+    await reread().catch(() => {
+      if (ns && keyRef.current === key) setLoaded({ key, info: { ...ns, ...stored } });
+    });
   };
 
   // A setting row's save holds the lock every save here holds: namespace.register sends
@@ -395,6 +397,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         saveDocumentRules={saveDocumentRules}
         editPrefixes={editPrefixes}
         reread={reread}
+        rereadOr={rereadOr}
         hold={hold}
         onDelete={() => void onDelete()}
       />

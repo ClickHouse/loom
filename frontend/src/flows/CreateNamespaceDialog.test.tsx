@@ -29,6 +29,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 const PROTECT = "Only people can change pinned and verified memories";
+const CREATED_UNPROTECTED = "Created. Turn on protection in Namespace settings once every server runs this release.";
 // Creates `fresh-ns` and answers the fields each register call carried.
 async function create() {
   await userEvent.type(screen.getByRole("textbox", { name: /^Name/ }), "fresh-ns");
@@ -67,6 +68,26 @@ describe("CreateNamespaceDialog", () => {
     expect(toast).toHaveBeenCalledWith("Created fresh-ns", "ok");
   });
 
+  it("registers once with a server that ignores the rule, and says it is not on", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      namespace: "fresh-ns",
+      updated_at: "",
+      ignored_args: ["memory_protection"],
+    });
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    expect(await create()).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith(CREATED_UNPROTECTED, "info", { stays: true });
+  });
+
+  it.each([true, false])("counts a create whose lists lag as made (ticked: %s)", async (ticked) => {
+    vi.mocked(registerNamespace).mockRejectedValueOnce(new ApiError({ status: 503, code: "PUBLICATION_PENDING" }));
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    if (!ticked) await userEvent.click(screen.getByRole("checkbox", { name: PROTECT }));
+    expect(await create()).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith("Created fresh-ns", "ok");
+  });
+
   it("creates it without the rule while a server that does not keep it runs, and says so", async () => {
     vi.mocked(registerNamespace).mockRejectedValueOnce(
       new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
@@ -75,10 +96,6 @@ describe("CreateNamespaceDialog", () => {
     const [first, second] = await create();
     expect(first).toMatchObject({ memory_protection: "people" });
     expect(second).not.toHaveProperty("memory_protection");
-    expect(toast).toHaveBeenCalledWith(
-      "Created. Turn on protection in Namespace settings once every server runs this release.",
-      "info",
-      { stays: true },
-    );
+    expect(toast).toHaveBeenCalledWith(CREATED_UNPROTECTED, "info", { stays: true });
   });
 });

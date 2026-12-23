@@ -605,14 +605,21 @@ export async function reregisterNamespace(
 }
 
 /** Set the namespace's protection rule and nothing else: the server keeps each setting a call
- *  leaves out, so one sent again minutes later undoes no other change. The owner is the one
- *  field it requires. */
+ *  leaves out, so one sent again minutes later undoes no other change. `row`, the namespace as
+ *  just read, gives the owner, which every call names, and the tags, which a server a release
+ *  behind clears when a call omits them. */
 export async function setMemoryProtection(
   id: Pick<Identity, "org" | "namespace">,
-  owner_email: string,
+  row: Pick<NamespaceInfo, "owner_email" | "tags">,
   memory_protection: MemoryProtection,
 ): Promise<RegisterResult> {
-  return post("/v1/namespace.register", { org: id.org, namespace: id.namespace, owner_email, memory_protection });
+  return post("/v1/namespace.register", {
+    org: id.org,
+    namespace: id.namespace,
+    owner_email: row.owner_email,
+    tags: row.tags,
+    memory_protection,
+  });
 }
 
 /** Soft-delete a namespace (sets active=false); existing memories +

@@ -30,9 +30,9 @@ import { fieldServed } from "./namespaceSettings/tabs";
 /** The review rules `namespace.register` takes. */
 export type ReviewPolicy = NonNullable<NamespaceRegisterFields["review_policy"]>;
 
-/** Reads the namespace again and shows it. A read that fails shows the row the dialog had,
- *  with `taken`, the fields the server is known to have stored; without `taken` it throws. */
-export type Reread = (taken?: Partial<NamespaceInfo>) => Promise<NamespaceInfo | null>;
+/** Reads the namespace again after a save and shows it. A read that fails shows the row the
+ *  dialog had, with `stored`, the fields the server is known to have stored. */
+export type RereadOr = (stored: Partial<NamespaceInfo>) => Promise<void>;
 
 interface Props {
   org: string;
@@ -46,7 +46,7 @@ interface Props {
   saveReviewPolicy: (value: ReviewPolicy) => Promise<string | null>;
   /** The same for the protection rule; null also for a turn-on that waits. */
   saveMemoryProtection: (value: MemoryProtection) => Promise<string | null>;
-  reread: Reread;
+  rereadOr: RereadOr;
 }
 
 export interface PolicyControlsHandle {
@@ -230,37 +230,48 @@ function ReviewPolicyControl(props: RuleControlProps<"independent">) {
  *  waits for every server to run the release outlives the dialog (`lib/memoryProtection.ts`). */
 function MemoryProtectionControl({
   org,
-  namespace,
-  reread,
+  info,
+  locked,
+  rereadOr,
   ...props
-}: RuleControlProps<MemoryProtection> & { org: string; namespace: string; reread: Reread }) {
+}: Omit<RuleControlProps<MemoryProtection>, "stored"> & { org: string; info: NamespaceInfo; rereadOr: RereadOr }) {
+  const namespace = info.namespace;
+  const stored = info.memory_protection || "off";
   const whoami = useStore((s) => s.whoami);
   const [refused, setRefused] = useState<string | null>(null);
   // Undefined until the count is read, null when it could not be.
   const [counts, setCounts] = useState<ProtectedCounts | null>();
   const turningOn = useTurningOn({ org, namespace });
-  // Read through a ref: the watch outlives the render whose row `reread` closes over.
+  // Read through a ref: the watch outlives the render whose row `rereadOr` closes over.
   const ended = useRef<(said: string | null) => void>();
   ended.current = (said) => {
     setRefused(said);
-    void reread(said === null ? { memory_protection: "people" } : {});
+    void rereadOr(said === null ? { memory_protection: "people" } : {});
   };
   useEffect(() => watchTurnOn({ org, namespace }, (said) => ended.current?.(said)), [org, namespace]);
+  // While a turn-on waits, the server a release behind it waits for may answer the read
+  // without the field: Off still ends the wait.
+  const served = turningOn || fieldServed(info, "memory_protection");
   return (
-    <PersonRuleControl
-      {...props}
-      id="ns-memory-protection"
-      label={NAMESPACE_FIELD_LABELS.memory_protection}
-      hint={PROTECTION_COVERS}
-      on={{ value: "people", label: "People only" }}
-      ownReason={protectionReason(whoami, props.stored)}
-      refused={refused}
-      setRefused={setRefused}
-      waiting={turningOn ? TURNING_ON : ""}
-      ready={counts !== undefined}
-    >
-      <ProtectionEffect org={org} namespace={namespace} counts={counts} setCounts={setCounts} />
-    </PersonRuleControl>
+    <div>
+      <PersonRuleControl
+        {...props}
+        id="ns-memory-protection"
+        label={NAMESPACE_FIELD_LABELS.memory_protection}
+        hint={PROTECTION_COVERS}
+        on={{ value: "people", label: "People only" }}
+        stored={stored}
+        locked={locked || !served}
+        ownReason={protectionReason(whoami, stored)}
+        refused={refused}
+        setRefused={setRefused}
+        waiting={turningOn ? TURNING_ON : ""}
+        ready={counts !== undefined}
+      >
+        <ProtectionEffect org={org} namespace={namespace} counts={counts} setCounts={setCounts} />
+      </PersonRuleControl>
+      {!served && <NotServed info={info} field="memory_protection" />}
+    </div>
   );
 }
 
@@ -294,7 +305,7 @@ function ProtectionEffect({
 /** A memory namespace's proposal policy, its review and protection rules and its coverage
  *  sweep, in the settings dialog. */
 export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(function NamespacePolicyControls(
-  { org, namespace, locked, lockedReason, save, saveReviewPolicy, saveMemoryProtection, reread },
+  { org, namespace, locked, lockedReason, save, saveReviewPolicy, saveMemoryProtection, rereadOr },
   ref,
 ) {
   const policy = namespace.proposal_policy ?? DEFAULT_POLICY;
@@ -411,18 +422,14 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         </div>
       </fieldset>
 
-      <div>
-        <MemoryProtectionControl
-          org={org}
-          namespace={namespace.namespace}
-          stored={namespace.memory_protection || "off"}
-          locked={lockedFor("memory_protection")}
-          lockedReason={lockedReason}
-          save={saveMemoryProtection}
-          reread={reread}
-        />
-        <NotServed info={namespace} field="memory_protection" />
-      </div>
+      <MemoryProtectionControl
+        org={org}
+        info={namespace}
+        locked={locked}
+        lockedReason={lockedReason}
+        save={saveMemoryProtection}
+        rereadOr={rereadOr}
+      />
 
       <div>
         <Select

@@ -8,6 +8,7 @@ import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { toast, toastError } from "../components/Toast";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
+import { NOT_SERVED } from "./namespaceSettings/tabs";
 import type { MyNamespaceEntry, NamespaceInfo, ProtectedCounts, WhoAmI } from "../api";
 
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
@@ -41,24 +42,30 @@ const ROLLING_OUT: Answer = [
   503,
   { detail: { code: "OVERLOADED", reason: "rollout_incomplete", message: "not every replica keeps the rule" } },
 ];
+// An older server's: it stores the call without the rule.
+const IGNORED: Answer = [200, { registered: true, ignored_args: ["memory_protection"] }];
 const REFUSED: Answer = [403, { detail: { code: "AUTH_INSUFFICIENT", message: "only a person changes this rule" } }];
 
 // The dialog runs on the real clients over a fake `fetch`. A register call gets the next of
 // `answers`, and the rule is stored once none is left; `counted` answers the read of the counts.
+// While `hangs`, a read of the namespace answers nothing until its signal ends it.
 let stored: NamespaceInfo;
-let answers: Answer[];
+let answers: (Answer | (() => Promise<Answer>))[];
 let counted: Promise<ProtectedCounts | null>;
-const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
+let hangs: boolean;
+const fetchMock = vi.fn(async (path: string, init: { body: string; signal: AbortSignal }) => {
   const answer = ([status, body]: Answer) => new Response(JSON.stringify(body), { status });
   const body = JSON.parse(init.body) as { protected_counts?: boolean; memory_protection?: string };
   if (path === "/v1/namespace.get") {
+    if (hangs)
+      await new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
     const counts = body.protected_counts ? { protected_counts: await counted } : {};
     return answer([200, { found: true, ...stored, ...counts }]);
   }
   if (path === "/v1/insights.sql_access") return answer([404, { detail: { code: "NOT_FOUND", message: "" } }]);
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   const next = answers.shift();
-  if (next) return answer(next);
+  if (next) return answer(typeof next === "function" ? await next() : next);
   stored = { ...stored, memory_protection: body.memory_protection };
   return answer(STORED);
 });
@@ -77,7 +84,7 @@ async function open(rule = "off", whoami = PERSON, role = grant.role) {
     namespace: "team",
     owner_email: "owner@example.com",
     description: "",
-    tags: [],
+    tags: ["traffic_class:agent"],
     active: true,
     consolidation_enabled: false,
     conflict_threshold: null,
@@ -91,6 +98,9 @@ async function open(rule = "off", whoami = PERSON, role = grant.role) {
 }
 
 const rule = () => screen.getByLabelText(PROTECTED);
+// The refusal under the control: other blocks of the dialog have alerts of their own.
+const refusal = () =>
+  within(document.getElementById("ns-memory-protection-hint")?.parentElement as HTMLElement).queryByRole("alert");
 const box = () => screen.getByTestId("ns-memory-protection-on");
 const saveButton = () => within(box()).getByRole("button", { name: "Save" });
 async function pick(option: string) {
@@ -111,6 +121,7 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   answers = [];
   counted = Promise.resolve(COUNTS);
+  hangs = false;
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -132,19 +143,27 @@ describe("Protected memories", () => {
     expect(rule()).toHaveTextContent("Off");
     expect(sent()).toEqual([]);
 
+    const lists = useStore.getState().memoriesVersion;
     await turnOn();
-    // The rule alone: every setting left out keeps its value.
+    // The rule alone, with the tags an older server clears when they are left out.
     expect(sent()).toEqual([
       {
         org: "dev",
         namespace: "team",
         owner_email: "owner@example.com",
+        tags: ["traffic_class:agent"],
         memory_protection: "people",
         consumer: "loom-ui",
       },
     ]);
     expect(rule()).toHaveTextContent("People only");
     expect(toast).toHaveBeenCalledWith("Protected memories is on in team.", "ok");
+
+    // The lists read their rows again, whose Protected badge the rule decides.
+    expect(useStore.getState().memoriesVersion).toBe(lists + 1);
+    await pick("Off");
+    expect(sent()[1]).toMatchObject({ memory_protection: "off", tags: ["traffic_class:agent"] });
+    expect(useStore.getState().memoriesVersion).toBe(lists + 2);
   });
 
   it("counting, and none to protect", async () => {
@@ -174,8 +193,7 @@ describe("Protected memories", () => {
   });
 
   it("503 shows Turning on", async () => {
-    // The second is an older server's: it stores the call without the rule.
-    answers = [ROLLING_OUT, [200, { registered: true, ignored_args: ["memory_protection"] }]];
+    answers = [ROLLING_OUT, IGNORED];
     await open();
     await turnOn();
     expect(rule()).toHaveTextContent("Turning on");
@@ -189,10 +207,17 @@ describe("Protected memories", () => {
     expect(sent()).toHaveLength(2);
     expect(rule()).toHaveTextContent("Turning on");
 
-    // The owner changed meanwhile: the next try sends the one it reads.
+    // The owner and the tags changed meanwhile: the next try sends what it reads.
     stored.owner_email = "next@example.com";
+    stored.tags = ["traffic_class:bench"];
+    const lists = useStore.getState().memoriesVersion;
     await pass(30_000);
-    expect(sent()[2]).toMatchObject({ owner_email: "next@example.com", memory_protection: "people" });
+    expect(sent()[2]).toMatchObject({
+      owner_email: "next@example.com",
+      tags: ["traffic_class:bench"],
+      memory_protection: "people",
+    });
+    expect(useStore.getState().memoriesVersion).toBe(lists + 1);
     expect(rule()).toHaveTextContent("People only");
     expect(screen.queryByText(TURNING_ON)).toBeNull();
     expect(toast).toHaveBeenCalledWith("Protected memories is on in team.", "ok");
@@ -223,7 +248,7 @@ describe("Protected memories", () => {
     await turnOn();
     await pass(30_000);
     expect(rule()).toHaveTextContent("Off");
-    expect(screen.getByText("only a person changes this rule.")).toHaveAttribute("role", "alert");
+    expect(refusal()).toHaveTextContent("only a person changes this rule.");
     await pass(60_000);
     expect(sent()).toHaveLength(2);
 
@@ -235,15 +260,86 @@ describe("Protected memories", () => {
     expect(toastError).toHaveBeenCalledWith("Protected memories is off in team", expect.any(Error));
   });
 
-  it("Off ends the wait, and saves at once", async () => {
+  it.each<[string, Answer | (() => Promise<Answer>)]>([
+    ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a proxy's 502", [502, "<html>Bad Gateway</html>"]],
+    ["a store that did not answer", [503, { detail: { code: "BACKEND_UNAVAILABLE", retryable: false } }]],
+  ])("the wait goes on after %s", async (_, lost) => {
+    answers = [ROLLING_OUT, lost];
+    await open();
+    await turnOn();
+    await pass(30_000);
+    expect(sent()).toHaveLength(2);
+    expect(rule()).toHaveTextContent("Turning on");
+    expect(refusal()).toBeNull();
+    await pass(30_000);
+    expect(sent()).toHaveLength(3);
+    expect(rule()).toHaveTextContent("People only");
+  });
+
+  it("the wait goes on after a read that hangs", async () => {
+    // The fake clock does not drive the platform's own timeout signal.
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const bound = new AbortController();
+      setTimeout(() => bound.abort(new DOMException("", "TimeoutError")), ms);
+      return bound.signal;
+    });
     answers = [ROLLING_OUT];
     await open();
     await turnOn();
+    hangs = true;
+    await pass(31_000);
+    hangs = false;
+    await pass(28_000);
+    expect(sent()).toHaveLength(1);
+    // 30 s for the read to end, and 30 s to the next try.
+    await pass(33_000);
+    expect(sent()).toHaveLength(2);
+    expect(rule()).toHaveTextContent("People only");
+    timeout.mockRestore();
+  });
+
+  it("Off ends a wait that stored nothing, and sends nothing", async () => {
+    // The older server would ignore the field: there is nothing to turn off, and no error.
+    answers = [ROLLING_OUT, IGNORED];
+    await open();
+    await turnOn();
+    // It also answers the reads, without the field, which locks no control of a wait.
+    const locked = screen.getAllByText(NOT_SERVED).length;
+    stored.memory_protection = undefined;
+    cleanup();
+    render(dialog());
+    await pass(0);
+    expect(rule()).toHaveTextContent("Turning on");
+    expect(rule()).toBeEnabled();
+    expect(screen.getAllByText(NOT_SERVED)).toHaveLength(locked);
     await pick("Off");
-    expect(sent().map((body) => body.memory_protection)).toEqual(["people", "off"]);
+    expect(rule()).toHaveTextContent("Off");
+    expect(refusal()).toBeNull();
+    await pass(60_000);
+    expect(sent().map((body) => body.memory_protection)).toEqual(["people"]);
+  });
+
+  it.each<[string, () => Answer | Promise<Answer>]>([
+    ["stored the rule", () => STORED],
+    ["was lost", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("Off waits for a try already sent, and turns the rule off when it %s", async (_, outcome) => {
+    let answered: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (answered = resolve));
+    answers = [ROLLING_OUT, () => held.then(outcome)];
+    await open();
+    await turnOn();
+    await pass(30_000);
+    expect(sent()).toHaveLength(2);
+    await pick("Off");
+    await pass(5_000);
+    expect(sent()).toHaveLength(2);
+    answered();
+    await pass(0);
+    expect(sent().map((body) => body.memory_protection)).toEqual(["people", "people", "off"]);
     expect(rule()).toHaveTextContent("Off");
     await pass(60_000);
-    expect(sent()).toHaveLength(2);
+    expect(sent()).toHaveLength(3);
   });
 
   it.each<[string, string, WhoAmI, MyNamespaceEntry["role"], string]>([

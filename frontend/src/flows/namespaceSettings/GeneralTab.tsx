@@ -26,7 +26,7 @@ import { NamespaceExtractionRules } from "../NamespaceExtractionRules";
 import {
   NamespacePolicyControls,
   type PolicyControlsHandle,
-  type Reread,
+  type RereadOr,
   type ReviewPolicy,
 } from "../NamespacePolicyControls";
 import { SqlAccessLine } from "../SqlAccessLine";
@@ -88,9 +88,10 @@ export interface GeneralTabProps {
     change: (held: DocumentRulesOut | null) => Partial<NamespaceRegisterFields> | null,
   ) => Promise<string | null>;
   editPrefixes: (edit: PrefixEdit) => Promise<string | null>;
-  /** Reads the namespace again, after a save of its archive or of its protection, and
-   *  answers it. */
-  reread: Reread;
+  /** Reads the namespace again, after a save of its archive, and answers it. */
+  reread: () => Promise<NamespaceInfo | null>;
+  /** The same after a turn-on of its protection, whose outcome is known if the read fails. */
+  rereadOr: RereadOr;
   /** Runs a save of its archive under the dialog's lock. */
   hold: Hold;
   onDelete: () => void;
@@ -128,6 +129,7 @@ export function GeneralTab({
   saveDocumentRules,
   editPrefixes,
   reread,
+  rereadOr,
   hold,
   onDelete,
 }: GeneralTabProps) {
@@ -370,7 +372,7 @@ export function GeneralTab({
             save={save}
             saveReviewPolicy={saveReviewPolicy}
             saveMemoryProtection={saveMemoryProtection}
-            reread={reread}
+            rereadOr={rereadOr}
           />
 
           {/* The server takes a mode on a memory namespace only. */}

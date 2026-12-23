@@ -19,6 +19,7 @@ from server.identity.app import namespace as h
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
+from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import protected_reads
 from server.observability import audit, invocation
 from tests.unit.test_memory_verify import _token
@@ -121,6 +122,30 @@ async def test_a_change_is_answered_and_audited_with_both_values(
         c for c in changes if c[0] in ("namespace.memory_protection", "namespace.review_policy")
     ]
     assert ours == [("namespace.memory_protection", ALICE, {"from": "off", "to": "people"})]
+
+
+async def test_a_change_marks_rows_at_once_on_the_replica_that_stored_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored = {"n": NamespaceRules("", "people")}
+    changed_midway = False
+
+    async def read(*_: Any, **__: Any) -> dict[str, NamespaceRules]:
+        found = dict(stored)
+        if changed_midway:
+            stored["n"] = NamespaceRules("", "people")
+            h._forget_cached_settings("o", "n")
+        return found
+
+    monkeypatch.setattr(protected_reads.review_gate, "read", read)
+    assert await protected_reads.guarded("o", {"n"}) == {"n"}
+    stored["n"] = NamespaceRules()
+    assert await protected_reads.guarded("o", {"n"}) == {"n"}
+    h._forget_cached_settings("o", "n")
+    # A read under way during the next change answers what it saw and keeps none of it.
+    changed_midway = True
+    assert await protected_reads.guarded("o", {"n"}) == set()
+    assert await protected_reads.guarded("o", {"n"}) == {"n"}
 
 
 async def test_a_start_without_sign_in_names_ten_namespaces_whose_rule_rests(
