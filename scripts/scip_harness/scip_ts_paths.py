@@ -421,22 +421,27 @@ def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None)
     (`_declaration`), `styles.d.css.ts` for `./styles.css` and `data.json` for
     `./data.json`, or the same forms of the path a `typesVersions` pattern that matches
     the subpath sends it to, which it reads instead; both count."""
-    files: list[Path] = []
-    if keys is None or "." in keys:
-        leaf = pkg_dir.name
-        for name in dict.fromkeys((_MODULE_EXT.sub("", leaf), leaf)):
-            files += [pkg_dir.parent / f"{name}{ext}" for ext in RESOLVED_EXTS]
-        if declaration := _declaration(leaf):
-            files.append(pkg_dir.parent / declaration)
+    own = keys is None or "." in keys
+    files = _as_file(pkg_dir.parent, pkg_dir.name) if own else []
     for key, _target in export_entries(data):
         if key == "." or "*" in key or (keys is not None and key not in keys):
             continue
         for rel in _redirected(key, data):
-            for name in dict.fromkeys((_MODULE_EXT.sub("", rel), rel)):
-                files += [pkg_dir / f"{name}{ext}" for ext in RESOLVED_EXTS]
+            files += _as_file(pkg_dir, rel)
             files += [pkg_dir / rel / f"index{ext}" for ext in RESOLVED_EXTS]
-            if declaration := _declaration(rel):
-                files += [pkg_dir / rel, pkg_dir / declaration]
+            if _declaration(rel):
+                files.append(pkg_dir / rel)
+    return files
+
+
+def _as_file(parent: Path, rel: str) -> list[Path]:
+    """The files the compiler tries for the path `rel` in `parent` as a file: less a known
+    extension, then whole, with each extension it adds, and for a path of an extension
+    neither TypeScript's nor JavaScript's its declaration (`_declaration`)."""
+    names = dict.fromkeys((_MODULE_EXT.sub("", rel), rel))
+    files = [parent / f"{name}{ext}" for name in names for ext in RESOLVED_EXTS]
+    if declaration := _declaration(rel):
+        files.append(parent / declaration)
     return files
 
 
