@@ -195,6 +195,7 @@ async def write_and_erase(org, ns):
         [audit_row_for(row, request_id="", writer="restore-fixture")],
         writer="restore-fixture",
         rules={},
+        protection=frozenset(),
     )
     output = await handlers.handle_erasure_request(
         ErasureRequestInput(

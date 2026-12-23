@@ -287,6 +287,19 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "s",
     ),
     (
+        "loom.sli.degraded_namespaces",
+        "sli_degraded_namespaces",
+        "Namespaces over 10% server faults or slow successes in 15 minutes, "
+        "by reason, with at least 20 requests or 20 successes respectively",
+        "{namespace}",
+    ),
+    (
+        "loom.sli.namespace_check_time",
+        "sli_namespace_check_time",
+        "Unix time of the last successful namespace health check",
+        "s",
+    ),
+    (
         "loom.sli.rollup_lag_s",
         "sli_rollup_lag_s",
         "Seconds loom_telemetry.sli_minute's mark trailed now at the last storage "
@@ -1096,6 +1109,20 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         description="Vector index cache growths a build measured outside the band of its "
         "block model, which kept the model (cumulative), by index table",
         unit="{build}",
+    )
+
+    def _copy_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import copy_counts
+
+        return [Observation(n, attributes={"state": k}) for k, n in copy_counts().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.copy_namespaces",
+        callbacks=[_copy_cb],
+        description="Document namespaces by the state of their coded copy's back-fill after "
+        "the last pass: waiting for the upgrade gate, queued for a build slot, backfilling, "
+        "or ready, when searches rescore from the copy",
+        unit="{namespace}",
     )
 
 

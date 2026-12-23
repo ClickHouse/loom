@@ -1012,6 +1012,44 @@ equal generation another value applies only what both values allow, and the
 `code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
 older configuration during the rollout writes nothing over a newer one.
 
+## The document vector copy back-fill
+
+This release copies every document vector stored before the coded copy existed into
+`loom.chunk_ivf`, once every server of every deployment runs it. The
+`knowledge_vector_index` worker runs the back-fill after its index and cluster builds,
+inside the same pass budget:
+
+- The namespaces searched most over the last week go first, then the largest; the
+  order is read once a day.
+- Each namespace's copy takes a build slot (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
+  `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`) from its start until it is ready, and
+  the index and cluster builds count it among theirs; the others wait `queued`.
+- A batch copies at most 1,000 documents' rows inside ClickHouse, at the `background`
+  traffic class of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`, as do the back-fill's reads. A
+  namespace with centroids reads batches of at most 4,096 rows into the process, fewer
+  for vectors wider than 1,024 dimensions (1,365 at 3,072), gives each row its cluster
+  and inserts it.
+- A namespace whose method row says `hnsw`, with at least
+  `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains its centroids first, so
+  each of its vectors is written once.
+
+The copy holds each vector at full precision with its Quantized codes, about 2 bytes per
+dimension a row before compression (6 KiB a row at 3,072 dimensions), so plan for about
+as many bytes as the chunks' own vector column. Until a namespace's copy is ready its
+searches read `loom.chunks`; once it is, a search that ranks it by brute force
+reads its vectors from the copy and only the hits' rows from `loom.chunks`, for as many
+namespaces as hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`.
+
+Watch the back-fill with `loom doctor`'s `vector_copy` line, `N of M namespaces ready
+(backfilling x, queued y)`, which warns until every copy is ready, with the gauge
+`loom.vector_index.copy_namespaces{state}`, or per namespace with
+`loom knowledge vector-search status --namespace <ns>` (its `Vector copy:` line) and the
+dashboard's namespace settings, which print the same progress figure. A ready copy is
+checked hourly for a chunk row written since without its copy row; one found reads
+`backfilling` again with `reason` `copy_rows_missing` and fills what is missing. With
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0 the copies still fill, and no centroids are
+trained.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -2350,9 +2388,21 @@ check. That writer claims only its own namespace and could register the same bra
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 
 Before rolling back to a build without the coded copy of document vectors, stop every
-process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
-build runs does not reach the copy's rows
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
+process of the newer build, empty the copy and delete the state rows that describe it:
+each namespace's `copy/documents` row, which a search reads the copy by once it says
+`ready`, and its `generation` row, which names clusters of the copy's rows. An erasure
+the older build runs does not reach the copy's rows, and a `ready` row kept over the
+emptied copy would have the newer build, once upgraded to again, read the namespace from
+a copy that lacks its rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 694):
+
+```sql
+TRUNCATE TABLE loom.chunk_ivf;
+DELETE FROM loom.chunk_vector_state WHERE slot IN ('copy/documents', 'generation');
+```
+
+Under the Postgres authority the document index's state is in Postgres: run the `DELETE`
+there. The newer build then copies every namespace again and trains its clusters again.
 
 Before rolling back to a build without the copy's clusters, stop every process of the
 newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build

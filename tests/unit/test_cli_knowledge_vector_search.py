@@ -235,6 +235,36 @@ def test_status_prints_every_class_default_and_its_exact_tables(
     assert "Class defaults" not in capsys.readouterr().out
 
 
+def test_status_prints_the_copy_line_with_the_statuss_own_progress_figure(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy line prints the status's whole percent, never one of its own: the
+    dashboard prints the same figure. A ready copy is one word; a server that reports
+    no copy gets no line."""
+    calls.answer = _answer(
+        vector_copy={
+            "state": "backfilling",
+            "copied": 1_234_567,
+            "total": 2_939_445,
+            "progress": 41,
+            "started_at": "2026-12-01T10:00:00Z",
+            "ready_at": None,
+            "reason": "",
+        }
+    )
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert (
+        "Vector copy: backfilling 41% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z"
+    ) in capsys.readouterr().out.splitlines()
+    calls.answer = _answer(vector_copy={"state": "ready", "copied": 9, "total": 9, "progress": 100})
+    assert args.func(args) == 0
+    assert "Vector copy: ready" in capsys.readouterr().out.splitlines()
+    calls.answer = _answer()
+    assert args.func(args) == 0
+    assert "Vector copy" not in capsys.readouterr().out
+
+
 def test_a_width_without_a_benchmark_row_prints_no_figure(
     calls: _Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:

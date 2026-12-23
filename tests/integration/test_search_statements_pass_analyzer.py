@@ -1450,6 +1450,7 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
     the shared probe client binds."""
     from server.observability.otel_probe_client import database_parameters
     from server.observability.otel_probes import (
+        _NAMESPACE_HEALTH_SQL,
         _SLACK_FOLLOW_SQL,
         _SLI_LAG_SQL,
         _SLI_MISSED_SQL,
@@ -1463,6 +1464,7 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
         (_VIEW_REFRESH_SQL, database_parameters()),
         (_SLI_LAG_SQL, {}),
         (_SLI_MISSED_SQL, {}),
+        (_NAMESPACE_HEALTH_SQL, {}),
         (_SLACK_FOLLOW_SQL, {}),
     ):
         try:
