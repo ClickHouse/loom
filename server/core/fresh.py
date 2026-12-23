@@ -26,12 +26,12 @@ from server.core.content_tag import CONTENT
 # the source's scope; no_access: the caller may not read it now; unknown: the upstream did
 # not say (a not-found its kind's evidence does not confirm), which is never `gone`.
 FreshState = Literal["present", "gone", "moved", "no_access", "unknown"]
-# no_binding: no reader for the item's kind, address or credential; not_permitted: the
-# caller may not read the source's namespace, a connected source is read other than in
-# its owner's own sign-in session or by an owner whose standing no longer holds, or a
-# mirrored copy or a connected source's copy is read for an audience other than the
-# caller or the person it reads as (`LiveReach.narrowed`); excluded: one of the
-# source's exclusion rules removes the copy, so nothing is read.
+# no_binding: no reader for the item's kind, address or credential; not_permitted: a
+# namespace the caller may not read, a connected source whose owner's standing no longer
+# holds, a connected source read other than in its owner's own sign-in session, or a
+# mirrored copy or a connected source's copy read for an audience other than the caller
+# or the person it reads as (`LiveReach.narrowed`); excluded: one of the source's
+# exclusion rules removes the copy, so nothing is read.
 FreshUnavailableReason = Literal[
     "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
 ]
