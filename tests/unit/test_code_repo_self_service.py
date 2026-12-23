@@ -376,6 +376,7 @@ class _CH:
 @pytest.fixture
 def plane(monkeypatch: pytest.MonkeyPatch):
     import server.core.ch as ch_mod
+    import server.identity.app.namespace_classification as nc
     from server.identity.store import grants as grants_repo
     from server.settings import settings
 
@@ -393,6 +394,7 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "code_self_service_max_repos", 3)
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
     reg.reset_for_tests()
+    nc.reset()  # this process's classification snapshot outlives a test
     # Every serving build runs the migration that takes the branch claim.
     from server.auth import machines
 
@@ -481,6 +483,7 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     )
     set_current_auth(None)
     reg.reset_for_tests()
+    nc.reset()
 
 
 @pytest.mark.asyncio
@@ -1759,17 +1762,24 @@ def test_an_entry_s_value_is_its_row_s_where_decided_else_its_operator_key(
 
 
 @pytest.mark.asyncio
-async def test_a_branch_whose_name_is_taken_back_restricted_is_stored_undecided(
-    plane, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("trunk", "column"),
+    [(_STANDARD_OPEN, 2), (_RESTRICTED, 1)],
+    ids=["given-another-access", "given-that-access"],
+)
+async def test_a_branch_whose_name_is_taken_back_restricted_keeps_true_only_for_that_access(
+    plane, monkeypatch: pytest.MonkeyPatch, trunk: dict[str, str], column: int
 ) -> None:
     """Fails when a branch given true for the access of the entry it is added from keeps
     it under a name taken back restricted: the add registers the restriction the name
-    held, which sets the branch apart from its standard trunk, so the rule decides."""
+    held, which sets the branch apart from its standard trunk, so the rule decides. Also
+    fails when a branch added from a restricted trunk, which is given the access the name
+    held, loses the true decided for it."""
     rows = _directory(monkeypatch)
     written_again = AsyncMock()
     monkeypatch.setattr("server.code.app.index.registry.register_taken_back", written_again)
     await admin.handle_code_repo_add(
-        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **trunk)
     )
     rows["code-widgets-release-1-2"] = {
         "active": False,
@@ -1779,7 +1789,7 @@ async def test_a_branch_whose_name_is_taken_back_restricted_is_stored_undecided(
     out = await admin.handle_code_repo_add_branch(_release())
     branch = _registered(plane)[-1]
     assert (out.classification, out.join_policy) == ("restricted", "approval")
-    assert (branch["classification"], branch["inherits_trunk_access"]) == ("restricted", 2)
+    assert (branch["classification"], branch["inherits_trunk_access"]) == ("restricted", column)
     written_again.assert_awaited_once()
 
 
@@ -2132,6 +2142,8 @@ async def test_a_branch_of_an_entry_restricted_by_its_directory_row_is_restricte
     rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
     assert rows[-1]["classification"] == "restricted"
     assert rows[-1]["join_policy"] == "approval"
+    # The snapshot restricts the branch while the trunk's two rows stand standard.
+    assert rows[-1]["inherits_trunk_access"] == 2
     # restricted by a row newer than this process's snapshot
     directory["state"] = "stale"
 
@@ -2800,6 +2812,9 @@ async def test_a_branch_is_open_to_join_only_where_both_of_its_entry_s_rows_are(
     assert branch["git_branch"] == "release/1.2"
     assert (out.classification, out.join_policy) == ("standard", "approval")
     assert (branch["classification"], branch["join_policy"]) == ("standard", "approval")
+    # Registered by approval, it is set apart from a trunk that stands open by its
+    # directory row, and takes the readers of one that stands by approval.
+    assert branch["inherits_trunk_access"] == (2 if of_directory_row == "open" else 1)
 
 
 @pytest.mark.asyncio

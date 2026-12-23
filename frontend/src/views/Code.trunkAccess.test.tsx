@@ -132,7 +132,7 @@ it("a branch whose trunk is not listed changes on its own namespace, and its toa
   // A restricted trunk with a closed rule is hidden from a caller who holds no grant there.
   serve([row("2.1"), row("2.0", { inheritance: "off", inherits_trunk_access: false })], (body) => accessAnswer(body));
   const { user, panel } = await openAccess();
-  expect(panel).not.toHaveTextContent(TRUNK_CHANGE_REACHES);
+  expect(panel).not.toHaveTextContent("Applies to the trunk");
   const own = screen.getByRole("group", { name: "Access to 2.1" });
   await choose(user, own, "Join policy", "approval — a maintainer approves");
   await user.click(within(own).getByRole("button", { name: "Save access" }));

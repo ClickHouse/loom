@@ -90,12 +90,13 @@ build that does not know it, reads 2.
 - `code.repo.add_branch` stores the call's `inherits_trunk_access`, true unless the call
   says otherwise. False closes the new branch to the trunk's readers from creation. True
   stores 2, decided by the rule below against the trunk, in five cases
-  (`_branch_inheritance`): on a repository with no trunk yet; for a branch added from
-  another entry on `master` or `main` than the trunk, which is no branch of it and keeps
-  its own readers whatever value it stores; for a branch added from one registered before
-  its trunk (`newer_trunk`); for a branch added from another branch whose own value is
-  not 1 (0, 2, or an operator entry that sets none); and for a branch registered set
-  apart from its trunk, classified otherwise or under a stricter join rule. The trunk's
+  (`_branch_inheritance`): on a repository with no trunk yet, or whose trunk was removed
+  since this process listed it; for a branch added from another entry on `master` or
+  `main` than the trunk, which is no branch of it and keeps its own readers whatever
+  value it stores; for a branch added from one registered before its trunk
+  (`newer_trunk`); for a branch added from another branch whose own value is not 1 (0, 2,
+  or an operator entry that sets none); and for a branch registered set apart from its
+  trunk, classified otherwise or under a stricter join rule. The trunk's
   readers then read the branch only where the rule opens it, never on a restricted
   repository. A branch stored 1 takes the trunk's readers whenever it is classified as
   the trunk is under a join rule no stricter, so 1 is stored only where the trunk's
@@ -110,9 +111,9 @@ build that does not know it, reads 2.
   comparison. A narrowing writes the trunk's branches before the trunk and is refused
   where a branch it did not list is registered, so sent again it narrows the new branch.
   A widening that lands in between leaves the new branch stored 1 under the access it was
-  registered with, narrower than its trunk's: it is set apart, and takes the trunk's
-  readers once its own access is changed to the trunk's, as the entry it was added from
-  does.
+  registered with; where that access is then narrower than its trunk's, it is set apart,
+  and takes the trunk's readers once its own access is changed to the trunk's, as the
+  entry it was added from does.
 - `code.repo.add` stores 2.
 - An operator entry takes its `inherits_trunk_access` key. An entry without the key takes
   the rule below at each read. A maintainer's access row whose value is decided wins over
@@ -251,10 +252,9 @@ stricter join rule, it keeps it.
 
 Each write goes through the governance journal, as the refresher's do: turning it off is a
 restrictive record written before the change, and turning it on is a widening record
-written after it. A write that also brings the registry row's classification or join
-rule to the access the branch stands with records that change of the row too, by the
-journal's rule for each field. The audit row of each call names whether it turned
-inheritance off and the preview's count.
+written after it. A write that also changes the registry row's classification or join
+rule records that change of the row too, by the journal's rule for each field. The audit
+row of each call names whether it turned inheritance off and the preview's count.
 
 `code.repos` sets `may_turn_on_inheritance` on a restricted branch that is off only by its
 value, for a caller who may turn it on, so the page can tell a switch a grant would unlock

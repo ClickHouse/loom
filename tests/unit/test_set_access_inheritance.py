@@ -85,7 +85,8 @@ class World:
     until a write of the namespace's access leaves both with the access written;
     `rowless` the namespaces that have no directory row, whose first one a write records
     in `first_rows`; `configured` the operator's entries, the others being added from the
-    page; `grants` its live grants; `events` the registry writes, reads and maintainer
+    page; `unregistered` the operator's entries that have no registry row until a write
+    stores one; `grants` its live grants; `events` the registry writes, reads and maintainer
     syncs in order; `hidden` the branches `code.repos` hides from the caller; `on_read`
     what another call changes once a namespace's directory row has been read; `branches`
     the trunk's branches as the registry lists them; `unresolved` those of them that
@@ -128,6 +129,7 @@ class World:
     rowless: set[str] = field(default_factory=set)
     first_rows: list[tuple[str, bool, str]] = field(default_factory=list)
     configured: set[str] = field(default_factory=set)
+    unregistered: set[str] = field(default_factory=set)
     fail_on: str = ""
     org_admin: bool = True
     own_admin: bool = True
@@ -210,9 +212,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def none(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def live_row(cfg: Any, ch: Any = None) -> dict[str, Any]:
+    async def live_row(cfg: Any, ch: Any = None) -> dict[str, Any] | None:
         if cfg.namespace in w.removed:
             raise ValidationError(f"{cfg.namespace} was removed", code="NOT_A_REPO")
+        if cfg.namespace in w.unregistered:
+            return None
         return {
             "active": True,
             "classification": w.classes[cfg.namespace],
@@ -251,6 +255,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.events.append(("write", cfg.namespace))
         w.classes[cfg.namespace], w.policies[cfg.namespace] = classification, join_policy
         w.directory.pop(cfg.namespace, None)
+        w.unregistered.discard(cfg.namespace)
         if value is not None:
             w.fields[cfg.namespace] = value
 
@@ -1138,6 +1143,23 @@ async def test_a_value_write_stores_the_strictest_access_of_the_branch_s_two_row
     assert (out.classification, out.join_policy) == (by_either, directory_row[1])
 
 
+@pytest.mark.asyncio
+async def test_a_value_write_gives_an_entry_with_no_registry_row_its_own_join_rule(
+    world: World,
+) -> None:
+    """Fails when a change of the value writes the first registry row of an operator's
+    entry under the `open` its directory row holds. With no registry row the entry's
+    configuration stands for it, joined by approval where the entry is not public, and
+    the write stores the stricter of the two rules. The call answers the access the
+    branch stands with, under the directory row's join rule."""
+    world.configured.add(B3)
+    world.unregistered.add(B3)
+    world.directory[B3] = ("standard", "open")
+    out = await _call(B3, inherits_trunk_access=False)
+    assert world.writes == [(B3, "standard", "approval", inheritance.NO)]
+    assert (out.classification, out.join_policy) == ("standard", "open")
+
+
 def _rows_written_apart(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> dict[tuple[str, str], int]:
@@ -1216,8 +1238,8 @@ async def test_a_value_write_keeps_a_branch_its_directory_row_alone_restricts(
     the branch's directory row and fails before its registry row. Sent again, it finds
     the branch classified otherwise than the trunk it read, leaves it and restricts the
     trunk. The value is then turned off, and on again through a confirmed preview: each
-    write stores the branch restricted, as it stands by both rows, and the registrar's
-    pass leaves the directory row as it is."""
+    write stores the branch restricted, as it stands by both rows, in its registry row
+    alone, and the registrar's pass leaves the directory row as it is."""
     written = _rows_written_apart(world, monkeypatch)
     world.configured.add(B3)
     world.fail_on = B3
@@ -1229,6 +1251,7 @@ async def test_a_value_write_keeps_a_branch_its_directory_row_alone_restricts(
     assert (again.applied_to, again.left_unchanged) == ([], [B1, B3])
     assert world.classes[TRUNK] == "restricted"
     world.stale[B3] = world.directory[B3]  # the classification snapshot reads the directory row
+    restricted_at = written["directory", B3]
     await _call(B3, inherits_trunk_access=False)
     values = [inheritance.NO]
     if then_on:
@@ -1236,6 +1259,7 @@ async def test_a_value_write_keeps_a_branch_its_directory_row_alone_restricts(
         assert shown.preview is not None
         await _call(B3, inherits_trunk_access=True, preview_sha256=shown.preview.preview_sha256)
         values.append(inheritance.YES)
+    assert written["directory", B3] == restricted_at, "a value write wrote the directory row"
     rows = _RegistrarRows(world, written, B3)
     # The entry as a process lists it after the value's write: under its access row.
     listed = dataclasses.replace(world.cfg(B3), access_source="registry")

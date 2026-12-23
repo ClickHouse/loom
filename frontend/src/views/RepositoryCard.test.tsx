@@ -1266,7 +1266,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     );
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.queryByText(TRUNK_CHANGE_REACHES)).toBeNull();
+    expect(screen.queryByText(/Applies to the trunk/)).toBeNull();
     expect(screen.queryByRole("list", { name: "Trunk readers" })).toBeNull();
     const own = screen.getByRole("list", { name: "Own readers" });
     for (const name of ["1.1", "dev"])
