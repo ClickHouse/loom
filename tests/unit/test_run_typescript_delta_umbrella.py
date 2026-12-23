@@ -15,6 +15,8 @@ import pytest
 _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_typescript_delta.sh"
 )
+# scip.proto's bindings ship with the converter in the Python SDK
+_SCIP_VENDOR = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "vendor"
 
 # Discovery, plan and merge read project file lists with the TypeScript compiler.
 pytestmark = pytest.mark.usefixtures("ts_compiler")
@@ -625,7 +627,7 @@ def test_a_failed_member_whose_name_is_a_token_of_another_is_not_skipped(
             "BROKEN_PROJECT": "app",
             "INDEXED": str(tmp_path / "indexed"),
             "MERGED": str(tmp_path / "merged.scip"),
-            "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+            "SCIP_VENDOR": str(_SCIP_VENDOR),
             "SCIP_WRITER": str(writer),
         },
         scip=_FAKE_SCIP_INDEXING,
@@ -682,7 +684,7 @@ def test_a_failed_member_is_not_conflated_with_a_line_of_another_members_name(
             "BROKEN_PROJECT": "packages/lib",
             "INDEXED": str(tmp_path / "indexed"),
             "MERGED": str(tmp_path / "merged.scip"),
-            "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+            "SCIP_VENDOR": str(_SCIP_VENDOR),
             "SCIP_WRITER": str(writer),
         },
         scip=_FAKE_SCIP_INDEXING,
@@ -1177,7 +1179,7 @@ def _run_indexing(
     for one containing `broken_project` it prints a TypeScript error, then the report, and exits 1."""
     import sys
 
-    vendor = _SCRIPT.parent / "vendor"
+    vendor = _SCIP_VENDOR
     writer = tmp_path / "scip_writer.py"
     writer.write_text(_SCIP_WRITER)
     indexed = tmp_path / "indexed"
@@ -1348,7 +1350,7 @@ def test_a_members_run_that_drops_a_sibling_reference_keeps_its_own_failure(
     failed, so the server keeps their rows and marks them stale."""
     repo = _sibling_repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
-    vendor = _SCRIPT.parent / "vendor"
+    vendor = _SCIP_VENDOR
     writer = tmp_path / "scip_writer.py"
     writer.write_text(_SCIP_WRITER)
     indexed = tmp_path / "indexed"
