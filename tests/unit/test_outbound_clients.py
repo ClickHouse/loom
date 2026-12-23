@@ -7,11 +7,12 @@ commands under server/cli/ run on an operator's machine, not in a server process
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - A pinned send (the `sni_hostname` extension), which the hook does not check again, is
   made only where the same function vetted its host (`pinned_target` or `vet_host`). A live
-  engine's pinned send goes to its target's base URL under its target's pin host. Only the
-  engine's target maker makes a target, from the pin it was passed and a base URL built on
-  that pin's address; the other target builders pass their own pin on; and each function
-  that builds a target took the pin, once, from `registrations.pin` or `checklist.reach`,
-  which vet its host (`vet_host_addresses`), and returns on a refused pin before building it.
+  engine's pinned send goes to the base URL of a target it was passed, under that target's
+  pin host. Only the engine's target maker makes a target, from the pin it was passed and a
+  base URL built on that pin's address, and no class extends the target class; the other
+  target builders pass their own pin on; and each function that builds a target took the
+  pin, once, from `registrations.pin` or `checklist.reach`, which vet its host
+  (`vet_host_addresses`), and returns on a refused pin before building it.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -183,23 +184,38 @@ def _reads_attr(node: ast.AST, name: str, attr: str) -> bool:
     )
 
 
-def _live_sni_faults(tree: ast.Module) -> list[str]:
-    """Each place in a live engine that sets `sni_hostname` other than as
-    `extensions={"sni_hostname": X.pin.host}` on a call whose URL reads `X.base`: a pinned
-    send goes to its target's pinned address under its pin's host."""
-    sound = set()
-    for call in ast.walk(tree):
-        if not isinstance(call, ast.Call):
-            continue
-        for kw in call.keywords:
-            if kw.arg != "extensions" or not isinstance(kw.value, ast.Dict):
-                continue
-            for k, v in zip(kw.value.keys, kw.value.values, strict=True):
-                target = _pin_host_of(v) if _is_sni(k) else None
-                if target and any(_reads_attr(a, target, "base") for a in call.args):
-                    sound.add(id(v))
+def _params(fn: ast.AST, cls: str) -> list[str]:
+    """The parameters of `fn` annotated `cls`."""
+    a = fn.args  # type: ignore[attr-defined]
     return [
-        f"line {v.lineno} pins a send other than to its target's pinned address"
+        p.arg
+        for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)
+        if p.annotation is not None and _is_name(p.annotation, cls)
+    ]
+
+
+def _live_sni_faults(tree: ast.Module, target_class: str) -> list[str]:
+    """Each place in a live engine that sets `sni_hostname` other than as
+    `extensions={"sni_hostname": X.pin.host}` on a call whose URL reads `X.base`, in a
+    function that takes `X` as a parameter annotated `target_class` and binds it nowhere
+    else: a pinned send goes to the pinned address of a target it was passed."""
+    sound = set()
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        targets = {n for n in _params(fn, target_class) if _bindings(fn, n) == 1}
+        calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call)] if targets else []
+        for call in calls:
+            for kw in call.keywords:
+                if kw.arg != "extensions" or not isinstance(kw.value, ast.Dict):
+                    continue
+                for k, v in zip(kw.value.keys, kw.value.values, strict=True):
+                    target = _pin_host_of(v) if _is_sni(k) else None
+                    if target in targets and any(_reads_attr(a, target, "base") for a in call.args):
+                        sound.add(id(v))
+    return [
+        f"line {v.lineno} pins a send other than to the pinned address of a {target_class} "
+        "parameter"
         for v in _sni_values(tree)
         if id(v) not in sound
     ]
@@ -217,7 +233,7 @@ def test_a_pinned_send_is_made_only_where_its_host_was_vetted() -> None:
         if _sets_sni(tree) and name not in pinning:
             pinning[name] = ["<module>"]
         if name in _LIVE_PINNED:
-            assert _live_sni_faults(tree) == [], name
+            assert _live_sni_faults(tree, _LIVE_PINNED[name][0]) == [], name
     assert set(pinning) == _PINNED | set(_LIVE_PINNED), pinning
 
 
@@ -313,13 +329,13 @@ def _live_target_faults(
 ) -> list[str]:
     """In a live engine: each function that builds a target from a pin it did not take from
     a live vetter, takes it again, or builds before refusing it; a target made outside
-    `target_maker`; a builder call outside any function; and a pin made, or a pin's host or
-    address or a target's pin or base replaced."""
+    `target_maker`; a builder call outside any function; a pin made, or a pin's host or
+    address or a target's pin or base replaced; and a class that extends `target_class`."""
     faults = []
-    held = set()
+    in_functions = set()
     for _cls, fn in _functions(tree):
         fname = fn.name  # type: ignore[attr-defined]
-        held |= {id(c) for c in ast.walk(fn) if isinstance(c, ast.Call)}
+        in_functions |= {id(c) for c in ast.walk(fn) if isinstance(c, ast.Call)}
         if fname in builders:
             continue
         vetted = _vetted_names(fn)
@@ -346,13 +362,19 @@ def _live_target_faults(
         called = _call_name(call)
         if called == target_class and id(call) not in in_maker:
             faults.append(f"line {call.lineno} makes a target outside {target_maker}")
-        elif called in builders and id(call) not in held:
+        elif called in builders and id(call) not in in_functions:
             faults.append(f"line {call.lineno} builds a target outside a function")
         elif called == "Pinned" or (
             called == "replace"
-            and any(k.arg in ("pin", "base", "host", "address") for k in call.keywords)
+            and any(k.arg in (None, "pin", "base", "host", "address") for k in call.keywords)
         ):
             faults.append(f"line {call.lineno} makes a pin or address no live vetter returned")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and any(
+            _is_name(b, target_class) or (isinstance(b, ast.Attribute) and b.attr == target_class)
+            for b in node.bases
+        ):
+            faults.append(f"line {node.lineno} extends {target_class}")
     return faults
 
 
@@ -366,17 +388,6 @@ def _fields(tree: ast.Module, cls: str) -> list[str]:
                 if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
             ]
     return []
-
-
-def _pin_param(fn: ast.AST) -> str | None:
-    """The one parameter of `fn` annotated `Pinned`."""
-    a = fn.args  # type: ignore[attr-defined]
-    names = [
-        p.arg
-        for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)
-        if p.annotation is not None and _is_name(p.annotation, "Pinned")
-    ]
-    return names[0] if len(names) == 1 else None
 
 
 def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
@@ -413,10 +424,11 @@ def _live_builder_faults(
         if fname not in builders:
             continue
         found.add(fname)
-        pin = _pin_param(fn)
-        if pin is None:
+        pins = _params(fn, "Pinned")
+        if len(pins) != 1:
             faults.append(f"{fname} takes no one Pinned pin")
             continue
+        pin = pins[0]
         if _bindings(fn, pin) > 1:
             faults.append(f"{fname} binds its pin again")
         calls = sorted((c for c in ast.walk(fn) if isinstance(c, ast.Call)), key=lambda c: c.lineno)
@@ -429,10 +441,12 @@ def _live_builder_faults(
         made = [c for c in calls if _call_name(c) == target_class]
         if not made:
             faults.append(f"{fname} makes no {target_class}")
-        for c in made if shaped else []:
+        if not shaped:
+            continue
+        for c in made:
             base = _arg(c, fields.index("base"), "base")
-            held = _arg(c, fields.index("pin"), "pin")
-            if held is None or not _is_name(held, pin):
+            pin_arg = _arg(c, fields.index("pin"), "pin")
+            if pin_arg is None or not _is_name(pin_arg, pin):
                 faults.append(f"line {c.lineno} makes a target with a pin other than {fname}'s")
             if base is None or not _reads_attr(_value_of(fn, base), pin, "address"):
                 faults.append(f"line {c.lineno} makes a target on a base off its pin's address")
@@ -447,22 +461,23 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
         assert _live_builder_faults(tree, target_class, target_maker, builders) == [], name
         assert any(
             _call_name(c) in builders
-            for _cls, fn in _functions(modules[name])
+            for _cls, fn in _functions(tree)
             if fn.name not in builders  # type: ignore[attr-defined]
             for c in ast.walk(fn)
             if isinstance(c, ast.Call)
         ), f"{name}: no function builds a pinned target"
 
 
-# Each fault the live rule must find: a send pinned to another host or sent to the name
-# instead of the pinned address; a target built from an unvetted pin, behind a test that
-# refuses nothing, before its refusal, from a pin taken again or shadowed, made outside its
-# maker, or at module level; and a pin made or a target's pin and base swapped.
+# Each fault the live rule must find: a send pinned to another host, sent to the name
+# instead of the pinned address, or through a class other than the target's; a target built
+# from an unvetted pin, behind a test that refuses nothing, before its refusal, from a pin
+# taken again or shadowed, made outside its maker, or at module level; a pin made, or a
+# target's pin and base swapped, named or forwarded; and a class extending the target's.
 _PLANTED_ENGINE = """
-async def by_header(client, target):
+async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
 
-async def by_name(client, target, row):
+async def by_name(client, target: _Target, row):
     await client.get(f"https://{row.host}", extensions={"sni_hostname": target.pin.host})
 
 async def unvetted(row, opts):
@@ -507,16 +522,30 @@ async def swapped(row, opts, other):
 
 if True:
     TARGET = _row_target(None, None, Pinned("h", "", "", ()), "")
+
+class _Replica:
+    base: str
+    pin: Pinned
+
+async def send_replica(client, r: _Replica):
+    await client.get(r.base, extensions={"sni_hostname": r.pin.host})
+
+def _with(t, **changes):
+    return replace(t, **changes)
+
+class _Sub(_Target):
+    pass
 """
 
 
 def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
     planted = ast.parse(_PLANTED_ENGINE)
-    assert _live_sni_faults(planted) == [
-        "line 3 pins a send other than to its target's pinned address",
-        "line 6 pins a send other than to its target's pinned address",
+    rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
+    assert _live_sni_faults(planted, rule[0]) == [
+        f"line {n} pins a send other than to the pinned address of a _Target parameter"
+        for n in (3, 6, 56)
     ]
-    assert _live_target_faults(planted, *_LIVE_PINNED["server/live/app/engines/promql.py"]) == [
+    assert _live_target_faults(planted, *rule) == [
         "unvetted builds a pinned target from a pin it did not vet",
         "unrefused builds a pinned target before refusing a refused pin",
         "refused_late builds a pinned target before refusing a refused pin",
@@ -526,6 +555,8 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 46 makes a pin or address no live vetter returned",
         "line 49 builds a target outside a function",
         "line 49 makes a pin or address no live vetter returned",
+        "line 59 makes a pin or address no live vetter returned",
+        "line 61 extends _Target",
     ]
 
 
