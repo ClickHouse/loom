@@ -19,6 +19,7 @@ line for each answer that served a memory: the local time, what began it, how ma
 memories it held and the first two of their keys, each with `(used)`, `(likely used)` or
 `(misled)` where the session said so. The last line counts the recalls the client
 considered and did not make. `--cost` prints the cost alone and `--memory` the memories.
+The second line says when the session has more than the server reads for one receipt.
 
 `list` prints your sessions of the last 30 days, latest first, with the id `show` takes.
 With `--namespace` it lists the sessions of that namespace: everyone's where you
@@ -55,11 +56,13 @@ from loom.cli_output import (
     utc_minute,
 )
 from loom.cli_person import table
+from loom.cli_worklist import _between
 from loom.errors import NotFound
 from loom.session_words import (
     CLIENT_LABELS,
     KEPT_SINCE,
     NOTHING_SERVED,
+    OUTCOME_WORDS,
     PARTIAL_WORDS,
     RECEIPTS_OFF,
     SILENT_OTHER,
@@ -86,13 +89,6 @@ KEYS_SHOWN = 2
 _LIST_HEADER = ("SESSION", "CLIENT", "LAST ACTIVITY", "REPO @ BRANCH", "MEMORIES")
 # What it was, its dollars, then its input, output and embedding tokens.
 _COST_ROW = "{:<17}{:>13}{:>8}{:>9}{:>9}"
-
-
-def _limit(text: str) -> int:
-    value = int(text) if text.isdigit() else 0
-    if not 1 <= value <= 100:
-        raise argparse.ArgumentTypeError(f"a number from 1 to 100, got {text!r}")
-    return value
 
 
 def add_parser(sub: Any) -> None:
@@ -127,7 +123,11 @@ def add_parser(sub: Any) -> None:
     )
     listing.add_argument("--branch", default="", metavar="B", help="one branch's sessions")
     listing.add_argument(
-        "--limit", type=_limit, default=20, metavar="N", help="at most N, 1 to 100 (default 20)"
+        "--limit",
+        type=_between(1, 100),
+        default=20,
+        metavar="N",
+        help="at most N, 1 to 100 (default 20)",
     )
     for action in (show, listing):
         action.add_argument("--json", action="store_true", help="print the server's answer")
@@ -213,9 +213,9 @@ def _keys(items: list[Mapping[str, Any]]) -> str:
 
 
 def _outcome(item: Mapping[str, Any]) -> str:
-    for field, words in (("misled", "misled"), ("used", "used"), ("likely_used", "likely used")):
+    for field in ("misled", "used", "likely_used"):
         if item[field]:
-            return f" ({words})"
+            return f" ({OUTCOME_WORDS[field]})"
     return ""
 
 
@@ -232,20 +232,10 @@ def _memory_lines(answer: Mapping[str, Any]) -> list[str]:
         lines.append(KEPT_SINCE.format(day=f"{day.day} {day:%B}"))
     if coverage["starts_before"]:
         lines.append(STARTS_BEFORE)
-    if coverage["truncated"]:
-        lines.append(TRUNCATED)
     if not reads:
-        # Each line above says why a read may be missing.
-        return lines or [NOTHING_SERVED]
-    counts = [
-        f"{words} {totals[field]}"
-        for words, field in (
-            ("used", "used"),
-            ("likely used", "likely_used"),
-            ("misled", "misled"),
-            ("no signal", "no_signal"),
-        )
-    ]
+        # Each line above, and `render`'s for a cut receipt, says why a read may be missing.
+        return lines if lines or coverage["truncated"] else [NOTHING_SERVED]
+    counts = [f"{words} {totals[field]}" for field, words in OUTCOME_WORDS.items()]
     served = f"Memory served: {totals['memories']} in {_plural(totals['reads'], 'read')}"
     return [*lines, " · ".join([served, *counts]), *_step_lines(answer)]
 
@@ -268,9 +258,12 @@ def _silent_lines(answer: Mapping[str, Any]) -> list[str]:
 
 
 def render(answer: Mapping[str, Any], *, cost: bool = True, memory: bool = True) -> str:
-    """One session as text: which it is, then what it `cost` and what `memory` it was
-    served."""
+    """One session as text: which it is and whether it was read whole, then what it `cost`
+    and what `memory` it was served."""
     lines = [_head(answer)]
+    if answer["coverage"]["truncated"]:
+        # A run or namespace left out takes its spend with it, and `partial` does not say so.
+        lines.append(TRUNCATED)
     if cost:
         lines += _cost_lines(answer["cost"])
     if memory:
@@ -292,8 +285,10 @@ def render_list(answer: Mapping[str, Any]) -> str:
     ]
     if not rows:
         return "No session matches."
-    more = ["More sessions match; --limit lists up to 100."] if answer["next_cursor"] else []
-    return "\n".join([*table(_LIST_HEADER, rows), *more])
+    lines = table(_LIST_HEADER, rows)
+    if answer["next_cursor"]:
+        lines.append("More sessions match; raise --limit (at most 100) or name a --branch.")
+    return "\n".join(lines)
 
 
 def _here() -> tuple[str, str]:
@@ -331,14 +326,14 @@ async def _receipt(agent: Any, session_id: str, include: list[str]) -> dict[str,
     pages = [page]
     while pages[-1]["next_cursor"] and len(pages) < PAGES_MAX:
         pages.append(await agent.call(RECEIPT_OP, {**body, "cursor": pages[-1]["next_cursor"]}))
-    if len(pages) == 1:
-        return page
     steps = [p["reads"] for p in pages]
+    # A page that could not be read leaves a hole, so the steps as a whole were not.
+    lost = None in steps
     degraded = dict.fromkeys(note for p in pages for note in p.get("degraded") or [])
     return {
         **page,
-        # A page that could not be read leaves a hole, so the steps as a whole were not.
-        "reads": None if None in steps else [read for part in steps for read in part],
+        "reads": None if lost else [read for part in steps for read in part],
+        "totals": None if lost else page["totals"],
         "next_cursor": pages[-1]["next_cursor"],
         **({"degraded": list(degraded)} if degraded else {}),
     }

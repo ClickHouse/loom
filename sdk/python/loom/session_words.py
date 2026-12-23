@@ -30,6 +30,13 @@ TRIGGER_WORDS: Mapping[str, str] = {
     "agent_search": "agent's search",
     "unknown": "not recorded",
 }
+# What became of a memory served: the fields of `totals`, whose first three an item has.
+OUTCOME_WORDS: Mapping[str, str] = {
+    "used": "used",
+    "likely_used": "likely used",
+    "misled": "misled",
+    "no_signal": "no signal",
+}
 # Why a total leaves something out (`cost.partial`), in the server's order.
 PARTIAL_WORDS: Mapping[str, str] = {
     "no_agent_turns": "the client reports no turns",
@@ -57,7 +64,7 @@ NOTHING_SERVED = "Loom served no memory in this session."
 RECEIPTS_OFF = "Memory reads are not recorded on this server. An operator can turn that on."
 KEPT_SINCE = "Memory reads before {day} are no longer kept."
 STARTS_BEFORE = "The session began before what was read; earlier steps are missing."
-TRUNCATED = "The session has more than was read; the counts leave the rest out."
+TRUNCATED = "The session has more than was read, so these numbers may be too low."
 SILENT_RUNNING = "Silent recalls are counted when the session ends."
 
 # The server answers dollars to 6 decimal places.

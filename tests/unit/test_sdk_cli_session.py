@@ -153,6 +153,9 @@ def test_every_code_of_the_server_has_words() -> None:
     assert dict(session_words.CLIENT_LABELS) == dict(_STRING_ENTRY.findall(_block("CLIENT_LABELS")))
     assert tuple(session_words.CLIENT_LABELS) == CLIENT_IDS
     assert set(session_words.TRIGGER_WORDS) == {*RECALL_TRIGGERS, "agent_search", "unknown"}
+    assert {"reads", "memories", *session_words.OUTCOME_WORDS} == set(
+        receipt.ReadTotals.model_fields
+    )
     assert tuple(session_words.PARTIAL_WORDS) == (
         receipt.NO_AGENT_TURNS,
         receipt.STARTS_BEFORE,
@@ -253,6 +256,14 @@ def test_no_read_is_said_only_of_a_session_read_whole(coverage: dict[str, Any], 
     assert (said in served) is bool(coverage)
 
 
+def test_a_cut_receipt_says_so_above_the_cost_too() -> None:
+    cut = _with(coverage=RECEIPT["coverage"] | {"truncated": True})
+    head, *rest = SAMPLE.splitlines()
+    assert cli_session.render(cut).splitlines() == [head, session_words.TRUNCATED, *rest]
+    cost = cli_session.render(cut, memory=False).splitlines()
+    assert cost == [head, session_words.TRUNCATED, *rest[:5]]
+
+
 def test_the_silent_parts_add_up_and_a_running_session_has_none() -> None:
     silent = {"total": 13, "by_reason": {"new_reason": 3, "other_new": 1, "paused": 1, "asked": 8}}
     last = cli_session.render(_with(silent=silent), cost=False).splitlines()[-1]
@@ -344,6 +355,13 @@ def test_every_page_of_a_long_session_is_one_receipt(wired, capsys) -> None:
     assert _run(capsys, "show", SID) == (0, SAMPLE, "degraded: session: cost_unread\n")
 
 
+def test_a_lost_page_leaves_neither_reads_nor_totals(wired, capsys) -> None:
+    lost = {"reads": None, "totals": None, "degraded": ["session: reads_unread"]}
+    wired(_Server(_with(reads=RECEIPT["reads"][:3], next_cursor="p2"), _with(**lost)))
+    code, out, err = _run(capsys, "show", SID, "--json")
+    assert (code, json.loads(out), err) == (0, RECEIPT | lost, "")
+
+
 def test_a_session_without_a_run_is_asked_for_further_back(wired, capsys) -> None:
     server = wired(_Server(NOTHING, RECEIPT))
     assert _run(capsys, "show", SID) == (0, SAMPLE, "")
@@ -383,7 +401,8 @@ def test_list_prints_whole_ids_and_says_when_more_match(wired, capsys) -> None:
     assert _run(capsys, "list") == (0, "\n".join(table) + "\n", "")
     assert "namespace" not in server.sent("session.list")[0]
     code, out, _ = _run(capsys, "list", "--namespace", "team", "--limit", "1")
-    assert code == 0 and out.splitlines()[-1] == "More sessions match; --limit lists up to 100."
+    more = "More sessions match; raise --limit (at most 100) or name a --branch."
+    assert code == 0 and out.splitlines()[-1] == more
     asked = server.sent("session.list")[1]
     assert (asked["namespace"], asked["limit"]) == ("team", 1)
     assert _run(capsys, "list", "--branch", "none") == (0, "No session matches.\n", "")
