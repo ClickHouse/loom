@@ -1499,7 +1499,7 @@ Raised in `server/knowledge/app/sources.py`.
 
 #### `SOURCE_PAUSED`
 
-HTTP 409, raised as `server.core.errors.SourcePausedError`. 409 — the worker source is paused, so it takes no refresh request. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.SourcePausedError`. 409 — the source is paused, so it takes no sync or refresh request. Category `input`, retryable: no.
 
 #### `SOURCE_QUOTA`
 

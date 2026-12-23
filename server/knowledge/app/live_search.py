@@ -284,11 +284,15 @@ def _refusal(auth: AuthInfo | None, org: str, query: str) -> Refusal:
 
 
 def _skip(source: KnowledgeSource, subject: str) -> str:
-    """Why the caller's live search leaves `source` out; '' for one it searches."""
+    """Why the caller's live search leaves `source` out; '' for one it searches. A source
+    its admin paused (`paused`) sends its upstream nothing, and a request that names it
+    reads it `unavailable` (`_classify`)."""
     if not source.active or source.credential_mode != "connected":
         return "inactive"
     if source.owner_subject != subject:
         return "owner"
+    if source.paused:
+        return "paused"
     if source.access != MIRRORED_ACCESS or not (
         source.kind in ("gdrive", "notion")
         or (source.kind == "linear" and live_provider_search.linear_projects(source))
@@ -609,7 +613,9 @@ async def _classify(
         reason = _skip(source, subject)
         if not reason and len(asked) >= settings.knowledge_live_search_max_sources:
             reason = "limit"
-        if reason:
+        if reason == "paused":
+            named.settle(at, "unavailable")
+        elif reason:
             named.settle(at, "skipped", reason=reason)
         else:
             asked.append((at, source))

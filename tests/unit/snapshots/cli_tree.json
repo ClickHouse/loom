@@ -51936,7 +51936,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Pause a worker source: it is not synced until it is resumed. Given alone.",
+               "help": "Pause a source: it is not synced until it is resumed. Given alone.",
                "metavar": null
               },
               {
@@ -51951,7 +51951,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Resume a paused worker source. Given alone.",
+               "help": "Resume a paused source. Given alone.",
                "metavar": null
               },
               {
@@ -57081,7 +57081,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; declare its upstream rate; or set the age past which its copies are rechecked live (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; or set the age past which its copies are rechecked live (knowledge.source.update).",
              "metavar": "update"
             },
             {

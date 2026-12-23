@@ -1781,9 +1781,9 @@ class KnowledgeSourceEntry(BaseModel):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether a worker source is paused: a registration takes no sync pass and serves no
-    # copy, an assigned source is not claimed by its worker subject. False for any other
-    # source.
+    # Whether an admin paused the source: a native source takes no sync pass and sends its
+    # upstream nothing, its copies served as before; a worker registration takes no sync
+    # pass and serves no copy; an assigned source is not claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -2323,11 +2323,16 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     refused: remove the source instead. A crawl update requires org and namespace
     administration and reapproves its exact selectors, items and credential for a fresh
     generation; it probes the delegation, not the items, which each sync pass checks as
-    each selected person. `paused` pauses or resumes a worker source, which takes no
-    other change but its card and, assigned to a worker subject, `rate_budget`: a source
-    worker's registration for its owner, with writer, or a namespace admin, and a source
-    assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The
+    each selected person. `paused` pauses or resumes a source. A native source takes it
+    alone, from a namespace admin (and for a crawl source its current operator): a paused
+    one takes no sync pass, probe or backfill and sends its upstream nothing, a live
+    search or fresh read of it answering `unavailable`, while its copies stay served; a
+    request or change notification meanwhile waits for its first sync pass after the
+    resume, which goes on from its stored cursor. A worker source takes no other change but
+    its card and, assigned to a worker subject, `rate_budget`: a source worker's
+    registration for its owner, with writer, or a namespace admin, and a source assigned to
+    a worker subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for
+    anyone else), whose resume also needs admin. The
     card fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`,
     `examples`) set the source's card, of any kind, for a namespace admin, sent with no
     other change; a text that instructs agents or links to another origin, or a tag Loom
@@ -2417,8 +2422,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     paused: bool | None = Field(
         None,
-        description="Worker source only: true pauses it and false resumes it; default "
-        "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
+        description="true pauses the source's sync and false resumes it; default unchanged. "
+        "Sent with no other change (BAD_CONFIG `paused_alone` for a native source), beside "
+        "`rate_budget` only for a source assigned to a worker subject.",
     )
     repo: OptionalRepoReference = Field(
         None,
@@ -2857,9 +2863,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether a worker source is paused: a registration takes no sync pass and serves no
-    # copy, an assigned source is not claimed by its worker subject. False for any other
-    # source.
+    # Whether an admin paused the source: a native source takes no sync pass and sends its
+    # upstream nothing, its copies served as before; a worker registration takes no sync
+    # pass and serves no copy; an assigned source is not claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -3297,7 +3303,7 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     keeps copies takes it from its owner, with writer, or a namespace admin, one waiting
     at a time: its next sync pass in the sync worker's round reads every selected
     resource once, `full` is ignored, and a `live` one stores nothing to refresh
-    (BAD_CONFIG). A paused worker source of either kind answers SOURCE_PAUSED.
+    (BAD_CONFIG). A paused source of any kind answers SOURCE_PAUSED.
     `accept_absent` accepts the retirement an assigned source's sync pass held
     (`sync.absent_held`): it always records a
     request of its own, in place of one that waits, and only the subject that assigned

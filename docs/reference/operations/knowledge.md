@@ -1837,7 +1837,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
 | `owned_by_caller` | `bool` | Whether the caller is this source's canonical owner: a connected source's, or a source worker's registration's in a declared session (the caller the answer shows `worker.connection_id`). |
-| `paused` | `bool` | Whether a worker source is paused: a registration takes no sync pass and serves no copy, an assigned source is not claimed by its worker subject. |
+| `paused` | `bool` | Whether an admin paused the source: a native source takes no sync pass and sends its upstream nothing, its copies served as before; a worker registration takes no sync pass and serves no copy; an assigned source is not claimed by its… |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
 | `owner_subject` | `str` | Who connected a connected source: answered to its owner whose standing holds and to an administrator of the namespace; '' to anyone else, with sign-in off, and for every other source. |
@@ -2261,7 +2261,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `include` | `list[str] \| None` | `None` | gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. |
 | `config` | `dict[str, Any] \| None` | `None` | Recording only: the whole config, replacing the stored one and checked as on add; default unchanged. |
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
-| `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
+| `paused` | `bool \| None` | `None` | true pauses the source's sync and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default unchanged. |
 | `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added, read again or confirmed, or in every channel when backfill_days widens the window; required with channels in add_items or add_links, read_again, confirm_channels or… |

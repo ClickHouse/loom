@@ -1513,7 +1513,7 @@ class SourceRetiringError(LoomServerError):
 
 
 class SourcePausedError(LoomServerError):
-    """409 — the worker source is paused, so it takes no refresh request. Resume it with
+    """409 — the source is paused, so it takes no sync or refresh request. Resume it with
     `knowledge.source.update` (`paused: false`), then ask again."""
 
     code = "SOURCE_PAUSED"

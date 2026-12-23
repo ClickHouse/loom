@@ -24,7 +24,7 @@ older server did not apply ends the command with 1. `add --retention-days` and
 exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
 read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
 retention` and `loom sources rules` change them later.
-`update --pause` and `--resume` pause and resume a worker source, and `update
+`update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
 call. `sync-now` records a sync request and prints when its sync pass starts; `list` names
@@ -512,7 +512,7 @@ def _register_update(ssub: Any) -> None:
         help="Add and remove a source's items, read a Slack channel again, confirm the notice "
         "of its followed channels or change its backfill window, change its file kinds or "
         "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; set a source's card; declare its "
+        "credential; pause or resume a source's sync; set a source's card; declare its "
         "upstream rate; or set the age past which its copies are rechecked live "
         "(knowledge.source.update).",
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
@@ -1044,14 +1044,14 @@ def _pausing(p: argparse.ArgumentParser) -> None:
         dest="paused",
         action="store_true",
         default=None,
-        help="Pause a worker source: it is not synced until it is resumed. Given alone.",
+        help="Pause a source: it is not synced until it is resumed. Given alone.",
     )
     group.add_argument(
         "--resume",
         dest="paused",
         action="store_false",
         default=None,
-        help="Resume a paused worker source. Given alone.",
+        help="Resume a paused source. Given alone.",
     )
 
 

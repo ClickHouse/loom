@@ -254,6 +254,7 @@ _DISCOVERY_WORKER = (
     "source worker's own registration keeps its copies for its owner"
 )
 _RECHECK_ADMIN = "recheck_after_s is set by a namespace administrator"
+_PAUSE_ADMIN = "a namespace administrator pauses and resumes a source"
 _RECHECK_WORKER = (
     "recheck_after_s applies to a source whose copies the namespace's readers read; a "
     "source worker's own registration keeps its copies for its owner"
@@ -1648,7 +1649,7 @@ async def handle_knowledge_source_list(
                 owner_subject=await _owner_shown(s, details, viewer),
                 crawl_options=s.crawl_options if details and s.credential_mode == "crawl" else {},
                 owned_by_caller=owned or registration.owned,
-                paused=registration.paused or bool(assignment and assignment.paused),
+                paused=s.paused or registration.paused or bool(assignment and assignment.paused),
                 **(assigned or {"items": items}),
                 include=_answered_include(s) if details else [],
                 config=await _config_shown(s, details, viewer),
@@ -1929,7 +1930,7 @@ async def handle_knowledge_source_inspect(
             owner_subject=await _owner_shown(src, details, viewer),
             crawl_options=src.crawl_options if details and src.credential_mode == "crawl" else {},
             owned_by_caller=owned or registration.owned,
-            paused=registration.paused or bool(assignment and assignment.paused),
+            paused=src.paused or registration.paused or bool(assignment and assignment.paused),
             **(assigned or {"items": items}),
             include=_answered_include(src) if details else [],
             config=await _config_shown(src, details, viewer),
@@ -3104,7 +3105,8 @@ async def _update(
         return await _set_rate_budget(src, input, budget)
     if input.paused is not None:
         # Before the mining check: `paused` beside any other change of a worker source,
-        # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
+        # mining turned on included, is refused as one (SOURCE_WORKER_OWNED), and of a
+        # native source as a change of its own (`paused_alone`).
         return await _set_paused(src, input, input.paused)
     _require_mined(src, input.mine_decisions, input.kind_options)
     _require_native(src)
@@ -3835,17 +3837,17 @@ def _names_items(input: KnowledgeSourceUpdateInput) -> bool:
 async def _set_paused(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, paused: bool
 ) -> KnowledgeSourceUpdateOutput:
-    """Pause or resume a worker source, the one change `update` makes to one beside the
-    declared rate of a source assigned to a worker subject (`_set_assigned_rate_budget`,
-    which calls this first). A source worker's registration: by its owner or a namespace
-    administrator, as its removal; one new version of the row holds the flag, written
-    under the sources lease, and a value it already holds writes nothing. No account
-    fence is taken: the write changes no authority, generation or selection. A source
-    assigned to a worker subject: by the subject that assigned it
-    (`assigned_sources.set_paused`). The answer's `copies` says what the call does to the
-    stored copies."""
+    """Pause or resume a source. A native source: `_set_native_paused`. A worker source:
+    the one change `update` makes to one beside the declared rate of a source assigned to
+    a worker subject (`_set_assigned_rate_budget`, which calls this first). A source
+    worker's registration: by its owner or a namespace administrator, as its removal; one
+    new version of the row holds the flag, written under the sources lease, and a value it
+    already holds writes nothing. No account fence is taken: the write changes no
+    authority, generation or selection. A source assigned to a worker subject: by the
+    subject that assigned it (`assigned_sources.set_paused`). The answer's `copies` says
+    what the call does to the stored copies."""
     if not domain.is_worker_source(src):
-        raise BadConfigError("paused: only a worker source is paused")
+        return await _set_native_paused(src, input, paused)
     other = (input.crawl_options, input.mine_decisions, input.repo, input.recording_links)
     if _names_items(input) or any(change is not None for change in other):
         _require_native(src)
@@ -3877,6 +3879,36 @@ async def _set_paused(
     return KnowledgeSourceUpdateOutput(
         name=src.name, copies="none" if config.mode == "live" else "kept"
     )
+
+
+async def _set_native_paused(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, paused: bool
+) -> KnowledgeSourceUpdateOutput:
+    """Pause or resume a native source, sent with no other change, for a namespace
+    administrator, and for a crawl source its current operator too, as every change of
+    one needs; under the sources lease, and a value the source holds writes nothing. The
+    flag is the row's options' (`domain.PAUSED`), whose governed write journals it. A
+    pause is stored only once every live process honours it (`SOURCE_PAUSE_MIGRATION`); a
+    resume writes no new shape. The sync state, its cursors and a request waiting on it
+    are left as they are, so a resumed source's next turn goes on from where its last one
+    stopped. Its copies are kept, and served as before."""
+    if other := sorted(catalog_admin.sent_fields(input) - {"paused"}):
+        raise BadConfigError(
+            f"paused is set in its own call: send it without {', '.join(other)}",
+            reason="paused_alone",
+        )
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
+    await _require_source_admin(input.org, input.namespace, refused=_PAUSE_ADMIN)
+    if paused:
+        await source_gates.require_fleet(domain.SOURCE_PAUSE_MIGRATION)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        if fresh.paused != paused:
+            await store.insert_source(dataclasses.replace(fresh, paused=paused))
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
 def _registered(
@@ -4672,6 +4704,7 @@ def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes i
 
 
 async def _require_syncable(src: KnowledgeSource) -> None:
+    """A native source the caller may ask a sync of, and one not paused (SOURCE_PAUSED)."""
     _require_native(src)
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import require_operator
@@ -4684,6 +4717,8 @@ async def _require_syncable(src: KnowledgeSource) -> None:
     else:
         await _require_source_admin(src.org, src.namespace)
         _require_served(src)
+    if src.paused:
+        raise _paused(src)
 
 
 async def handle_knowledge_source_sync_now(
@@ -4785,9 +4820,10 @@ async def start_soon(src: KnowledgeSource, state: dict[str, str]) -> str:
     sync worker's next pass serves instead: a source that is not shown to every reader
     of its namespace, one whose last turn did not end ok (a failing source gets no more
     turns than polling gives it), an inactive namespace, and a namespace an erasure
-    will still run on."""
+    will still run on. A paused source's request waits in its sync state for the first
+    pass after its resume, with no marker."""
     detail = domain.json_object(state.get("detail", ""))
-    if not domain.served(src) or str(detail.get("status") or "ok") != "ok":
+    if not domain.served(src) or src.paused or str(detail.get("status") or "ok") != "ok":
         return ""
     with sequential_reads():
         if await store.inactive_namespaces([(src.org, src.namespace)]):

@@ -159,16 +159,27 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+# A row's stored options reduced to its pause, as `sources.paused_option` reads them: the
+# options that hold it alone when they set it to true, else ''.
+_PAUSED_OPTIONS = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN CASE WHEN (options_json::jsonb -> 'paused') = 'true'::jsonb "
+    """THEN '{"paused":true}' END END, '') AS options_json"""
+)
+
+
 async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
     """The active rows of `namespaces`, by namespace and name, `limit` at most, with the
-    columns `sources.coverage_sources_in` reads: an assigned row's config alone."""
+    columns `sources.coverage_sources_in` reads: an assigned row's config and a native
+    row's pause alone."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
         "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
         "credential_mode, worker_subject, "
-        "CASE WHEN credential_mode = 'worker' THEN config_json ELSE '' END AS config_json "
+        "CASE WHEN credential_mode = 'worker' THEN config_json ELSE '' END AS config_json, "
+        f"{_PAUSED_OPTIONS} "
         f"FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) AND active "
         "ORDER BY namespace, name LIMIT $3",
         org,
