@@ -99,18 +99,19 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
 
     When the request carries a valid bearer token, returns the verified
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
-    flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
-    with a `platform_admin` the token does not wield counted as `writer`, as it
-    is for a call that acts for the subject this request's `X-Loom-On-Behalf-Of`
-    names. A token with `ns_roles` acts by those instead, and the answer lists them
-    (namespace -> role; the gate caps each at a grant the subject holds there).
+    flat roles the checks count (`AuthorizationClaims.wielded_roles`).
+    `wielded_roles` describes the call this request's headers make: a
+    `platform_admin` that call does not wield (on any call acting for a subject)
+    counts as `writer`. A token with `ns_roles` acts by those instead, and the
+    answer lists them (namespace -> role; the gate caps each at a grant the
+    subject holds there).
     `roles` and `ns_roles` are listed as minted, but at viewer for a token whose
     `bot_flags` claim sets `read_only` (`AuthorizationClaims.bot_flags`). `saves_to`:
     where a call that names no namespace saves, when the token records one.
     `delegated`: the token carries a `creator`, so it acts within that account's live
     grants.
-    `reads_org`: the gate admits it in its own org past the namespaces its claim names
-    and its grants, read as `wielded_roles` is for a call that acts for a subject.
+    `reads_org`: the gate admits that call in the token's own org past the namespaces
+    its claim names and its grants.
     `effective_subject` and `impersonated_by`: the subject a call sent with this
     request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
     header, and the trusted caller acting for it: `""` when the header is ignored, and
@@ -208,8 +209,8 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         "subject": info.subject,
         "org": info.org,
         "namespaces": list(info.namespaces),
-        # Read from the identity a call sent with this request's header runs as.
-        "roles": [r.name for r in acting.roles],
+        "roles": [r.name for r in info.roles],
+        # Counted for the identity a call sent with this request's header runs as.
         "wielded_roles": [r.name for r in acting.wielded_roles],
         "is_service_account": info.is_service_account,
         "delegated": bool(info.creator),

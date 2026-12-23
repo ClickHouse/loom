@@ -133,18 +133,29 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     if info is None:
         raise missing_bearer()
     try:
-        info = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
+        acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:  # a subject no trusted caller may act for
         raise refused_acting_for(e) from e
-    if info.impersonated_by or info.has_ns_roles() or not info.has_role(needed):
-        message = f"this admin endpoint requires the {needed.name} role"
-        if info.impersonated_by:
-            message += ", and a call acting for another subject counts as WRITER here"
+    # effective_auth returns the bearer itself unless its header names a subject to act for.
+    if acting is not info:
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": unwielded_note(message, authz.wielding_admits(info), info),
+                "message": f"this admin endpoint requires the {needed.name} role, and a call"
+                " acting for another subject counts as WRITER here",
+            },
+        )
+    if info.has_ns_roles() or not info.has_role(needed):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": unwielded_note(
+                    f"this admin endpoint requires the {needed.name} role",
+                    authz.wielding_admits(info),
+                    info,
+                ),
             },
         )
     return info

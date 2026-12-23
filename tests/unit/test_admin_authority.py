@@ -19,6 +19,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 import server.auth.revocation as rev
+from server.auth import authz
 from server.auth import routes as auth_routes
 from server.auth.jwt import mint_token
 from server.insights.app import admin_routes as admin
@@ -204,6 +205,8 @@ async def test_a_call_acting_for_a_subject_passes_no_admin_gate(
     assert err.value.status_code == 403
     message = err.value.detail["message"]
     assert "acting for another subject counts as WRITER" in message, message
+    # Dropping the header is the fix, so the refusal says nothing about the token.
+    assert authz.UNWIELDED_NOTE not in message, message
 
 
 @pytest.mark.asyncio
