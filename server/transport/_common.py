@@ -479,12 +479,12 @@ def begin_request() -> RequestWork:
 
 
 def begin_call() -> None:
-    """`begin_request` for one MCP entry that writes a ledger row (a `tools/call`, an
-    `initialize`, a primer read for the `loom` prompt or `loom_activate`, and a token
-    refusal's row), and the request-scoped state a batch would carry over: it runs its
-    entries in one task, so the previous entry's hint, traffic class, consumer, run,
-    budget shape and source would otherwise ride every later row. Each HTTP request
-    runs in its own context."""
+    """`begin_request` for one MCP entry (each message `mcp._dispatch_request` serves, a
+    `tools/call` again where `mcp_call._call_tool` starts, and a token refusal's row),
+    and the request-scoped state a batch would carry over: it runs its entries in one
+    task, so the previous entry's hint, traffic class, consumer, run, budget shape and
+    source would otherwise ride every later row and audit row. Each HTTP request runs
+    in its own context."""
     from server.core import source_context
     from server.observability.budget_shape import note_budget_shape
     from server.observability.consumer import set_current_consumer

@@ -346,8 +346,12 @@ async def _dispatch_request(
             f"{shown_name(method) or 'The request'} 'params' must be an object",
         )
 
+    # A batch runs its entries in one task: each starts with none of an earlier entry's
+    # call state, and runs as the token the POST verified, which its reads' quota follows.
+    begin_call()
+    set_current_auth(auth)
+
     if method == "server/discover":
-        set_current_auth(auth)  # the render reads as the caller, and draws its quota
         return _ok(
             req_id,
             await _discover_result(
@@ -356,10 +360,6 @@ async def _dispatch_request(
         )
 
     if method == "initialize":
-        # A batch's earlier entry leaves nothing on the handshake's row, which names the
-        # caller's token, sent alone or in a batch; the handshake's reads draw its quota.
-        begin_call()
-        set_current_auth(auth)
         result: dict[str, Any] = {
             # The client's version when this transport serves it, else the
             # latest it serves — the lifecycle spec's negotiation rule.

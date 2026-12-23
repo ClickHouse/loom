@@ -11,6 +11,8 @@ and never reached the classifier.
 from __future__ import annotations
 
 import asyncio
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -136,3 +138,51 @@ def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
         row.traffic_class,
         row.run_id,
     ) == (operation, "alice@example.com", "sa:gateway", "user", None, "", "")
+
+
+def test_a_primer_reads_audit_row_names_no_earlier_entrys_consumer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `loom://primer` read after a served call in a batch writes the restricted-access
+    audit row of the caller's restricted default namespace with no consumer, not the one
+    the call declared, under the caller's token."""
+    from server.identity.app import namespace_classification
+    from server.memory.app import profile
+    from tests.unit.ch_fake import RecordingCH
+
+    recording = RecordingCH(strict=False).install(monkeypatch, "server.observability.audit")
+
+    async def _restricted(org: str, namespace: str) -> bool:
+        return True
+
+    async def _no_section(_inp: Any) -> Any:
+        return SimpleNamespace(section_count=0, rendered="")
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "o", "namespace": "ns", "agent": "a"}
+
+    monkeypatch.setattr(namespace_classification, "is_restricted", _restricted)
+    monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda *_a: True)
+    monkeypatch.setattr(profile, "handle_profile_render", _no_section)
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["method"] == "tools/call":
+            # What a served call that declared `consumer="nightly-eval"` leaves on the task.
+            consumer.set_current_consumer("nightly-eval", "self-reported")
+            return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+        return await mcp._dispatch_request(req, auth=_CALLER, client_name="client")
+
+    get = {"name": "loom_memory_get", "arguments": {"memory_key": "k", "consumer": "nightly-eval"}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": get}
+    primer = {"uri": "loom://primer"}
+    read = {"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": primer}
+    answers = asyncio.run(mcp._dispatch_batch([call, read], dispatch))
+    assert "result" in answers[1], answers
+    (row,) = recording.inserted("audit_log")
+    assert (row["event_type"], row["consumer"], row["actor"]) == (
+        "namespace.restricted_access",
+        "",
+        "human:alice@example.com",
+    )
+    assert json.loads(row["subject"])["op"] == "mcp.primer"
