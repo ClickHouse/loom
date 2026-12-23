@@ -1035,6 +1035,37 @@ async def test_an_erased_document_held_at_the_purge_goes_once_its_hold_is_releas
     assert world.copies.get((NS, PLANNING)) is None and (NS, PLANNING) not in world.gone
 
 
+# Fails when the release removes whatever deleted head a document recorded `erased` has:
+# while the hold kept it, the source wrote the address again and deleted the new
+# document, which never named the person. Only the rows below it are the saga's.
+async def test_a_released_erased_document_keeps_a_deleted_head_written_since(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _removed_since(world, held=True)
+    last = world.live.pop((NS, PLANNING))
+    world.add(last, deleted=True)
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    run = sw.run_of(scope)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    world.holds[(NS, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    [wait] = world.waits
+    world.below_head(world.gone.pop((NS, PLANNING)))
+    again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5)
+    world.add(again, deleted=True)
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if entry_id == wait["suppression_entry"] else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    del world.holds[(NS, PLANNING)]
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    await speaker_saga.erase_released(sw.ORG, NS, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows)
+    assert world.gone[(NS, PLANNING)] == again and (NS, PLANNING) not in world.privacy
+    assert world.copies.get((NS, PLANNING)) is None and world.below[(NS, PLANNING)] == 0
+
+
 # Fails when the release purges an `erased` document with no head without reading the
 # holds again: a hold placed after the release leg chose its waits would lose every copy.
 async def test_an_erased_document_with_no_head_held_again_at_its_release_waits(
@@ -1441,6 +1472,94 @@ async def test_a_new_deleted_document_at_an_address_recorded_deleted_is_counted(
     await speaker_saga.step_rewrite(run)
     await speaker_saga.step_purge_versions(run)
     assert (NS, PLANNING) not in world.gone
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when a scope namespace's purge removes an address recorded `erased` with its
+# deleted head by that record alone once the source wrote the address again: the removal
+# takes the new head and its record then names it, so the purge of the document recorded
+# never finds a record and the step waits forever.
+@pytest.mark.parametrize("head", ["live", "deleted"])
+async def test_a_late_write_at_a_scope_address_recorded_erased_under_a_deleted_head_is_erased(
+    world: World, head: str
+) -> None:
+    _removed_since(world, held=True)
+    last = world.live.pop((NS, PLANNING))
+    world.add(last, deleted=True)
+    run = _from_preview(world)
+    await _all_steps(run)
+    value = {"rev": 3, "deleted": True, "doc_id": last.row.doc_id}
+    assert world.recorded("erased", NS) == {PLANNING: value}
+    assert await speaker_saga.speaker_residue(run) == {}
+    again = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)], revision=5)
+    world.add(again, deleted=head == "deleted")
+    residue = await speaker_saga.speaker_residue(run)
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.rewrite"}
+    await speaker_saga.step_rewrite(run)
+    await speaker_saga.step_purge_versions(run)
+    assert await speaker_saga.speaker_residue(run) == {}
+    if head == "live":
+        assert SHIP not in world.head(PLANNING).text  # rewritten, not removed
+    else:
+        assert (NS, PLANNING) not in world.gone
+
+
+def _written_at_removal(world: World, monkeypatch: pytest.MonkeyPatch, doc: Any) -> None:
+    """`doc` written at its address once, after a step read the deleted head there and
+    before its removal reads the head again: the deleted document becomes a version below
+    the new head."""
+    fake = speaker_saga.speaker_documents.remove_deleted
+    pending = [doc]
+
+    async def remove_deleted(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        for d in pending:
+            at = (d.row.namespace, d.source_uri)
+            if at in world.gone:
+                world.below_head(world.gone.pop(at))
+            world.add(d)
+        pending.clear()
+        return await fake(org, ns, docs, **kw)
+
+    monkeypatch.setattr(speaker_saga.speaker_documents, "remove_deleted", remove_deleted)
+
+
+# Fails when the purge of a mirror document recorded `erased` with its deleted head lets
+# the removal take whatever head it finds: a document the source wrote there between the
+# purge's read and the removal would be recorded and tombstoned, and the purge of the
+# document recorded would find no record and wait forever.
+async def test_a_document_written_as_the_purge_removes_a_deleted_mirror_document_is_kept(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mirror_copy_left(world, "deleted")
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_but_the_purge(run)
+    assert world.recorded("erased", MIRROR)[PLANNING]["deleted"] is True
+    again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5, ns=MIRROR)
+    _written_at_removal(world, monkeypatch, again)
+    await speaker_saga.step_purge_versions(run)
+    assert world.head(PLANNING, ns=MIRROR) == again and (MIRROR, PLANNING) not in world.gone
+    assert (MIRROR, PLANNING) not in world.versions and (MIRROR, PLANNING) not in world.privacy
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when the rewrite's removal of a deleted document takes whatever head it finds: a
+# document the source wrote there between the rewrite's read and the removal would be
+# recorded and tombstoned, and the purge of the document recorded `deleted` would find no
+# record and wait forever.
+async def test_a_document_written_as_the_rewrite_removes_a_deleted_one_is_kept(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    removed = _planning()
+    world.add(removed, deleted=True)
+    run = _run(world, selection=_selected(PLANNING))
+    again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5)
+    _written_at_removal(world, monkeypatch, again)
+    await _all_steps(run)
+    assert world.recorded("deleted", NS)[PLANNING]["doc_id"] == removed.row.doc_id
+    assert world.head(PLANNING) == again and (NS, PLANNING) not in world.gone
+    assert (NS, PLANNING) not in world.versions and (NS, PLANNING) not in world.privacy
+    assert run.counts["deleted_documents_purged"] == 1
     assert await speaker_saga.speaker_residue(run) == {}
 
 

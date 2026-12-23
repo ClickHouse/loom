@@ -656,24 +656,29 @@ class World:
             return migration <= w.fleet_runs
 
         async def remove_deleted(
-            org: str, ns: str, uris: Sequence[str], **kw: Any
+            org: str, ns: str, docs: Mapping[str, str], **kw: Any
         ) -> document_removals.RemoveResult:
-            # As `privacy_remove`: the record names the address's head now, whichever
-            # document that is, and a live head is tombstoned; an address with no row
+            # As `privacy_remove` with `expected`: an address whose head is another
+            # document than the one named is left in `moved`; else the record names the
+            # head, and a live head (one restored) is tombstoned; an address with no row
             # gets no record.
-            w.calls.append("remove_deleted:" + ",".join(uris))
-            removed: list[str] = []
-            for u in uris:
+            w.calls.append("remove_deleted:" + ",".join(sorted(docs)))
+            out = document_removals.RemoveResult()
+            for u, doc_id in sorted(docs.items()):
                 d = head_of(ns, u)
-                if u in w.deferred or d is None:
-                    continue
-                w.privacy[(ns, u)] = d.row.doc_id
-                if (ns, u) in w.live:
-                    w.gone[(ns, u)] = w.live.pop((ns, u))
-                removed.append(u)
-            return document_removals.RemoveResult(
-                removed=removed, deferred=[u for u in uris if u in w.deferred]
-            )
+                if d is not None and d.row.doc_id != doc_id:
+                    out.moved.append(u)
+                elif u in w.deferred:
+                    out.deferred.append(u)
+                elif d is not None:
+                    w.privacy[(ns, u)] = d.row.doc_id
+                    if (ns, u) in w.live:
+                        w.gone[(ns, u)] = w.live.pop((ns, u))
+                    out.removed.append(u)
+            return out
+
+        async def unrecorded_removals(org: str, ns: str, docs: Mapping[str, str]) -> set[str]:
+            return {u for u, doc_id in docs.items() if w.privacy.get((ns, u)) != doc_id}
 
         async def purge_deleted(
             org: str, ns: str, docs: Mapping[str, str], **kw: Any
@@ -847,6 +852,7 @@ class World:
         monkeypatch.setattr(speaker_documents, "version_residue", version_residue)
         monkeypatch.setattr(speaker_documents, "purge_older_versions", purge_older_versions)
         monkeypatch.setattr(speaker_documents, "remove_deleted", remove_deleted)
+        monkeypatch.setattr(speaker_documents, "unrecorded_removals", unrecorded_removals)
         monkeypatch.setattr(speaker_documents, "purge_deleted", purge_deleted)
         monkeypatch.setattr(speaker_documents, "deleted_residue", deleted_residue)
         monkeypatch.setattr(speaker_documents, "head_titles", head_titles)

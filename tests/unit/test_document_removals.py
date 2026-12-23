@@ -233,6 +233,24 @@ async def test_a_removed_record_of_an_earlier_document_is_left(world: _World) ->
     assert [(r["doc_id"], r["pass_id"]) for r in records] == [(DOC_B, "p2"), (DOC_A, "p1")]
 
 
+# Fails when a removal told which document its caller read at each head takes the head
+# it finds: a document written at the address since would be recorded and tombstoned in
+# place of the one the caller decided to remove.
+async def test_a_removal_leaves_an_address_whose_head_is_not_the_document_expected(
+    world: _World,
+) -> None:
+    world.heads = {"doc://a": _head(DOC_B), "doc://gone": _head(DOC_A, deleted=True)}
+    expected = dict.fromkeys(["doc://a", "doc://gone", "doc://never"], DOC_A)
+    result = await _remove(list(expected), expected=expected)
+    assert result.moved == ["doc://a"] and result.removed == ["doc://gone"]
+    assert world.records("doc://a") == [] and world.tombstoned == []
+    (rec,) = world.records("doc://gone")
+    assert (rec["state"], rec["doc_id"]) == ("removed", DOC_A)
+    # Every address moved: nothing is read or written past the heads.
+    again = await _remove(["doc://a"], expected={"doc://a": DOC_A}, pass_id="p2")
+    assert (again.moved, again.removed) == (["doc://a"], []) and world.records("doc://a") == []
+
+
 async def test_a_pending_publication_is_committed(world: _World) -> None:
     world.heads = {"doc://a": _head()}
     world.pending = True
