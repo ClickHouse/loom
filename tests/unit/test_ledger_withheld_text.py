@@ -37,7 +37,7 @@ from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, namespace_classification, policy_gate
 from server.knowledge.domain import screen
 from server.memory.api.models_apply import ApplyTarget
-from server.memory.app import bulk_set, update
+from server.memory.app import bulk_set, update, webhooks
 from server.memory.app.bulk_verdicts import BulkVerdictPlan
 from server.memory.app.decision import handle_decision_record
 from server.memory.app.write import handle_memory_set
@@ -859,7 +859,7 @@ def _holds_text(annotation: Any, seen: frozenset[type] = frozenset()) -> bool:
 # What writes a memory row or a decision record: the point write, the record, the
 # Postgres commit, the row builders, the row inserts, and the redactions that rewrite
 # stored versions in place.
-_ROW_WRITERS = frozenset(
+_ROW_WRITERS: frozenset[Callable[..., Any]] = frozenset(
     {
         handle_memory_set,
         handle_decision_record,
@@ -921,7 +921,8 @@ def test_each_shape_sent_is_one_its_field_accepts(op_name: str, field: str, kind
     """Fails when this file sends a marked field a text in a shape its model refuses, so a
     case below would test a call no client can make."""
     info = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field]
-    accepts = TypeAdapter(Annotated[(info.annotation, *info.metadata)])
+    form: Any = Annotated[(info.annotation, *info.metadata)]
+    accepts: TypeAdapter[Any] = TypeAdapter(form)
     for text in (_SECRET.format(pin="4471"), *_PLAIN):
         accepts.validate_python(_shaped(op_name, field, text))
 
@@ -1257,6 +1258,7 @@ def test_an_audit_row_keeps_nothing_of_a_marked_field_but_its_length(
     sent = _shaped(op_name, field, text)
     if not isinstance(sent, str):
         model = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field].annotation
+        assert model is not None
         sent = TypeAdapter(model).validate_python(sent)
     subject = _audit_subject_of(op_name, {**rest, field: sent}, sha256_value(text))
     assert subject and text not in json.dumps(subject, default=str)
@@ -1343,7 +1345,7 @@ async def _update_receipt(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) 
         return False
 
     monkeypatch.setattr(audit, "emit", emit)
-    monkeypatch.setattr(update.webhooks, "announce", announce)
+    monkeypatch.setattr(webhooks, "announce", announce)
     await update._record_revision(row, op="memory.update", conflict_result=None, duplicate_of_id="")
     (subject,) = emitted
     return subject
