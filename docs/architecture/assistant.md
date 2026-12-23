@@ -1110,7 +1110,12 @@ server the statement fans out to), so a signature lifted from one statement read
 nothing when sent with another, by the same caller or any other. The policy reads every
 setting through `toString`, so a statement that sets one to a number or an array cannot
 make the policy raise an error, whose message would quote the policy and its key; and
-Loom never passes on a ClickHouse message that names the scope settings.
+Loom never passes on a ClickHouse message that names the scope settings, and cuts every
+`unhex('…')` literal, the form a policy holds its key in, out of a message it quotes.
+ClickHouse quotes the statement in its messages, so a scope setting's name or a hex
+literal in a message does not show what went wrong: Loom answers that a statement must
+not set Loom's analysis settings only when ClickHouse refused a setting change that
+names a scope setting or a profile's stamp.
 
 **The settings prefix.** ClickHouse takes a custom setting only under a prefix its
 `custom_settings_prefixes` names: `SQL_` in ClickHouse's default configuration,

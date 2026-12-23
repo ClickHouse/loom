@@ -331,6 +331,10 @@ Then it writes from each build and reads from the other, and checks:
   next claim binds the revision again and N records the report its last commit carries
   (skipped where N-1 lists `link_patterns` or not `contract_declared`, or serves no
   worker turn);
+- N applies a source profile whose extractor has a `mention` and a `key` output, and
+  N-1's sync write of an item that matches it, run in N-1's tree, derives the
+  `mentions` link, defers no document and leaves the item's record `current` (skipped
+  where N-1 runs no reference extractor);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -510,6 +514,48 @@ elif step == "open":
     print(secrets_at_rest.unseal(purpose, value, warn=False))
 else:
     print(secrets_at_rest.sealed_root(purpose, value))
+"""
+# A reference extractor whose match both mentions an entity and keys the chunk that
+# holds it: a build before key outputs derives the mention and skips the key.
+KEY_EXTRACTOR: dict[str, Any] = {
+    "id": "error_codes",
+    "pattern": r"\berror (?P<code>[0-9]{1,5})\b",
+    "address": {"template": "error:{code}", "context": "none"},
+    "output": [
+        {"type": "mention", "entity_kind": "error_code", "capture": "code"},
+        {"type": "key", "kind": "error_code", "capture": "code"},
+    ],
+}
+# One item written in a build's own tree as its sync worker writes one, through the
+# store helper of that tree's tests, which waits for the work the write left (its
+# derive among it). Arguments: org, namespace, source name, address, text. Prints
+# whether it wrote and the documents whose links its derive deferred, which
+# `loom_links_derive_deferred_total` counts.
+SYNC_WRITE = """
+import asyncio, json, sys
+from datetime import UTC, datetime
+from server.knowledge.app import item_links_write, source_sync
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import sources
+from server.memory.domain.provenance import pipeline_actor
+from tests.integration._in_process import stores
+
+org, namespace, name, uri, text = sys.argv[1:]
+deferred = []
+item_links_write.record_links_deferred = deferred.append
+
+
+async def main():
+    async with stores():
+        src = await sources.get_source(org, namespace, name)
+        changed = datetime.now(UTC).replace(microsecond=0).isoformat()
+        item = {"id": uri.rsplit("/", 1)[-1], "name": "Ticket", "modifiedTime": changed}
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            wrote = await source_sync.write_document(src, item, uri, text, ingested_format="")
+    print(json.dumps({"wrote": wrote, "deferred": sum(deferred)}))
+
+
+asyncio.run(main())
 """
 
 
@@ -1092,6 +1138,7 @@ class Scenario:
         self.put_dates_across()
         self.link_pattern_across()
         self.revision_turn_across()
+        self.key_outputs_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -6277,6 +6324,91 @@ class Scenario:
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-revision"}, admin
                 )
+
+    def key_outputs_across(self) -> None:
+        """N applies a profile whose extractor has a `mention` and a `key` output, then
+        N-1's sync writes an item that says "error 62": N-1's derive writes the
+        `mentions` link to `entity:error_code/62`, defers no document and leaves the
+        item's record `current`, not `pending`, so a build before key outputs derives
+        under such a profile and skips its keys. The write runs in N-1's tree in a
+        process of its own (`sync_write`), as its sync worker writes; the source is
+        retired after (skipped where N-1 runs no reference extractor)."""
+        if not (self.builds["N-1"].tree / "server/knowledge/domain/extraction.py").exists():
+            print("  skip  key outputs: N-1 runs no reference extractor")
+            return
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        scope = {"org": self.org, "namespace": "mixed-keys"}
+        rows = StoreRows(self.ch_port)
+        source = KnowledgeSource(
+            **scope,
+            name="gate-keys",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            created_by="sa:mixed-version",
+        )
+        uri = "https://tracker.example.com/acme/62"
+        profile = {"extractors": [KEY_EXTRACTOR]}
+        try:
+            asyncio.run(sources_store.insert_source(source, ch=rows))
+            self.call(
+                "N",
+                "knowledge.source.update",
+                {**scope, "name": source.name, "profile": profile},
+                mint(self.org, scope["namespace"]),
+            )
+            synced = self.sync_write("N-1", source, uri, "The deploy failed with error 62.")
+        except (AssertionError, RuntimeError, ValueError) as e:
+            print(f"  {e}")
+            self.check(False, "N applies a profile with a key output and N-1 syncs under it")
+            return
+        finally:
+            asyncio.run(
+                sources_store.insert_source(dataclasses.replace(source, active=False), ch=rows)
+            )
+        where = {"org": self.org, "ns": scope["namespace"], "uri": uri}
+        linked = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.item_links FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND owner_uri = {uri:String} "
+            "AND relation = 'mentions' AND to_address = {to:String} AND removed = 0",
+            {**where, "to": "entity:error_code/62"},
+        )
+        state = sql(
+            self.ch_port,
+            "SELECT state FROM loom.item_derivations FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND source_uri = {uri:String}",
+            where,
+        )
+        self.check(synced.get("wrote") is True, "N-1's sync writes the item")
+        self.check(linked == "1", f"N-1's derive writes the mentions link to the entity ({linked})")
+        self.check(
+            synced.get("deferred") == 0,
+            f"N-1's derive defers no document ({synced.get('deferred')})",
+        )
+        self.check(state == "current", f"N-1 leaves the item's record current ({state!r})")
+
+    def sync_write(self, build: str, source: Any, uri: str, text: str) -> dict[str, Any]:
+        """What `build`'s sync write of `uri` with `text` in `source` answered
+        (SYNC_WRITE), run in that build's tree on its environment. RuntimeError, with
+        what it printed last, when the process fails or outlasts two calls."""
+        srv = self.builds[build]
+        try:
+            done = subprocess.run(
+                [sys.executable, "-c", SYNC_WRITE, source.org, source.namespace, source.name]
+                + [uri, text],
+                cwd=srv.tree,
+                env=srv.env(),
+                capture_output=True,
+                text=True,
+                timeout=CALL_TIMEOUT_S * 2,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"{build}'s sync write did not end in {e.timeout:.0f} s") from e
+        if done.returncode != 0:
+            raise RuntimeError(f"{build}'s sync write failed:\n{done.stderr[-LOGGED_MAX:]}")
+        return dict(json.loads(done.stdout.strip().rsplit("\n", 1)[-1]))
 
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of

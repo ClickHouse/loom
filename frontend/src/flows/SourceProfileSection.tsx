@@ -104,8 +104,30 @@ function Matches({ item }: { item: PreviewItem }) {
   );
 }
 
+/** The exact keys a write under the previewed profile gives an item's chunks, and how many
+ *  more it would get than are listed; nothing when no extractor has a key output. */
+function Keys({ item }: { item: PreviewItem }) {
+  const keys = item.keys ?? [];
+  const more = (item.keys_total ?? keys.length) - keys.length;
+  if (keys.length === 0 && more <= 0) return null;
+  return (
+    <div>
+      <span className="text-text-muted">Keys: </span>
+      <ul aria-label={`Keys of ${item.source_uri}`} className="inline">
+        {keys.map((k, i) => (
+          <li key={`${i}:${k.kind}:${k.value}`} className="mr-2 inline break-all font-mono">
+            {k.kind}:{k.value}
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <span className="text-text-muted">+{fmtInt(more)} more</span>}
+    </div>
+  );
+}
+
 /** A dry run's answer: how many items it read, the rule changes, the totals and each
- *  listed item's extractor matches and links, added (+), rewritten (~) and removed (-). */
+ *  listed item's extractor matches, keys and links, added (+), rewritten (~) and
+ *  removed (-). */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -131,6 +153,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
               <div className="break-all font-mono">{item.source_uri}</div>
               {item.title && <div>{item.title}</div>}
               <Matches item={item} />
+              <Keys item={item} />
               {(
                 [
                   ["+", item.added],
@@ -157,7 +180,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
           ))}
         </ul>
       )}
-      {preview.truncated && <p className="text-text-muted">More items or links than listed.</p>}
+      {preview.truncated && <p className="text-text-muted">More items, links or keys than listed.</p>}
     </div>
   );
 }

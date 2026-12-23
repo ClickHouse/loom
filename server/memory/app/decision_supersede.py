@@ -12,6 +12,7 @@ their records when it is sent again."""
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -46,6 +47,7 @@ from server.memory.store import MemoryRow, next_version, tombstone_kind_records
 _PINNED_OR_LOCKED = (
     "pinned or locked; an admin unpins it with memory.unpin or unlocks it with memory.unlock"
 )
+_PROTECTED = "a person verified it, and in this namespace only a person can retire it"
 _OUTRANKED = (
     "it stands above this decision (attested, or from a more trusted source); both are "
     "flagged for review"
@@ -80,8 +82,9 @@ class SupersedeResult:
 
 
 class _Tracker(RetirementTracker):
-    """A retirement tracker over rows of other keys that also keeps the live rows a pin or
-    a lock held (`outranked` keeps those of higher standing)."""
+    """A retirement tracker over rows of other keys that also keeps the live rows a pin or a
+    lock held (`outranked` keeps those of higher standing, `protected` those only a person
+    may retire)."""
 
     def __init__(self, behind: Mapping[str, float]) -> None:
         super().__init__(lock.refuses_cross_key_retirement, behind=behind)
@@ -146,7 +149,7 @@ async def supersede_keys(
         for r in live
         if r["memory_key"] not in unchosen and retirable(r) and not r.get("pinned")
     ]
-    retired, held, outranked = await _retire(
+    retired, held, protected, outranked = await _retire(
         input, planned, new_row, follows, person_decided=chosen is not None
     )
     superseded: list[str] = []
@@ -161,6 +164,8 @@ async def supersede_keys(
             skipped.append(_not_permitted(key, _AWAITS_REVIEW))
         elif any(r.get("pinned") for r in mine) or ids & held:
             skipped.append(_not_permitted(key, _PINNED_OR_LOCKED))
+        elif ids & protected:
+            skipped.append(_not_permitted(key, _PROTECTED))
         elif ids & outranked:
             skipped.append(_not_permitted(key, _OUTRANKED))
         elif len(mine) < len(at):
@@ -237,15 +242,15 @@ async def _retire(
     new_row: Mapping[str, Any],
     follows: list[Follow],
     person_decided: bool,
-) -> tuple[set[str], set[str], set[str]]:
+) -> tuple[set[str], set[str], set[str], set[str]]:
     """Retire `planned` behind `new_row` as same-key supersession does: the ids whose
-    retirement the re-read confirmed, those left live as pinned or locked, and those left
-    live as outranking their successor (both rows flagged for review; never when
-    `person_decided`). A retirement the re-read could not confirm raises
-    BackendUnavailableError once it is recorded: the same call sent again finds the row
-    behind the new one, or retires it again."""
+    retirement the re-read confirmed, those left live as pinned or locked, those only a
+    person may retire, and those left live as outranking their successor (both rows
+    flagged for review; never when `person_decided`). A retirement the re-read could not
+    confirm raises BackendUnavailableError once it is recorded: the same call sent again
+    finds the row behind the new one, or retires it again."""
     if not planned:
-        return set(), set(), set()
+        return set(), set(), set(), set()
     org, ns, ch = input.org, input.namespace, get_client()
     # A person's choice is outranked by no row. Otherwise ranked as stored: a read back of
     # the row this call wrote that missed would rank it lowest, below every row it names.
@@ -259,17 +264,8 @@ async def _retire(
         org=org, namespace=ns, victims=planned, reason=DECISION_SUPERSEDES, agent=input.agent
     )
     try:
-        # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-        await memory_repo.supersede_duplicates(
-            org,
-            planned,
-            namespace=ns,
-            ch=ch,
-            skip=tracker.skip,
-            strong=True,
-            on_written=tracker.written,
-            on_unconfirmed=tracker.unconfirmed,
-        )
+        supersede = functools.partial(memory_repo.supersede_duplicates, org, planned)
+        await tracker.retire(supersede, org=org, namespace=ns, ch=ch)
     finally:
         # What reached loom.memory is recorded even when the embeddings mirror failed.
         await settle_retirements(
@@ -291,4 +287,7 @@ async def _retire(
         raise BackendUnavailableError(
             "no read confirmed the retirement of " + ", ".join(sorted(tracker.unconfirmed_ids))
         )
-    return tracker.ids, tracker.held, {str(r.memory_id) for r in tracker.outranked}
+    outranked = {str(r.memory_id) for r in tracker.outranked}
+    # A pass after a refused one can retire a row the refused pass held: its lock lapsed.
+    done = tracker.ids
+    return done, tracker.held - done, tracker.protected - done, outranked

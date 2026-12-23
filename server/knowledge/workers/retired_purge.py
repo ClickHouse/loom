@@ -59,9 +59,11 @@ reads `system.mutations` and ends while a mutation of `loom.chunks`, `loom.chunk
 list's postings it also ends while one of `loom.chunk_terms` is: an erasure's, a
 reclaim's, the postings fill's or an earlier pass's. After that delete the read leaves
 the postings out, since it is not waited for and would end the pass that sent it. A
-list costs the chunks' delete, the copies' delete, the retirement rows' delete and,
-in a namespace that holds postings, a read with no table that computes the versions'
-ids and the two deletes of postings with the count between them. A pass sends at most
+list costs the chunks' delete, the copies' delete with a read of the clusters their rows
+hold (and, when they hold one, two writes of the namespace's `recentre` row, for the
+clusters' re-centre: `vector_recentre`), the retirement rows' delete and, in a namespace
+that holds postings, a read with no table that computes the versions' ids and the two
+deletes of postings with the count between them. A pass sends at most
 16 lists, across every namespace, and ends at its time budget. It leaves the key it
 stopped at as its cursor, and the start of the table once the walk is done.
 After a pass that stopped at its delete statements or its time budget the next one

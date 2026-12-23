@@ -797,7 +797,8 @@ its relation alone made strong.
 
 **Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
 registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
-switches, the field rules, the container rule, the version and the digest), `trust`
+switches, the field rules, the container rule, the version, the digest and the key kinds
+its extractors declare, `key_kinds`, which a search's source filter reads), `trust`
 (one row per entry, its position kept) and `reference` (one row per extractor, its
 canonical JSON and position), all in `PROFILE_RULE_KINDS`, which the exclusion reader
 skips. A source with no row of its id runs the defaults at version 0. A reader takes the
@@ -815,18 +816,45 @@ it cannot decode refuses an apply and a dry run (409 `profile_unreadable`, namin
 row), since a change merged over the defaults would drop what that row holds. A
 governance drop of the source writes its profile rows removed with its rules.
 
+**Search by key kind.** A kind in a search's or a document set's `kinds` that the
+`key_kinds` of a readable active source's profile row hold is a key kind
+(`source_filter.resolve`, `source_filter.select`): it keeps the sources that declare it,
+and every leg keeps the chunks whose `keys` hold one of `<kind>:<term>` for the query's
+terms (`exact_keys.kind_keys`, bound as `kind_keys`; at most 32, the terms holding a
+digit first, then those holding a mark), which the exact-key leg ranks first. A kind a
+source row carries (`sources.ROW_KINDS`, the worker kind `mcp` among them) is never a key
+kind, so a filter of those kinds alone reads no profile. The org's profile rows that
+declare a key kind are read in one statement and kept 60 s per org
+(`key_outputs.declared_key_kinds`), and only the readable sources' are answered; an
+apply drops this replica's entry of the org. A key kind declared only where the caller
+cannot read selects nothing, as an unknown kind does, so no answer tells it exists, and
+a key kind with no term in the query is refused (`key_kind_needs_query`).
+
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,
 kept for the sync pass), and each derivation record keeps the profile version and a
 digest per class it ran (`links=<16 hex>`, over the class's fields and `trust`;
-`extractors=<16 hex>`, over the effective extractors, the container rule and `trust`,
-empty while the profile runs none).
-`behind` marks a copy whose record's digest differs from the stored profile's for the
-classes this build runs, so a profile change derives unchanged copies again from their
-stored text; a class another build runs is not compared, and a build that runs no class
-marks none behind. A profile row that does not decode, or a read of the profiles that
-fails, fails the wave, as a failed derive does; a store that cannot answer stops the
-turn's catch-up, and a row that does not decode defers that wave alone.
+`extractors=<16 hex>`, over the effective extractors with a link or mention output, the
+ones a derive runs, the container rule and `trust`, empty while the derive runs none).
+The `keys` class (`keys=<16 hex>`, over the canonical JSON of the effective extractors
+with a key output, in profile order, and the container rule, without `trust`; empty with
+no key output) is a write-path class (`WRITE_PATH_CLASSES`): only a write whose stored
+row keeps the sync as its author keys an item's chunks, so a derive stamps it from the
+write that stored new chunks (`WriteContext.keys_digest`, empty when no key output keyed
+them) or from a check that compared them (`catch_up`'s `keys_checked`, for a head still
+at the revision checked), and otherwise keeps the record's own `keys` part. A copied
+part never forces a new record version, and a failed wave's `pending` record keeps the
+part its repair then copies: the failed write's digest, or for a write that stored no
+new chunks and for a catch-up, which rewrites none, the record's own. A change to an
+extractor whose outputs are all keys moves the `keys` digest alone, so it derives no
+stored copy again. `behind` marks a copy whose record's digest differs from the stored
+profile's for the classes this build derives (`derive_classes`), so a profile change
+derives unchanged copies again from their stored text; a class another build runs is not
+compared, nor the `keys` class, which a derive from stored text cannot bring current
+(`applied_classes` holds both), and a build that runs no class marks none behind. A
+profile row that does not decode, or a read of the profiles that fails, fails the wave,
+as a failed derive does; a store that cannot answer stops the turn's catch-up, and a row
+that does not decode defers that wave alone.
 
 A record a build before the profile writers wrote holds no digest, and the defaults'
 `links` digest is not empty, so the first turns after the upgrade mark every stored copy
@@ -903,26 +931,69 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   or the stored numbers are not counted. Read in canonical form, the statement would
   lose its key-prefix range. A dry run reads no stored highest: it takes the highest
   number among the sampled items its caller may read (`extraction.highest_numbers`).
-- **Matches.** The extractors run in profile order and share the item's
-  `knowledge_extractor_matches_per_item_max` distinct matches (default 500; the rest are
-  `capped`) and its scan budget, and the rules a deployment wrote share its 8,192
-  characters of reads ([linear time](#linear-time)). Each accepted match asserts a link
-  of its rule's relation to its address, or a `mentions` link to the entity a mention
-  names (`entity:<kind>/<value>`), strong where the trust policy names its origin (the
-  rule id, the field, the item's container and author) and a lead elsewhere. An
-  extractor reads its strong fields first and matches a reference once over the item's
-  fields and sections, so one in the title and the body is one assertion, at the better
-  authority, and one match. An end that holds a contact is dropped (`contact_dropped`),
-  and so is one that names a person while `person_edges` is off (`person_edges_off`). A
-  `key` output is not written yet. An extractor whose scan stops at the scan budget or
-  the reads reads nothing more of the item: it is counted `read_in_part` once, plain
-  and under its label, and its asserter is held, so the write keeps the live links it
-  did not state again as stored.
+- **Matches.** The extractors with a link or mention output run in profile order and
+  share the item's `knowledge_extractor_matches_per_item_max` distinct matches (default
+  500; the rest are `capped`) and its scan budget, and the rules a deployment wrote
+  share its 8,192 characters of reads ([linear time](#linear-time)). Each accepted match
+  asserts a link of its rule's relation to its address, or a `mentions` link to the
+  entity a mention names (`entity:<kind>/<value>`), strong where the trust policy names
+  its origin (the rule id, the field, the item's container and author) and a lead
+  elsewhere. An extractor reads its strong fields first and matches a reference once
+  over the item's fields and sections, so one in the title and the body is one
+  assertion, at the better authority, and one match. An end that holds a contact is
+  dropped (`contact_dropped`), and so is one that names a person while `person_edges` is
+  off (`person_edges_off`). A `key` output asserts nothing in the derive, and an
+  extractor whose outputs are all keys does not run there. An extractor whose scan stops
+  at the scan budget or the reads reads nothing more of the item: it is counted
+  `read_in_part` once, plain and under its label, and its asserter is held, so the write
+  keeps the live links it did not state again as stored.
+- **Keys.** A write whose stored row names the sync as its author, as the derive's
+  `_sourced` reads it (the sync's own, or a rechunk or reindex of a synced item's
+  unchanged text, which `writes._author_for` leaves to the sync), keys its chunks before
+  it takes the source's claim (`key_outputs.keyed`): the item's profile as the derive
+  reads it (`key_outputs.key_profile`, through `source_profile.for_item`) and, for a
+  range check of a key output, the highest numbers stored in its container
+  (`source_profile.known_numbers`), then `extraction.key_matches`, the derive's scan of
+  the body under the same filters and order for the extractors with a key output, which
+  share a match limit, a scan budget and, for the rules a deployment wrote, 8,192
+  characters of reads of their own (a match past the limit gives no key and is counted
+  `key_capped`, and an extractor whose scan stops short `key_read_in_part`). A candidate
+  in a hidden passage (`MatchContext.hidden`) is counted `key_hidden` before the dedupe
+  and the limit, so a value the text hides first and shows later keys the chunk where it
+  shows. Then `item_keys.spans_of` drops a value past 128 characters (`key_too_long`),
+  and `item_keys.assign` gives `<kind>:<value>` to every chunk that holds the whole
+  match, or else to the chunk its start falls in, or, for a start in the padding before
+  a chunk the match reaches, to that chunk: a write cuts each hidden passage into chunks
+  of its own, so no key goes to one, nor to a held value's chunk, whose keys the insert
+  clears. The extractors with a key output, and no other, compile and match in one
+  worker-thread call however short the text, as the derive's run in a worker thread; a
+  range check reads its numbers first, with the rules compiled in a thread of their own.
+  A write whose row names another author, of a worker's copy, or of an
+  item no source names keys nothing; a profile read that fails fails the write, and a
+  stored row this build cannot decode keys nothing, as its derive fails and leaves the
+  record `pending`. A write whose head moved before its claim, planned again there, is
+  refused (`HeadMoved`, retried) when the new plan gives its row the sync as author or
+  takes that away, since its chunks were keyed for the first plan's author. A
+  hidden-text recheck cuts a synced text again when its new passages change the section
+  split, show a passage of a text whose row keeps the sync as its author under a profile
+  with a key output, which may hold a match its write gave no key, or change at all
+  while its chunks hold keys, since a copy of the chunks would keep a key a passage
+  hidden only now holds; it keys the new chunks the same way and hands their digest to
+  its derive, and reads the profile only for a cut or a passage shown. Keys are not
+  embedded, so `embed_input_sha256` is unchanged and a keys-only rewrite reuses every
+  vector. The dry run runs the same matcher over each kept row in the contributors'
+  thread step (`preview_plan`'s `beside`), its range checks reading the highest number
+  among the sampled items its caller may read, and `key_outputs.document_keys` gives the
+  keys a profile's key outputs put on a stored row's chunks, none for an ingested
+  file's, whose chunks hold only its artifact's keys.
 - **Checks.** An apply, a dry run and an add refuse an id two entries take
   (`extractor_duplicate`), an unknown default, more extractors than the deployment runs,
-  an id a field rule has, a rule or container rule that does not compile, a key output,
-  an output naming people while `person_edges` is off, and a relation the registry does
-  not hold, has retired or whose ends do not fit, each with its `field` and `extractor`;
+  an id a field rule has, a rule or container rule that does not compile, a key output
+  whose kind is longer than 32 characters (`profile_key_kind`; the profile's schema
+  holds every kind to lowercase letters, digits and `_`) or names a kind a source row
+  carries (`profile_key_kind_reserved`), an output naming people while `person_edges`
+  is off, and a relation the registry does not hold, has retired or whose ends do not
+  fit, each with its `field` and `extractor`;
   a refused part of a rule is named by its path (`profile.extractors[0].validators[1]`).
   A change that sends neither `extractors` nor `container` checks only what its other
   keys can fail: an id a field rule takes and an output naming people. The stored
@@ -956,8 +1027,9 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   `extractor_unloadable` in `loom.extractor.matches`, they are logged once per source
   and digest with the org, the source and the id, never the text, and the derive holds
   every version of their asserter (`extractor:<source key>/<id>@`), so the links a
-  later build wrote stay as stored. Nothing is read or written for the extractors while
-  `link_edges` is off.
+  later build wrote stay as stored. Nothing is read or written for the derive's
+  extractors while `link_edges` is off; a key output keys a write either way, and a
+  write's key step compiles its profile's rules the same way (`key_outputs.keyed`).
 
 ## Reading links
 
@@ -1461,10 +1533,14 @@ crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
   `digest_current`, `encode`, `decode`.
 - `server/knowledge/domain/extraction.py`: `CompiledExtractor`, `ContainerSpec`,
   `container_of`, `item_facts`, `highest_numbers`, `mention_address`, `contribute`.
+- `server/knowledge/domain/item_keys.py`: `KeySpan`, `KEY_KIND_CHARS_MAX`, `key_value`,
+  `spans_of`, `assign`.
+- `server/knowledge/app/key_outputs.py`: `Keyed`, `KeyProfile`, `key_profile`, `keyed`,
+  `key_spans`, `rows_matcher`, `document_keys`.
 - `server/knowledge/domain/declared_links.py`: `declared`, `stated`.
 - `server/knowledge/domain/trust_policy.py`: `Origin`, `origin_of`, `decide`.
-- `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `validate`,
-  `validate_extractors`, `compiled_extractors`, `extraction_contributor`,
+- `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `for_item`,
+  `validate`, `validate_extractors`, `compiled_extractors`, `extraction_contributor`,
   `known_numbers`, `apply`, `preview`.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.

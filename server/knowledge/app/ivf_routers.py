@@ -94,12 +94,12 @@ async def centroids(org: str, namespace: str, model: str) -> ivf.Centroids | Non
 
 
 async def _cached_load(key: Key) -> ivf.Centroids | None:
-    """`_load` of the key, kept in the cache; a load that fails is remembered as none
-    for a few seconds."""
+    """`load_generation` of the key, kept in the cache; a load that fails is remembered
+    as none for a few seconds."""
     org, namespace, model, value = key
     started_at = _routers.generation
     try:
-        found = await _load(org, namespace, model, value)
+        found = await load_generation(org, namespace, model, value)
     except Exception as e:  # noqa: BLE001 — unread centroids read the copy as one cluster
         log.warning(
             "ivf centroids of %s unread; read as one cluster: %s",
@@ -112,23 +112,33 @@ async def _cached_load(key: Key) -> ivf.Centroids | None:
     return found
 
 
-async def _load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids | None:
-    """The centroids of the generation the `generation` row's `value` names, with the
-    band, fresh tier, probes and multiplier the row recorded while it holds that value;
-    with the settings' once it holds another (`centroids_of` of no detail). None when
-    the table holds none of `model`."""
+async def load_generation(org: str, namespace: str, model: str, value: str) -> ivf.Centroids | None:
+    """The centroids of the generation the `generation` row's `value` names, read now,
+    with the band, fresh tier, probes and multiplier the row recorded while it holds that
+    value; with the settings' once it holds another (`centroids_of` of no detail). None
+    when the table holds none of `model`. A generation that is gone was replaced, by an
+    erasure's re-centre or a split, after the org's cached state was read: the generation
+    the row names now is loaded in its place, with the row's detail."""
     generation = methods.generation_of(value)
     rows = await index_state.read_slots(
         DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
     )
-    names = bool(rows) and str(rows[0]["value"]) == value
-    detail = rows[0]["detail"] if names else {}
+    now = str(rows[0]["value"]) if rows else ""
+    named = dict(rows[0]["detail"]) if rows else {}
     held = await vector_centroids.read_generation(
         org, namespace, "documents", "", model=model, generation=generation
     )
     if held is None:
-        return None
-    return centroids_of(held, generation, detail)
+        replaced = methods.generation_of(now)
+        if not replaced or replaced == generation:
+            return None
+        generation, value = replaced, now
+        held = await vector_centroids.read_generation(
+            org, namespace, "documents", "", model=model, generation=generation
+        )
+        if held is None:
+            return None
+    return centroids_of(held, generation, named if now == value else {})
 
 
 def centroids_of(

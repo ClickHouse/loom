@@ -541,6 +541,7 @@ export interface BlacklistAddOutput {
   swept?: number;
   swept_truncated?: boolean;
   sweep_error?: string;
+  skipped_protected?: number;
 }
 
 export interface BlacklistListInput {
@@ -600,6 +601,7 @@ export interface BlacklistSweepOutput {
   tombstoned: number;
   truncated: boolean;
   error?: string;
+  skipped_protected?: number;
 }
 
 export interface CalibrationGetInput {
@@ -2172,6 +2174,10 @@ export interface CodeEditReadSite {
 
 export interface CodeSymbolOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lead?: Array<Record<string, unknown>>;
   definitions: CodeUnit[];
   lessons_left_out?: number;
@@ -2197,6 +2203,8 @@ export interface CodeSymbolOutput {
   names_not_read?: string[];
   names_not_listed?: number;
   read_sources?: CodeEditReadSource[] | null;
+  overlay?: boolean;
+  overlay_head_sha?: string;
 }
 
 export interface CodeEnclosingInput {
@@ -2785,6 +2793,9 @@ export interface CodeOutlineInput {
   reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2798,6 +2809,10 @@ export interface CodeOutlineInput {
 
 export interface CodeOutlineOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
   path: string;
@@ -2814,6 +2829,9 @@ export interface CodeOutlineOutput {
   head_truncated?: boolean;
   as_of?: Record<string, unknown>;
   trace_run_id?: string;
+  overlay?: boolean;
+  overlay_head_sha?: string;
+  overlay_note?: string;
 }
 
 export interface CodePathGuardsInput {
@@ -4047,6 +4065,9 @@ export interface CodeSymbolInput {
   reply_offset?: number | null;
   reply_item_offset?: number | null;
   reply_set?: string | null;
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -4702,6 +4723,7 @@ export interface ConflictsBulkAcceptOutput {
   resolved: number;
   stale: number;
   failed: number;
+  skipped_protected?: number;
 }
 
 export interface ConflictsListInput {
@@ -13982,6 +14004,8 @@ export interface PreviewItem {
   dropped?: Record<string, number>;
   matches?: PreviewMatch[] | null;
   matches_total?: number | null;
+  keys?: PreviewKey[] | null;
+  keys_total?: number | null;
 }
 
 export interface PreviewLink {
@@ -14003,6 +14027,12 @@ export interface PreviewMatch {
   after?: string;
   address?: string;
   outcome: string;
+}
+
+export interface PreviewKey {
+  kind: string;
+  value: string;
+  span: [number, number];
 }
 
 export interface RuleChanges {
@@ -15353,6 +15383,7 @@ export interface VectorIvfStatus {
   probes?: number;
   codes_multiplier?: number;
   fresh_rows?: number;
+  recentre_due?: boolean;
   checked_recall?: number | null;
   checked_recall_strict?: number | null;
   phase?: string;
@@ -16083,6 +16114,7 @@ export interface MemoryBulkSetOutput {
   audience?: string | null;
   written: BulkSetResult[];
   skipped_pinned?: string[];
+  skipped_protected?: string[];
   skipped_locked?: string[];
   skipped_blacklisted?: string[];
   skipped_checks_required?: ChecksHeld[];
@@ -16202,6 +16234,7 @@ export interface MemoryApplyOutput {
   applied?: number;
   would_apply?: number;
   refused?: number;
+  skipped_protected?: number;
   noop?: number;
   failed?: number;
   truncated?: boolean;
@@ -16373,6 +16406,7 @@ export interface MemorySearchHit {
   event?: EventFlag | null;
   upstream_changed?: boolean | null;
   upstream_change?: UpstreamFlag | null;
+  protected?: boolean;
   explanation?: string;
   session_id?: string;
   speaker?: string;
@@ -16697,6 +16731,8 @@ export interface MemoryGetOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;
@@ -16723,6 +16759,7 @@ export interface MemoryGetOutput {
   verified_by?: string;
   verified_at?: string | null;
   verification?: string;
+  protected?: boolean;
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   kept_tags?: string[];
@@ -16808,6 +16845,20 @@ export interface KeepCallArguments {
   relation: "depends_on" | "derived_from";
   reaffirm?: true;
   successor_key?: string | null;
+}
+
+export interface NamesReplaced {
+  name: string;
+  about: string;
+  change: string;
+  changed_at: string; // date-time
+  namespace: string;
+  memory_key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  text: string;
 }
 
 export interface ReviewEntry {
@@ -17057,6 +17108,7 @@ export interface MemoryClearOutput {
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped?: number;
+  skipped_protected?: number;
 }
 
 export interface MemoryConsolidateInput {
@@ -17098,6 +17150,7 @@ export interface MemoryConsolidateOutput {
   audience?: string | null;
   consolidated?: MemoryConsolidateResult[];
   examined?: number;
+  skipped_protected?: number;
   clusters_found?: number;
   clusters_failed?: number;
   clusters_refused_lossy?: number;
@@ -17145,6 +17198,7 @@ export interface ConsolidateApplyResult {
 
 export interface MemoryConsolidateApplyOutput {
   clusters?: ConsolidateApplyResult[];
+  skipped_protected?: number;
 }
 
 export interface MemoryCopyRuleDeleteInput {
@@ -18117,6 +18171,8 @@ export interface MemoryGetByIdOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;
@@ -18354,7 +18410,7 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "valid_to_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "memory_protected" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "valid_to_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
   held_by?: string;
   content_sha256?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
@@ -18365,6 +18421,7 @@ export interface MemoryImportOutput {
   results: MemoryImportResult[];
   dry_run?: boolean;
   valid_to_written?: number | null;
+  skipped_protected?: string[];
 }
 
 export interface MemoryImportCuratedInput {
@@ -18395,6 +18452,7 @@ export interface MemoryImportCuratedOutput {
   merged: number;
   rejected: number;
   skipped: number;
+  skipped_protected?: string[];
 }
 
 export interface MemoryImportEvidenceInput {
@@ -18844,6 +18902,7 @@ export interface MemoryListEntry {
   pinned?: boolean;
   verified_by?: string;
   verification?: string;
+  protected?: boolean;
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   fact_scope?: "everywhere" | "session" | "branch" | "person";
@@ -20118,6 +20177,7 @@ export interface MemorySetFromMessagesOutput {
   foresight?: number;
   forgotten?: number;
   forgotten_keys?: string[];
+  skipped_protected?: string[];
   forget_requests?: number;
   about_other?: number;
   premise_facts?: number;
@@ -20387,6 +20447,7 @@ export interface MemoryTouchOutput {
   expires_at?: string | null;
   results?: MemoryTouchResult[];
   touched_count?: number;
+  skipped_protected?: string[];
 }
 
 export interface MemoryUnlockInput {
@@ -21034,7 +21095,13 @@ export interface NamespaceGetInput {
   reply_set?: string | null;
   org: string;
   namespace: string;
+  protected_counts?: boolean;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface ProtectedCounts {
+  pinned: number;
+  verified: number;
 }
 
 export interface NamespaceGetOutput {
@@ -21079,6 +21146,9 @@ export interface NamespaceGetOutput {
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   curator_mode?: string | null;
   review_policy?: string | null;
+  memory_protection?: string | null;
+  memory_protection_ready?: boolean;
+  protected_counts?: ProtectedCounts | null;
   tag_registry?: Array<Record<string, unknown>> | null;
   classification?: "standard" | "restricted" | null;
   guide_revision?: number | null;
@@ -21301,6 +21371,7 @@ export interface NamespaceEntry {
   visibility?: "private" | "public";
   curator_mode?: string;
   review_policy?: string;
+  memory_protection?: string;
   user_corrections?: boolean | null;
   link_suggestions?: boolean | null;
   classification?: "standard" | "restricted";
@@ -21573,6 +21644,8 @@ export interface NamespaceRegisterInput {
   curator_mode?: "off" | "findings" | "assist" | null;
   /** Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_requir */
   review_policy?: "off" | "independent" | null;
+  /** Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. Under `people` an agent, a s */
+  memory_protection?: "off" | "people" | null;
   /** The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. Sync continues. */
   archived_on?: string | null;
   /** The namespaces that replace this one, at most 8; [] clears them and null keeps them. Readers see only those they can reach. */
@@ -21597,6 +21670,7 @@ export interface NamespaceRegisterOutput {
   classification?: "standard" | "restricted";
   retention_applies_by?: string | null;
   review_policy?: string;
+  memory_protection?: string;
   document_rules?: DocumentRulesOut | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
@@ -21800,6 +21874,7 @@ export interface NamespaceRollbackOutput {
   remove: number;
   skipped_no_head?: number;
   skipped_already_gone?: number;
+  skipped_protected?: number;
   truncated?: boolean;
   sample?: Array<Record<string, unknown>>;
   applied_at?: string | null;
@@ -28385,7 +28460,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },

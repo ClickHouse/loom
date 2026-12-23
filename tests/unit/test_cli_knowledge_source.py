@@ -3364,6 +3364,23 @@ def test_a_preview_prints_each_items_extractor_matches_on_one_line(
     ]
 
 
+def test_a_preview_prints_each_items_keys_and_counts_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key line drops its kind or span, or when the keys past those listed
+    are not counted."""
+    key = {"kind": "error_code", "value": "62", "span": [12, 20]}
+    item = {"source_uri": "linear://acme/ENG-1", "unchanged": 0, "keys": [key], "keys_total": 3}
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": True}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    key error_code:62 12-20",
+        "    2 more keys",
+        "  more items, links or keys than listed",
+    ]
+
+
 def test_a_profile_answer_prints_as_json_with_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -556,6 +556,7 @@ async def _load_procedure_value(
         user_id=user_id,
         session_id=session_id,
         memory_key=memory_key,
+        fields=["value", "content_sha256"],  # none of the reads only a reader is served
     )
     # This read feeds a write-back under if_match_sha256. A lagging replica
     # can return the PREVIOUS version as a hit; folding against it would
