@@ -189,9 +189,11 @@ viewer, gets other values from their own calls, and the same address asked on tw
 namespaces gives two values. Rows written before and after a rotation of the root secret
 no longer match. The row holds nothing of the answer: any viewer of the namespace reads
 it, and a count of the spellings answered would tell, for a call of one spelling, whether
-that address is a member's. The ledger row of the same call (`loom.agent_events`) keeps an
-unkeyed digest of its arguments (`args._sha256`), so a reader with a ClickHouse grant on
-that table can test a guessed call against it, such as a call of one guessed address.
+that address is a member's. The ledger row of the same call (`loom.agent_events`) is not
+keyed: it keeps an unkeyed digest of the call's arguments (`args._sha256`), which leaves
+out the org and the namespace, so one call gives one digest on every namespace and in
+every org. A reader with a ClickHouse grant on that table can test a guessed call against
+it, such as a call of one guessed address, with no call of their own and no audit row.
 
 ## The row
 

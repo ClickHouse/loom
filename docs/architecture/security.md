@@ -2166,14 +2166,15 @@ scope, which takes a `grants.resolve` call there and so the admin role on the na
 Such an admin, calling it with guesses and matching the values in their own row against
 the namespace's other rows, tells which of the addresses they guess were asked about
 there, by whom and when; each call that tests guesses writes a row of its own, which
-names them and counts the guesses in `asked`. The ledger row of the same call
-(`loom.agent_events`) keeps an unkeyed digest of its arguments (`args._sha256`), which a
-reader with a ClickHouse grant on that table can test a guessed call against, such as a
-call of one guessed address. An admin of another
-namespace gets other values from their own calls, so the same address asked on two
-namespaces gives two values. A rotated root secret parts rows written before it from rows
-written after. `grants.list`, open to a viewer, shows a member's alias address in `also`
-when a grant row is stored under it.
+names them and counts the guesses in `asked`. An admin of another namespace gets other
+values from their own calls, so the same address asked on two namespaces gives two values.
+A rotated root secret parts rows written before it from rows written after. The ledger row
+of the same call (`loom.agent_events`) is not keyed: it keeps an unkeyed digest of the
+call's arguments (`args._sha256`), which leaves out the org and the namespace, so one call
+gives one digest on every namespace and in every org. A reader with a ClickHouse grant on
+that table can test a guessed call against it, such as a call of one guessed address,
+with no call of their own and no audit row. `grants.list`, open to a viewer, shows a
+member's alias address in `also` when a grant row is stored under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
