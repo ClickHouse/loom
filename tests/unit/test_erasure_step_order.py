@@ -128,6 +128,8 @@ _SPELLINGS_REBUILD = (
 # The postings of the chunks: term rows, then chunk rows, lightweight.
 _CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
 _CHUNK_IVF = ("chunk_ivf.delete", ((L, "loom.chunk_ivf"),))
+# A user's copy rows go after every centroid of the namespaces that hold them.
+_CHUNK_IVF_USER = ("chunk_ivf.delete", ((L, "loom.vector_centroids"), (L, "loom.chunk_ivf")))
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -341,6 +343,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
     _CHUNK_IVF,
+    ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -657,7 +660,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
-    _CHUNK_IVF,
+    _CHUNK_IVF_USER,
     _CHUNK_VECTORS_USER,
     # the edges quoting the user's documents stamped, their older versions deleted
     ("decision_sources.scrub", (("OTHER", "INSERT"), (L, "loom.decision_sources"))),

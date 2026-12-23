@@ -86,6 +86,10 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("embedding_cache", "embedding"): Excluded(
             "a cache of provider embeddings by text; no search ranks it"
         ),
+        ("vector_centroids", "centroid"): Excluded(
+            "the means of a clustered copy's vectors, read whole into the process to route a "
+            "query; no statement ranks them"
+        ),
         ("search_trace_log", "returned_scores"): Excluded("scores of returned hits, not a vector"),
         ("code_search_trace", "returned_scores"): Excluded("scores of returned hits, not a vector"),
         ("discussion_turns", "turn_confidence"): Excluded("per-turn confidences, not a vector"),

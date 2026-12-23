@@ -108,6 +108,30 @@ DETAIL: Final[dict[str, str]] = {
 }
 
 
+# Why an `ivf` namespace's copy is read as one cluster; `{rows}` is the class's scan
+# threshold and `{setting}` its setting.
+ONE_CLUSTER_DETAIL: Final = (
+    "Read as one cluster until it holds {rows} rows ({setting}); it clusters then on its own."
+)
+# Why an `ivf` namespace's build failed, by the reason its `build` row names, and then
+# what its searches read: the generation it serves, or its copy as one cluster.
+IVF_FAILED_DETAIL: Final[dict[str, str]] = {
+    vi.RECALL_CHECK_FAILED: (
+        "The clusters failed the recall check on this namespace's own chunks."
+    ),
+    vi.DELETES_UNAPPLIED: (
+        "ClickHouse left the deletes of the rows the build moved into their clusters "
+        "unapplied for an hour; system.mutations says why."
+    ),
+}
+IVF_FAILED_SERVING: Final = "Searches read the clusters of generation {generation}."
+IVF_FAILED_ONE_CLUSTER: Final = "Searches read its coded copy as one cluster."
+# What an `ivf` build waits for while ClickHouse applies the deletes of the rows it
+# moved; `{n}` is how many were unapplied when it began to wait.
+IVF_DELETES_DETAIL: Final = (
+    "The build waits for ClickHouse to apply {n} deletes of the rows it moved into their clusters."
+)
+
 # A held build whose row names no setting: one the release before this one wrote as
 # failed for the index cache.
 HELD_UNNAMED: Final = (
