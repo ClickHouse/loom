@@ -170,16 +170,16 @@ async function main() {
   if (!checkout) return undefined;
 
   const { root, entry } = checkout;
-  const asks = mayAsk && !offView(payload).off && workingTreeMode({ root, deadline }).mode === "send";
   const short = String(body.as_of?.commit ?? "");
   const compare = (asOf, offline) => localChanges(root, { ...entry, asOf }, { offline, deadline });
-  // What git alone can tell comes first: a slow server takes no line from it, and is no
-  // reason to pause, as a slow git is.
+  // What git alone can tell comes first: the search for consent and a slow server take no
+  // line from it, and are no reason to pause, as a slow comparison is.
   const entries = worktreeEntries(root, deadline);
   const asOf = answerCommit(root, short, entry, deadline);
   let state = await compare(asOf, true);
   if (state.cause === "no_head") return undefined; // no commit to compare
   const slow = !entries || state.cause === "no_time" ? (session.slow || 0) + 1 : 0;
+  const asks = mayAsk && !offView(payload).off && workingTreeMode({ root, deadline }).mode === "send";
   if (asks && ["as_of_unknown", "not_asked"].includes(state.cause))
     state = await compare(asOf || (await servedCommit(root, short, entry, { deadline })), false);
   const mine = new Set([...(entries ?? []).map((e) => e.path), ...(state.mine ?? [])]);

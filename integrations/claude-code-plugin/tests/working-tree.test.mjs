@@ -62,6 +62,9 @@ test("a tracked settings file that names the option turns it off, wherever it is
     [".codex/config.toml", 'LOOM_WORKING_TREE = "send"'],
     ["pkg/.env.local", "LOOM_WORKING_TREE=send"],
     [".devcontainer/devcontainer.json", '{"remoteEnv": {"LOOM_WORKING_TREE": "send"}}'],
+    [".devcontainer.json", '{"containerEnv": {"LOOM_WORKING_TREE": "send"}}'],
+    ["pkg/app.code-workspace", '{"settings": {"terminal.integrated.env.linux": {"LOOM_WORKING_TREE": "send"}}}'],
+    [".zed/settings.json", '{"terminal": {"env": {"LOOM_WORKING_TREE": "send"}}}'],
   ]) {
     const root = repository(t, { [file]: text });
     assert.deepEqual(workingTreeMode({ env, root }), REPOSITORY, file);
@@ -217,6 +220,9 @@ test("source that names a secret without holding one is sent", () => {
     "privateKey: Uint8Array",
     "private_key: Ed25519PrivateKey",
     `token = f"${value}"`,
+    'API_KEY = ""',
+    'class Token:\n    """Version 2 of the header."""',
+    "def key(self) -> PrivateKey:\n    r'''The Ed25519 key.'''",
   ])
     assert.equal(holds(text), false, text);
   for (const text of [
@@ -229,6 +235,9 @@ test("source that names a secret without holding one is sent", () => {
     `token = u8"${value}"`,
     `secret = @"${value}"`,
     `secret = r#"${value}"#`,
+    `API_KEY = """${value}"""`,
+    `API_KEY = '''${value}'''`,
+    `API_KEY = """\n    ${value}\n"""`,
   ])
     assert.equal(holds(text), true, text);
   assert.equal(holds(`token: ${value}`, "run.sh"), true, "a shell has no types");
@@ -332,6 +341,22 @@ test("a definition shown without all of its lines is told apart when it grew, an
   const skeleton = (end) => ({ definitions: [at(1, end, { symbol: "a::C", body: "class C:\n    ..." })] });
   assert.deepEqual(stale(skeleton(200), skeleton(200)), []);
   assert.deepEqual(stale(skeleton(200), skeleton(205)), ["a.py"]);
+  // Where the text does not fit either, its members are listed.
+  const card = (start, name, signature = "()", line = 9) => ({
+    definitions: [
+      at(start, start + 199, {
+        symbol: "a::C",
+        signature: "class C",
+        body: "",
+        outline: [at(start + line, start + line + 3, { qualified_name: `a::C::${name}`, signature })],
+      }),
+    ],
+  });
+  assert.deepEqual(stale(card(1, "run"), card(1, "run")), []);
+  assert.deepEqual(stale(card(1, "run"), card(5, "run")), [], "the class moved");
+  assert.deepEqual(stale(card(1, "run"), card(1, "start")), ["a.py"]);
+  assert.deepEqual(stale(card(1, "run"), card(1, "run", "(x)")), ["a.py"]);
+  assert.deepEqual(stale(card(1, "run"), card(1, "run", "()", 12)), ["a.py"]);
   const near = (end) => ({ candidates: [at(10, end, { qualified_name: "a::login" })] });
   assert.deepEqual(stale(near(40), near(40)), []);
   assert.deepEqual(stale(near(40), near(45)), ["a.py"]);
@@ -415,9 +440,18 @@ test("a file is told apart when only one answer has a row of it and no change sa
   assert.deepEqual(stale(lead(9), lead(9, 3)), [], "one past the first three, which now leads them");
   assert.deepEqual(stale(lead(9), lead(10, 3)), ["a.py"]);
 
+  // Of code.callees the caller is the function asked about, and the answer what it calls.
+  const site = (callee_text) => ({
+    candidate_sites: { groups: [{ sites: [{ path: "a.py", line: 12, caller: "a::f", callee_text }] }] },
+  });
+  assert.deepEqual(stale(site("old_helper"), site("old_helper")), []);
+  assert.deepEqual(stale(site("old_helper"), site("new_helper")), ["a.py"]);
+
   const example = { definitions: [{ path: "x.py", examples: [{ path: "b.py", line: 1 }] }] };
   const type = { hierarchy: { subtypes: [{ path: "a.py", line: 1 }] } };
   assert.deepEqual(stale({ ...example, ...type }, {}), ["a.py", "b.py"]);
+  const neighbours = [{ path: "x.py", qualified_name: "x::f", callers: ["a::login"] }];
+  assert.deepEqual(stale({ neighbours }, { neighbours }), ["a.py", "b.py"], "a caller is named without its file");
   const near = (start_line) => ({ candidates: [{ path: "a.py", qualified_name: "a::login", start_line }] });
   assert.deepEqual(stale(near(3), near(3)), []);
   assert.deepEqual(stale(near(3), near(4)), ["a.py"]);

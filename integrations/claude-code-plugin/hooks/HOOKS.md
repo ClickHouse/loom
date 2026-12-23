@@ -1669,10 +1669,12 @@ in.
   - `send` counts only as that word, from the environment or the plugin option,
     and only while no settings file that git tracks names the option
     (`workingTreeMode`): one `git grep` over `.claude/*.json`, `.codex/*.toml`,
-    `.vscode/*.json`, `.devcontainer/` and `.env*`, in the checkout and in the
-    repository the session started in. A search that fails is no consent, nor
-    is one that meets a tracked symlink or submodule in place of such a file
-    or folder, which `git grep` does not read.
+    `.vscode/*.json`, `*.code-workspace`, `.zed/*.json`, `.devcontainer/`,
+    `.devcontainer.json` and `.env*`, in the checkout and in the repository the
+    session started in. It runs after git's comparison, so a slow search takes
+    no line that git alone gives. A search that fails is no consent, nor is one
+    that meets a tracked symlink or submodule in place of such a file or
+    folder, which `git grep` does not read.
   - The files are those the person changed, committed or not, in a language
     whose calls the index reads and under the indexed prefixes: newest change
     first, 20 files and 1 MB in all (`workingFiles`). A symlink is not
@@ -1683,15 +1685,17 @@ in.
     An outline is asked again with its own file alone.
   - At most 8 changes and 600 characters, then how many more there are and in
     which files. "No difference" is said only when the server compared the
-    files and both answers show the same of each (`staleFiles`): the same text
-    and number of lines for each definition, and the same rows (edges, sites
-    that may call, impacted symbols, near misses). A file with a row or a text
-    that only one of them has keeps its line above, unless a listed change
+    files and both answers show the same of each (`staleFiles`): the same text,
+    members and number of lines for each definition, and the same rows (edges,
+    sites that may call, impacted symbols, near misses). A file with a row or a
+    text that only one of them has keeps its line above, unless a listed change
     accounts for it. So does a file named in `uses`, `examples`, `hierarchy` or
-    `touched_symbols`, which the server takes from the index both times. A
-    citation that the second answer judges another way, with no listed change
-    to name it, keeps the line of every file. A doc comment from the compiler
-    tier is not compared: it is worded differently from the source.
+    `touched_symbols`, which the server takes from the index both times. An
+    answer with `neighbours`, which come from the index too and name callers
+    without their files, keeps the line of every file. So does a citation that
+    the second answer judges another way, with no listed change to name it. A
+    doc comment from the compiler tier is not compared: it is worded
+    differently from the source.
   - No time left in the hook's 2.4 s, a timeout, a refusal or a server that
     does not take the files leaves the lines above. Off the record nothing is
     sent. The agent's own call is not rewritten, so no file text is in the

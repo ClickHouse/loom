@@ -184,10 +184,13 @@ const SETTINGS_FILES = [
   "**/.claude/*.json",
   "**/.codex/*.toml",
   "**/.vscode/*.json",
+  "**/*.code-workspace",
+  "**/.zed/*.json",
   "**/.devcontainer/**",
+  "**/.devcontainer.json",
   "**/.env*",
 ];
-const SETTINGS_FOLDERS = ["**/.claude", "**/.codex", "**/.vscode", "**/.devcontainer"];
+const SETTINGS_FOLDERS = ["**/.claude", "**/.codex", "**/.vscode", "**/.zed", "**/.devcontainer"];
 const pathspecs = (globs) => globs.map((glob) => `:(top,glob,icase)${glob}`);
 const NAMES_OPTION = String.raw`working_tree|\\(u00|u000000|x)[4-7][0-9a-f]`;
 
@@ -292,9 +295,16 @@ export function workingFiles(root, edited, { files: most = 20, bytes = 1_000_000
  *  one that grew. */
 const span = (row) => row.end_line - row.start_line;
 
-/** The files of the definitions that `shown` gives with another body, signature, doc comment
- *  or number of lines than `now`. The changes the server lists are of calls and of the lines
- *  things start at, so an edit inside a body is in none of them. */
+/** The members a large class is shown by, as one text, "" for a row without them. Their lines
+ *  count from the start of the class, so one that only moved reads the same. */
+const members = ({ outline, start_line: start }) =>
+  outline?.length
+    ? JSON.stringify(outline.map((m) => [bareName(m.qualified_name), m.signature, m.start_line - start, span(m)]))
+    : "";
+
+/** The files of the definitions that `shown` gives with another body, signature, doc comment,
+ *  list of members or number of lines than `now`. The changes the server lists are of calls
+ *  and of the lines things start at, so an edit inside a body is in none of them. */
 function changedTexts(shown, now) {
   const rows = (body) => [...(body.definitions ?? []), ...(body.entries ?? [])].map((r) => ({ path: body.path, ...r }));
   // A body from the index ends with its last line's end, one from a sent file does not.
@@ -302,12 +312,12 @@ function changedTexts(shown, now) {
   const key = (row, text) =>
     JSON.stringify([row.path, bareName(row.qualified_name ?? row.symbol ?? row.name), span(row), plain(text)]);
   const current = new Set(
-    rows(now).flatMap((row) => [row.body, row.signature, row.description].map((text) => key(row, text))),
+    rows(now).flatMap((row) => [row.body, row.signature, row.description, members(row)].map((text) => key(row, text))),
   );
   // The compiler tier words a doc comment its own way. Over MCP a tier most rows have is said once.
   const doc = (row) => ((row.tier ?? shown.defaults?.tier) === "scip" ? "" : row.description);
   const old = rows(shown).filter((row) =>
-    [row.body || row.signature, doc(row)].some((text) => text && !current.has(key(row, text))),
+    [row.body || row.signature, doc(row), members(row)].some((text) => text && !current.has(key(row, text))),
   );
   return old.map((row) => row.path);
 }
@@ -330,7 +340,8 @@ function places(body) {
   return [
     // Over MCP the one definition that every edge leads to is named once, as `seed`.
     ...(body.edges ?? []).map((e) => place(e.path, e.line, [e.from_symbol, e.to_symbol ?? body.seed])),
-    ...sites.map((s) => place(s.path, s.line, [s.caller])),
+    // The answer of code.callees is what a site calls, that of code.callers is where it is.
+    ...sites.map((s) => place(s.path, s.line, [s.caller, s.callee_text])),
     ...symbols.map((s) => place(s.path, s.start_line, [s.qualified_name], span(s))),
   ];
 }
@@ -382,7 +393,9 @@ export function staleFiles(shown, now, checked) {
   if (!now.candidate_sites && declined(now) > declined(shown)) return checked;
   // Any of the edits can be why: a second definition is in a file the citation does not name.
   if (changedVerdicts(shown, now)) return checked;
-  // The server takes these from the index for both answers.
+  // The server takes these from the index for both answers. `neighbours` names callers and
+  // not their files, so any of the edits can have changed it.
+  if (shown.neighbours?.length) return checked;
   const { uses, hierarchy, touched_symbols } = shown;
   const examples = (shown.definitions ?? []).flatMap((definition) => definition.examples ?? []);
   const indexed = codeResponsePaths({ uses, hierarchy, touched_symbols, examples }, { max: Infinity });

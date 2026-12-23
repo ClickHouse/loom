@@ -3833,8 +3833,9 @@ own environment, which is the only way under Codex:
   file that is not UTF-8 text; and anything while the session is off the record.
 - **Only your own word counts.** `send` sends; every other value, `on` and `true` included, does
   not. While a settings file that git tracks names the option (`.claude/*.json`,
-  `.codex/*.toml`, `.vscode/*.json`, `.devcontainer/` or `.env*`, in any directory), nothing
-  is sent, since a repository could otherwise decide it for you.
+  `.codex/*.toml`, `.vscode/*.json`, `*.code-workspace`, `.zed/*.json`, `.devcontainer/`,
+  `.devcontainer.json` or `.env*`, in any directory), nothing is sent, since a repository
+  could otherwise decide it for you.
 - **The answer stays as it is.** The agent's call is not rewritten, and no file text enters the
   transcript. The added line, which can name your functions, is part of the session.
 

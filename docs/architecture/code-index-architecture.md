@@ -3036,18 +3036,21 @@ one that does.
 
 With the person's consent (`working_tree` set to `send`) the hook asks the server the same
 question again with the source files in `mine` as `working_files`, and reports the answer's
-`overlay_changes`. It then runs without `offline`, and asks `code.changed_paths` with
-`as_of: ""` for the full commit of an answer whose short one the checkout does not hold. The
-changes the server lists are of calls and of the lines definitions start at. An edit inside a
-body is none of them, nor is a subclass, an override or a call that may be of the function
-when it moves, comes or goes. So the hook compares the two answers itself (`staleFiles`): it
-keeps the plain line for a file with a definition's text, or a row, that only one answer has
-and no listed change accounts for, and for a file named in a block that the server takes from
-the index both times (`uses`, `examples`, `hierarchy`, `touched_symbols`). It keeps that line
-for every file when the answer lists changes without `overlay_changes_known`, or counts more
-calls it could not bind without saying where they are. Consent is read from the process
-environment alone, and is refused while a tracked settings file names the option: the host
-merges a repository's settings into that environment, where the two cannot be told apart.
+`overlay_changes`. Where git alone cannot tell what changed since the answer's commit, it
+compares again without `offline`, and asks `code.changed_paths` with `as_of: ""` for the
+full commit of an answer whose short one the checkout does not hold. The changes the server
+lists are of calls and of the lines definitions start at. An edit inside a body is none of
+them, nor is a subclass, an override or a call that may be of the function when it moves,
+comes or goes. So the hook compares the two answers itself (`staleFiles`): it keeps the
+plain line for a file with a definition's text, or a row, that only one answer has and no
+listed change accounts for, and for a file named in a block that the server takes from the
+index both times (`uses`, `examples`, `hierarchy`, `touched_symbols`). It keeps that line
+for every file when the first answer has a `neighbours` block, which comes from the index
+and names callers without their files, and when the second lists changes without
+`overlay_changes_known`, or counts more calls it could not bind without saying where they
+are. Consent is read from the process environment alone, and is refused while a tracked
+settings file names the option: the host merges a repository's settings into that
+environment, where the two cannot be told apart.
 
 The read shunt lays no local content over the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the

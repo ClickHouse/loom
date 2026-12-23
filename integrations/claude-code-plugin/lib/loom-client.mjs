@@ -1570,9 +1570,11 @@ const SECRET_VALUE_RES = [
 // A literal a source file gives a secret's name, past what the language writes between
 // them: a type (`token: str = "…"`), `:=`, `=>`, `==`, the end of a key (`["token"] =`), and
 // the prefix of the literal (`b"…"`, `u8"…"`, `r#"…"#`, `@"…"`). An `f` is not one: such a
-// literal mostly holds an expression.
+// literal mostly holds an expression. Of a literal in three quotes the first line with text
+// counts, and none does below a line that ends in a colon: that is a docstring (`class Token:`).
 const SECRET_LITERAL_RE = new RegExp(
-  String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)("[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`)`,
+  String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)` +
+    String.raw`((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`)`,
   "gi",
 );
 // A bare value that is no call, member or index: `token=ab12cd34`, not `token = read(2)`.
@@ -1597,7 +1599,7 @@ export function holdsSecret(text, { path = "", token = foundToken().token } = {}
   const expanded = /\.(?:ba)?sh$/i.test(path) ? /^"?[$(`]/ : null;
   const literals = values(SECRET_LITERAL_RE)
     .filter((v) => !expanded?.test(v))
-    .map((v) => v.slice(1, -1));
+    .map((v) => v.replace(/^["'`]+|["'`]$/g, "").trim());
   // In other source a bare word after a colon is a type or a name: `privateKey: Uint8Array`.
   const typed = path && !expanded ? /:\s*$/ : null;
   const bare = [...s.matchAll(SECRET_ASSIGNMENT_RE)]

@@ -101,13 +101,13 @@ async function session(t, serve) {
   return { dir, tmp, env, entry, sha, seed, index, requests, answered, ask, compact: () => run("PreCompact", {}) };
 }
 
-/** The environment of a git that runs `first` before each `git status`, and the file that
- *  lists what it was called with. */
-function slowGit(t, first) {
+/** The environment of a git that runs `first` before each `git status` and `search` before
+ *  each `git grep`, and the file that lists what it was called with. */
+function slowGit(t, first, search = ":") {
   const bin = temp(t, "loom-note-bin-");
   const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   const calls = path.join(bin, "calls");
-  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${first} ;; esac\nexec "${real}" "$@"\n`;
+  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${first} ;; *" grep "*) ${search} ;; esac\nexec "${real}" "$@"\n`;
   fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
   return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls };
 }
@@ -447,6 +447,17 @@ test("a server slow to list what changed takes no line that git alone gives, and
     ],
   );
   assert.equal(keptState(tmp).state.slow, 0);
+});
+
+test("a search for consent that does not end takes no line that git alone gives", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { dir, tmp, requests, ask } = await session(t, () => UNCHANGED);
+  write(dir, "a.py", "a = 2\n");
+  const env = { ...SEND, ...slowGit(t, "sleep 1", "exec sleep 20").env };
+  assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
+  assert.equal(keptState(tmp).state.slow, 0);
+  assert.deepEqual(requests, []);
 });
 
 test("nothing is sent off the record, for a tracked setting, or for a file only the index changed", async (t) => {
