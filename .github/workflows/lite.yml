@@ -8,7 +8,8 @@ name: lite
 # which smoke cells run) and build (the dashboard, both wheels, what the server wheel
 # must carry) -> scan (a critical CVE with a fix in the pinned set fails, as for the
 # images; the SBOM is kept) and smoke (a clean binary-only install on each supported
-# platform and Python, started through the SDK, a memory and a document through it)
+# platform and Python, started through the SDK, a memory and a document through it; the
+# cell every run has then runs ci.yml's `no-network` check with the network fenced off)
 # -> publish, in release.yml: it calls this workflow at its tag, `pypi-lite` publishes
 # both wheels of a final once the release is out. Then `npm-lite` publishes the npx
 # launcher and `pypi` the Python SDK that runs that Lite.
@@ -42,6 +43,7 @@ on:
       # The smoke drives Lite through the Python SDK.
       - "sdk/python/**"
       - "scripts/gates/lite_*.py"
+      - "scripts/gates/no_network_*"
   push:
     branches: [main]
   # release.yml on a tag; `release` keeps the manual-dispatch integration suite out of
@@ -340,7 +342,10 @@ jobs:
       # with Python 3.12 and 3.13; the engine job says which run.
       matrix: ${{ fromJSON(needs.engine.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # The cell that runs the no-network script gets 45 minutes, past that script's own
+    # bounds (a start, a first index, each 10 minutes at most), so a wait that ends there
+    # says which one in the log. Every other cell keeps 30.
+    timeout-minutes: ${{ matrix.runner == 'ubuntu-24.04' && matrix.python == '3.12' && 45 || 30 }}
     defaults:
       run:
         shell: bash
@@ -436,6 +441,35 @@ jobs:
         run: |
           uv run --no-project --python "$PYTHON" --with "$GITHUB_WORKSPACE/sdk/python" \
             python -X utf8 "$GITHUB_WORKSPACE/scripts/gates/lite_smoke.py" "$RUNNER_TEMP/lite-data"
+      # ci.yml's `no-network` check against this install, in the cell every run has. The
+      # start above fetched the embedding model into ~/.loom/models. A checkout added by
+      # its path is cloned inside the repository-job sandbox: bubblewrap, and the user
+      # namespaces Ubuntu 24.04 restricts through AppArmor. The fence holds only what
+      # its `run` starts: the cell's other steps keep the network.
+      - name: Install bubblewrap and allow user namespaces
+        if: matrix.runner == 'ubuntu-24.04' && matrix.python == '3.12'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap util-linux
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --ro-bind / / true
+      - name: Fence a group off the network
+        id: fence
+        if: matrix.runner == 'ubuntu-24.04' && matrix.python == '3.12'
+        run: |
+          bash scripts/gates/no_network_fence.sh up
+          bash scripts/gates/no_network_fence.sh probe "$RUNNER_TEMP/lite/bin/python"
+      - name: Write, index a checkout and search inside the fence
+        if: matrix.runner == 'ubuntu-24.04' && matrix.python == '3.12'
+        run: |
+          gid=$(bash scripts/gates/no_network_fence.sh gid)
+          bash scripts/gates/no_network_fence.sh run "$RUNNER_TEMP/lite/bin/python" \
+            scripts/gates/no_network_smoke.py --server lite \
+            --work "$RUNNER_TEMP/no-network" --models "$HOME/.loom/models" --fence-gid "$gid"
+      # After a check that failed too. A cell that skipped the fence skips this step.
+      - name: The fence rejected no packet of its group
+        if: ${{ always() && steps.fence.outcome == 'success' }}
+        run: bash scripts/gates/no_network_fence.sh assert-clean
       - name: Loom Lite's log
         if: ${{ failure() }}
         run: tail -n 200 "$RUNNER_TEMP/lite-data/lite.log" "$RUNNER_TEMP/lite-data/extractor.log" || true

@@ -15322,7 +15322,10 @@ in ClickHouse as before.
      mirrors and through the same helper. `namespace.register` and `namespace.restore`
      refuse the form, and N's org-wide scopes and exports leave it out; N's namespace
      erasure also erases the name with `~derived` after it. N-1 admits the form as any
-     other name. The migration refuses to run while any namespace of the form is
+     other name. N's analyst event views leave the form out too (`naming.not_reserved_sql`):
+     their text changes, so the analyst entity version is 12, and N-1, at version 11, never
+     puts its own views back over N's (rule 108); after a rollback the entities stay at
+     version 12. The migration refuses to run while any namespace of the form is
      registered or holds live rows in ClickHouse (`prechecks.no_shadow_names`), naming up
      to ten with their tables as rule 51 does and counting the rest; the operator clears
      it with N-1, as rule 51 says. No build registers such a name, since a new name never
@@ -15331,9 +15334,9 @@ in ClickHouse as before.
      default, to the head, dependent and history tables: N-1 writes version rows without
      them and carries them on `memory` and `documents` (`rmt_carry`), and no build writes a
      label yet, so nothing is lost ([labels](labels.md#rolling-upgrades)).
-     `tests/unit/test_naming_shadows.py` checks N's side, and the mixed-version gate checks
-     that a labelled memory and document keep their label through a version write by each
-     build.
+     `tests/unit/test_naming_shadows.py` and `tests/unit/test_analysis_boundary.py` check
+     N's side, and the mixed-version gate checks that a labelled memory and document keep
+     their label through a version write by each build.
 
 672. **A private chat channel in a source's answer, per viewer** (no migration; no stored
      shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a
@@ -15661,6 +15664,138 @@ in ClickHouse as before.
      nothing behind. `tests/unit/test_erasure_request_over_mcp.py` and
      `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
      gate does not check this rule.
+
+685. **A user erasure rewrites the user as a memory's lock holder, as who settled a
+     conflict over it and as the writer of a memory not their own** (no migration, no
+     stored form): N's user erasure writes `human:<erased>` (`process:<erased>` for a
+     service account) where a memory of any writer names the user, on every version, as
+     its `locked_by`, as the principal of a `resolve:` marker in its `source_trace`, and
+     as its `actor` unless the user or a token they made wrote its first and its
+     current version, in `loom.memory`, `loom.memory_versions` and, under the Postgres
+     authority, the heads and the journal's rows, a journal row's `actor` column with its
+     payload. The lock stays, and a memory of the user's own keeps their name under both
+     builds. One step on each store does this and the verifier rewrite of rule 603:
+     `pg_memory_principals.scrub` and `memory_principals.scrub` replace
+     `pg_verified_by.scrub` and `verified_by.scrub`, and the census counts
+     `locked_by:<table>`, `source_trace:<table>` and `actor:<table>` beside
+     `verified_by:<table>`, each reopening the new steps. N-1 has the old steps only: a
+     user saga it runs while both builds serve completes with the locks, the markers and
+     the writes named, and its census counts none of them. A saga N-1 started and N
+     resumes runs the new steps, which N-1's checkpoint does not list, and rewrites the
+     attestations again, which changes nothing; a saga N started and N-1 resumes runs the
+     old steps, which N's checkpoint does not list, and N-1 ignores the census keys it
+     does not know when it reopens steps. Each build's Postgres step waits out the org's
+     latest delivery fence before its first page, so a page the other build committed and
+     stopped before waiting for is waited for. Every user erasure a build without the new
+     steps completed, during the roll or before it, left the locks, the markers and the
+     writes. Once every server runs N,
+     `loom erasure-re-verify --completed-since <oldest completed user erasure> --resume`
+     rewrites those from before each erasure's census, as for rule 603, with the same
+     bound of 90 days and the same reach of the user id alone. Both builds store rows of
+     one form, and a rollback needs no step. `tests/unit/test_erasure_principal_scrub.py`,
+     `tests/unit/test_erasure_verifier_scrub.py` and
+     `tests/integration/test_erasure_memory_principals.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+686. **An org's evidence pack is exported once every process knows its table**
+     (`358_compliance_exports.sql`, a new table; `COMPLIANCE_EXPORTS_MIGRATION` in
+     `server/insights/domain/compliance.py`). N adds `compliance.export` and its stream
+     route `POST /v1/compliance/pack`; N-1 serves neither, so a call that reaches an N-1
+     replica answers as for an unknown op or route. N answers both with 503 `OVERLOADED`,
+     `reason: "rollout_incomplete"` and `retry_after_s` 30 until `machines.fleet_at` says
+     every live process runs migration 358: an N-1 process neither reads the table nor
+     scrubs its `actor` in a user erasure, so no export row is written while one serves.
+     One export per org runs under the lease `compliance.export:<org>`, a name N-1 never
+     takes. A pack is never stored: a replica that stops mid-stream leaves the client a
+     file with no central directory, which `loom compliance verify` answers as incomplete,
+     and its row `running`; the org's next export writes that row `failed` with
+     `abandoned` before it starts. A rollback leaves the table, which N-1 neither reads nor
+     erases and whose rows hold ids, the window, sizes and the manifest's digest, never a
+     pack's content. `tests/unit/test_compliance_window.py` checks the gate's migration
+     and refusal, and `tests/unit/test_compliance_route.py` the route's; the mixed-version
+     gate checks N's refusal of both while N-1 serves, N-1's 404, and N's plan and pack
+     once N-1 stops.
+
+687. **A Slack channel waiting for the notice that names decision mining**
+     (`359_slack_mining_notice_gate.sql`, no statement; `SLACK_MINING_NOTICE_MIGRATION`).
+     N records on each read channel's entry whether the notice its members were told
+     named mining (`mining_notice`), and its mining leg holds back the documents of a
+     channel that is not `named` (`slack.mining_hold`). N-1's mining leg mines every
+     read channel of a source that mines. So N turns a source's mining on (an update
+     that sends `mine_decisions: true` over a stored false) only once
+     `machines.fleet_at` says every live process runs the gate migration: until then the
+     call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30)
+     and writes nothing. Turning mining off, and every other call, is not gated. The
+     entry key is kept by N-1's turns, whose `channel_entry` and `stored_entry` keep a
+     key they do not know, and an entry N-1 writes without it reads `named` on a source
+     that mines and `not_named` on one that does not (`slack.normalize_mining_notice`),
+     so the upgrade changes no channel's mining and no stored `mine_decisions`. The
+     state keys N writes (`mining_confirmed`, `mining_on_at`) are kept by N-1's state
+     writes, which keep keys they do not know. The answer's `hint`, the channel status
+     `mining_pending_notice` and the work-list state of the same name are additive.
+     Rolled back to N-1 after mining was turned on, the waiting channels are mined: turn
+     the source's mining off before rolling back. `tests/unit/test_slack_mining_notice.py`
+     checks the gate; the mixed-version gate does not check this rule.
+
+688. **A cut task briefing replays from its parked hits** (no migration; wire change;
+     `search_pages.store_page`). N cuts a `code.context_pack` reply over its budget by
+     its `context`, then its `lessons`, and names a `cut.next` that replays the call from
+     a position (`reply_offset`, `reply_item_offset`, `reply_set`); N-1 cuts it with no
+     `next`. A cut of a task briefing parks the hits of the briefing's search, their keys
+     and line spans with no text, as a version 5 page marked as the op's, and every
+     replay sends its handle in `page`, from which N builds the briefing again with no
+     search. No search or op page reads version 5, so N's and N-1's searches and the op
+     pages of rule 656 answer the handle as expired. N-1 names `page` and the replay
+     fields in `ignored_args` and answers the whole briefing again from a new search,
+     which its own cut serves with no `next`; the SDKs raise `NotAppliedError`. Nothing
+     stored needs undoing: the pages expire with `search_page_ttl_s`.
+     `tests/unit/test_task_briefing_pages.py` and `tests/unit/test_reply_shapes.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+689. **An org admin change and an org's default retention say whether the call changed
+     anything** (no migration; no stored form but keys of an audit row's subject; wire
+     change on `org.admin.add`, `org.admin.remove`, `org.set_retention` and
+     `org.retention`). N answers `changed` on the first three: false when the account
+     already was an org admin of the org, when an earlier call had removed it, or when
+     the days sent are the days the org stored. `org.retention` shares the output of
+     `org.set_retention` and answers the field as null. N's audit row of each of the
+     three records `changed` beside the org and the account or the days, which are all a
+     row of N-1 holds. The `org_admin.granted` row an add writes records it too, and a
+     removal writes an `org_admin.revoked` row that records it. N-1 answers without the
+     field and writes its rows without the key, and a row it wrote keeps none, so a
+     reader of an answer or of `loom.audit_log` reads an absent `changed` as not said,
+     never as false. The field is null by default on the wire, so a generated SDK of N
+     decodes N-1's answer with `changed` null, and an older SDK ignores the field in N's.
+     A keyed call's stored answer replays as it was stored, with no check against the
+     op's output: one N-1 stored replays on N without `changed`, and one N stored
+     replays on N-1 with it. N's grant of an account that holds a live org admin row and
+     N's revocation of a revoked row write nothing, under both authorities, where N-1's
+     grant writes the row again with a new `granted_at` (in ClickHouse, the row's next
+     version); no build reads that time to decide anything, each build reads a row
+     either wrote, and with no router both take the org's lease. N writes an
+     `auth.org_owner_grant_unconfirmed` audit row at a bind of an owner claim whose
+     grant may be in force; either build's `audit.list` answers that row and an
+     `org_admin.revoked` row as stored, and no build decides anything from them. Nothing
+     else is stored, there is no operator step, and a rollback needs none.
+     `tests/unit/test_identity_audit_subjects.py`, `tests/unit/test_governed_write.py`,
+     `tests/unit/test_org_owner_claims.py` and `tests/unit/test_org_retention_pg.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+690. **The SQL views leave derived shadows out** (`360_sql_views_leave_out_shadows.sql`):
+     the migration replaces each `sql_v1_` view with the same columns and sources, its
+     reserved-name filter widened to the term of `naming.not_reserved_sql`, so a view
+     leaves out a namespace whose name ends in `~derived` after at least one character as
+     it leaves out mirrors and code stores. Under the Postgres authority N's runner then
+     puts N's variant of `sql_v1_conversations` in place (`mode_views`), which carries the
+     same filter. An N-1 runner finds a file it does not know in the ledger and leaves the
+     view as N made it, so N-1 never puts its narrower variant back. Migration 350 refuses
+     to run while a namespace of the form is registered or holds live rows (rule 671), so
+     the views lose only rows of a name N's gate refuses: the rule 671 gap, a row an N-1
+     process writes under such a name after that migration ran. The views store nothing,
+     and only SQL users and the surface's own checks read them; a rollback keeps N's views,
+     whose wider filter N-1's SQL users read through. `tests/unit/test_sql_surface.py`
+     checks that every view and the variant carry the term; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

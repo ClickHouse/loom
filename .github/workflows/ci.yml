@@ -491,6 +491,80 @@ jobs:
           LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"
         run: pytest tests/unit/test_windows_fit_embedder.py tests/unit/test_local_models.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
 
+  no-network:
+    needs: [validate-ref, clickhouse]
+    name: no network (a fenced server from source writes, indexes a checkout and searches)
+    runs-on: ubuntu-24.04
+    # Past the script's own bounds (a start, a first index, each 10 minutes at most), so
+    # a wait that ends says which one in the log.
+    timeout-minutes: 45
+    # The server and the check run in a group whose packets the runner's firewall rejects
+    # and counts unless they stay on loopback (scripts/gates/no_network_fence.sh). The
+    # address is a literal one: reaching ClickHouse looks no name up.
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
+      - name: Install Loom from uv.lock (dev, code, local-embedder extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code --extra local-embedder
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # A checkout added by its path is cloned inside the repository-job sandbox. prlimit
+      # and setpriv come with util-linux. Ubuntu 24.04 restricts unprivileged user
+      # namespaces through AppArmor; the sandbox needs them.
+      - name: Install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap util-linux
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --ro-bind / / true
+      - name: Start ClickHouse (loom config + lemmagen dictionary)
+        run: bash dev/ci_start_clickhouse.sh
+      # Fetched on every run, before the fence: no start inside it fetches a file.
+      - name: Fetch the local embedding model
+        run: LOOM_LOCAL_EMBEDDING_MODEL_DIR="$RUNNER_TEMP/models" python -m server.embedding.local_models fetch bge-small
+      # Nothing after this step reaches the network from the fenced group, and the probe
+      # shows it: a lookup and two connects fail, and each IPv4 rule and the two DNS rules
+      # of IPv6 count an attempt. The third IPv6 rule, for what does not leave through
+      # `lo`, is installed and not shown to count: a runner with no IPv6 route sends it
+      # nothing.
+      - name: Fence a group off the network
+        id: fence
+        run: |
+          bash scripts/gates/no_network_fence.sh up
+          bash scripts/gates/no_network_fence.sh probe "$PWD/.venv/bin/python"
+      # The server applies the migrations as it starts, under the embedder the check names.
+      - name: Write, index a checkout and search inside the fence
+        run: |
+          gid=$(bash scripts/gates/no_network_fence.sh gid)
+          bash scripts/gates/no_network_fence.sh run "$PWD/.venv/bin/python" \
+            scripts/gates/no_network_smoke.py --server source \
+            --work "$RUNNER_TEMP/no-network" --models "$RUNNER_TEMP/models" --fence-gid "$gid"
+      # After a check that failed too: what a failed run sent is read the same way.
+      - name: The fence rejected no packet of its group
+        if: ${{ always() && steps.fence.outcome == 'success' }}
+        run: bash scripts/gates/no_network_fence.sh assert-clean
+
   schema-check:
     name: schema.sql in sync with migrations
     needs: [validate-ref, clickhouse]
@@ -1882,6 +1956,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
@@ -1915,6 +1990,7 @@ jobs:
           tests/integration/test_suites_postgres.py
           tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
+          tests/integration/test_erasure_memory_principals.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
           tests/integration/test_erasure_compaction_pass_ch.py

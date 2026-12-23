@@ -33,6 +33,7 @@ from loom.calibration import CalibrationClient
 from loom.capabilities import Capabilities, read_every_op
 from loom.client import OpsClient
 from loom.code import CodeClient
+from loom.compliance import ComplianceClient
 from loom.conflicts import ConflictsClient
 from loom.context import ContextClient
 from loom.conversations import ConversationsClient
@@ -223,6 +224,8 @@ class Agent:
         self.instance: InstanceClient = InstanceClient(self)
         self.cost: CostClient = CostClient(self)
         self.audit: AuditClient = AuditClient(self)
+        # An org's evidence pack: a.compliance.plan / export.
+        self.compliance: ComplianceClient = ComplianceClient(self)
         self.facts: FactsClient = FactsClient(self)
         # `namespaces` (plural) is the registry client; `namespace` (singular)
         # remains this Agent's bound namespace string.

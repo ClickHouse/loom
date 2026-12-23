@@ -1,6 +1,8 @@
 """A list parameter is cut to what one ClickHouse form field carries: every chunk,
 rendered as the driver sends it, fits the bound, and the chunks keep every value
-in order. A parameter is sent only when UTF-8 can encode every string it holds."""
+in order. A list a statement binds in its URL is cut the same way into statements, each
+measured percent-encoded. A parameter is sent only when UTF-8 can encode every string it
+holds."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core import ch_params
 from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
@@ -21,8 +24,10 @@ from server.core.ch_params import (
     has_one_of,
     none_of,
     one_of,
+    one_of_by_statement,
     text,
     text_tuple,
+    url_width,
 )
 from server.core.errors import ValidationError
 from tests.unit import clickhouse_local
@@ -259,6 +264,40 @@ def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
         "(org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))}",
         {"ns_hidden": pairs[:2]},
     )
+
+
+@pytest.mark.parametrize(
+    ("value", "sent"),
+    [
+        ("abc", "%27abc%27%2C%20"),
+        ("o'b", "%27o%5C%27b%27%2C%20"),
+        ("漢", "%27%E6%BC%A2%27%2C%20"),
+    ],
+    ids=["ascii", "quote", "cjk"],
+)
+def test_a_value_in_a_url_is_measured_as_it_is_percent_encoded(value: str, sent: str) -> None:
+    """Fails when a value bound in a URL is measured by its characters or its UTF-8 bytes
+    rather than percent-encoded, with its quotes, its escape and the `, ` after it."""
+    assert url_width(value) == len(sent)
+
+
+def test_a_list_past_one_url_is_cut_into_statements_that_each_carry_their_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a statement's parameters take more of its URL than the bound, when the
+    cut drops, repeats or reorders a value, or when an empty list yields a statement."""
+    limit = 200
+    monkeypatch.setattr(ch_params, "URL_PARAM_BYTES", limit)
+    pairs = [(f"ns-{i}", uuid.UUID(int=i)) for i in range(20)]
+    of = "Tuple(String, UUID)"
+    statements = list(one_of_by_statement("(namespace, memory_id)", pairs, "memories", of=of))
+    assert len(statements) > 1
+    held = [list(params["memories"]) for _, params in statements]
+    assert [pair for part in held for pair in part] == pairs
+    for sql, params in statements:
+        assert sql == "(namespace, memory_id) IN {memories:Array(Tuple(String, UUID))}"
+        assert 2 + sum(url_width(pair) for pair in params["memories"]) <= limit
+    assert list(one_of_by_statement("namespace", [], "memories")) == []
 
 
 # The three forms: the helper, one term's text for the parameter `{}`, the connective.

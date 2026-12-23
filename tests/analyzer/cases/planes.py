@@ -2682,7 +2682,7 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     that `code.repos` shows a maintainer (`code_plane_reads.undecided_pr_decisions`)."""
     from server.memory.store import code_plane_reads
 
-    await code_plane_reads.undecided_pr_decisions([(ORG, NS), (ORG, "code-x")], ch=ch)
+    await code_plane_reads.undecided_pr_decisions(ORG, [NS, "code-x"], ch=ch)
 
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3372,7 +3372,7 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         shared_only=c["shared_only"],
         **filters,
     )
-    where, common = _common_where(query)
+    where, common = await _common_where(query)
     params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
     scope: dict[str, Any] = {
         "tokens": len(tokens),

@@ -113,7 +113,8 @@ Switching decision mining on or off, changing the retention or setting the opt-o
 reaction changes the notice: the dialog that saved the change shows the new text once,
 under "The notice changed. Post the new text in …", with **Copy notice**; the update's
 answer, `list` and Source details give it too. Post it again in each channel. Loom
-records nothing about posting a changed notice.
+records nothing about posting a changed notice, except when decision mining is turned
+on: see [Turning mining on](#turning-mining-on).
 
 Where the notice is shown:
 
@@ -433,6 +434,47 @@ returns stays too, since Loom cannot tell that deletion from the end of Slack's 
 The notice tells the members so. To have Loom remove such copies about when Slack does,
 set the source's retention to Slack's retention period (Loom counts it from a thread's
 last message); to remove one copy, exclude it with a rule.
+
+## Turning mining on
+
+Each channel the source reads records whether the notice its members were told named
+decision mining. A channel added, read again or confirmed while the source mines was told
+so; one confirmed while mining was off was not. Turning a source's mining on
+(`mine_decisions: true`) changes nothing for the first kind. A channel of the second kind
+keeps being read, and none of its documents is mined, until an admin posts the new
+notice, which says a language model reads the channel, and confirms it.
+
+On the dashboard, the mining switch in **Edit items** saves at once, or with the channels
+the same save adds, then shows the new notice with "Post this notice in each listed
+channel, then confirm them; until then they sync without being mined." and a link,
+"N channels wait for the mining notice", that opens the source's **Channels waiting for
+their notice** at its **Waiting for the mining notice** group. Choose the channels there and confirm them with the notice, as for a
+followed channel. With the server CLI:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack --mining
+```
+
+prints the notice, the waiting channels and the command that confirms them once the
+notice is posted (`--confirm-channel` for each, pinned to the notice by `--notice-sha256`,
+and `--members-notified`); `inspect` prints "Waiting for the mining notice: N channels"
+and the same command. Over HTTP, the update's answer lists each such channel with status
+`mining_pending_notice` and `pending_since` (when mining was turned on, or when its
+reading started if later), with the notice in `notice` and the step left in `hint`.
+Confirm them with `confirm_channels` and `members_notified: true`, as for a followed
+channel (`expected_notice_sha256` pins the notice). A confirmed channel is mined from the
+next sync pass, from where its reading stands: its history is not read again.
+
+A waiting channel is listed in the namespace's worklist under `channel_pending_notice`,
+with state `mining_pending_notice`, to its admins. It opens no incident: it is read. A
+channel of the second kind that Loom does not read now (past the follow limit, archived,
+or the app removed from it) keeps its copies unmined until it is read again: it is then
+listed, or mined after a **Read again**, which confirms the new notice.
+`loom decisions extract` refuses a copy of a channel whose members were not told, a dry
+run too. To leave such a channel unmined, turn the source's mining off; turning it on
+again leaves each channel as it was. Mining is turned on only once every Loom process runs
+a build that holds these channels back; until then the update is refused, retryable, with
+reason `rollout_incomplete`.
 
 ## Retention, exclusion rules and the opt-out reaction
 

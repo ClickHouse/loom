@@ -41,6 +41,25 @@ PERSON_COLUMNS = {
     "hidden_visible_by": "hidden_visible_at",
 }
 
+# The columns of a memory version that name the principal of an act on the memory: who
+# checked its content and who locked it, each with the column of when it was set; who wrote
+# the version; and who settled a conflict over it, in the `resolve:` marker that
+# conflicts.resolve appends to the trace of each row it retires
+# (`resolve:<decision>:<reason>:<by>`, `<by>` the token's principal on a bulk accept and
+# the request's text otherwise, with or without a kind). A user erasure writes `<erased>`
+# where they name the user on a memory it keeps, of the principal's kind, and keeps the act.
+# The check, the lock and the marker are rewritten on every version of any writer's memory.
+# The writer is rewritten on every version of a memory other than the user's own: one whose
+# first and current versions were each written by them or by a token they made, which keeps
+# their name as its writer on every version and is listed in `memories_written_left`.
+# Neither the writer nor the trace dates the act: a version that carries the row forward
+# keeps both under its own time, so a time bound takes a memory by its earliest version
+# naming the user (`memory_names`).
+MEMORY_ACTS = {"verified_by": "verified_at", "locked_by": "locked_at"}
+WRITER = "actor"
+RESOLVER = "source_trace"
+MEMORY_PRINCIPALS = (*MEMORY_ACTS, WRITER, RESOLVER)
+
 # The migration that adds the session erasure's index and ledger TTL. A `session` scope is
 # written only once every live replica runs it: a build before it refuses the scope type
 # (rolling-upgrade rule 3). tests/unit/test_session_migrations.py ties it to the file.

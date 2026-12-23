@@ -22,6 +22,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind refuses a `page` call, which names no symbol, path, issue,
     # fix or text, as it refuses any such bisect: it runs none.
     "code.bisect_candidates": {"page": ""},
+    # A server a release behind builds a task briefing's `page` by searching again, and
+    # names `page` in `ignored_args`: the answer is the first page of another briefing.
+    "code.context_pack": {"page": ""},
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},

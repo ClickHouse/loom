@@ -452,6 +452,7 @@ async def test_a_user_erasure_rewrites_a_process_check_in_the_postgres_heads_and
     from uuid import UUID
 
     from server.core import pg
+    from server.core.ch import get_client
     from server.erasure.store import steps_pg
     from server.settings import settings
 
@@ -477,18 +478,24 @@ async def test_a_user_erasure_rewrites_a_process_check_in_the_postgres_heads_and
     held = await attested()
     assert {by for _, by, _ in held} == {f"process:{bot}"}, held
     assert len(held) >= 2 * len(ids) and {i for i, _, _ in held} == set(ids), held
-    # Bounded to a time before the checks, the rewrite takes none of them.
-    cut = min(_at(at) for _, _, at in held) - timedelta(days=1)
-    assert await steps_pg.scrub_pg_verifier(team.org, [bot], before=cut) == 0
+    # The rewrite reads the memories' history from ClickHouse too (`memory_names`).
+    ch = get_client()
+    await ch.connect()
+    try:
+        # Bounded to a time before the checks, the rewrite takes none of them.
+        cut = min(_at(at) for _, _, at in held) - timedelta(days=1)
+        assert await steps_pg.scrub_pg_principals(team.org, [bot], before=cut) == 0
 
-    waited: list[list[float]] = []
+        waited: list[list[float]] = []
 
-    async def wait_out(leases: list[float]) -> None:
-        waited.append(leases)  # recorded: the fence test waits out a held lease
+        async def wait_out(leases: list[float]) -> None:
+            waited.append(leases)  # recorded: the fence test waits out a held lease
 
-    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
-    monkeypatch.setattr(pg, "wait_out", wait_out)
-    assert await steps_pg.scrub_pg_verifier(team.org, [bot]) == len(held)
+        monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+        monkeypatch.setattr(pg, "wait_out", wait_out)
+        assert await steps_pg.scrub_pg_principals(team.org, [bot]) == len(held)
+    finally:
+        await ch.disconnect()
     # A page per head and per commit, the last finding none left: each waited for.
     assert len(waited) > len(ids), waited
     assert await attested() == sorted((i, "process:<erased>", at) for i, _, at in held)

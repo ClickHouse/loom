@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.code.domain.declaration import fingerprint_version
+from server.core.naming import RESERVED_NAME_PATTERN
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     ReadFilters,
@@ -46,7 +47,9 @@ async def test_user_file_dirs_are_each_parent_once_in_path_order(
     assert dirs == ["a/b", "a", "top.py"]
     ((sql, params),) = ch.calls
     assert "FROM loom.memory FINAL" in sql and "tombstoned_at IS NULL" in sql
-    assert params == {"org": "o", "uid": "u", "lim": 200}
+    # Every namespace of the org but the reserved names.
+    assert "NOT match(namespace, {ls_r:String})" in sql
+    assert params == {"org": "o", "uid": "u", "lim": 200, "ls_r": RESERVED_NAME_PATTERN}
 
 
 @pytest.mark.asyncio
@@ -67,7 +70,7 @@ async def test_user_file_dirs_read_only_the_callers_namespaces(
     with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
         assert await handler._user_recent_dirs("o", "u") == ["a"]
     ((sql, params),) = ch.calls
-    assert "namespace IN {nss:Array(String)}" in sql and params["nss"] == ["ns1"]
+    assert "(namespace = {ls_t0:String})" in sql and params["ls_t0"] == "ns1"
     # A caller with no readable namespace reads nothing.
     assert await code_plane_reads.user_file_dirs("o", "u", (), scope=WHOLE_NAMESPACE) == []
     assert len(ch.calls) == 1
@@ -122,6 +125,32 @@ async def test_two_sessions_never_share_a_recent_dirs_cache_entry(
     finally:
         bind_request_read_filters(None, WHOLE_NAMESPACE)
     assert [params["scope_sid"] for _, params in ch.calls] == ["s1", "s2"]
+
+
+@pytest.mark.asyncio
+async def test_two_label_scopes_never_share_a_recent_dirs_cache_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the directories read under one label scope serve a caller of the same
+    namespaces and read scope under another: the rows each may read differ."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from tests.unit.principals import acting_as, principal
+
+    handler, ch = _recent_dirs_setup(monkeypatch)
+    plain = LabelScope(targets=("ns1",))
+    hiding = LabelScope(targets=("ns1",), unheld={"ns1": ("finance#0:default_label",)})
+    current = [plain]
+
+    async def load(_org: str, _targets: tuple[str, ...] | None) -> LabelScope:
+        return current[0]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
+        for scope in (plain, hiding, plain, hiding):
+            current[0] = scope
+            await handler._user_recent_dirs("o", "u")
+    assert ["reach_removed" in sql for sql, _ in ch.calls] == [False, True]
 
 
 @pytest.mark.asyncio

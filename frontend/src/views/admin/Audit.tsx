@@ -20,6 +20,7 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { autoResolveReasonText, listAuditLog, type AuditEntry } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { ExposurePanel } from "./Exposure";
+import { AuditEvidencePack } from "./AuditEvidencePack";
 import { AuditReads } from "./AuditReads";
 import { setViewParam, useStore, useIdentity } from "../../lib/state";
 import { oneOf } from "../../lib/oneOf";
@@ -409,10 +410,15 @@ function useSourceKinds(org: string, namespace: string): { kinds: SourceKinds; s
   return { kinds, sources };
 }
 
-type ActivityTab = "events" | "exposure" | "reads";
+type ActivityTab = "events" | "exposure" | "reads" | "evidence";
 // One name per tab, for its trigger and the document title. Erasures sit with the legal
 // holds they wait on, on Holds and erasures.
-const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", exposure: "Exposure", reads: "Reads" };
+const ACTIVITY_TABS: Record<ActivityTab, string> = {
+  events: "Events",
+  exposure: "Exposure",
+  reads: "Reads",
+  evidence: "Evidence pack",
+};
 const ACTIVITY_TAB_IDS = Object.keys(ACTIVITY_TABS) as ActivityTab[];
 
 /** The period the address names: 30 or 90 days, and 7 for anything else. */
@@ -429,14 +435,19 @@ interface SentFilters {
 
 export function Audit() {
   const identity = useIdentity();
-  // `?tab=reads` and `?tab=exposure` open those tabs; Events is no key in the address.
+  // `?tab=reads`, `?tab=exposure` and `?tab=evidence` open those tabs; Events is no key in
+  // the address.
   const [tab, pickTab] = usePageTab(ACTIVITY_TAB_IDS, "events");
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  const shownTab: ActivityTab = tab === "reads" && !seesReads ? "events" : tab;
+  // The evidence pack is an org admin's or a platform admin's: a namespace admin's claim is
+  // no org authority (`compliance.export` needs ORG_ADMIN).
+  const seesEvidence = hasOrgAdminClaim(whoami);
+  const shownTab: ActivityTab =
+    (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;
   const [rows, setRows] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   // Bumped by Retry after a failed first read.
@@ -796,7 +807,7 @@ export function Audit() {
         >
           {/* What the tab lists: an org-wide reader's events are the org's, Exposure is the
               namespace's for every reader, and Reads the org's namespaces the reader administers. */}
-          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" ? (
+          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" || shownTab === "evidence" ? (
             <ScopeBadge kind="org" value={identity.org} />
           ) : (
             <ScopeBadge kind="namespace" value={identity.namespace} />
@@ -832,6 +843,11 @@ export function Audit() {
           {seesReads && (
             <TabTrigger value="reads" icon="book">
               {ACTIVITY_TABS.reads}
+            </TabTrigger>
+          )}
+          {seesEvidence && (
+            <TabTrigger value="evidence" icon="download">
+              {ACTIVITY_TABS.evidence}
             </TabTrigger>
           )}
         </Tabs.TriggersList>
@@ -975,6 +991,11 @@ export function Audit() {
                 onPeriod={(value) => setAddress("period", value === words.AUDIT_PERIODS[0].value ? null : value)}
               />
             )}
+          </Tabs.Content>
+        )}
+        {seesEvidence && (
+          <Tabs.Content value="evidence">
+            {shownTab === "evidence" && <AuditEvidencePack org={identity.org} />}
           </Tabs.Content>
         )}
       </Tabs>
