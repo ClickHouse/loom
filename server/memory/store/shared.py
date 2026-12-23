@@ -27,10 +27,12 @@ from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
+from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.promotion_source import copy_source_key
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store import pg_shared
-from server.memory.store.rows import SHARED_PERSISTED_COLS
+from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, SHARED_PERSISTED_COLS
 from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
 
@@ -96,11 +98,20 @@ async def insert_shared_embedding(
     )
 
 
+def source_excerpt(source: Any, *, read_escapes: bool = True) -> str:
+    """The excerpt of a shared copy of `source` (a memory row): its value's, under the
+    source's key, as `memory.promote` cuts it. `read_escapes=False`: the cut that keeps
+    the value's `\\uXXXX` escapes, which N-1 makes (`docs/architecture/rolling-upgrades.md`)."""
+    serialized = json.dumps(source.value, default=str)
+    return build_excerpt(serialized, memory_key=source.memory_key, read_escapes=read_escapes)
+
+
 async def shared_embedding_source(
     row: dict[str, Any], *, ch: _CHClient
 ) -> tuple[dict[str, Any], Any, set[str]] | None:
-    """The complete approved source behind this shared cache row, if it still agrees."""
-    from server.memory.domain.excerpt import build_excerpt
+    """The complete approved source behind this shared cache row, if it still agrees: its
+    excerpt is the source's (`source_excerpt`), cut either way, so this build also fills a
+    stub N-1 wrote."""
     from server.memory.domain.promotion_source import promotion_keys, promotion_users
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
@@ -136,9 +147,8 @@ async def shared_embedding_source(
             or source.sensitivity == "high"
         ):
             continue
-        if row.get("content_excerpt") == build_excerpt(
-            json.dumps(source.value, default=str), memory_key=source.memory_key
-        ):
+        excerpt = row.get("content_excerpt")
+        if excerpt in (source_excerpt(source), source_excerpt(source, read_escapes=False)):
             return shared, source, users
     return None
 
@@ -199,7 +209,7 @@ async def repair_shared_embeddings(
 
 
 # What `guidance_heads` reads of each row beside its key.
-_GUIDANCE_COLUMNS = ("value", "version", "superseded_by", "tombstoned_at")
+_GUIDANCE_COLUMNS = ("value", "version", "superseded_by", "tombstoned_at", "promoted_from")
 
 
 async def guidance_heads(
@@ -432,27 +442,86 @@ async def shared_definitions(
     )
 
 
-async def shared_values(
-    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[str, int]]:
-    """The stored `value` (JSON text) and the version of each live shared row under `keys`:
-    under the Postgres authority each live head's."""
+async def live_copies(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The live shared row under each of `keys` (its `value`, JSON text, its version and its
+    `promoted_from`), by key: under the Postgres authority each live head's."""
     if not keys:
         return {}
     if pg.enabled():
         heads = await pg_shared.head_rows(org, [(namespace, k) for k in keys])
-        return {
-            key: (str(row["value"]), int(row["version"]))
-            for (_, key), row in heads.items()
-            if row.get("tombstoned_at") is None
-        }
+        return {key: row for (_, key), row in heads.items() if row.get("tombstoned_at") is None}
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT memory_key, value, version FROM loom.shared FINAL
+        SELECT memory_key, value, version, promoted_from FROM loom.shared FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "keys": keys},
+        params={"org": org, "ns": namespace, "keys": list(keys)},
     )
-    return {r["memory_key"]: (r["value"], int(r["version"])) for r in rows}
+    return {r["memory_key"]: r for r in rows}
+
+
+async def shared_values(
+    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[str, int]]:
+    """The stored `value` (JSON text) and the version of each live shared row under `keys`
+    (`live_copies`)."""
+    copies = await live_copies(org, namespace, keys, ch=ch)
+    return {key: (str(row["value"]), int(row["version"])) for key, row in copies.items()}
+
+
+# What memory.reindex carries of a shared copy's vector row: every persisted column but the
+# excerpt's lemmas, the vectors and the fill state, which the reindexed row sets.
+_REINDEX_CARRIED = ", ".join(
+    c
+    for c in EMBEDDING_PERSISTED_COLS
+    if c
+    not in (
+        "content_excerpt_lemma",
+        "embedding_model",
+        "embedding_dim",
+        "embedding",
+        "memory_key_embedding",
+        "memory_key_embedding_dim",
+        "embed_attempts",
+        "embed_last_error",
+        "embed_failed_at",
+        "embed_retry_at",
+    )
+)
+
+
+async def reindex_copies(
+    org: str, namespace: str, embedding_model: str, keys: Sequence[str], *, ch: _CHClient
+) -> list[dict[str, Any]]:
+    """memory.reindex's rows of the shared copies under `keys`: the live vector row of
+    `embedding_model` of each live copy, its `content_excerpt` the one this build cuts from
+    the copy (`copy_source_key`). Its insert proves it against the copy's source and takes
+    the source's hash, provenance and attestation (`repair_shared_embeddings`)."""
+    copies = await live_copies(org, namespace, keys, ch=ch)
+    vectors = await query_all_sliced(
+        ch,
+        f"""
+        SELECT {_REINDEX_CARRIED} FROM loom.memory_embeddings FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+          AND user_id = '-' AND session_id = '-' AND scope = 'shared'
+          AND embedding_model = {{model:String}} AND memory_key IN {{keys:Array(String)}}
+          AND tombstoned_at IS NULL
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "agent": SHARED_AGENT,
+            "model": embedding_model,
+            "keys": sorted(copies),
+        },
+        "keys",
+    )
+    return [
+        {**v, "content_excerpt": build_excerpt(str(c["value"]), memory_key=copy_source_key(c))}
+        for v in vectors
+        if (c := copies.get(v["memory_key"]))
+    ]

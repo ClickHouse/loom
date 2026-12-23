@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from itertools import batched
 from typing import Any
 
 from server.core import ch_params, governance_journal
@@ -15,7 +16,12 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.source_profile import PROFILE_RULE_KINDS
+from server.knowledge.domain.source_profile import (
+    PROFILE_KIND,
+    PROFILE_ROW_ID,
+    PROFILE_ROWS_MAX,
+    PROFILE_RULE_KINDS,
+)
 from server.knowledge.domain.source_rules import MAX_RULES, Rule
 from server.knowledge.domain.sources import KnowledgeSource
 
@@ -24,7 +30,16 @@ NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 # Counts exclusion rules only: a `with_profile` read also returns profile rows, which no
 # cap bounds.
 _READ = 10_000  # not a setting: MAX_RULES per source, so 100 sources a statement
-_FLEET_READ = 100_000  # not a setting: one row per ruled source of the deployment
+# not a setting: one row per ruled source of the deployment, or per source of an org
+# whose profile declares a key kind
+_FLEET_READ = 100_000
+# The rows one profile read takes: a source may hold PROFILE_ROWS_MAX of them (each
+# extractor is a row) and most hold a few, so a page of sources still takes few reads.
+_PROFILE_READ = 40_000  # not a setting
+# The sources one profile read takes, so their rows never pass _PROFILE_READ: a cut would
+# decode a partial profile. A source name is at most 32 characters, so the list fits a
+# parameter.
+_PROFILE_NAMES = _PROFILE_READ // PROFILE_ROWS_MAX
 _COLUMNS = (
     "source_name, rule_id, toString(source_id) AS source_id, kind, value, match_keys, note, "
     "state, created_by, created_at, reason, requester, version"
@@ -61,6 +76,67 @@ async def read_active(
         )
         out += [dict(r) for r in rows]
     return out
+
+
+async def profile_rows(
+    org: str,
+    namespace: str,
+    names: Sequence[str],
+    kinds: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live profile rows of `kinds` of the sources among `names` in `namespace`, each
+    with the source id that wrote it (`org_profile_rows`)."""
+    return await org_profile_rows(org, [(namespace, n) for n in names], kinds, ch=ch)
+
+
+async def org_profile_rows(
+    org: str,
+    pairs: Sequence[tuple[str, str]],
+    kinds: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live profile rows of `kinds` of the sources among `pairs` (registration
+    namespace, name) across the org's namespaces, each with its namespace and the source
+    id that wrote it: one statement for each _PROFILE_NAMES of them, over the table key's
+    (org, namespace, source_name) prefix."""
+    client = ch or _default_client()
+    out: list[dict[str, Any]] = []
+    for part in batched(sorted(set(pairs)), _PROFILE_NAMES):
+        rows = await client.query_all(
+            "SELECT namespace, source_name, toString(source_id) AS source_id, kind, rule_id, "
+            f"value, state, version, created_by, created_at FROM {TABLE} FINAL "
+            "WHERE org = {org:String} "
+            "AND (namespace, source_name) IN {pairs:Array(Tuple(String, String))} "
+            "AND kind IN {kinds:Array(String)} AND state = 'active' "
+            f"ORDER BY namespace, source_name, rule_id LIMIT {_PROFILE_READ}",
+            params={"org": org, "pairs": list(part), "kinds": list(kinds)},
+        )
+        out += [dict(r) for r in rows]
+    return out
+
+
+async def declared_key_kinds(
+    org: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, list[str]]]:
+    """(namespace, name, source_id, key kinds) of each source of the org whose live
+    profile row declares a key kind (`key_kinds`), with the source id that wrote the row:
+    one statement over the org's prefix of the table's key, which reads one row per such
+    source, at most `_FLEET_READ`."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_name, toString(source_id) AS source_id, "
+        "JSONExtract(value, 'key_kinds', 'Array(String)') AS key_kinds "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND kind = {kind:String} AND rule_id = {rule_id:String} AND state = 'active' "
+        f"AND notEmpty(key_kinds) LIMIT {_FLEET_READ}",
+        params={"org": org, "kind": PROFILE_KIND, "rule_id": PROFILE_ROW_ID},
+    )
+    return [
+        (str(r["namespace"]), str(r["source_name"]), str(r["source_id"]), list(r["key_kinds"]))
+        for r in rows
+    ]
 
 
 async def active_rule_ids(
@@ -191,30 +267,84 @@ async def next_rule_no(org: str, namespace: str, name: str, *, ch: _CHClient | N
     return int((row or {}).get("n") or 0) + 1
 
 
-def rule_row(src: KnowledgeSource, rule: Rule, *, actor: str, version: int) -> dict[str, Any]:
-    """An added rule's row, every column."""
+def _row(
+    src: KnowledgeSource,
+    rule_id: str,
+    kind: str,
+    value: str,
+    *,
+    created_by: str,
+    created_at: datetime,
+    version: int,
+    match_keys: Sequence[str] = (),
+    note: str = "",
+    reason: str = "",
+    requester: str = "",
+) -> dict[str, Any]:
+    """An active row of the source, every column; what the caller does not name is blank.
+    `rule_row`, `profile_row` and `removed_row` build on it."""
     return {
         "org": src.org,
         "namespace": src.namespace,
         "source_name": src.name,
-        "rule_id": rule.rule_id,
+        "rule_id": rule_id,
         "source_id": src.source_id or NIL_SOURCE_ID,
         "agent": "-",
         "user_id": "-",
         "session_id": "-",
-        "kind": rule.kind,
-        "value": json.dumps(dict(rule.value), sort_keys=True),
-        "match_keys": list(rule.match_keys),
-        "note": rule.note,
+        "kind": kind,
+        "value": value,
+        "match_keys": list(match_keys),
+        "note": note,
         "state": "active",
-        "created_by": actor,
-        "created_at": rule.created_at,
+        "created_by": created_by,
+        "created_at": created_at,
         "removed_by": "",
         "removed_at": None,
-        "reason": rule.reason,
-        "requester": rule.requester,
+        "reason": reason,
+        "requester": requester,
         "version": version,
     }
+
+
+def rule_row(src: KnowledgeSource, rule: Rule, *, actor: str, version: int) -> dict[str, Any]:
+    """An added rule's row, every column."""
+    return _row(
+        src,
+        rule.rule_id,
+        rule.kind,
+        json.dumps(dict(rule.value), sort_keys=True),
+        created_by=actor,
+        created_at=rule.created_at,
+        version=version,
+        match_keys=rule.match_keys,
+        note=rule.note,
+        reason=rule.reason,
+        requester=rule.requester,
+    )
+
+
+def profile_row(
+    src: KnowledgeSource,
+    kind: str,
+    rule_id: str,
+    value: Mapping[str, Any],
+    *,
+    created_by: str,
+    created_at: datetime,
+    version: int,
+) -> dict[str, Any]:
+    """A profile row (`source_profile.encode`), every column: no match keys, note, reason
+    or requester, the value as sorted JSON."""
+    return _row(
+        src,
+        rule_id,
+        kind,
+        json.dumps(dict(value), sort_keys=True),
+        created_by=created_by,
+        created_at=utc_instant(created_at),
+        version=version,
+    )
 
 
 def removed_row(
@@ -229,28 +359,16 @@ def removed_row(
 ) -> dict[str, Any]:
     """A removed rule's row: value, keys, note, reason and requester blanked, so no
     removed rule keeps a participant's identifier, a title or who asked."""
-    return {
-        "org": src.org,
-        "namespace": src.namespace,
-        "source_name": src.name,
-        "rule_id": rule_id,
-        "source_id": src.source_id or NIL_SOURCE_ID,
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
-        "kind": kind,
-        "value": "{}",
-        "match_keys": [],
-        "note": "",
-        "state": "removed",
-        "created_by": created_by,
-        "created_at": utc_instant(created_at),
-        "removed_by": actor,
-        "removed_at": utc_now(),
-        "reason": "",
-        "requester": "",
-        "version": version,
-    }
+    blank = _row(
+        src,
+        rule_id,
+        kind,
+        "{}",
+        created_by=created_by,
+        created_at=utc_instant(created_at),
+        version=version,
+    )
+    return blank | {"state": "removed", "removed_by": actor, "removed_at": utc_now()}
 
 
 def removed_from_read(

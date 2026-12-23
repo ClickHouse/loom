@@ -74,6 +74,7 @@ def observed(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         return None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(write, "naive_utc_now", lambda: _NOW)
     return reads
 
@@ -120,6 +121,7 @@ async def test_a_stale_hash_over_a_high_head_is_refused_without_its_hash(
         return row
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     w = _state()
     w.input.if_match_sha256 = "0" * 64
     with pytest.raises(HTTPException) as exc:
@@ -185,8 +187,8 @@ async def test_absent_write_keeps_expired_row_guards(
     async def resolve(inp: Any) -> Any:
         return inp, inp.memory_type, ""
 
-    async def fetch(inp: Any) -> Any:
-        return None, row
+    async def fetch(inp: Any, ch: Any) -> Any:
+        return None, row, None
 
     monkeypatch.setattr(write, "get_client", lambda: object())
     monkeypatch.setattr(write, "_set_resolve_type", resolve)

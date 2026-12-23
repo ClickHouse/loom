@@ -273,7 +273,7 @@ async def work_addresses_among(
 async def upsert(row: dict[str, Any]) -> tuple[datetime, datetime]:
     """Write `row` in place of the one its id holds, keeping the stored `created_at`:
     when it was created and when this write landed, on the Postgres clock."""
-    stored = await pg.fetchrow(
+    stored = await pg.fetchrow_in_transaction(
         "INSERT INTO loom.scim_users (org, id, user_name, email, emails, addresses, "
         "work_addresses, subjects, active, deleted, folded) "
         "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) "

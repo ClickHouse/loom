@@ -71,8 +71,13 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
 # An input field that carries an upstream credential: a password, token or secret. No op
-# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py).
-# The marker changes neither validation nor what the HTTP schema means.
+# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py),
+# the `args` of a call's ledger row are built without the field, and the hash of a body
+# stored with an idempotency key is taken under a key only the deployment holds
+# (`server.core.credential_fields`). The mark is read on a field of the input model or of
+# a model it holds, not under a holder that is no model (a typed dict, a dataclass) and
+# not on one member of a field's union (`Annotated[str, Field(...)] | None`). It changes
+# neither validation nor what the HTTP schema means.
 CREDENTIAL: JsonDict = {"x-loom-credential": True}
 
 
@@ -89,6 +94,23 @@ class _ExampleHidden:
 # `Annotated[list[T], EXAMPLE_HIDDEN]`: a mark inside a union or on a list's items is
 # not in the metadata.
 EXAMPLE_HIDDEN = _ExampleHidden()
+
+
+class _LedgerHidden:
+    def __repr__(self) -> str:
+        return "LEDGER_HIDDEN"
+
+
+# An input field whose value the op's other records hold only as a hash keyed by the root
+# secret: the addresses a `grants.resolve` call asks about, a suite's cases, a crawl's
+# people. The `args` of the call's ledger row and their digest (`_sha256`) are built
+# without it, and without every argument the input does not declare, where such a value
+# can be sent under another name (`server.observability.event_args.read_args`): the
+# digest is unkeyed and names no scope, so with the value in it a reader of the row tests
+# guesses of the value offline. Written `Annotated[T, LEDGER_HIDDEN]` on a field of the
+# input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the field's
+# metadata, so the mark changes neither validation nor the schema.
+LEDGER_HIDDEN = _LedgerHidden()
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
@@ -167,12 +189,16 @@ class Operation:
     # says it for an op whose name is not one.
     destructive: bool = False
     session_content: bool = False
+    # Fields that hold session content on an op whose other calls hold none (the edited
+    # files of a checkout): a call that fills one is protected as `session_content` is, and
+    # one without them is answered as an ordinary read.
+    session_content_fields: frozenset[str] = frozenset()
     maturity: Maturity = "stable"
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0
     # The MCP tool name when it is not derived from `name`: a name clients already
-    # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
-    # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
+    # hold (`search.query` is the `loom_search` tool), or a rename (`knowledge.get` is
+    # `loom_fetch`). A former name answers as any unknown tool does.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other text
@@ -187,6 +213,11 @@ class Operation:
     # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
     # None: the op has no such field.
     person_fields: Callable[[Any], tuple[str, ...]] | None = None
+    # Whether the handler itself cuts a validated input's namespaces to those the
+    # request's audience reads, and counts the rest (a code search over a namespace list
+    # or a repository group): the gate then checks the caller alone on its target, and
+    # the handler checks each namespace. None: the gate checks the audience too.
+    audience_split: Callable[[Any], bool] | None = None
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
     # caller that reads the namespace ends with it (`gates.authorize`, which both transports
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
@@ -198,9 +229,10 @@ class Operation:
     error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
-    # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per
-    # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
-    # notification: a payload-free op that needs neither rule must not set this.
+    # (`server.core.operation_privacy.PRIVATE_STATUSES`) and the measurements
+    # `server.observability.ledger.PRIVATE_MEASURES` names for the op. Its answer is
+    # fenced per frame, so MCP also refuses it inside a multi-entry batch and drops it
+    # unrun as a notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
     # False: the replay cache keeps no answer of this op for a retry sent with its
     # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that
@@ -210,6 +242,10 @@ class Operation:
     # now, the role an invitation's accepter holds now or a status that asks for a retry
     # (`overloaded`). A read-only op stores no answer whatever it declares.
     replays: bool = True
+    # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
+    # true. Such a call changes nothing and answers a read under the caller's access now,
+    # so a retry sent with its key runs it again; the op's other calls follow `replays`.
+    dry_run_replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

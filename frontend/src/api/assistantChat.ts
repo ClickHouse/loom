@@ -26,6 +26,9 @@ export async function postStreaming(
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Who said an earlier message, a label the model reads as data: the person asking, or the
+   *  assistant. Absent on the question. */
+  speaker?: "asker" | "assistant";
 }
 
 /** One citation of a finished answer, as the server checked it against Loom: `ref` is the
@@ -59,20 +62,31 @@ export interface CoverageLeg {
   reason: string;
 }
 
+/** A call an answer asked for after it wrapped up, which was not sent: its op and the label
+ *  its step would have had ("Searching memories"). */
+export interface NotChecked {
+  op: string;
+  label: string;
+}
+
 /** What an answer's searches covered: one `searched` entry per distinct set of filters,
- *  and each leg of the union of their coverage blocks. */
+ *  and each leg of the union of their coverage blocks; and whether it wrapped up before a
+ *  budget ran out, with the calls it was refused after that. */
 export interface AnswerScope {
   searched: string[];
   coverage: CoverageLeg[];
+  wrappedUp: boolean;
+  notChecked: NotChecked[];
 }
 
 // The most entries of each list an answer's scope keeps: a bound on the lines it shows.
 const MAX_SCOPE_ITEMS = 50;
 
-/** The scope of raw `searched` entries and coverage legs: the strings, and the legs whose
- *  `leg` and `state` are strings, a missing reason as "". An event from a server before
- *  these fields reads as an empty scope. */
-export function scopeOf(searched: unknown, legs: unknown): AnswerScope {
+/** The scope of raw `searched` entries, coverage legs, wrap-up flag and calls not checked:
+ *  the strings, the legs whose `leg` and `state` are strings, a missing reason as "", and
+ *  the calls whose label is a string. An event from a server before these fields reads as
+ *  an empty scope that did not wrap up. */
+export function scopeOf(searched: unknown, legs: unknown, wrappedUp?: unknown, notChecked?: unknown): AnswerScope {
   const listed = (v: unknown) => (Array.isArray(v) ? v : []);
   return {
     searched: listed(searched)
@@ -82,6 +96,14 @@ export function scopeOf(searched: unknown, legs: unknown): AnswerScope {
       .flatMap((l) =>
         isRecord(l) && typeof l.leg === "string" && typeof l.state === "string"
           ? [{ leg: l.leg, state: l.state, reason: typeof l.reason === "string" ? l.reason : "" }]
+          : [],
+      )
+      .slice(0, MAX_SCOPE_ITEMS),
+    wrappedUp: wrappedUp === true,
+    notChecked: listed(notChecked)
+      .flatMap((n) =>
+        isRecord(n) && typeof n.label === "string"
+          ? [{ op: typeof n.op === "string" ? n.op : "", label: n.label }]
           : [],
       )
       .slice(0, MAX_SCOPE_ITEMS),
@@ -248,7 +270,12 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       supportOf(chunk.support),
       Array.isArray(chunk.unknown_names) ? chunk.unknown_names.filter((n) => typeof n === "string") : [],
       stepsOf(chunk),
-      scopeOf(chunk.searched, isRecord(chunk.coverage) ? chunk.coverage.legs : undefined),
+      scopeOf(
+        chunk.searched,
+        isRecord(chunk.coverage) ? chunk.coverage.legs : undefined,
+        chunk.wrapped_up,
+        chunk.not_checked,
+      ),
       coverageOf(chunk.coverage),
     );
     return false;

@@ -56,7 +56,7 @@ Create a collection: a namespace read and written only through grants.
 
 Delete a collection with what it holds: a purging erasure of the namespace (documents, chunks, originals, memory leave the disk), then it leaves the directory and the tree, and its name is never used…
 
-`POST /v1/collection.delete` · MCP `loom_collection_delete` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/collection.delete` · not served over MCP · role `admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -100,6 +100,7 @@ List the collections the caller can read, by name.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -112,6 +113,7 @@ List the collections the caller can read, by name.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `collections` | `list[_CollectionEntry]` | The collections the caller can read on this page, by name, with the caller's role and the collection's title and description. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; none on the last. |
 

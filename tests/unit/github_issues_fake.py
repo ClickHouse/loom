@@ -35,6 +35,16 @@ READ_ONLY = {"issues": "read", "metadata": "read"}
 APP_ID = "Iv23liUnitTest"
 INSTALLATION = 7
 EPOCH = datetime(2026, 1, 1, tzinfo=UTC)
+# Levels an answer may state in another shape than a level's, by test id. Each holds
+# `marker`, the word a test looks for in what a probe or a turn keeps of the refusal.
+MARKED_LEVELS: dict[str, Any] = {
+    "upper_case_and_space": "Write marker",
+    "markup": "<b>marker</b>",
+    "line_break": "marker\nwrite",
+    "eighteen_letters": "marker" * 3,
+    "list": ["marker"],
+    "object": {"marker": 7},
+}
 
 
 def pem() -> tuple[str, Any]:
@@ -68,7 +78,8 @@ class Repo:
 @dataclass
 class FakeGitHub:
     public_key: Any
-    permissions: dict[str, str] = field(default_factory=lambda: dict(READ_ONLY))
+    # A level is any JSON value: an answer may state one that is no string.
+    permissions: dict[str, Any] = field(default_factory=lambda: dict(READ_ONLY))
     repos: dict[str, Repo] = field(default_factory=dict)
     issues: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     comments: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)

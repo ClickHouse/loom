@@ -1,0 +1,37 @@
+{
+  "results": {
+    "utterances": [
+      {
+        "start": 0.41874,
+        "end": 2.65002,
+        "confidence": 0.88211584,
+        "transcript": "four score and seven years ago,",
+        "speaker": 0,
+        "words": [
+          { "word": "four", "punctuated_word": "four", "start": 0.41874, "end": 0.85742, "confidence": 0.5821198 },
+          { "word": "score", "punctuated_word": "score", "start": 0.85742, "end": 1.2163, "confidence": 0.99785006 },
+          { "word": "and", "punctuated_word": "and", "start": 1.2163, "end": 1.4157, "confidence": 0.9983574 },
+          { "word": "seven", "punctuated_word": "seven", "start": 1.4157, "end": 1.7746, "confidence": 0.99950945 },
+          { "word": "years", "punctuated_word": "years", "start": 1.7746, "end": 2.1335, "confidence": 0.9989627 },
+          { "word": "ago", "punctuated_word": "ago,", "start": 2.1335, "end": 2.65002, "confidence": 0.9963843 }
+        ]
+      },
+      {
+        "start": 3.0102,
+        "end": 5.42518,
+        "confidence": 0.71344,
+        "transcript": "Our fathers brought forth a new nation.",
+        "speaker": 1,
+        "words": [
+          { "word": "our", "punctuated_word": "Our", "start": 3.0102, "end": 3.2496, "confidence": 0.9875 },
+          { "word": "fathers", "punctuated_word": "fathers", "start": 3.2496, "end": 3.6884, "confidence": 0.9912 },
+          { "word": "brought", "punctuated_word": "brought", "start": 3.6884, "end": 4.0074, "confidence": 0.4472 },
+          { "word": "forth", "punctuated_word": "forth", "start": 4.0074, "end": 4.3265, "confidence": 0.3018 },
+          { "word": "a", "punctuated_word": "a", "start": 4.3265, "end": 4.4062, "confidence": 0.9551 },
+          { "word": "new", "punctuated_word": "new", "start": 4.4062, "end": 4.6455, "confidence": 0.9982 },
+          { "word": "nation", "punctuated_word": "nation.", "start": 4.6455, "end": 5.42518, "confidence": 0.9876 }
+        ]
+      }
+    ]
+  }
+}

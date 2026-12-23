@@ -23,6 +23,12 @@ The table names, their keys and the end-row fragments (`END_AS_LINK`, `END_KEY_I
 here, not in the store, so the erasure's store layer, which may import another plane's
 domain layer only, shares them.
 
+A read takes a link's rows from one end (`EndRow`) and makes one logical link of them
+(`collapse`, then `merge_forms` across the address forms of one item), serves a node's
+links strongest first, then newest (`hub_order`), walks them hop by hop (`plan_hop`,
+`take_steps`), and continues a cut read from a `WalkCursor`
+(docs/architecture/links.md#reading-links).
+
 Pure: no I/O.
 """
 
@@ -30,16 +36,24 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Final, Literal, NamedTuple
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple
 
+from pydantic import Field
+
+from server.core.cursor_envelope import Check, filters_digest
 from server.core.datetimes import to_naive_utc
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
+
+if TYPE_CHECKING:
+    from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
+    from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
 LINK_STORE_MIGRATION: Final = 317
@@ -255,6 +269,12 @@ def field_asserter(name: str) -> str:
 def extractor_asserter(source_key: str, extractor_id: str, version: int) -> str:
     """`extractor:<source key>/<id>@<version>`: a source's reference extractor."""
     return _asserter("extractor", source_key, "/", extractor_id, "@", str(version))
+
+
+def extractor_versions(source_key: str, extractor_id: str) -> str:
+    """`extractor:<source key>/<id>@`: every version of a source's reference extractor,
+    as `owns` reads an entry ending in `@`."""
+    return _asserter("extractor", source_key, "/", extractor_id, "@")
 
 
 def block_asserter(source_key: str, block_id: str, version: int) -> str:
@@ -701,10 +721,18 @@ class WriteCounts:
     refused: Mapping[str, int] = field(default_factory=dict)
     capped: int = 0
     reasons: Mapping[str, int] = field(default_factory=dict)
+    # the reference extractors' matches dropped before asserting (`Contribution`)
+    matches_dropped: int = 0
 
     @classmethod
     def of(
-        cls, reasons: Mapping[str, int], *, written: int, retracted: int, capped: int
+        cls,
+        reasons: Mapping[str, int],
+        *,
+        written: int,
+        retracted: int,
+        capped: int,
+        matches_dropped: int = 0,
     ) -> WriteCounts:
         """The counts of a write that counted `reasons`."""
         return cls(
@@ -714,6 +742,7 @@ class WriteCounts:
             refused={r: n for r, n in reasons.items() if r in REFUSALS},
             capped=capped,
             reasons=dict(reasons),
+            matches_dropped=matches_dropped,
         )
 
     def derivation(self) -> DerivationCounts:
@@ -724,8 +753,55 @@ class WriteCounts:
             links_invalid=self.invalid,
             links_refused=sum(self.refused.values()),
             links_capped=self.capped,
+            matches_dropped=self.matches_dropped,
             counts=self.reasons,
         )
+
+
+@dataclass
+class ExtractorCount:
+    """What one reference extractor did: the matches it accepted, the link and mention
+    outputs it asserted, every candidate or output it did not assert, by reason,
+    exclusions included, and the items its scan stopped short in, at the scan budget or
+    the reads, so the rest of each went unread."""
+
+    matched: int = 0
+    linked: int = 0
+    dropped: Counter[str] = field(default_factory=Counter)
+    read_in_part: int = 0
+
+    def add(self, other: ExtractorCount) -> None:
+        self.matched += other.matched
+        self.linked += other.linked
+        self.dropped.update(other.dropped)
+        self.read_in_part += other.read_in_part
+
+    @classmethod
+    def stored(cls, value: object) -> ExtractorCount:
+        """The counts a sync state stores, read back; a value of another shape reads as
+        none."""
+        out = cls()
+        if not isinstance(value, Mapping):
+            return out
+        out.matched = _count(value.get("matched"))
+        out.linked = _count(value.get("linked"))
+        dropped = value.get("dropped")
+        if isinstance(dropped, Mapping):
+            out.dropped.update({str(r): n for r, v in dropped.items() if (n := _count(v))})
+        out.read_in_part = _count(value.get("read_in_part"))
+        return out
+
+    def stored_form(self) -> dict[str, Any]:
+        return {
+            "matched": self.matched,
+            "linked": self.linked,
+            "dropped": dict(self.dropped),
+            "read_in_part": self.read_in_part,
+        }
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 @dataclass
@@ -737,6 +813,10 @@ class LinkTally:
     invalid: int = 0
     capped: int = 0
     refused: Counter[str] = field(default_factory=Counter)
+    # each reference extractor's counts, by label (`<origin>/<id>@<version>`)
+    extractors: dict[str, ExtractorCount] = field(default_factory=dict)
+    # the labels of every extractor the turn's derives ran; None while none read a profile
+    running: set[str] | None = None
 
     def add(self, c: WriteCounts) -> None:
         self.written += c.written
@@ -744,6 +824,28 @@ class LinkTally:
         self.invalid += c.invalid
         self.capped += c.capped
         self.refused.update(c.refused)
+
+    def add_extractors(self, counts: Mapping[str, ExtractorCount]) -> None:
+        for label, c in counts.items():
+            self.extractors.setdefault(label, ExtractorCount()).add(c)
+
+    def ran(self, labels: Iterable[str]) -> None:
+        """A derive ran the extractors `labels` under the source's profile."""
+        self.running = (self.running or set()) | set(labels)
+
+    def extractor_counts(self, stored: object) -> dict[str, dict[str, Any]]:
+        """Each extractor's counts since its version first ran: the `stored` ones with
+        this turn's added, a label naming one version. Once a derive read the profile, a
+        label it no longer runs is dropped."""
+        out = {
+            str(label): ExtractorCount.stored(v)
+            for label, v in (stored.items() if isinstance(stored, Mapping) else ())
+        }
+        for label, c in self.extractors.items():
+            out.setdefault(label, ExtractorCount()).add(c)
+        if self.running is not None:
+            out = {label: c for label, c in out.items() if label in self.running}
+        return {label: c.stored_form() for label, c in sorted(out.items())}
 
     def detail(self) -> dict[str, Any]:
         return {
@@ -765,25 +867,510 @@ class DeriveInput:
     text: str
     tags: tuple[str, ...]
     metadata: Mapping[str, Any]
-    profile: Any  # the source's profile; None while no profile is stored
+    profile: StoredProfile  # the source's profile: the defaults while none is stored
     writer_is_sync: bool
+    # the highest number known under each container prefix of the wave's items
+    known_numbers: Mapping[str, int] = field(default_factory=dict)
+    # the profile's reference extractors and container rule, compiled before the wave's
+    # contributors run; no container rule is None
+    extractors: tuple[CompiledExtractor, ...] = ()
+    container: ContainerSpec | None = None
+    # the ids of the extractors the profile names that this build does not run (a later
+    # build's default, a rule it cannot compile): their links are kept as stored
+    unloaded: tuple[str, ...] = ()
+    # a preview's: the matches kept as notes per item
+    notes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class Contribution:
     """What a contributor asserts for one item, and what it dropped before asserting, by
-    reason."""
+    reason; a reference extractor's also its matches dropped, its counts by extractor
+    label, the asserters whose links it holds and, for a preview, its notes."""
 
     links: tuple[LinkAssertion, ...] = ()
     aliases: tuple[AliasAssertion, ...] = ()
     counts: Mapping[str, int] = field(default_factory=dict)
+    matches_dropped: int = 0
+    extractors: Mapping[str, ExtractorCount] = field(default_factory=dict)
+    # asserters whose references are unknown, not absent: past a scan's stop, or of an
+    # extractor this build does not run (an entry ending in `@`, every version, as `owns`
+    # reads it). The write keeps the live links they hold as stored.
+    held: frozenset[str] = frozenset()
+    notes: tuple[MatchNote, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class Contributor:
-    """One writer of a derive: the asserter prefixes it writes and the pure step that
-    reads an item. A derive owns only its contributors' prefixes, so a build never
-    tombstones rows another build's contributors wrote."""
+    """One writer of a derive: the profile digest class it reads, the asserter prefixes
+    it writes and the pure step that reads an item. A derive owns only its contributors'
+    prefixes, so a build never tombstones rows another build's contributors wrote."""
 
+    digest_class: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
+
+
+# --- Reading links -----------------------------------------------------------------------
+
+# The wire bounds of a links read (`models_links.LinksRequest`), which a cursor checks too.
+LINKS_DEPTH_WIRE_MAX: Final = 64  # not a setting: knowledge_links_traverse_max_hops bounds a read
+LINKS_LIMIT_WIRE_MAX: Final = 20_000  # not a setting: as the node cap's ceiling
+CURSOR_CHARS_MAX: Final = 2_048  # not a setting: the cursor's wire bound
+# A relation as a read names it: its name, inverse name or an upstream spelling.
+RelationName = Annotated[str, Field(min_length=1, max_length=64)]
+# The links of one seed sorted by authority, then recency, before any later ones follow in
+# key order: the node cap's ceiling, so every seed a read can serve whole is served sorted.
+SEED_ORDER_MAX: Final = 20_000  # not a setting: as the node cap's ceiling
+DIRECTION_CODE: Final[Mapping[str, int]] = MappingProxyType({"out": 1, "in": 2})
+_AUTHORITY_RANK: Final = MappingProxyType({"strong": 0, "lead": 1})
+_BASIS_RANK: Final = MappingProxyType({"declared": 0, "decided": 1, "stated": 2, "inferred": 3})
+Direction = Literal["out", "in"]
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorityTerms:
+    """The one authority rule of a link read, in SQL: `where` (fixed text, '' for none)
+    keeps the rows a read serves, `served` is the authority each is served at, and
+    `params` binds their values."""
+
+    where: str
+    served: str
+    params: Mapping[str, Any] = field(default_factory=dict, hash=False)
+
+
+class EndRow(NamedTuple):
+    """One row of `item_link_ends` as a read takes it: the assertion seen from `end_key`,
+    `direction` saying whether that end is the link's from-end (`out`) or its to-end
+    (`in`), and `authority` as served (`AuthorityTerms.served`)."""
+
+    end_key: int
+    relation: str
+    direction: str
+    namespace: str
+    owner_uri: str
+    asserter: str
+    other_key: int
+    end_address: str
+    other_address: str
+    basis: str
+    authority: str
+    authority_rule: str
+    attributes: Mapping[str, str]
+    valid_from: datetime
+    valid_to: datetime
+    asserted_at: datetime
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        """The logical link this row is part of at its end: `(relation, direction code,
+        other_key)`, the end's key order."""
+        return (self.relation, DIRECTION_CODE[self.direction], self.other_key)
+
+
+class LinkPosition(NamedTuple):
+    """Where a node's served links stand: one whole logical link. `rank` 0 (strong) or 1
+    (lead) places it in the node's sorted block, where `recency` is minus its newest
+    visible assertion in milliseconds; rank 2 places it past the block in key order, with
+    `recency` 0. `direction` is the code from the node (1 out, 2 in)."""
+
+    rank: int
+    recency: int
+    relation: str
+    direction: int
+    other_key: int
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        return (self.relation, self.direction, self.other_key)
+
+
+class RowPosition(NamedTuple):
+    """The last row one page of a key read: the next page of the same read starts past it.
+    Never in a cursor: one logical link may hold more rows than a page."""
+
+    relation: str
+    direction: int
+    other_key: int
+    namespace: str
+    owner_uri: str
+    asserter: str
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        return (self.relation, self.direction, self.other_key)
+
+
+@dataclass(frozen=True, slots=True)
+class LogicalLink:
+    """One link however many rows assert it, seen from `end_key`: its rows' asserters
+    and the items that own them, the strongest authority, that authority's basis and
+    attributes, the union of their validity (None: open) and the newest assertion."""
+
+    end_key: int
+    direction: Direction
+    other_key: int
+    other_address: str
+    relation: str
+    asserters: tuple[str, ...]
+    # `(namespace, owner_uri)` of each item whose row asserts it
+    owners: tuple[tuple[str, str], ...]
+    authority: str
+    basis: str
+    attributes: Mapping[str, str] = field(hash=False)
+    valid_from: datetime | None
+    valid_to: datetime | None
+    asserted_at: datetime
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        """`(relation, direction code, other_key)`: its place in its end's key order."""
+        return (self.relation, DIRECTION_CODE[self.direction], self.other_key)
+
+    @property
+    def from_key(self) -> int:
+        return self.end_key if self.direction == "out" else self.other_key
+
+    @property
+    def to_key(self) -> int:
+        return self.other_key if self.direction == "out" else self.end_key
+
+
+def _open(at: datetime) -> datetime | None:
+    return None if at.replace(tzinfo=None) == EPOCH else at
+
+
+def _part(r: EndRow) -> LogicalLink:
+    direction: Direction = "out" if r.direction == "out" else "in"
+    return LogicalLink(
+        r.end_key,
+        direction,
+        r.other_key,
+        r.other_address,
+        r.relation,
+        (r.asserter,),
+        ((r.namespace, r.owner_uri),),
+        r.authority,
+        r.basis,
+        r.attributes,
+        _open(r.valid_from),
+        _open(r.valid_to),
+        r.asserted_at,
+    )
+
+
+def _union(starts: list[datetime | None], *, latest: bool) -> datetime | None:
+    """The bound of a union of intervals: open (None) when any part is open."""
+    if any(t is None for t in starts):
+        return None
+    known = [t for t in starts if t is not None]
+    return max(known) if latest else min(known)
+
+
+def _join(parts: Sequence[LogicalLink]) -> LogicalLink:
+    """One link of `parts`: the position of the first in key order, every asserter and
+    owner once, the strongest authority with the best basis among its parts (declared, decided,
+    stated, inferred) and the attributes of its part first in asserter order, validity
+    unioned, the newest assertion."""
+    if len(parts) == 1:
+        return parts[0]
+    first = min(parts, key=lambda p: (p.link, p.end_key))
+    top = min(_AUTHORITY_RANK.get(p.authority, 2) for p in parts)
+    strongest = [p for p in parts if _AUTHORITY_RANK.get(p.authority, 2) == top]
+    return LogicalLink(
+        first.end_key,
+        first.direction,
+        first.other_key,
+        first.other_address,
+        first.relation,
+        tuple(sorted({a for p in parts for a in p.asserters})),
+        tuple(sorted({o for p in parts for o in p.owners})),
+        strongest[0].authority,
+        min((p.basis for p in strongest), key=lambda b: _BASIS_RANK.get(b, 4)),
+        min(strongest, key=lambda p: p.asserters).attributes,
+        _union([p.valid_from for p in parts], latest=False),
+        _union([p.valid_to for p in parts], latest=True),
+        max(p.asserted_at for p in parts),
+    )
+
+
+def collapse(rows: Iterable[EndRow]) -> list[LogicalLink]:
+    """One logical link per `(end, relation, direction, other end)` of `rows`, in the order
+    each first appears. A read takes only the rows at the served authority, so a link
+    read with `strong` lists no lead asserter."""
+    groups: dict[tuple[int, str, int, int], list[LogicalLink]] = {}
+    for r in rows:
+        groups.setdefault((r.end_key, *r.link), []).append(_part(r))
+    return [_join(parts) for parts in groups.values()]
+
+
+def merge_forms(
+    links: Sequence[LogicalLink], nodes: Callable[[LogicalLink], tuple[str, str] | None]
+) -> list[LogicalLink]:
+    """`links` with those whose two ends resolve to the same nodes (`nodes`: the addresses
+    of the nodes a link's end and other end name, None while not known) under one
+    relation and direction joined into one: two address forms of one item name one link.
+    The joined link keeps its first member's position in key order. A link whose nodes
+    are not known stays as it is."""
+    groups: dict[tuple[Any, ...], list[LogicalLink]] = {}
+    for link in links:
+        name = nodes(link) or (link.end_key, link.other_key)
+        groups.setdefault((*name, link.relation, link.direction), []).append(link)
+    return [_join(parts) for parts in groups.values()]
+
+
+def render(link: LogicalLink, inverse_of: Callable[[str], str]) -> tuple[str, Direction]:
+    """The relation and direction as the link's end node reads them: its own name for a
+    link from it, its inverse name (or its own when it has none) for a link to it."""
+    if link.direction == "out":
+        return link.relation, "out"
+    return inverse_of(link.relation) or link.relation, "in"
+
+
+def _millis(at: datetime) -> int:
+    """Milliseconds since the epoch; a naive time is UTC, as ClickHouse answers one."""
+    return int((at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp() * 1000)
+
+
+def position_of(link: LogicalLink, *, sorted_block: bool) -> LinkPosition:
+    """`link`'s position at its end: in the node's sorted block, or past it in key order."""
+    if sorted_block:
+        rank = 0 if link.authority == Authority.STRONG else 1
+        return LinkPosition(rank, -_millis(link.asserted_at), *link.link)
+    return LinkPosition(2, 0, *link.link)
+
+
+def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
+    """`links` in their served order from the start: strong before lead, the newest
+    assertion first, then key order. Read over visible rows only, so a row the reader
+    cannot see never moves a link."""
+    return sorted(links, key=lambda link: position_of(link, sorted_block=True))
+
+
+# --- A walk over several hops ------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class WalkLimits:
+    """The bounds of one links read, read from the settings once a request so one read
+    never mixes values: the hops it walks, the nodes one answer lists (the items read
+    included) and the visible links past which a node it reaches is a hub."""
+
+    max_hops: int
+    max_nodes: int
+    hub_degree: int
+
+
+class WalkPoint(NamedTuple):
+    """Where a walk stands: the hop, the address key of the node whose links it serves
+    there and the position of one of them. A walk serves its links in this order, so a
+    point names everything served before it."""
+
+    hop: int
+    node: int
+    position: LinkPosition
+
+
+# A position before every link of a node: no assertion is this new.
+WALK_START: Final = LinkPosition(0, -(1 << 63), "-", 1, 1)
+
+
+@dataclass(frozen=True, slots=True)
+class FrontierNode:
+    """A node a hop expands: its address key and address, the links it serves there in
+    served order, and the address of the node each one's other end names, by
+    `LogicalLink.link`."""
+
+    key: int
+    address: str
+    links: Sequence[LogicalLink]
+    others: Mapping[tuple[str, int, int], str]
+
+
+@dataclass(frozen=True, slots=True)
+class WalkStep:
+    """One link a walk serves: where, the address of the node it is served at, the link
+    as that node reads it, the address of its other end, and whether the walk reaches
+    that node first here."""
+
+    point: WalkPoint
+    node: str
+    link: LogicalLink
+    other: str
+    reaches: bool
+
+    @property
+    def edge(self) -> tuple[str, str, str]:
+        """The link as the graph holds it once: `(from, to, stored relation)`."""
+        ends = (self.node, self.other) if self.link.direction == "out" else (self.other, self.node)
+        return (*ends, self.link.relation)
+
+
+def plan_hop(
+    hop: int,
+    frontier: Sequence[FrontierNode],
+    reached: Collection[str],
+    seen: Collection[tuple[str, str, str]],
+) -> list[WalkStep]:
+    """The links hop `hop` serves, in walk order: its frontier nodes by address key, each
+    node's links in served order. A link already served, from either end or at an earlier
+    hop (`seen`), is served once; a node reached already (`reached`), or earlier in the
+    hop, is not reached again."""
+    out: list[WalkStep] = []
+    now_reached, now_seen = set(reached), set(seen)
+    for node in sorted(frontier, key=lambda n: n.key):
+        for link in node.links:
+            other = node.others[link.link]
+            step = WalkStep(
+                WalkPoint(hop, node.key, position_of(link, sorted_block=True)),
+                node.address,
+                link,
+                other,
+                other not in now_reached,
+            )
+            if step.edge in now_seen:
+                continue
+            now_seen.add(step.edge)
+            now_reached.add(other)
+            out.append(step)
+    return out
+
+
+def take_steps(
+    steps: Sequence[WalkStep], *, after: WalkPoint | None, room: int
+) -> tuple[list[WalkStep], bool]:
+    """The steps one page serves: those past `after` while they reach `room` new nodes at
+    most, and whether `room` stopped the page."""
+    kept: list[WalkStep] = []
+    for step in steps:
+        if after is not None and step.point <= after:
+            continue
+        if step.reaches:
+            if room == 0:
+                return kept, True
+            room -= 1
+        kept.append(step)
+    return kept, False
+
+
+# --- The cursor of a links read ----------------------------------------------------------
+
+CursorMode = Literal["limit", "nodes", "reply"]
+_MODES: Final = frozenset({"limit", "nodes", "reply"})
+_KEY_MAX: Final = (1 << 64) - 1  # not a setting: an address key is a UInt64
+
+
+@dataclass(frozen=True, slots=True)
+class WalkCursor:
+    """Where a links read stopped: the node whose links continue (its address key in
+    hex), the hop it is at, the last whole link served there and the time of the first
+    page. `limit` continues one node's own links, of a node cut by its limit or of a page
+    of them with a `limit` that a cap stopped, `nodes` a read cut by the node cap;
+    `reply`, which a read cut by its reply budget issues, continues as `nodes`."""
+
+    mode: CursorMode
+    hop: int
+    node: str
+    after: LinkPosition
+    as_of: datetime
+
+    def fields(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "hop": self.hop,
+            "node": self.node,
+            "after": list(self.after),
+            "as_of": self.as_of.astimezone(UTC).isoformat(),
+        }
+
+    @classmethod
+    def of(cls, fields: Mapping[str, Any]) -> WalkCursor:
+        """The cursor of `fields` that `CHECKS` passed."""
+        return cls(
+            fields["mode"],
+            fields["hop"],
+            fields["node"],
+            LinkPosition(*fields["after"]),
+            datetime.fromisoformat(fields["as_of"]),
+        )
+
+
+def node_name(node_key: int) -> str:
+    """A node as a cursor names it: its address key in hex, whatever its address's size."""
+    return f"{node_key:016x}"
+
+
+def _whole(value: object, first: int, last: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and first <= value <= last
+
+
+def _is_mode(value: object) -> bool:
+    return value in _MODES
+
+
+def _is_node(value: object) -> bool:
+    return (
+        isinstance(value, str) and len(value) == 16 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def _is_position(value: object) -> bool:
+    if not isinstance(value, list) or len(value) != 5:
+        return False
+    rank, recency, relation, direction, other_key = value
+    return (
+        _whole(rank, 0, 2)
+        and _whole(recency, -(1 << 63), 0)
+        and (rank < 2 or recency == 0)
+        and isinstance(relation, str)
+        and 0 < len(relation) <= 64
+        and _whole(direction, 1, 2)
+        and _whole(other_key, 1, _KEY_MAX)
+    )
+
+
+def _is_instant(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+CHECKS: Final[Mapping[str, Check]] = MappingProxyType(
+    {
+        "mode": _is_mode,
+        "hop": lambda v: _whole(v, 1, LINKS_DEPTH_WIRE_MAX),
+        "node": _is_node,
+        "after": _is_position,
+        "as_of": _is_instant,
+    }
+)
+
+
+def walk_digest(
+    seeds: Sequence[str],
+    *,
+    relations: Sequence[str] | None,
+    authority: str,
+    direction: str,
+    depth: int,
+    limit: int | None,
+    as_of: datetime | None = None,
+) -> str:
+    """The digest a links cursor is bound to: the seeds and every field that selects or
+    bounds the links read, so a cursor continues only the read that issued it. `as_of`
+    counts only when sent, so a cursor of a read of the present continues on a build that
+    reads the present alone."""
+    fields: dict[str, Any] = {
+        "seeds": list(seeds),
+        "relations": None if relations is None else list(relations),
+        "authority": authority,
+        "direction": direction,
+        "depth": depth,
+        "limit": limit,
+    }
+    if as_of is not None:
+        fields["as_of"] = as_of.astimezone(UTC).isoformat()
+    return filters_digest(fields)

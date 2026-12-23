@@ -8,6 +8,7 @@ scope (`draw_scope`)."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import replace
 from typing import Any
@@ -84,6 +85,86 @@ async def test_a_permission_of_another_shape_is_refused_and_never_named(
     assert "Deploy" not in str(refused.value) and "<b>" not in str(refused.value)
 
 
+@pytest.mark.parametrize("level", ["write", "admin", "w" * 16])
+async def test_a_level_with_the_shape_of_one_is_named(
+    fake: FakeGitHub, app: github_feed.Application, level: str
+) -> None:
+    fake.permissions = {**READ, "contents": level}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{level}",)
+    assert str(refused.value) == f"github installation: beyond read: contents:{level}"
+
+
+# Levels an answer may state that have no shape of one, a JSON value that is no string
+# among them.
+OTHER_LEVELS: dict[str, Any] = {
+    "upper_case": "Write",
+    "space": "read write",
+    "punctuation": "write!",
+    "colon": "wr:ite",
+    "markup": "<b>write</b>",
+    "digit": "write2",
+    "control_character": "write\x00",
+    "line_break_at_the_end": "write\n",
+    "line_break_inside": "write\r\nadmin",
+    "letter_outside_ascii": "wr\u0131te",
+    "seventeen_letters": "w" * 17,
+    "forty_letters": "w" * 40,
+    "empty": "",
+    "number": 7,
+    "true": True,
+    "list": ["write"],
+    "object": {"write": "admin"},
+    "none": None,
+}
+
+
+@pytest.mark.parametrize("level", list(OTHER_LEVELS.values()), ids=list(OTHER_LEVELS))
+async def test_a_level_of_another_shape_is_refused_and_never_named(
+    fake: FakeGitHub, app: github_feed.Application, level: Any
+) -> None:
+    """Fails when a refusal holds any of a level the answer states in another shape."""
+    fake.permissions = {**READ, "contents": level}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)
+    assert str(refused.value) == "github installation: beyond read: contents:unrecognised_level"
+
+
+@pytest.mark.parametrize("level", ["NaN", "Infinity", "1e999"])
+async def test_a_level_stated_as_a_bare_nan_or_infinity_is_refused_and_never_named(
+    fake: FakeGitHub, app: github_feed.Application, level: str
+) -> None:
+    """Fails when a refusal names `nan` or `inf`, the text of a value that is no string."""
+    # The answer's bytes, queued: the writer `FakeGitHub` answers through states none of
+    # these, and the client's reader takes each as a number, one past a double's range
+    # (`1e999`) as infinity.
+    stated = f'{{"issues": "read", "metadata": "read", "contents": {level}}}'
+    body = f'{{"token": "{TOKEN}", "permissions": {stated}}}'
+    assert isinstance(json.loads(body)["permissions"]["contents"], float)
+    path = f"/app/installations/{INSTALLATION}/access_tokens"
+    fake.queue(path, httpx.Response(201, content=body.encode()))
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)
+    assert str(refused.value) == "github installation: beyond read: contents:unrecognised_level"
+
+
+async def test_a_refusal_s_names_hold_lower_case_letters_underscores_and_one_colon(
+    fake: FakeGitHub, app: github_feed.Application
+) -> None:
+    others = {f"perm_{name}": level for name, level in OTHER_LEVELS.items()}
+    fake.permissions = {**READ, **others, "contents": "admin", "Deploy-Keys2": "wr ite"}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    names = refused.value.names
+    assert len(names) == len(others) + 2 and "contents:admin" in names
+    # Every name but the fixed word of a permission of another shape is `<name>:<level>`.
+    unpaired = [n for n in names if not re.fullmatch(r"[a-z_]+:[a-z_]+", n)]
+    assert unpaired == [github_issues.UNRECOGNISED_PERMISSION]
+
+
 @pytest.mark.parametrize(
     ("permissions", "missing"),
     [
@@ -133,6 +214,23 @@ async def test_an_installation_github_does_not_know_or_suspended_is_a_refused_cr
     fake.queue(path, httpx.Response(403, headers={"x-ratelimit-remaining": "0"}))
     with pytest.raises(github_issues.RateLimited):
         await github_issues.installation(app)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_refused_installation_s_text_is_its_status_and_none_of_the_error_s(
+    app: github_feed.Application, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Fails when the refusal keeps the text of the error it replaces."""
+
+    async def refused_in_words(*_: Any, **__: Any) -> Any:
+        error = github_issues.NotFound if status == 404 else github_issues.VendorError
+        raise error(f"github installation: http_{status}: the answer's words", status=status)
+
+    monkeypatch.setattr(github_issues, "_send", refused_in_words)
+    with pytest.raises(github_issues.CredentialRefused) as refused:
+        await github_issues.installation(app)
+    assert str(refused.value) == f"github installation: http_{status}"
+    assert refused.value.status == status
 
 
 async def test_the_installation_s_repositories_are_read_page_by_page(fake: FakeGitHub) -> None:

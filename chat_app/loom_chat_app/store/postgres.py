@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -18,9 +19,13 @@ import asyncpg
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
     POSTED_MAX,
+    PROMPT_KEEP,
     REPLAYED,
     TURN_COLUMNS,
+    VERIFIER_KEEP,
+    DueTurns,
     NewTurn,
+    PersonVerdict,
     State,
     StoreCounts,
     StoreUnavailable,
@@ -167,6 +172,54 @@ WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
 RETURNING state, {_ORDER_KEY}
 """
 
+# One requester's count at a time, across replicas: the lock ends with the transaction.
+_PERSON_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2 || ':' || $3, 0))"
+
+# The person's questions in the window posted before this one, and whether any of their
+# questions in it, before or after, got the notice: a burst stored at once is counted in
+# the order it was posted, and one notice is posted whichever replica counts first.
+_PERSON_COUNT = """
+SELECT count(*) FILTER (WHERE (posted_at, turn_id) < ($6, $5)) AS asked,
+       count(*) FILTER (WHERE reason = 'limited_notice') AS noticed
+FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND requester = $3
+  AND created_at > now() - make_interval(secs => $4) AND turn_id <> $5
+"""
+
+_PERSON_LIMITED = "UPDATE chat_turns SET reason = $2, updated_at = now() WHERE turn_id = $1"
+
+# Loom had no room: the turn waits again, unless the retry would end past its wait.
+_REQUEUE_KEPT = """
+UPDATE chat_turns SET state = 'admitted', lease_holder = '', lease_until = NULL,
+    attempts = greatest(attempts - 1, 0), reason = $5,
+    next_attempt_at = now() + make_interval(secs => $3), updated_at = now()
+WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
+  AND queued_since + make_interval(secs => $4) >= now() + make_interval(secs => $3)
+RETURNING turn_id
+"""
+
+# The turn that waited longest past its wait for a slot; one held back by its
+# requester's earlier turn in the thread waits for that turn, not for a slot.
+_EXPIRE_QUEUED = """
+UPDATE chat_turns SET state = 'running', lease_holder = $1,
+    lease_until = now() + make_interval(secs => $3), updated_at = now()
+WHERE turn_id IN (
+    SELECT t.turn_id FROM chat_turns t
+    WHERE t.state IN ('stored', 'admitted')
+      AND t.queued_since < now() - make_interval(secs => $2)
+      AND NOT EXISTS (
+          SELECT 1 FROM chat_turns e
+          WHERE e.platform = t.platform AND e.workspace = t.workspace
+            AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+            AND e.requester = t.requester
+            AND e.state IN ('stored', 'admitted', 'running')
+            AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+    ORDER BY t.queued_since
+    LIMIT 1
+    FOR UPDATE OF t SKIP LOCKED)
+RETURNING *
+"""
+
 _REAP = f"""
 UPDATE chat_turns SET
     state = CASE WHEN attempts >= $1 THEN 'dead' ELSE 'stored' END,
@@ -205,8 +258,61 @@ DELETE FROM chat_feedback_fallback WHERE (run_id, voter) IN (
     WHERE created_at < now() - make_interval(days => $1) LIMIT $2)
 """
 
-_OLDEST_DUE = """
-SELECT coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 FROM chat_turns
+# A member's rows: forget --person, with or without --workspace.
+_MEMBER = "platform = $1 AND requester = $2 AND ($3::text IS NULL OR workspace = $3)"
+
+_SWEEP_PROMPTS = """
+DELETE FROM chat_prompts WHERE (platform, requester, workspace, kind, target) IN (
+    SELECT platform, requester, workspace, kind, target FROM chat_prompts
+    WHERE sent_at < now() - make_interval(secs => $1) LIMIT $2)
+"""
+
+# The predicate is the partial index's.
+_SWEEP_VERIFIERS = """
+DELETE FROM chat_delegation WHERE (platform, requester, workspace, key) IN (
+    SELECT platform, requester, workspace, key FROM chat_delegation
+    WHERE key LIKE 'verifier:%' AND updated_at < now() - make_interval(secs => $1) LIMIT $2)
+"""
+
+_GRANT_GET = """
+SELECT key, value FROM chat_delegation
+WHERE platform = $1 AND workspace = $2 AND requester = $3 AND key = ANY($4::text[])
+"""
+
+_GRANT_PUT = """
+INSERT INTO chat_delegation (platform, workspace, requester, key, value, updated_at)
+SELECT $1::text, $2::text, $3::text, k, v, $6::timestamptz
+FROM unnest($4::text[], $5::text[]) AS t(k, v)
+ON CONFLICT (platform, requester, workspace, key)
+DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+"""
+
+_GRANT_DROP = """
+DELETE FROM chat_delegation
+WHERE platform = $1 AND workspace = $2 AND requester = $3 AND key = ANY($4::text[])
+"""
+
+# One statement: of two replicas claiming at once, the second waits on the first's row
+# and then finds it within the interval, so exactly one gets a row back.
+_CLAIM_PROMPT = """
+INSERT INTO chat_prompts (platform, workspace, requester, kind, target, sent_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (platform, requester, workspace, kind, target)
+DO UPDATE SET sent_at = excluded.sent_at
+WHERE chat_prompts.sent_at <= excluded.sent_at - make_interval(secs => $7)
+RETURNING 1
+"""
+
+_PROMPT_LIVE = """
+SELECT 1 FROM chat_prompts
+WHERE platform = $1 AND workspace = $2 AND requester = $3 AND kind = $4 AND target = $5
+  AND sent_at > $6::timestamptz - make_interval(secs => $7)
+"""
+
+_DUE = """
+SELECT count(*) AS turns,
+       coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest
+FROM chat_turns
 WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
 """
 
@@ -266,6 +372,13 @@ class PostgresStore:
                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
                 str(pending[-1][0]),
             )
+
+    async def ping(self) -> None:
+        async with self._conn() as conn:
+            await conn.fetchval("SELECT 1")
+
+    async def take_owner(self) -> bool:
+        return True  # every replica shares the store
 
     @contextlib.asynccontextmanager
     async def _conn(self, *, tx: bool = False) -> AsyncIterator[Any]:
@@ -395,6 +508,34 @@ class PostgresStore:
                 await conn.execute(_RESTART_FOLLOWERS, *list(row.values())[1:])
         return cast(State, row["state"])
 
+    async def per_person(self, turn: Turn, *, questions: int, window_s: int) -> PersonVerdict:
+        async with self._conn(tx=True) as conn:
+            who = (turn.platform, turn.workspace, turn.requester)
+            await conn.execute(_PERSON_LOCK, *who)
+            row = await conn.fetchrow(
+                _PERSON_COUNT, *who, float(window_s), turn.turn_id, turn.posted_at
+            )
+            if row["asked"] < questions:
+                return "ok"
+            verdict: PersonVerdict = "notice" if row["noticed"] == 0 else "mark"
+            reason = "limited_notice" if verdict == "notice" else "per_person"
+            await conn.execute(_PERSON_LIMITED, turn.turn_id, reason)
+        return verdict
+
+    async def requeue_kept(
+        self, turn_id: str, holder: str, *, retry_after_s: float, queue_wait_s: int, reason: str
+    ) -> bool:
+        async with self._conn() as conn:
+            kept = await conn.fetchval(
+                _REQUEUE_KEPT, turn_id, holder, float(retry_after_s), float(queue_wait_s), reason
+            )
+        return kept is not None
+
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(_EXPIRE_QUEUED, holder, float(queue_wait_s), float(ttl_s))
+        return None if row is None else _turn(row)
+
     async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
         async with self._conn(tx=True) as conn:
             rows = await conn.fetch(_REAP, max_attempts, limit)
@@ -415,44 +556,103 @@ class PostgresStore:
             )
         return [_turn(row) for row in rows]
 
-    async def forget(self, platform: str, person: str, workspace: str | None) -> tuple[int, int]:
+    async def forget(
+        self, platform: str, person: str, workspace: str | None
+    ) -> tuple[int, int, int, int]:
+        statements = (
+            f"DELETE FROM chat_turns WHERE {_MEMBER}",
+            "DELETE FROM chat_feedback_fallback WHERE platform = $1 AND voter = $2 "
+            "AND ($3::text IS NULL OR workspace = $3)",
+            f"DELETE FROM chat_delegation WHERE {_MEMBER}",
+            f"DELETE FROM chat_prompts WHERE {_MEMBER}",
+        )
         async with self._conn(tx=True) as conn:
-            turns = await conn.execute(
-                "DELETE FROM chat_turns WHERE platform = $1 AND requester = $2 "
-                "AND ($3::text IS NULL OR workspace = $3)",
-                platform,
-                person,
-                workspace,
-            )
-            feedback = await conn.execute(
-                "DELETE FROM chat_feedback_fallback WHERE platform = $1 AND voter = $2 "
-                "AND ($3::text IS NULL OR workspace = $3)",
-                platform,
-                person,
-                workspace,
-            )
-        return _deleted(turns), _deleted(feedback)
+            turns, feedback, grants, prompts = [
+                _deleted(await conn.execute(sql, platform, person, workspace)) for sql in statements
+            ]
+        return turns, feedback, grants, prompts
 
     async def claim_daily(self, name: str, holder: str) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_CLAIM_DAILY, name, holder) is not None
 
-    async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int]:
+    async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         # Batches, each its own statement, so no sweep holds many row locks at once.
         totals = []
-        for statement in (_SWEEP_TURNS, _SWEEP_FEEDBACK):
+        for statement, age in (
+            (_SWEEP_TURNS, retention_days),
+            (_SWEEP_FEEDBACK, retention_days),
+            (_SWEEP_PROMPTS, PROMPT_KEEP.total_seconds()),
+            (_SWEEP_VERIFIERS, VERIFIER_KEEP.total_seconds()),
+        ):
             total = 0
             while True:
                 async with self._conn() as conn:
-                    deleted = _deleted(await conn.execute(statement, retention_days, batch))
+                    deleted = _deleted(await conn.execute(statement, age, batch))
                 total += deleted
                 if deleted < batch:
                     break
             totals.append(total)
-        return totals[0], totals[1]
+        turns, feedback, prompts, verifiers = totals
+        return turns, feedback, prompts, verifiers
+
+    async def grant_get(
+        self, platform: str, workspace: str, requester: str, keys: Sequence[str]
+    ) -> dict[str, str]:
+        async with self._conn() as conn:
+            rows = await conn.fetch(_GRANT_GET, platform, workspace, requester, list(keys))
+        return {row["key"]: row["value"] for row in rows}
+
+    async def grant_put(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        values: Mapping[str, str],
+        dropped: Collection[str],
+        now: datetime,
+    ) -> None:
+        member = (platform, workspace, requester)
+        async with self._conn(tx=True) as conn:
+            if values:
+                await conn.execute(_GRANT_PUT, *member, list(values), list(values.values()), now)
+            if dropped:
+                await conn.execute(_GRANT_DROP, *member, list(dropped))
+
+    async def claim_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        interval: timedelta,
+        now: datetime,
+    ) -> bool:
+        line = (platform, workspace, requester, kind, target, now, interval.total_seconds())
+        async with self._conn() as conn:
+            return await conn.fetchval(_CLAIM_PROMPT, *line) is not None
+
+    async def prompt_live(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        interval: timedelta,
+        now: datetime,
+    ) -> bool:
+        line = (platform, workspace, requester, kind, target, now, interval.total_seconds())
+        async with self._conn() as conn:
+            return await conn.fetchval(_PROMPT_LIVE, *line) is not None
 
     async def counts(self) -> StoreCounts:
         async with self._conn() as conn:
             rows = await conn.fetch("SELECT state, count(*) AS n FROM chat_turns GROUP BY state")
-            oldest = await conn.fetchval(_OLDEST_DUE)
-        return StoreCounts({row["state"]: row["n"] for row in rows}, float(oldest))
+        return StoreCounts({row["state"]: row["n"] for row in rows})
+
+    async def due(self) -> DueTurns:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(_DUE)
+        return DueTurns(int(row["turns"]), float(row["oldest"]))

@@ -35,7 +35,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
-from server.memory.store import pg_memory, pg_records, review_gate
+from server.memory.store import pg_memory, pg_records, protection_gate, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -133,16 +133,17 @@ async def commit(
     and then hands the deliveries over (`hand_over`). `caused`: the jobs the rows cause,
     enqueued in the commit.
 
-    A batch the namespace review rule judges holds its organisation's policy generations
-    from before the read of the rule to the commit. A rule turned on in between moves
-    them: generations this function took answer 503 `ADMISSION_CONTENDED`, and ones the
-    caller captured go to the caller as `AdmissionMoved`."""
+    A batch the namespace's review rule or memory protection judges holds its
+    organisation's policy generations from before the read of the rules to the commit. A
+    rule turned on in between moves them: generations this function took answer 503
+    `ADMISSION_CONTENDED`, and ones the caller captured go to the caller as
+    `AdmissionMoved`."""
     from server.core import idempotency
 
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()
-    # Before the read of the rule, so a change of it after the read moves a generation
+    # Before the read of the rules, so a change of one after the read moves a generation
     # the commit holds. An admission that captured the organisation's policy scopes
     # already holds them from before this point, so nothing is read for it.
     held = admission.generations if admission is not None else {}
@@ -157,26 +158,28 @@ async def commit(
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
     try:
-        return await pg_memory.commit_versions(
-            rows,
-            # the caller, never the earlier writer a copy carries
-            [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
-            writer=writer,
-            rules=rules,
-            targets=targets,
-            admission=admission,
-            request_id=rid,
-            idempotency=idempotency.bound_key() if idempotent else None,
-            documents=documents,
-            follow_ups=follow_ups,
-            refuse_values=refuse_values,
-            caused=caused,
-        )
+        async with protection_gate.refusals():
+            return await pg_memory.commit_versions(
+                rows,
+                # the caller, never the earlier writer a copy carries
+                [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
+                writer=writer,
+                rules=rules.review,
+                protection=rules.protection,
+                targets=targets,
+                admission=admission,
+                request_id=rid,
+                idempotency=idempotency.bound_key() if idempotent else None,
+                documents=documents,
+                follow_ups=follow_ups,
+                refuse_values=refuse_values,
+                caused=caused,
+            )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.
         if moved.generations and all(scope in added for scope in moved.generations):
             raise AdmissionContendedError(
-                "the review policy changed while the write was checked"
+                "the namespace's rules changed while the write was checked"
             ) from None
         raise
 

@@ -18,6 +18,7 @@ import base64
 import hashlib
 import hmac
 import logging
+from typing import Any
 
 from server.auth import identity_index
 from server.core import hosts, mail_domains
@@ -34,6 +35,7 @@ from server.identity.api.models_org_domains import (
     OrgDomainVerifyOutput,
 )
 from server.identity.app.org_admin import one_org, own_authority
+from server.observability import audit
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -128,3 +130,27 @@ async def handle_remove(input: OrgDomainRemoveInput) -> OrgDomainRemoveOutput:
     domain = _domain(input.domain)
     removed = await identity_index.domain_release(input.org, domain)
     return OrgDomainRemoveOutput(org=input.org, domain=domain, removed=removed)
+
+
+def verify_audit_subject(input: OrgDomainVerifyInput, response: Any) -> dict[str, Any]:
+    """What org.domain.verify's audit row records: the domain as stored, in clear (a mail
+    domain is configuration, no secret, and at most 253 characters), and the time of the
+    org's claim of it. A repeat by the org moves that time, so the row does not tell a first
+    claim from a repeat."""
+    return {
+        "org": input.org,
+        "domain": response.get("domain"),
+        "verified_at": response.get("verified_at"),
+    }
+
+
+def remove_audit_subject(input: OrgDomainRemoveInput, response: Any) -> dict[str, Any]:
+    """What org.domain.remove's audit row records: whether the org held the domain the call
+    named, and that domain as stored, in clear, when the call released it, else null
+    (`audit.named_if`)."""
+    removed = response.get("removed")
+    return {
+        "org": input.org,
+        "domain": audit.named_if(response.get("domain"), removed is True),
+        "removed": removed,
+    }

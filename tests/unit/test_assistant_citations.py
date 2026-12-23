@@ -5,8 +5,6 @@ statement it quotes."""
 
 from __future__ import annotations
 
-import pytest
-
 from server.assistant.app import evidence
 from server.assistant.app.tools import Receipt
 from server.assistant.domain.citations import parse
@@ -181,32 +179,10 @@ def test_a_run_with_no_set_verifies_the_sql_it_sent() -> None:
     assert cited.verified and cited.sql_digest == text_digest(sql) and cited.doc_sets == []
 
 
-def _refused(sets: dict[str, dict[str, object]] | None) -> Receipt:
-    """An `insights.query` receipt of a call refused for a reply past its budget, whose
-    refusal names `limit` to narrow: it read nothing."""
-    result = {
-        "tool_error": "the reply needs more than its budget",
-        "reason": "reply_budget_too_small",
-    }
-    arguments = {"sql": COUNT, "limit": 1000, **({"doc_sets": sets} if sets else {})}
-    return Receipt("insights.query", arguments, result, "model_tool", 1)
-
-
-@pytest.mark.parametrize("sets", [None, {"a": {"contains": "x"}}])
-def test_the_bare_sql_of_a_refused_run_binds_the_retry_that_ran(
-    sets: dict[str, dict[str, object]] | None,
-) -> None:
-    retry = _run(sets)
-    (cited,) = evidence.verify(_fenced(COUNT), [_refused(sets), retry])
-    assert cited.verified and cited.sql_digest == retry.result["sql_digest"]
-    assert [s.name for s in cited.doc_sets] == sorted(sets or {})
-
-
-@pytest.mark.parametrize("sets", [None, {"a": {"contains": "x"}}])
-def test_the_bare_sql_of_a_lone_refused_run_is_unread(
-    sets: dict[str, dict[str, object]] | None,
-) -> None:
-    (cited,) = evidence.verify(_fenced(COUNT), [_refused(sets)])
+def test_the_bare_sql_with_no_run_that_read_is_unread() -> None:
+    """A refused call leaves no receipt, so a statement whose only call was refused has no
+    run to bind."""
+    (cited,) = evidence.verify(_fenced(COUNT), [])
     assert not cited.verified and cited.reason == evidence._UNREAD
     assert cited.sql_digest == "" and cited.doc_sets == []
 

@@ -35,6 +35,7 @@ from server.transport.mcp_descriptions import (
     EMPTY_RESULT_RULE,
     FETCH_ABSENCE_RULE,
     FOUND_FALSE,
+    QUERY_ABSENCE_RULE,
     READ_BY_ADDRESS,
 )
 from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS, SCHEMA_PROFILES
@@ -42,12 +43,30 @@ from tests.unit.mcp_listing import listed_tools
 from tests.unit.principals import acting_as, principal
 
 _LINES = ("WHAT", "WHEN", "WHEN NOT", "RETURNS", "LIMITS", "EXAMPLE")
-_TYPED = ("loom_search", "loom_fetch")
+_TYPED = ("loom_search", "loom_fetch", "loom_query")
 _CONTEXT_LISTINGS = ("context", "core+context", "coding+context")
-_RULES = {"loom_search": EMPTY_RESULT_RULE, "loom_fetch": FETCH_ABSENCE_RULE}
+_RULES = {
+    "loom_search": EMPTY_RESULT_RULE,
+    "loom_fetch": FETCH_ABSENCE_RULE,
+    "loom_query": QUERY_ABSENCE_RULE,
+}
 _OPS = {OPERATIONS_BY_NAME[name].mcp_tool_name: name for name in _MCP_CONTEXT_OPS}
-# The one live bound each tool's LIMITS line names.
-_BOUNDS = {"loom_search": "search_top_k_max", "loom_fetch": "knowledge_fetch_max_items"}
+# The live bounds each tool's LIMITS line names, in its order: the fetch's items, and its
+# items with `links`.
+_BOUNDS = {
+    "loom_search": ("search_top_k_max",),
+    "loom_fetch": ("knowledge_fetch_max_items", "knowledge_links_traverse_max_seeds"),
+    "loom_query": ("live_query_max_calls", "live_result_max_bytes", "live_handle_ttl_s"),
+}
+# Raised bounds, each shown otherwise than its default; a byte bound is shown in MiB.
+_RAISED = {
+    "search_top_k_max": 250,
+    "knowledge_fetch_max_items": 7,
+    "knowledge_links_traverse_max_seeds": 60,
+    "live_query_max_calls": 40,
+    "live_result_max_bytes": 3 * 2**20,
+    "live_handle_ttl_s": 120,
+}
 # The spellings a link filter does not take: `linked_to`, `not_linked` and `relations` are
 # the filters, `links` the fetch's option.
 _WRONG_LINK_SPELLING = re.compile(r"\b(links?_to|linked_with|related_to|relation)\b")
@@ -208,12 +227,13 @@ def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) ->
     """A caller's listing names neither its org nor its namespace (every caller reads the
     same listing: tests/unit/test_mcp_context_toolset.py), and holds no date. The only
     digits outside an EXAMPLE are the LIMITS numbers, which are the live bounds: with
-    both raised, the line shows the new numbers, and no text names either setting."""
+    each raised, the line shows the new numbers, and no text names a setting."""
     with acting_as(principal(Role.WRITER, org="acme", namespaces=("ns-a",))):
         listed = json.dumps(listed_tools("context"))
     assert not re.search(r"\b(acme|ns-a)\b", listed)
-    defaults = {name: getattr(settings, name) for name in _BOUNDS.values()}
-    for bounds in (defaults, {"search_top_k_max": 250, "knowledge_fetch_max_items": 7}):
+    names = [name for bound in _BOUNDS.values() for name in bound]
+    defaults = {name: getattr(settings, name) for name in names}
+    for bounds in (defaults, _RAISED):
         for name, value in bounds.items():
             monkeypatch.setattr(settings, name, value)
         for toolset in _CONTEXT_LISTINGS:
@@ -222,11 +242,16 @@ def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) ->
                 text = tools[tool]["description"]
                 assert not re.search(r"\d{4}-\d{2}-\d{2}", text), (toolset, tool)
                 lines = [line for line in text.split("\n") if not line.startswith("EXAMPLE:")]
-                limit = str(bounds[_BOUNDS[tool]])
-                assert re.findall(r"\d+", "\n".join(lines)) == [limit], (toolset, tool)
-                assert f" at most {limit};" in _line(text, "LIMITS"), (toolset, tool)
+                limits = [
+                    str(bounds[name] // 2**20 if name.endswith("_bytes") else bounds[name])
+                    for name in _BOUNDS[tool]
+                ]
+                assert re.findall(r"\d+", "\n".join(lines)) == limits, (toolset, tool)
+                # every bound reads as a ceiling but the fetch's with links, named beside it
+                for limit in limits[: 1 if tool == "loom_fetch" else None]:
+                    assert re.search(rf" at most {limit}\b", _line(text, "LIMITS")), tool
             served = json.dumps(tools)
-            assert not [name for name in _BOUNDS.values() if name in served], toolset
+            assert not [name for name in names if name in served], toolset
 
 
 @pytest.mark.parametrize("toolset", _CONTEXT_LISTINGS)

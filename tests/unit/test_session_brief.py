@@ -379,7 +379,7 @@ def _ddl_columns(table: str) -> list[str]:
 
 
 def test_builder_columns_match_the_table() -> None:
-    assert [*repo.COLUMNS, "version"] == _ddl_columns("session_briefs")
+    assert list(repo.COLUMNS) == [c for c in _ddl_columns("session_briefs") if c != "version"]
 
 
 def test_the_revisions_view_selects_every_revisions_column() -> None:
@@ -454,10 +454,12 @@ class _MemCH:
             return {"n": len({r["revision"] for r in self.revisions if r["brief_key"] == p["key"]})}
         if "FROM loom.session_brief_revisions" in sql:
             assert "version > (" in sql
+            # A scope with nothing to leave out is the plain filter of the one namespace.
+            ns = p["ls_t0"]
             history = [
                 r
                 for r in self.revisions
-                if (r["org"], r["namespace"], r["brief_key"]) == (p["org"], p["ns"], p["key"])
+                if (r["org"], r["namespace"], r["brief_key"]) == (p["org"], ns, p["key"])
             ]
             last_delete = max(
                 (r["version"] for r in history if r["tombstoned_at"] is not None), default=0
@@ -508,7 +510,7 @@ class _MemCH:
         if "/* session_brief_list:2 */" in sql:
             newest = self._newest()
             return [{"brief_key": k, "sections": newest[k]["sections"]} for k in p["keys"]]
-        assert "/* session_brief_list:1 */" in sql and "LIMIT 1 BY brief_key" in sql
+        assert "/* session_brief_list:1 */" in sql and "LIMIT 1 BY namespace, brief_key" in sql
         return self._listing(sql, p)
 
     def _closed(self, head: dict[str, Any]) -> bool:

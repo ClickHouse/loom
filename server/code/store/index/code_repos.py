@@ -156,9 +156,12 @@ class CodeReposMixin(CodeRepoBase):
 
     async def decide_inheritance(self, row: Mapping[str, Any], value: int) -> bool:
         """`row`, a namespace's registry row read undecided, written again with
-        `inherits_trunk_access` set to `value`, every other column as stored; False when
-        the namespace holds no undecided row by then, which writes nothing and records no
-        widening. The caller holds the account claim every writer of the whole row holds
+        `inherits_trunk_access` set to `value` under a new `version`, every other column
+        as stored, `updated_at` among them: the registrar orders it against the directory
+        row's to tell which row holds the newer access, and a decision changes no access.
+        False when the namespace holds no undecided row by then, which writes nothing and
+        records no widening.
+        The caller holds the account claim every writer of the whole row holds
         (`account_change`) and read `row` under it with sequential reads, so the journal
         compares that row."""
         org, ns = str(row["org"]), str(row["namespace"])
@@ -181,7 +184,7 @@ class CodeReposMixin(CodeRepoBase):
             """
             INSERT INTO loom.code_repos
             SELECT * REPLACE (toUInt8({value:UInt8}) AS inherits_trunk_access,
-                              now() AS updated_at, toUInt64({v:UInt64}) AS version)
+                              toUInt64({v:UInt64}) AS version)
             FROM (
                 SELECT * FROM loom.code_repos FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
@@ -207,8 +210,10 @@ class CodeReposMixin(CodeRepoBase):
     ) -> bool:
         """`changes` (column -> value) written onto `row`, an active repository's registry
         row read under the account claim every writer of the whole row holds
-        (`account_change`) with sequential reads, every other column as stored; False when
-        the namespace holds no row of that version by then (it changed, or was removed,
+        (`account_change`) with sequential reads, every other column as stored,
+        `updated_at` among them: the registrar orders it against the directory row's
+        (`decide_inheritance`), and these changes set no classification or join rule. False
+        when the namespace holds no row of that version by then (it changed, or was removed,
         since `row` was read), which writes nothing and records nothing. Under Postgres a
         change the head cannot store is refused before the governance journal reads or
         records anything, as for a whole row."""
@@ -255,8 +260,7 @@ class CodeReposMixin(CodeRepoBase):
             await self._ch.execute(
                 f"""
                 INSERT INTO loom.code_repos
-                SELECT * REPLACE ({replaced}, now() AS updated_at,
-                                  toUInt64({{v:UInt64}}) AS version)
+                SELECT * REPLACE ({replaced}, toUInt64({{v:UInt64}}) AS version)
                 FROM (
                     SELECT * FROM loom.code_repos FINAL
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}

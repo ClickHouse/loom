@@ -549,13 +549,12 @@ test("a remote's host and path are one string for every form of its URL", () => 
   // The scp form with no user.
   assert.equal(remoteAt("github.com:Acme/App.git"), "github.com/acme/app");
   // A remote is read by the rule every other field of a candidate is read by:
-  // without a user info that holds a `/`, and without a character that renders as nothing.
-  for (const url of [
-    "https://ci:made/up@git.example/acme/api.git",
-    "\u200bhttps://git.example/acme/api.git",
-    "https://ci:made-up@git.example/acme/\u200bapi.git",
-  ]) {
-    assert.equal(remoteAt(url), "git.example/acme/api", JSON.stringify(url));
+  // without a user info of an `https` URL that holds a `/`.
+  assert.equal(remoteAt("https://ci:made/up@git.example/acme/api.git"), "git.example/acme/api");
+  // git reads a remote as written: one with a character that renders as
+  // nothing, which the reader removes, names no host.
+  for (const url of ["\u200bhttps://git.example/acme/api.git", "https://ci:made-up@git.example/acme/\u200bapi.git"]) {
+    assert.equal(remoteAt(url), "", JSON.stringify(url));
   }
   // A Windows path is no remote with a host.
   for (const local of ["C:/repo/app", "C:\\repo\\app"]) assert.equal(remoteAt(local), "", local);
@@ -565,8 +564,10 @@ test("a remote's host and path are one string for every form of its URL", () => 
   for (const url of ["ci:made-up@git.example/acme/api", "ci:made-up@git.example/api"]) {
     assert.equal(remoteAt(url), "", url);
   }
-  // The login of `user@host:path` is no part of it, whatever the login holds.
-  assert.equal(remoteAt("ci:made-up@git.example:acme/api.git"), "git.example/acme/api");
+  // The login of `user@host:path` is no part of it.
+  assert.equal(remoteAt("ci.bot@git.example:acme/api.git"), "git.example/acme/api");
+  // With no scheme and no square bracket, a `:` before the last `@`: no host is read.
+  assert.equal(remoteAt("ci:made-up@git.example:acme/api.git"), "");
   // The path is the one the server keys an index entry by: its dot segments
   // folded, and the digits after the `:` of `user@host:path` kept.
   assert.equal(remoteAt("https://git.example/acme/./api.git"), "git.example/acme/api");
@@ -881,6 +882,103 @@ test("a remote with a square bracket outside the brackets of its host names no h
   }
 });
 
+// A git remote and the host/owner/name a client names a checkout of it by, ""
+// for none: the rows the server and the Python SDK read too.
+const REMOTES = JSON.parse(
+  fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
+).remotes;
+
+test("a remote whose text before its host holds a `/` or a square bracket names no host and is no candidate", async () => {
+  const unnamed = REMOTES.filter(([, named]) => named === "").map(([remote]) => remote);
+  assert.ok(unnamed.length >= 17);
+  const row = { repo: "git.example/acme/api", org: "o", namespace: "code-api", branch: "main" };
+  const rows = [
+    { ...row, repo_key: "git.example/acme/api" },
+    { ...row, repo: "[2001:db8::1]/acme/api", repo_key: "[2001:db8::1]/acme/api" },
+  ];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-host-mark-"));
+  const lookup = async (url) => {
+    const dir = checkout([["origin", `'${url}'`]]);
+    const { calls, post } = server(rows);
+    const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
+    return [remotes.map((r) => r.at), calls.filter(([op]) => op === "code.repos").length, entry.indexed];
+  };
+  for (const url of unnamed) {
+    assert.equal(remoteAt(url), "", url);
+    assert.deepEqual(checkoutRemotes(checkout([["origin", `'${url}'`]]), NO_OVERRIDE), [], url);
+    assert.deepEqual(await lookup(url), [[], 0, false], url);
+  }
+  // Every other row finds the entry of the host it names. `remoteAt` reads that
+  // host but behind a remote-helper prefix and after a login that holds a `?`,
+  // where the candidate takes it from the reduction.
+  const reduced = /^helper::|\?/;
+  const read = REMOTES.filter(([, named]) => named && !named.includes("[team]"));
+  assert.equal(read.filter(([url]) => reduced.test(url)).length, 2);
+  for (const [url, named] of read) {
+    assert.equal(remoteAt(url), reduced.test(url) ? "" : named, url);
+    assert.deepEqual(await lookup(url), [[named], 1, true], url);
+  }
+});
+
+test("a remote git reads otherwise than the lookup would names no host and is no candidate", async () => {
+  const rows = [
+    { repo: "git.example/acme/api", org: "o", namespace: "code-api", branch: "main", repo_key: "git.example/acme/api" },
+    { repo: "v1.made-up/acme/api", org: "o", namespace: "code-api", branch: "main", repo_key: "v1.made-up/acme/api" },
+    { repo: "team/api", org: "o", namespace: "code-api", branch: "main", repo_key: "team/api" },
+    {
+      repo: "[2001:db8::1]/acme/api",
+      org: "o",
+      namespace: "code-api",
+      branch: "main",
+      repo_key: "[2001:db8::1]/acme/api",
+    },
+  ];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-read-otherwise-"));
+  const lookup = async (url) => {
+    const dir = checkout([["origin", `'${url}'`]]);
+    const { calls, post } = server(rows);
+    const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
+    return [remotes.map((r) => r.at), calls.filter(([op]) => op === "code.repos").length, entry.indexed];
+  };
+  for (const url of [
+    // A character the reader removes, in the scheme separator, before the scheme
+    // and in the path.
+    "ssh:\u200b//git.example/acme/api.git",
+    "\u200bssh://git.example/acme/api.git",
+    "\u001fssh://git.example/acme/api.git",
+    "ssh://git.example/acme/\u200bapi.git",
+    // No scheme at the start and a `://` later.
+    "git@git.example://acme/api.git",
+    "x-proto::git@git.example://acme/api.git",
+    // A port with a sign and an `@` after it: the lookup reads no host from the
+    // text after that `@`.
+    "ssh://git.example:+2222/acme@v1.made-up/acme/api.git",
+    "ssh://git.example:-0/acme@v1.made-up/acme/api.git",
+    // With no scheme and no brackets, a `:` before the last `@` of the text
+    // before the first `/`.
+    "git.example:acme@team/api.git",
+    "ci:made-up@git.example:acme/api.git",
+    "ci:made-up@git.example/acme/api",
+    "ci:2222@git.example:acme/api.git",
+    "x-proto::ci:made-up@git.example:acme/api.git",
+  ]) {
+    assert.equal(remoteAt(url), "", JSON.stringify(url));
+    assert.deepEqual(await lookup(url), [[], 0, false], JSON.stringify(url));
+  }
+  // A login with no `:`, a login with a `:` before a host in brackets, a port
+  // with no sign and a URL with no login are read.
+  for (const [url, at] of [
+    ["ci.bot@git.example:acme/api.git", "git.example/acme/api"],
+    ["ci:made-up@[2001:db8::1]:acme/api.git", "[2001:db8::1]/acme/api"],
+    ["git@git.example:acme/api.git", "git.example/acme/api"],
+    ["ssh://git@git.example:2222/acme/api.git", "git.example/acme/api"],
+    ["https://git.example/acme/api.git", "git.example/acme/api"],
+  ]) {
+    assert.equal(remoteAt(url), at, url);
+    assert.deepEqual(await lookup(url), [[at], 1, true], url);
+  }
+});
+
 /** The parts of a URL's user info that `value`, as JSON, holds. */
 function userInfoIn(value) {
   const text = JSON.stringify(value);
@@ -959,8 +1057,6 @@ test("an origin whose host the reduction alone names takes the index of that hos
     "helper::https://git.example/acme/api.git",
     // `login@host/owner/name` with no `:`
     "ci@git.example/acme/api",
-    // a user info written with no scheme
-    "ci:made-up@git.example/acme/api",
     // `host/owner/name` written with no scheme
     "git.example/acme/api",
   ]) {

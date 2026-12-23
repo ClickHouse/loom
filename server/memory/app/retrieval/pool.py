@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
@@ -18,7 +18,13 @@ from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import hit_date_key
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import _build_where, hard_tag_filter
+from server.memory.domain.search_sql import (
+    _build_where,
+    hard_tag_filter,
+    label_of,
+    names_key_sql,
+    names_sql,
+)
 from server.memory.domain.search_types import (
     SHARED_AGENT,
     ChunkRef,
@@ -282,6 +288,8 @@ async def _set_chunk_rows(
     # one form field: a chunk of a writer and key past it names no row and drops
     params["set_rows"] = fitting(sorted({(c.agent, c.user_id, c.memory_key) for c in pooled}))
     params["per_key"] = int(settings.memory_search_set_chunk_rows)
+    # the names prune; the namespace condition in `where` decides each key's newest row
+    names = names_key_sql(q, params)
     try:
         served = await ch.query_all(
             f"""
@@ -290,7 +298,7 @@ async def _set_chunk_rows(
                    argMax(e.tags, e.version) AS tags
             FROM loom.memory_embeddings AS e FINAL
             WHERE e.org = {{org:String}}
-              AND e.namespace = {{ns:String}}
+              AND {names}
               AND (e.agent, e.user_id, e.memory_key)
                   IN {{set_rows:Array(Tuple(String, String, String))}}
             GROUP BY e.agent, e.user_id, e.session_id, e.memory_key
@@ -333,26 +341,29 @@ async def _set_chunk_rows(
 async def _row_values(
     ch: _CHClient, q: SearchQuery, rows: list[dict[str, Any]]
 ) -> dict[RowKey, tuple[str, str]]:
-    """The current stored value text and memory_type of each live row, read by
-    `loom.memory`'s sort-key prefix a form field at a time; under Postgres from the
-    rows' heads."""
+    """The current stored value text and memory_type of each live row the read's
+    namespace condition admits, read by `loom.memory`'s sort-key prefix a form field at a
+    time; under Postgres from the rows' heads, each tested by `label_scope.admits`."""
     keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
     if pg.enabled():
         heads = await pg_memory.heads_by_keys([(q.org, q.namespace, *k) for k in keys])
+        label = label_of(q)
         return {
             row_key_of(q.namespace, h): (str(h["value"]), str(h["memory_type"]))
             for h in heads.values()
+            if label_scope.admits(h, label)
         }
-    sql = """
+    params: dict[str, Any] = {"org": q.org, "rows": keys}
+    sql = f"""
         SELECT agent, user_id, session_id, memory_key, memory_type, value
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
+        WHERE org = {{org:String}}
+          AND {names_sql(q, params, alias="")}
           AND (agent, user_id, session_id, memory_key)
-              IN {rows:Array(Tuple(String, String, String, String))}
+              IN {{rows:Array(Tuple(String, String, String, String))}}
           AND tombstoned_at IS NULL
     """
-    found = await query_all_sliced(ch, sql, {"org": q.org, "ns": q.namespace, "rows": keys}, "rows")
+    found = await query_all_sliced(ch, sql, params, "rows")
     return {row_key_of(q.namespace, r): (str(r["value"]), str(r["memory_type"])) for r in found}
 
 

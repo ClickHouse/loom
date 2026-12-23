@@ -189,4 +189,4 @@ def test_a_request_that_proved_a_source_carries_it_and_an_mcp_call_starts_with_n
 
 
 def test_the_ledger_keeps_a_source_id_argument_whole() -> None:
-    assert project_args({"source_id": SOURCE_ID})["source_id"] == SOURCE_ID
+    assert project_args({"source_id": SOURCE_ID}, None)["source_id"] == SOURCE_ID

@@ -18,6 +18,7 @@ from server.auth.jwt import (
     SigningAuthority,
     _check_not_revoked,
     _check_org_scim,
+    _check_revoked_in_org,
 )
 from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
@@ -196,6 +197,7 @@ class Approval:
         }
         _check_not_revoked(decoded)
         _check_org_scim(decoded, claims.org)
+        _check_revoked_in_org(decoded, claims.org)
         # The worker checks current storage, not only the request verifier's bounded snapshot.
         ids = [v for v in (claims.token_id, claims.session_id, *claims.parents) if v]
         oldest = (
@@ -215,8 +217,11 @@ class Approval:
             subjects += [(revocation.org_admin_key(claims.org, s), iat) for s, iat in own]
         if claims.impersonated_by:
             subjects.append((claims.impersonated_by, claims.issued_at))
-        # The org's own SCIM revocation of a subject counts as its own row, as at verify.
-        cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)], org=claims.org)
+        # A subject's revocation in the org and the org's own SCIM revocation of it count as
+        # its own row, as at verify.
+        cutoffs = await revocation.cutoffs(
+            [*ids, *(s for s, _ in subjects)], org=revocation.token_scope(claims.org)
+        )
         if any(key in cutoffs for key in ids) or any(
             subject in cutoffs and (issued is None or revocation.kills(cutoffs[subject], issued))
             for subject, issued in subjects
@@ -261,7 +266,8 @@ class Approval:
             raise Refused()
         if await scim.any_deactivated(list(identity.emails), org=scope.org):
             raise Refused()
-        # Same metadata and role law as a real request, with fresh target grants and lineage.
+        # Same metadata and role law as a real request, with fresh target grants and lineage:
+        # the registrant's own, never the audience of the request that reads the source.
         if fresh:
             spellings = await aliases.verified_spellings(scope.org, claims.subject)
             grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
@@ -269,4 +275,4 @@ class Approval:
             grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)
         with own_write_reads():
             await authz.check_acted_for(claims, scope.org)
-            await authz._check_authorized_claims(claims, Role.ADMIN, scope.org, scope.namespace)
+            await authz._check_caller(claims, Role.ADMIN, scope.org, scope.namespace)

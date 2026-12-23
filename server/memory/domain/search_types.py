@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
+from server.core.label_scope import LabelScope
+
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
 
@@ -98,6 +100,13 @@ class SearchQuery:
     tags_every: bool = False
     # Rows carrying any of these tags are not eligible, whatever `tags_soft` says.
     exclude_tags: list[str] = field(default_factory=list)
+    # Internal, never on the wire: the `repo:` tags of the request's checkout, or of the
+    # capture that looks for what is stored. Rows tagged only with other repositories are
+    # not eligible. Empty = every repository's rows.
+    repo_tags: tuple[str, ...] = ()
+    # Internal, never on the wire: which private notes are eligible
+    # (`record_kinds.private_where`). None = every row.
+    private_tag: str | None = None
     # Soft-metadata ranking. When *_soft is set, the corresponding filter
     # (tags / category) is dropped from WHERE and instead contributes an
     # additive rank boost (scaled by *_boost), so relevant rows keep surfacing
@@ -150,7 +159,7 @@ class SearchQuery:
     lexical_compounds: tuple[str, ...] = ()
     # Decayed-reinforcement boost: weight * log1p(reinforcement_count-1) *
     # exp(-days_since_last_reinforced / half_life), capped. 0 disables. Makes
-    # recall + positive-outcome signals feed ranking, and fade over time.
+    # reported use and evidence feed ranking, and fade over time.
     reinforcement_weight: float = 0.0
     # Rank-relative recency over the fused pool on a
     # recency-intent query; 0.0 = off.
@@ -238,6 +247,11 @@ class SearchQuery:
     # Under the Postgres authority, the namespace's revisions ClickHouse may not hold yet,
     # scored beside the fact leg (`Overlay`). None = the fact leg reads ClickHouse alone.
     overlay: Overlay | None = None
+    # What the request may read of the namespace (`label_scope.scope`), loaded once where the
+    # search starts (`retrieval.label.labelled`); every leg renders its namespace condition
+    # from it. None = not loaded yet: `labelled` fills it, and a leg refuses it while a
+    # loader is installed (unit tests and the CLI read the plain filter).
+    label: LabelScope | None = None
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",
     # "what is my most recent Y"), bias the rank_score toward rows

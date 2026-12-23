@@ -299,11 +299,19 @@ async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     """run.retract_credit's check for a mutation still rewriting the events, its check
     that a run has a label at all, and its read of the labels still counting: a run's or
-    a window's, every principal's (an admin on a run) or the caller's own."""
-    from server.memory.store import usage_credit
+    a window's, every principal's (an admin on a run) or the caller's own; and
+    run.complete's reads of the memories it names, in the whole namespace and in one
+    user's scope, and of what the run reported before."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.store import usage, usage_credit
 
+    for scope in (WHOLE_NAMESPACE, ReadFilters("own_user", user_id="u", session_id=None)):
+        await usage.live_memories_by_key(ch, ORG, NS, ["k1"], scope=scope)
     await usage_credit.mutation_running(ch)
     await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
+    await usage_credit.reported_kinds(
+        ORG, NS, "r1", ["00000000-0000-0000-0000-000000000001"], ch=ch
+    )
     at = datetime(2026, 1, 1)
     by_run = c["form"] == "run"
     await usage_credit.net_credit(
@@ -487,10 +495,11 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
-    deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
-    the read and delete of the turn maps of revisions no longer served; in a namespace with
-    an active legal hold, the documents read without the held ones. The old-tombstone page,
-    without and with the namespaces whose held documents stay."""
+    deletes of chunks, their vector copies, postings and retirement rows, the read of
+    unfinished mutations, and the read and delete of the turn maps of revisions no longer
+    served; in a namespace with an active legal hold, the documents read without the held
+    ones. The old-tombstone page, without and with the namespaces whose held documents
+    stay."""
     from datetime import datetime
 
     from server.knowledge.domain.legal_holds import held_params
@@ -511,6 +520,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_copies(ch, ORG, NS, versions)
     await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
 from server.knowledge.domain.mark_notes import WriteMode
 from server.knowledge.domain.text_owner import TextOwner
@@ -18,7 +19,7 @@ from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeCoveringInput(ReplyResume, PerItemInput):
+class KnowledgeCoveringInput(ReplyResume, PerItemInput, AudienceInput):
     """The sections that describe one file or one symbol of a repository."""
 
     org: str
@@ -100,7 +101,7 @@ class CoveringRow(BaseModel):
     not_in_hook: Literal["", "not_taken_up", "host_loaded", "glob_without_prefix"] = ""
 
 
-class KnowledgeCoveringOutput(BaseModel):
+class KnowledgeCoveringOutput(AudienceEcho):
     # The repository's id (10 hex); the request's `repo` as read when it is unknown.
     repo: str
     # Its trunk code namespace; '' when unknown or unreadable.

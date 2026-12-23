@@ -163,6 +163,10 @@ DELETED_CLAIM = {"kind": "memory", "owner_email": "n", "active": False}
         ({"kind": "memory"}, FINDINGS, None),
         ({"kind": "code"}, FINDINGS, "VALIDATION_FAILED"),
         (None, {**FINDINGS, "kind": "code"}, "VALIDATION_FAILED"),
+        # A bench namespace: a new name's kind, a new name's class, a stored bench row.
+        (None, {**FINDINGS, "kind": "bench"}, "VALIDATION_FAILED"),
+        (None, {**FINDINGS, "traffic_class": "bench"}, "VALIDATION_FAILED"),
+        ({"kind": "bench"}, FINDINGS, "VALIDATION_FAILED"),
         (None, {**FINDINGS, "namespace": "personal-alice"}, "PERSONAL_NAMESPACE"),
         ({"owner_email": "n"}, {**FINDINGS, "owner_email": "n"}, "PERSONAL_NAMESPACE"),
         # A first row that names the namespace its owner: no stored row says so yet.
@@ -174,7 +178,8 @@ DELETED_CLAIM = {"kind": "memory", "owner_email": "n", "active": False}
         (SHARED, {}, None),
         (SHARED, {"description": "changed"}, None),
         (SHARED, {"kind": "code"}, "VALIDATION_FAILED"),
-        (SHARED, {"traffic_class": "bench"}, "VALIDATION_FAILED"),
+        # A bench class leaves a registered namespace's kind, so its mode is taken.
+        (SHARED, {"traffic_class": "bench"}, None),
         (SHARED, {"owner_email": "n"}, "PERSONAL_NAMESPACE"),
         # A stored mode this build does not know is a mode other than `off`.
         ({**SHARED, "curator_mode": NEWER}, {}, None),
@@ -198,7 +203,6 @@ def test_off_is_taken_everywhere() -> None:
         assert _refusal(None, kind="code", **call) is None
     # The call that changes what the namespace is turns a stored mode off with it.
     assert _refusal(SHARED, kind="code", curator_mode="off") is None
-    assert _refusal(SHARED, traffic_class="bench", curator_mode="off") is None
     assert _refusal(SHARED, owner_email="n", curator_mode="off") is None
 
 

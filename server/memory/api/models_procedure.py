@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
@@ -58,7 +59,7 @@ class ProcedureAddOutput(BaseModel):
     version: int
 
 
-class ProcedureMatchInput(ReplyChars, PerItemInput):
+class ProcedureMatchInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"  # default fan-out — procedures from any agent in scope
@@ -108,8 +109,12 @@ class ProcedureMatchInput(ReplyChars, PerItemInput):
     page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # Not on the wire: the line of work context.pack or memory.stack serves
     # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
-    # off it is not matched. None (procedure.match itself) matches every one.
+    # off it, or nobody decided, is not matched. None (procedure.match itself) matches
+    # every one.
     _serve_line: ServeLine | None = PrivateAttr(default=None)
+    # Not on the wire either: the `repo:` tags of the checkout they serve
+    # (`MemorySearchInput._repo_tags`).
+    _repo_tags: tuple[str, ...] = PrivateAttr(default=())
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]
@@ -160,7 +165,7 @@ class _ProcedureMatch(BaseModel):
     actor: str = ""
 
 
-class ProcedureMatchOutput(BaseModel):
+class ProcedureMatchOutput(AudienceEcho):
     # Matching procedures, by status tier (candidates and quarantined last), then `score`.
     matches: list[_ProcedureMatch]
     # The hit rate on the ledger — how many matched, the top
@@ -178,7 +183,7 @@ class ProcedureMatchOutput(BaseModel):
     _page_notes: list[str] | None = PrivateAttr(default=None)
 
 
-class ProcedureListInput(ReplyResume, PerItemInput):
+class ProcedureListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -201,7 +206,7 @@ class _ProcedureSummary(BaseModel):
     created_at: datetime
 
 
-class ProcedureListOutput(BaseModel):
+class ProcedureListOutput(AudienceEcho):
     # The namespace's procedures (name, situation, tags, key, creation time).
     procedures: list[_ProcedureSummary]
 
@@ -243,7 +248,7 @@ class ProcedureRecordRunOutput(BaseModel):
     run_stats: dict[str, int]
 
 
-class ProcedureEvolveInput(PerItemInput):
+class ProcedureEvolveInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "-"
@@ -286,7 +291,7 @@ class ProcedureEvolveInput(PerItemInput):
     gate_cost_min_samples: int | None = Field(default=None, ge=1, le=1000)
 
 
-class ProcedureEvolveOutput(BaseModel):
+class ProcedureEvolveOutput(AudienceEcho):
     # Key of the evolved procedure.
     memory_key: str
     # Version of the procedure row this call wrote.
@@ -339,7 +344,7 @@ class ProcedureEvolveOutput(BaseModel):
     retention: dict[str, float] = Field(default_factory=dict)
 
 
-class ProcedureReviseInput(PerItemInput):
+class ProcedureReviseInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "-"
@@ -364,7 +369,7 @@ class ProcedureReviseInput(PerItemInput):
     _if_digest: str = PrivateAttr(default="")
 
 
-class ProcedureReviseOutput(BaseModel):
+class ProcedureReviseOutput(AudienceEcho):
     # Key of the revised procedure.
     memory_key: str
     # Version of the procedure row this call wrote.
@@ -384,7 +389,7 @@ class ProcedureReviseOutput(BaseModel):
     outcome: Literal["opened", "superseded", "withdrawn"] = "opened"
 
 
-class ProcedureForkInput(PerItemInput):
+class ProcedureForkInput(PerItemInput, AudienceInput):
     """Copy a procedure from a namespace the caller can read into the
     request namespace, with its evidence reset. The org-wide template
     library is a convention on top of this: one namespace holding proven
@@ -408,7 +413,7 @@ class ProcedureForkInput(PerItemInput):
     reason: str = Field(default="", max_length=1024)
 
 
-class ProcedureForkOutput(BaseModel):
+class ProcedureForkOutput(AudienceEcho):
     # Key of the new procedure in the target namespace.
     memory_key: str
     # Version of the row written.
@@ -422,7 +427,7 @@ class ProcedureForkOutput(BaseModel):
     forked_from: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
 
 
-class ProcedureLocateInput(ReplyResume, PerItemInput):
+class ProcedureLocateInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -446,7 +451,7 @@ class ProcedureLocateInput(ReplyResume, PerItemInput):
     max_notes: int = Field(default=5, ge=0, le=20)
 
 
-class ProcedureLocateOutput(BaseModel):
+class ProcedureLocateOutput(AudienceEcho):
     # Key of the procedure read.
     memory_key: str
     # The procedure's name.

@@ -129,6 +129,44 @@ async def test_a_write_over_a_row_that_changed_since_it_was_read_writes_nothing(
     assert now is not None and now["forge"] == "git" and int(now["version"]) > seen
 
 
+async def test_an_update_keeps_the_time_the_registrar_orders_the_row_by(admin_of: str) -> None:
+    """`updated_at` orders the registry row against the directory row: the registrar takes
+    the access of a registry row newer than it. A change of `forge` sets no access, so a
+    row an hour old stays an hour old. Fails when the write stores its own time."""
+    from datetime import timedelta
+
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.store.index import CodeRepo
+    from server.core import pg
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+    )
+    store = CodeRepo()
+    stored = await store.code_repo_row(org, added.namespace)
+    assert stored is not None
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            await conn.execute(
+                "UPDATE loom.code_repos SET updated_at = updated_at - interval '1 hour' "
+                "WHERE org = $1",
+                org,
+            )
+    else:
+        hour_back = stored["updated_at"] - timedelta(hours=1)
+        await store.insert_code_repo_row(
+            {**stored, "updated_at": hour_back, "version": int(stored["version"]) + 1}
+        )
+    before = await store.code_repo_row(org, added.namespace)
+    assert before is not None and before["updated_at"] < stored["updated_at"]
+    assert await store.change_code_repo_fields(before, {"forge": "git"})
+    after = await store.code_repo_row(org, added.namespace)
+    assert after is not None and after["forge"] == "git"
+    assert after["updated_at"] == before["updated_at"]
+
+
 async def test_a_write_that_lands_nothing_answers_false(
     admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

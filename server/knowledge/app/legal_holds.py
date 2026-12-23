@@ -194,11 +194,24 @@ async def held_set(org: str, namespace: str) -> HeldSet:
     return held_set_in(namespace, await _active_holds(org, namespace))
 
 
-async def _presence(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
-    """The head names and titles of `uris`. HoldsUnreadable on a failed read."""
+async def _stored_heads(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
+    """The head names and titles of `uris` as ClickHouse stores them. HoldsUnreadable on a
+    failed read."""
     try:
         with sequential_reads():
             return await store.source_tags_of(org, namespace, list(uris))
+    except Exception as e:  # an unread head means the document is held
+        raise HoldsUnreadable(type(e).__name__) from e
+
+
+async def _presence(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
+    """The head names and titles of `uris`: those of the head ClickHouse stores and, under
+    the Postgres authority, the source names of the head committed in Postgres at the
+    address too, which ClickHouse may not store yet (`store.committed_names_of`, a keyed
+    read, one statement per slice of `uris`). HoldsUnreadable on a failed read of either."""
+    stored = await _stored_heads(org, namespace, uris)
+    try:
+        return _with_names(stored, await store.committed_names_of(org, namespace, uris))
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
 
@@ -218,7 +231,10 @@ async def held_documents(
     org: str, namespace: str, uris: Sequence[str], *, held: HeldSet | None = None
 ) -> dict[str, tuple[int, ...]]:
     """The held ones of `uris`, with the numbers of the holds covering each: one held set
-    (unless `held` is given), one head read when it names a source. HoldsUnreadable."""
+    (unless `held` is given), and when it names a source one read of the heads ClickHouse
+    stores and, under the Postgres authority, one of the heads committed in Postgres
+    (`_presence`, each a statement per slice of `uris`): a source target covers a document
+    when either head carries its tag. HoldsUnreadable."""
     held = held if held is not None else await held_set(org, namespace)
     if held.empty() or not uris:
         return {}
@@ -330,10 +346,11 @@ def _with_names(presence: store.Presence, names: Mapping[str, frozenset[str]]) -
 
 
 async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
-    """The heads of `uris` for a refusal's wording; {} on a failed read, which words the
-    refusal by address."""
+    """The heads of `uris` as ClickHouse stores them, for a refusal's wording: the head
+    committed in Postgres adds no title, so it is not read. {} on a failed read, which
+    words the refusal by address."""
     try:
-        return await _presence(org, namespace, uris)
+        return await _stored_heads(org, namespace, uris)
     except HoldsUnreadable:
         return {}
 
@@ -1042,7 +1059,9 @@ async def handle_knowledge_legal_hold_place(
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
-        return KnowledgeLegalHoldPlaceOutput(hold=await _answered(draft), placed=False)
+        return KnowledgeLegalHoldPlaceOutput(
+            hold=await _answered(draft), placed=False, warnings=await rolling_warnings(draft)
+        )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
@@ -1050,7 +1069,9 @@ async def handle_knowledge_legal_hold_place(
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await store.write(hold_row(hold))
-    return KnowledgeLegalHoldPlaceOutput(hold=await _answered(hold), placed=True)
+    return KnowledgeLegalHoldPlaceOutput(
+        hold=await _answered(hold), placed=True, warnings=await rolling_warnings(hold)
+    )
 
 
 async def _answered(hold: Hold) -> HoldOut:
@@ -1107,6 +1128,41 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
         return
     for hold, out in active:
         out.conflicts = found.get(_conflict_key(hold))
+
+
+async def rolling_warnings(hold: Hold) -> list[str]:
+    """One sentence per active source the hold names whose card computes `rolling`: its
+    copies stay past their window, and a revocation's purge waits for the release. The
+    named sources' modes are read together (`revocation_purge.rolling_ids`); a failed
+    read of the sources or their modes answers none and is noted in `degraded`, since the
+    hold is written by then."""
+    # in-body: revocation_purge imports this module (held_set)
+    from server.knowledge.app import revocation_purge
+
+    named = {t.value for t in hold.targets if t.kind == "source"}
+    if not named:
+        return []
+    try:
+        found = sorted(
+            (
+                s
+                for s in await sources_store.list_sources(hold.org, hold.namespace)
+                if s.name in named
+            ),
+            key=lambda s: s.name,
+        )
+        rolling = await revocation_purge.rolling_ids(found)
+    except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
+        log.warning("legal holds: rolling sources unread: %s", type(e).__name__)
+        degradations.partial("knowledge", "hold_warnings_unread", e)
+        return []
+    which = f"Hold {hold.label}" if hold.hold_no else "This hold"
+    return [
+        f"{which} covers rolling source {quoted_name(src.name)}. Its copies stay past the "
+        "terms bound, and a credential revocation's purge waits until the hold is released."
+        for src in found
+        if src.source_id in rolling
+    ]
 
 
 def _conflict_key(hold: Hold) -> tuple[str, str]:
@@ -1338,6 +1394,7 @@ async def handle_knowledge_legal_hold_update(
             hold=await _answered(draft),
             would_run=wr.model_copy(update={"preview_sha256": digest}),
             changed=False,
+            warnings=await rolling_warnings(draft),
         )
     confirm = {
         "confirm": input.confirm,
@@ -1369,7 +1426,12 @@ async def handle_knowledge_legal_hold_update(
         # release leg records the stored row. The repeat of an update that changes nothing
         # records it at once; the repeat of a removal is refused, the removal being stored.
         await record([hold_row(hold)])
-    return KnowledgeLegalHoldUpdateOutput(hold=await _answered(hold), would_run=wr, changed=changed)
+    return KnowledgeLegalHoldUpdateOutput(
+        hold=await _answered(hold),
+        would_run=wr,
+        changed=changed,
+        warnings=await rolling_warnings(hold),
+    )
 
 
 def _released(hold: Hold) -> Hold:

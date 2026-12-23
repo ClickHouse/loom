@@ -10,6 +10,7 @@ read ClickHouse's copy of memory (the backfill, the extractor's read of rows wit
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 import uuid
@@ -373,6 +374,58 @@ async def rows(org: str, namespace: str) -> dict[str, dict[str, Any]]:
         {"org": org, "ns": namespace, "agent": EXTRACTOR_AGENT},
     )
     return {str(r["memory_key"]): dict(r) for r in got}
+
+
+# The tables a decision's names reach, each with its name column: the alias map (either
+# side of a row), its blocking keys and the degree rows.
+ALIAS_TABLES = {
+    "loom.entity_canonical_map": ("mention_text", "canonical_text"),
+    "loom.entity_name_keys": ("name",),
+    "loom.entity_degree": ("entity",),
+}
+
+
+async def alias_names(org: str, namespace: str) -> dict[str, set[str]]:
+    """table -> every name each table of ALIAS_TABLES holds in the namespace, every
+    version."""
+    from server.core.ch import get_client
+
+    out: dict[str, set[str]] = {}
+    for table, columns in ALIAS_TABLES.items():
+        found: set[str] = set()
+        for column in columns:
+            got = await get_client().query_all(
+                f"SELECT DISTINCT toString({column}) AS name FROM {table}"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                " SETTINGS select_sequential_consistency = 1",
+                {"org": org, "ns": namespace},
+            )
+            found |= {str(r["name"]) for r in got}
+        out[table] = found
+    return out
+
+
+async def reached(org: str, namespace: str, name: str) -> None:
+    """Return once every table of ALIAS_TABLES holds `name`: a write's projection lands
+    after its row."""
+    deadline = time.monotonic() + 60
+    while True:
+        held = await alias_names(org, namespace)
+        if all(name in names for names in held.values()):
+            return
+        assert time.monotonic() < deadline, f"{name} never reached {held}"
+        await asyncio.sleep(0.5)
+
+
+async def projected_names(org: str, namespace: str, key: str, name: str) -> set[str]:
+    """The names the extractor's rows of `key` hold (`decision_purge.names_held`), once
+    every table of ALIAS_TABLES holds `name`, one of them."""
+    from server.memory.store import decision_purge
+
+    memory_id = str((await rows(org, namespace))[key]["memory_id"])
+    await reached(org, namespace, name)
+    found = await decision_purge.names_held(org, namespace, [key], {key: {memory_id}})
+    return set(found)
 
 
 async def edges(org: str, **where: str) -> list[dict[str, Any]]:

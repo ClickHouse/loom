@@ -639,11 +639,19 @@ def add_parser(sub: Any) -> None:
     cli_docs_deleted.add_parser(actions, common)
 
 
+# The help of `--audience` on `loom call` and the `loom docs` commands.
+AUDIENCE_HELP = (
+    "Answer audience: who will read the answer (group:<id>, everyone, public or a person), "
+    "sent as X-Loom-Audience (default: LOOM_AUDIENCE)"
+)
+
+
 def common_options(namespace_help: str) -> argparse.ArgumentParser:
     """The options every `loom docs` command takes, with what `--namespace` means for it."""
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--namespace", help=namespace_help)
     common.add_argument("--org", help="its org (default: the token's)")
+    common.add_argument("--audience", help=AUDIENCE_HELP)
     common.add_argument(
         "--server",
         help=SERVER_HELP,
@@ -837,6 +845,8 @@ async def docs_session(
         base_url=base_url,
         profile=args.profile,
         consumer=consumer,
+        # A command outside `loom docs` takes no --audience; LOOM_AUDIENCE still applies.
+        audience=getattr(args, "audience", None),
         **agent_options(),
     )
     try:

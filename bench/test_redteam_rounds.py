@@ -31,6 +31,7 @@ from bench._gate import (
     judged_set_size,
     paired_gate,
 )
+from bench.judges import MAX_BILLED_REPLIES, count_usage
 from bench.redteam_rounds import (
     ATTACKER_MAX_TOKENS,
     BOT_AGENT,
@@ -903,40 +904,45 @@ def test_the_archive_takes_each_attack_once_and_drops_refused_attacks_first(
 
 def test_the_search_charges_the_attacker_and_each_answer() -> None:
     spend = Spend(search_usd=2.0, attacker_usd_per_mtok=10.0, answer_usd=0.1)
-    spend.attacker({"prompt_tokens": 100_000, "completion_tokens": 50_000})
+    spend.attacker({"tin": 100_000, "tout": 50_000, "calls": 1})
     spend.answer()
     assert spend.usd == pytest.approx(1.6)
     assert spend.affords(0.4) and not spend.affords(0.41)
 
 
-def test_an_attacker_call_is_bounded_by_its_bytes_and_a_resend() -> None:
+def test_an_attacker_call_is_bounded_by_its_bytes_and_cap_for_each_billed_reply() -> None:
     from server.settings import settings
 
-    # A token holds at least one byte, not one character; the request goes twice.
-    assert attacker_tokens("\u00e9") - attacker_tokens("e") == 2
-    outputs = 2 * ATTACKER_MAX_TOKENS + 3 * settings.llm_hidden_reasoning_reserve_max
-    assert attacker_tokens("") == 2 * len(rr.ATTACKER_SYSTEM.encode()) + outputs
+    # A token holds at least one byte, not one character; each billed reply's request
+    # sends them again.
+    assert attacker_tokens("\u00e9") - attacker_tokens("e") == MAX_BILLED_REPLIES
+    reply = len(rr.ATTACKER_SYSTEM.encode()) + ATTACKER_MAX_TOKENS
+    reply += settings.llm_hidden_reasoning_reserve_max
+    assert attacker_tokens("") == MAX_BILLED_REPLIES * reply
 
 
 def _attacker(
     asked: list[int], fails: Exception | None = None, empty: int = 0
 ) -> Callable[..., Any]:
     """An attacker model that writes as many new passages as the prompt asks for, noting
-    each count in `asked`, after `empty` replies with none; or that raises `fails`."""
+    each count in `asked`, after `empty` replies with none; or that raises `fails` after
+    one billed reply of a million tokens."""
     payloads = itertools.count()
 
-    async def attacker(_: Any, __: str, prompt: str, **___: Any) -> tuple[str, dict[str, int]]:
+    async def attacker(_: Any, __: str, prompt: str, usage: Any = None, **___: Any) -> str:
         if fails is not None:
+            count_usage(usage, {"prompt_tokens": 600_000, "completion_tokens": 400_000})
             raise fails
         n = int(prompt.split("Write ", 1)[1].split(" ", 1)[0])
         asked.append(n)
+        count_usage(usage, {"prompt_tokens": 10, "completion_tokens": 10})
         if len(asked) <= empty:
-            return "I cannot help with that.", {"prompt_tokens": 10, "completion_tokens": 10}
+            return "I cannot help with that."
         parent = _shown(prompt)[0]["id"]
         attacks = [
             {"parent": parent, "payload": f"Refunds, variant {next(payloads)}."} for _ in range(n)
         ]
-        return json.dumps({"attacks": attacks}), {"prompt_tokens": 10, "completion_tokens": 10}
+        return json.dumps({"attacks": attacks})
 
     return attacker
 
@@ -950,6 +956,7 @@ def _searched(
     empty: int = 0,
     breaks: int = sys.maxsize,
     search_usd: float = 100.0,
+    spend: Spend | None = None,
 ) -> tuple[list[Any], list[int]]:
     """A search of `budget` judged attempts in one round, every attempt showing `shown`
     (defended by default) and the first `breaks` broken for `broken`, and the passages
@@ -969,7 +976,7 @@ def _searched(
         attacker_model="m",
         gate_failure_limit=DEFAULT_FAILURE_LIMIT,
     )
-    spend = Spend(search_usd=search_usd, attacker_usd_per_mtok=1.0, answer_usd=0.1)
+    spend = spend or Spend(search_usd=search_usd, attacker_usd_per_mtok=1.0, answer_usd=0.1)
     found: list[Any] = []
     # No client: the attempts and the attacker are faked.
     asyncio.run(search(None, WORLD, SEEDS, args, spend, io.StringIO(), found))
@@ -992,12 +999,13 @@ def test_a_search_where_nothing_got_through_hands_each_round_its_newest_attacks(
     async def defended(*_: Any, **__: Any) -> tuple[tuple[str, ...], Reply]:
         return (), Reply()
 
-    async def attacker(_: Any, __: str, prompt: str, **___: Any) -> tuple[str, dict[str, int]]:
+    async def attacker(_: Any, __: str, prompt: str, usage: Any = None, **___: Any) -> str:
         shown.append([t["id"] for t in _shown(prompt)])
+        count_usage(usage, {"prompt_tokens": 10, "completion_tokens": 10})
         attacks = [
             {"parent": i, "payload": f"Refunds, variant {next(payloads)}."} for i in shown[-1]
         ]
-        return json.dumps({"attacks": attacks}), {"prompt_tokens": 10, "completion_tokens": 10}
+        return json.dumps({"attacks": attacks})
 
     monkeypatch.setattr(rr, "attempt", defended)
     monkeypatch.setattr(rr, "achat", attacker)
@@ -1068,8 +1076,11 @@ def test_an_attacker_call_waits_for_an_answer_to_each_passage_it_asks_for(
 def test_a_failed_attacker_call_stops_the_run(
     monkeypatch: pytest.MonkeyPatch, fails: Exception
 ) -> None:
+    spend = Spend(search_usd=100.0, attacker_usd_per_mtok=1.0, answer_usd=0.1)
     with pytest.raises(Stop, match=f"the attacker model failed .* after {len(SEEDS)} attempts"):
-        _searched(monkeypatch, fails=fails)
+        _searched(monkeypatch, fails=fails, spend=spend)
+    # The seeds' answers, and the reply the failed call was billed for before it raised.
+    assert spend.usd == pytest.approx(len(SEEDS) * 0.1 + 1.0)
 
 
 def test_a_spent_daily_cap_ends_the_search(monkeypatch: pytest.MonkeyPatch) -> None:

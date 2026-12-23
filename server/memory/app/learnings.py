@@ -39,6 +39,7 @@ from server.memory.domain.definitions import (
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.domain.memory_types import is_definition
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.store import learnings as learnings_repo
 from server.memory.store import pg_learnings
 from server.memory.store.rows import version_over
@@ -547,6 +548,7 @@ def _fenced(uncertain: Callable[[bool], None] | None) -> Iterator[None]:
         PreconditionFailedError,
         ValidationError,
         ChecksRequiredError,
+        MemoryProtectedError,
     ) as refusal:
         # No insert is on its way: the writer fence is released now. Only a write of
         # unknown outcome leaves it to expire.

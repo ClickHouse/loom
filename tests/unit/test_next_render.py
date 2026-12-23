@@ -77,33 +77,68 @@ def test_a_hidden_op_renders_only_as_a_tool_the_listing_shows() -> None:
     assert render_next(NextCall(op=hidden), HTTP) == {"op": hidden, "arguments": {}}
 
 
+def test_a_live_continuation_names_loom_query_where_listed_and_loom_op_elsewhere() -> None:
+    """A search cut's `next_live` pages its live handle with `live.query`: `loom_query` on
+    a `context` listing, `loom_op` on one that does not list it, the op on HTTP."""
+    arguments = {"org": "acme", "handle": "lh_acme_" + "0" * 32, "offset": 0, "limit": 3}
+    call = NextCall(op="live.query", arguments=arguments)
+    assert "loom_query" not in CORE.tools
+    assert render_next(call, mcp_listing("context", None)) == {
+        "tool": "loom_query",
+        "arguments": arguments,
+    }
+    assert render_next(call, CORE) == {
+        "tool": LOOM_OP_TOOL_NAME,
+        "arguments": {"op": "live.query", "arguments": arguments},
+    }
+    assert render_next(call, HTTP) == {"op": "live.query", "arguments": arguments}
+
+
 def test_an_unknown_op_renders_nothing() -> None:
     assert render_next(NextCall(op="memory.nonexistent"), HTTP) is None
     assert render_next(NextCall(op="memory.nonexistent"), CORE) is None
 
 
 def test_continuations_sit_where_the_output_models_declare_them() -> None:
-    """Fails when an op whose output model types a field as a `NextCall` (a document hit's
-    `next`, a cut's `next` and `next_live`, a document page's cut, a catalogue page's
-    `next`, the memory section's cut, a live call's cut, a source page's `next`, each
-    item's cut of a read of several documents) is not
-    rendered there, when `loom_search`'s knowledge section, whose answer is a
-    `knowledge.search` answer, is not, when its memory hits' typed dict is not walked to a
-    decision quote's `next`, when a catalogue hit's `next` is not, or when an answer that
-    declares none (a task's, a write's) is walked at all."""
-    hit = {"results": {"next": {}}}
+    """Fails when an op whose output model types a field as a `NextCall` (a cut's `next`
+    and `next_live`, a document page's cut, a catalogue page's `next`, a live call's cut,
+    a source page's `next`, each item's cut of a read of several documents, a links
+    graph's cut and each of its nodes' cuts, a page of read receipts' `next`, a live
+    card operation's example call) is not rendered there, or when an answer that declares
+    none (a task's, a write's) is walked at all."""
     cut = {"cut": {"next": {}, "next_live": {}}}
-    assert continuation_places("knowledge.search") == hit
-    assert continuation_places("knowledge.get") == {**cut, "items": cut}
-    assert continuation_places("knowledge.catalog") == {**cut, "next": {}}
+    graph = {"cut": {"next": {}}, "nodes": {"cut": {"next": {}}}}
+    assert continuation_places("knowledge.get") == {**cut, "items": cut, "graph": graph}
+    live = {"live": {"operations": {"example": {}}}}
+    assert continuation_places("knowledge.catalog") == {
+        **cut,
+        "next": {},
+        "sources": live,
+        "repository_sets": live,
+    }
+    assert continuation_places("audit.reads") == {**cut, "next": {}}
     assert continuation_places("live.query") == {**cut, "calls": cut}
     assert continuation_places("knowledge.source.list_org") == {**cut, "next": {}}
-    assert continuation_places("search.query") == {
-        "memory": {"results": {"quote": {"next": {}}}, "cut": {"next": {}, "next_live": {}}},
-        "knowledge": hit,
-        "catalog": hit,
-    }
     assert continuation_places("task.pull") == continuation_places("memory.set") == {}
+
+
+def test_search_continuations_sit_on_each_hit_and_its_linked_items() -> None:
+    """Fails when a document hit's `next` or its linked items' cuts (each linked node's and
+    the hit's `linked_cut`) are not rendered, when `loom_search`'s knowledge section, whose
+    answer is a `knowledge.search` answer, is not, when its memory hits' typed dict is not
+    walked to a decision quote's `next` and a linked item's cut, when a catalogue hit's
+    `next` is not, or when the memory section's cut is not."""
+    linked = {"linked": {"node": {"cut": {"next": {}}}}, "linked_cut": {"next": {}}}
+    hit = {"results": {"next": {}, **linked}}
+    assert continuation_places("knowledge.search") == hit
+    assert continuation_places("search.query") == {
+        "memory": {
+            "results": {"quote": {"next": {}}, **linked},
+            "cut": {"next": {}, "next_live": {}},
+        },
+        "knowledge": hit,
+        "catalog": {"results": {"next": {}}},
+    }
 
 
 def test_every_ops_output_is_walked_and_only_these_hold_continuations() -> None:
@@ -113,6 +148,7 @@ def test_every_ops_output_is_walked_and_only_these_hold_continuations() -> None:
     places = {name: continuation_places(name) for name in OPERATIONS_BY_NAME}
     held = {name for name, at in places.items() if at}
     assert held == {
+        "audit.reads",
         "knowledge.catalog",
         "knowledge.get",
         "knowledge.search",

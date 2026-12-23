@@ -2,12 +2,14 @@
 and `run_answer`, which streams an answer through the runtime as the chat route does and
 returns the events its client reads; `whole_response` is the chat route's whole response
 for such an answer. A turn can replay a provider stream with citations through the
-route's own parser, against the search results the answer's request sent."""
+route's own parser, against the search results the answer's request sent. `tool_call`
+makes one call through an answer's tools without the loop around it."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,6 +27,7 @@ from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
+from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -46,7 +49,7 @@ class Turn:
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
     raise_: BaseException | None = None
-    usage: model.Usage = field(default_factory=lambda: model.Usage(100, 10))
+    usage: Usage = field(default_factory=lambda: Usage(100, 10))
     stall: float = 0.0
     frames: Sequence[Mapping[str, Any]] = ()
 
@@ -221,3 +224,19 @@ def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> 
 
     held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id=request_id))
     return asyncio.run(routes._whole(ended(), held))  # type: ignore[arg-type]
+
+
+# The ids `tool_call` gives calls that name none, distinct for calls made at once.
+_CALL_IDS = itertools.count(1)
+
+
+async def tool_call(
+    native: tools.Tools, name: str, raw: dict[str, Any], *, origin: str, call_id: str = ""
+) -> tools.CallRecord:
+    """One call through `native`: checked (`Tools.prepare`), sent as it was prepared when
+    it passes, without the answer loop's spend checks, then committed."""
+    call_id = call_id or f"{origin}-{next(_CALL_IDS)}"
+    prepared = native.prepare(call_id, name, raw, origin=origin, wrapped=False)
+    record = prepared if isinstance(prepared, tools.CallRecord) else await native.dispatch(prepared)
+    native.commit([record])
+    return record

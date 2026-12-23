@@ -65,12 +65,15 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
     async def edge_rows_out(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
         return [{"to_key": HYP, "relation": "refutes", "tombstoned_at": None}]
 
-    async def kind_heads(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
+    async def kind_heads_for_write(org: str, ns: str, keys: list[str], **_k: Any) -> list[Any]:
         h = newest()
         fields = {"namespace": "a", "agent": "b", "memory_id": h.memory_id}
         return [replace(kinds_rows.head("hypothesis", h.tags, **fields), version=h.version)]
 
-    heads_by_ids, by_keys = lifecycle.heads_by_ids, write_fence.memory_rows_by_identity_keys
+    heads_by_ids, by_keys = (
+        lifecycle.heads_by_ids_for_write,
+        write_fence.memory_rows_by_identity_keys,
+    )
 
     async def heads_by_ids_(org: str, ns: str, ids: list[str], **k: Any) -> dict[str, Any]:
         h = newest()
@@ -83,8 +86,8 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
     monkeypatch.setattr(kind_status, "experiment_keys_of_user", experiment_keys_of_user)
     monkeypatch.setattr(kind_records, "kinds_open", opened)
     monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
-    monkeypatch.setattr(kind_status, "kind_heads", kind_heads)
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_by_ids_)
+    monkeypatch.setattr(kind_status, "kind_heads_for_write", kind_heads_for_write)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_by_ids_)
     monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", by_keys_)
 
 
@@ -127,6 +130,28 @@ _SPELLINGS_REBUILD = (
 )
 # The postings of the chunks: term rows, then chunk rows, lightweight.
 _CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
+# The copy rows of the chunks, each namespace's under its clusters lease, taken first and
+# released last. The stub's copy holds no cluster to re-centre and no generation of
+# centroids, so no centroid delete is sent.
+_CHUNK_IVF_USER = (
+    "chunk_ivf.recentre",
+    (("OTHER", "INSERT"), (L, "loom.chunk_ivf"), (D, "loom._migration_lock")),
+)
+
+
+def _chunk_ivf_ns(namespaces: int = 1) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """A namespace's copy rows, then its `generation` and `maintenance` rows cleared,
+    under its clusters lease, one namespace after another."""
+    one = (
+        ("OTHER", "INSERT"),
+        (L, "loom.chunk_ivf"),
+        ("OTHER", "INSERT"),
+        ("OTHER", "INSERT"),
+        (D, "loom._migration_lock"),
+    )
+    return ("chunk_ivf.recentre", one * namespaces)
+
+
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -284,6 +309,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_suggestion_rejections"),
         ),
     ),
+    ("change_requests.delete", ((D, "loom.memory_change_requests"),)),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"),)),
     (
         "source_links.tombstone",
@@ -339,6 +365,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _TERM_AGGREGATES,
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
+    _chunk_ivf_ns(),
+    ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -361,6 +389,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS,
+    # The namespaces' label sets and removal entries, then the named ones' label settings.
+    (
+        "label_state.delete",
+        (
+            (D, "loom.label_removals"),
+            (D, "loom.label_sets"),
+            (D, "loom.namespace_label_settings"),
+        ),
+    ),
     (
         "conversations.tombstone",
         (
@@ -379,7 +416,17 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    # each delete after the audit chain's erased markers for its receipts
+    (
+        "read_receipts.delete",
+        (
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts"),
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts_private"),
+        ),
+    ),
+    ("run_reads.delete", ((L, "loom.run_reads"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -545,6 +592,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_suggestion_rejections"),
         ),
     ),
+    (
+        "change_requests.delete",
+        ((D, "loom.memory_change_requests"), (U, "loom.memory_change_requests")),
+    ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
     (
         "source_links.tombstone",
@@ -637,6 +688,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
+    _CHUNK_IVF_USER,
     _CHUNK_VECTORS_USER,
     # the edges quoting the user's documents stamped, their older versions deleted
     ("decision_sources.scrub", (("OTHER", "INSERT"), (L, "loom.decision_sources"))),
@@ -664,6 +716,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DISCUSSION_TURNS_USER,
     *_ITEM_LINKS,
     _ARCHIVE_IMPORTS_USER,
+    # The user's name blanked on the evidence pack exports they made: no live row names
+    # them here, so no older version is deleted.
+    ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.
     (
@@ -680,7 +735,19 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("delegation_consents.delete", _SILENT),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
-    ("verified_by.scrub", ((U, "loom.memory"), (U, "loom.memory_versions"))),
+    # The checks and locks naming the user on any memory, then the versions they wrote of
+    # the memories not their own and the markers of the conflicts they settled.
+    (
+        "memory_principals.scrub",
+        (
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+        ),
+    ),
     (
         "source_rules.blank_requester",
         ((U, "loom.knowledge_source_rules"), (U, "loom.knowledge_source_changes")),
@@ -728,7 +795,17 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    # each delete after the audit chain's erased markers for its receipts
+    (
+        "read_receipts.delete",
+        (
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts"),
+            ("OTHER", "INSERT"),
+            (L, "loom.read_receipts_private"),
+        ),
+    ),
+    ("run_reads.delete", ((L, "loom.run_reads"),)),
     (
         "code_search_trace.delete",
         (
@@ -795,6 +872,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
+    # The label sets that hold the user's person entry.
+    ("label_state.delete", ((D, "loom.label_sets"),)),
 ]
 
 
@@ -814,12 +893,15 @@ def _claims(
     trace: list[tuple[str, tuple[tuple[str, str], ...]]], namespaces: int
 ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
     """`trace` with the usage events' delete under one claim per erased namespace, the
-    legal holds' marks under one lease per erased namespace, and the catalogue lines'
-    delete under one index lease per erased namespace, after the source stats'."""
+    legal holds' marks and the copy rows' delete under one lease per erased namespace,
+    and the catalogue lines' delete under one index lease per erased namespace, after
+    the source stats'."""
     step = "memory_usage_events.delete"
     usage = _usage_events(step, (D, "loom.memory_usage_events"), namespaces)
     holds = _release_erased(namespaces)
-    out = [usage if name == step else holds if name == holds[0] else (name, w) for name, w in trace]
+    ivf = _chunk_ivf_ns(namespaces)
+    by_name = {step: usage, holds[0]: holds, ivf[0]: ivf}
+    out = [by_name.get(name, (name, w)) for name, w in trace]
     stats = next(i for i, (name, _) in enumerate(out) if name == "knowledge_source_stats.delete")
     out.insert(stats + 1, _catalog_index(namespaces))
     return out
@@ -899,14 +981,18 @@ async def test_namespace_saga_trace(
     run: Any, scope_type: str, scope_value: str, backends: list[str]
 ) -> None:
     """Every row is deleted, none tombstoned: the wide tables by a lightweight DELETE,
-    the narrow ones by an ALTER DELETE."""
+    the narrow ones by an ALTER DELETE. Each named namespace's derived shadow is erased
+    with it, so a step that takes a lease a namespace takes one for the shadow too."""
+    erased = 2 * (1 if scope_type == "namespace" else 2)
     want = [
+        # Each named namespace's new incarnation, first: one insert, no mutation.
+        ("namespace_incarnations.bump", _SILENT),
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
         # A count of the open audio and video jobs: it changes nothing.
         ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
-        _push_delete(1 if scope_type == "namespace" else 2),
+        _push_delete(erased),
         # No consent names the namespace: the step writes nothing.
         ("delegation_consents.delete", _SILENT),
         (
@@ -926,7 +1012,7 @@ async def test_namespace_saga_trace(
                 (D, "loom._migration_lock"),
             ),
         ),
-        *_with_tail(_claims(NS_TRACE, 1 if scope_type == "namespace" else 2), backends),
+        *_with_tail(_claims(NS_TRACE, erased), backends),
     ]
     assert await run(scope_type, scope_value) == want
 

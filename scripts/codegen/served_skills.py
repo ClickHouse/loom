@@ -188,17 +188,14 @@ SERVED: dict[str, dict[str, Served]] = {
                     "",
                 ),
                 (
-                    " Follow this routing even\n"
-                    "without hooks. A hook may supply evidence or redirect a local lookup; "
-                    "reuse that\n"
-                    "evidence when it answers the question.\n\n"
-                    "If a hook or the current prompt",
+                    " Follow this routing even without hooks.\n\nIf a hook or the current prompt",
                     "\n\nIf the current prompt",
                 ),
                 (
                     "when the\n  session primer says your checkout is behind, report them",
                     "when your\n  checkout is at another commit, report them",
                 ),
+                (" A\n  `Loom:` line after an answer names files you changed.", ""),
                 (
                     "(Claude Code needs no `run_id`; under Codex pass the run id from the "
                     "session's context)",

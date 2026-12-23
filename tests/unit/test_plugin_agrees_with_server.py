@@ -185,6 +185,23 @@ def test_the_plugin_skip_list_is_the_servers_default() -> None:
     assert plugin == Settings.model_fields["observe_skip_tools"].default.split(",")
 
 
+def test_the_plugin_knows_every_listing() -> None:
+    """Fails when the endpoint parser's rosters differ from the server's: the hooks would
+    read a toolset the server lists as unknown, or name in the ledger one it never
+    lists, and a `coding+context` entry would lose its code routing and its label."""
+    from server.operations.toolsets import CURATED_TOOLSETS, MCP_TOOLSETS
+
+    source = (PLUGIN / "lib" / "mcp-endpoint.mjs").read_text(encoding="utf-8")
+
+    def roster(name: str) -> set[str]:
+        found = re.search(rf"const {name} = new Set\(\[([^\]]*)\]\);", source)
+        assert found, f"lib/mcp-endpoint.mjs no longer defines {name}"
+        return set(re.findall(r'"([^"]+)"', found.group(1)))
+
+    assert roster("CURATED") == CURATED_TOOLSETS
+    assert roster("WHOLE") == set(MCP_TOOLSETS) - CURATED_TOOLSETS
+
+
 def test_the_plugin_budget_bounds_are_the_ops() -> None:
     """Fails when the session-start hook clamps `LOOM_CONTEXT_TOKEN_BUDGET` to
     another range than `context.pack` takes for `token_budget`: the op refuses
@@ -863,6 +880,32 @@ def test_the_plugin_identity_test_reads_the_shared_identities() -> None:
     assert derived, "the walk no longer derives the identity of a row's reference"
     compared = rf'assert\.equal\({derived.group(1)}\?\.canonical \?\? "", {named}\b'
     assert re.search(compared, body), "the walk no longer compares the identity with the row's"
+
+
+def test_the_plugin_identity_test_reads_the_shared_remotes() -> None:
+    """Fails when the text of the plugin's test of a repository's identity no longer
+    reads the `remotes` section of the shared table under a name, no longer walks its
+    rows as [remote, host/owner/name] pairs, or no longer compares the `host/owner/name`
+    the plugin names a checkout of a row's remote by, and whether the text before the
+    remote's host holds a `/` or a square bracket, with the row's. The server package
+    and the Python SDK are held to the same section (tests/unit/test_checkout.py), so
+    without that comparison the plugins could tag a checkout with a `repo:<id>` where
+    a `loom` command names no repository for it. This case reads the test's text and
+    runs no plugin code: the Node case is what holds the rule to the rows."""
+    assert json.loads(REFERENCE_ROWS.read_text(encoding="utf-8"))["remotes"]
+    text = (PLUGIN / "tests" / "repo-identity.test.mjs").read_text(encoding="utf-8")
+    read = re.search(r"\bremotes: (\w+)", text)
+    assert read, "repo-identity.test.mjs no longer reads the remotes key"
+    walk = re.search(rf"for \(const \[(\w+), (\w+)\] of {read.group(1)}\) \{{", text)
+    assert walk, "no case walks the remotes rows as pairs"
+    remote, named = walk.groups()
+    body = text[walk.end() :]
+    derived = re.search(rf"const (\w+) = repoIdentity\({remote}\);", body)
+    assert derived, "the walk no longer derives the identity of a row's remote"
+    compared = rf'assert\.equal\({derived.group(1)}\?\.canonical \?\? "", {named}\b'
+    assert re.search(compared, body), "the walk no longer compares the identity with the row's"
+    held = rf'assert\.equal\(hostInLogin\({remote}\), {named} === ""'
+    assert re.search(held, body), "the walk no longer holds the predicate to the row"
 
 
 def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:

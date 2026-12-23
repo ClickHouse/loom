@@ -252,8 +252,8 @@ export async function whoami(asToken?: string | null): Promise<WhoAmI> {
   return readJson(r);
 }
 
-/** `undecided`: an idea put forward in a session and never decided, which session start
- *  leaves out. `decided` or "" for any other row. */
+/** `undecided`: an idea put forward in a session and never decided, which session start,
+ *  prompts and file edits leave out. `decided` or "" for any other row. */
 export type MemoryStage = "" | "decided" | "undecided";
 /** Where a memory applies: everywhere, or only in one session, on one branch or for one
  *  person (its `scope:` tag). */
@@ -301,6 +301,9 @@ export interface MemoryListEntry extends FactScopeFields {
   // Attestation: who verified this row and whether that still holds.
   verified_by?: string;
   verification?: VerificationState;
+  // Only a person may change the row: its namespace protects what a person pinned or
+  // verified. Absent otherwise.
+  protected?: boolean;
   value_truncated?: boolean;
   content_sha256?: string;
   char_limit?: number | null;
@@ -327,6 +330,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none and from a server a release behind. */
   instruction_refs?: InstructionRef[];
+  /** The worst state of the code this memory is linked to; absent when it has none the
+   *  caller may read, when the links could not be read, and on a list of another time. */
+  code_state?: string;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -890,7 +896,7 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** When the fact became true, and the closing bound of its validity; null when unset. */
   valid_at?: string | null;
   valid_to?: string | null;
-  /** Recall credits: reads from a reader that posts outcomes, the ranking signal. */
+  /** Recall credits: reads from a reader that posts outcomes. No ranking reads them. */
   recall_count?: number;
   last_recalled_at?: string | null;
   /** Agent reads that returned the key, credited or not (searches, context packs, asks);
@@ -916,6 +922,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   verified_by?: string;
   verified_at?: string | null;
   verification?: VerificationState;
+  /** Only a person may change the row, as on a list entry. */
+  protected?: boolean;
   /** The lock in force (memory.lock): `read_only` | `no_delete`; "" when unlocked or lapsed. */
   lock_mode?: string;
   lock_reason?: string;
@@ -931,6 +939,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** One sentence naming the code that its linked code calls or reads and that changed, names
+   *  in backticks; absent when none did and while linked code is itself marked. */
+  dependencies_note?: string;
   /** The upstreams this memory rests on that changed after it was written or last
    *  confirmed, newest first (at most 10); absent when none changed. */
   upstream_changes?: UpstreamChange[];
@@ -1034,6 +1045,8 @@ export interface CodeLink {
   /** The path and symbol the memory was written against, when the code is now at another; "" otherwise. */
   was_path?: string;
   was_symbol?: string;
+  /** Somebody said the memory is still true after this state was recorded: it marks nothing. */
+  confirmed?: boolean;
 }
 
 /** One PR, issue or branch a memory names (`memory.get`'s `events`; the generated `EventRef`). */
@@ -1342,10 +1355,15 @@ export interface CompletableEntry {
   description: string;
 }
 
-/** list_mine's rows, with its `completes_registration` beside them on the array: one read
- *  answers both, and a caller that reads only the rows sees an array. Absent from a server
- *  a release behind. */
-export type MineRows = MyNamespaceEntry[] & { completes_registration?: CompletableEntry[] };
+/** list_mine's rows, with its `completes_registration` and `token_roles_read` beside them on
+ *  the array: one read answers all three, and a caller that reads only the rows sees an
+ *  array. `completes_registration` is absent from a server a release behind.
+ *  `token_roles_read` false: the token's own role on each row could not be read, so a null
+ *  `token_role` there is not "no role" (`tokenRolesUnread`). */
+export type MineRows = MyNamespaceEntry[] & {
+  completes_registration?: CompletableEntry[];
+  token_roles_read?: boolean;
+};
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
  *  list_mine stops calling it new and answers it as in the caller's sessions. */
@@ -1354,12 +1372,15 @@ export async function markNamespaceSeen(org: string, namespace: string): Promise
 }
 
 export async function listMine(org: string, opts: RequestOpts = {}): Promise<MineRows> {
-  const r = await post<{ rows: MyNamespaceEntry[]; completes_registration?: CompletableEntry[] }>(
-    "/v1/namespace.list_mine",
-    { org },
-    opts.signal,
-  );
-  return Object.assign(r.rows, { completes_registration: r.completes_registration });
+  const r = await post<{
+    rows: MyNamespaceEntry[];
+    completes_registration?: CompletableEntry[];
+    token_roles_read?: boolean;
+  }>("/v1/namespace.list_mine", { org }, opts.signal);
+  return Object.assign(r.rows, {
+    completes_registration: r.completes_registration,
+    token_roles_read: r.token_roles_read,
+  });
 }
 
 export interface MemoryProvenanceLink {

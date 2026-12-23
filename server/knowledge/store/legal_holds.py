@@ -1,18 +1,24 @@
 """Statements of `loom.legal_holds`, and the reads of `loom.documents` that say what a hold
 covers. Every statement binds its values, filters on the `(org, namespace)` prefix and
-carries a LIMIT where it can return many rows. The app builds every column of a write.
-A statement that reads stored holds' targets inside reads past every cache, as the app
-reads the hold rows, so what it answers is about the version the app read."""
+carries a LIMIT where it can return many rows, except `addresses_naming`, whose caller
+binds one slice of hashes and needs every address. The app builds every column of a write.
+A statement that reads stored holds' targets inside reads at sequential consistency, as
+the app reads the hold rows, so what it answers is about the version the app read. Six
+reads a deleting path asks (`active_rows`, `active_count`, `active_namespaces`,
+`source_tags_of`, `waiting_erasure_of` and `held_params_of`) are decision statements for
+every caller (`ch.decision_reads`); a statement that carries the held-documents term in
+its own text keeps the scope of the path that sends it."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import boot_copies, ch_params, governance_journal, pg, pg_registry
 from server.core.ch import decision_reads, sequential_reads
+from server.core.hashing import sha256_text
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import (
@@ -24,15 +30,19 @@ from server.knowledge.domain.legal_holds import (
     ONE_HOLD,
     OTHER_HOLDS,
     REPO_ID_SQL,
+    HeldSet,
+    HoldsUnreadable,
     covered_sql,
     held_documents_sql,
     held_params,
+    held_set_in,
     held_targets_sql,
+    hold_from_row,
     originals_sql,
     released_sql,
     source_names_of,
 )
-from server.knowledge.store import mirrors, pg_legal_holds
+from server.knowledge.store import mirrors, pg_documents, pg_legal_holds
 
 TABLE = "loom.legal_holds"
 COLS = (
@@ -70,7 +80,8 @@ async def held_params_of(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """`held_params` of `namespaces`, each mirror among them paired with its namespace."""
-    return held_params(org, namespaces, owners=await mirror_owners(org, namespaces, ch=ch))
+    with decision_reads():
+        return held_params(org, namespaces, owners=await mirror_owners(org, namespaces, ch=ch))
 
 
 async def active_rows(
@@ -78,12 +89,26 @@ async def active_rows(
 ) -> list[dict[str, Any]]:
     """The namespace's active holds, or for a mirror those of the namespace it belongs to,
     one more than it may hold so the app sees too many."""
-    owner = (await mirror_owners(org, [namespace], ch=ch)).get(namespace, namespace)
-    return await _ch(ch).query_all(
-        f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND state = 'active' LIMIT {lim:UInt32}",
-        params={"org": org, "ns": owner, "lim": MAX_ACTIVE_HOLDS + 1},
-    )
+    with decision_reads():
+        owner = (await mirror_owners(org, [namespace], ch=ch)).get(namespace, namespace)
+        return await _ch(ch).query_all(
+            f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND state = 'active' LIMIT {lim:UInt32}",
+            params={"org": org, "ns": owner, "lim": MAX_ACTIVE_HOLDS + 1},
+        )
+
+
+async def active_held_set(
+    org: str, namespace: str, *, owner: str | None = None, ch: _CHClient | None = None
+) -> HeldSet:
+    """What the active holds cover in `namespace` (`held_set_in`): in a mirror, the
+    source targets of the namespace it belongs to. A caller that read the mirror's
+    registry row hands that namespace as `owner`, and the row is not read again.
+    HoldsUnreadable on more active holds than this build takes."""
+    active = await active_rows(org, owner or namespace, ch=ch)
+    if len(active) > MAX_ACTIVE_HOLDS:
+        raise HoldsUnreadable("more active holds than this build takes")
+    return held_set_in(namespace, (hold_from_row(r) for r in active))
 
 
 async def active_rows_in(
@@ -105,12 +130,13 @@ async def active_rows_in(
 
 
 async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    row = await _ch(ch).query_one(
-        f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND state = 'active'",
-        params={"org": org, "ns": namespace},
-    )
-    return int(row["n"]) if row else 0
+    with decision_reads():
+        row = await _ch(ch).query_one(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND state = 'active'",
+            params={"org": org, "ns": namespace},
+        )
+        return int(row["n"]) if row else 0
 
 
 async def active_namespaces(
@@ -118,17 +144,18 @@ async def active_namespaces(
 ) -> set[str]:
     """The namespaces of `org` (of `namespaces`, when given) with an active hold, and the
     mirrors, deleted ones included, of those: their namespace's holds keep their copies."""
-    owners = {} if namespaces is None else await mirror_owners(org, namespaces, ch=ch)
-    named = "" if namespaces is None else " AND namespace IN {ns:Array(String)}"
-    rows = await _ch(ch).query_all(
-        f"SELECT DISTINCT namespace FROM {TABLE} FINAL WHERE org = {{org:String}}{named} "
-        "AND state = 'active' LIMIT 100000",
-        params={"org": org, "ns": sorted({*(namespaces or ()), *owners.values()})},
-    )
-    held = {str(r["namespace"]) for r in rows}
-    if namespaces is None:
-        return held | set(await mirrors.mirrors_of(org, sorted(held), ch=ch))
-    return {ns for ns in namespaces if owners.get(ns, ns) in held}
+    with decision_reads():
+        owners = {} if namespaces is None else await mirror_owners(org, namespaces, ch=ch)
+        named = "" if namespaces is None else " AND namespace IN {ns:Array(String)}"
+        rows = await _ch(ch).query_all(
+            f"SELECT DISTINCT namespace FROM {TABLE} FINAL WHERE org = {{org:String}}{named} "
+            "AND state = 'active' LIMIT 100000",
+            params={"org": org, "ns": sorted({*(namespaces or ()), *owners.values()})},
+        )
+        held = {str(r["namespace"]) for r in rows}
+        if namespaces is None:
+            return held | set(await mirrors.mirrors_of(org, sorted(held), ch=ch))
+        return {ns for ns in namespaces if owners.get(ns, ns) in held}
 
 
 async def held_originals(
@@ -137,17 +164,69 @@ async def held_originals(
     """Of `shas`, the originals and extraction artifacts a stored version of a document
     under an active hold of `namespace` names: its head, an older version, the head of
     a deleted document. A mirror reads the holds of its namespace. One keyed read of
-    the holds, and no read of documents, where none is active. Decision statements:
-    the answer decides which originals a purge deletes."""
+    the holds, and no read of documents, where none is active. Under the Postgres
+    authority also those a stored version names at an address the holds cover by the
+    head committed in Postgres there (`_held_by_committed_heads`), read only for the
+    hashes the statement leaves. Decision statements: the answer decides which originals
+    a purge deletes."""
     with sequential_reads(), decision_reads():
         owners = await mirror_owners(org, [namespace], ch=ch)
-        if not await active_count(org, owners.get(namespace, namespace), ch=ch):
+        owner = owners.get(namespace, namespace)
+        if not await active_count(org, owner, ch=ch):
             return set()
         rows = await _ch(ch).query_all(
             originals_sql(held=True, stored=True, among=True),
             params={**held_params(org, [namespace], owners=owners), "shas": sorted(set(shas))},
         )
-    return {str(r["sha"]) for r in rows}
+        kept = {str(r["sha"]) for r in rows}
+        if pg.enabled() and (left := sorted(set(shas) - kept)):
+            kept |= await _held_by_committed_heads(org, namespace, owner, left, ch=ch)
+    return kept
+
+
+async def _held_by_committed_heads(
+    org: str, namespace: str, owner: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `shas`, those a stored version names at an address the active holds of `owner`
+    (the namespace, or the one a mirror belongs to) cover by the source names of the head
+    committed in Postgres there, published or not: ClickHouse may not store that head
+    yet, so its statements do not list the address. One keyed read of the holds, and
+    nothing more where they name no source: a document or a repository target covers by
+    the address, which the caller's statement answered. Then one statement over the
+    namespace's stored versions and, where a stored version names a hash, the keyed read
+    of those addresses' heads. HoldsUnreadable on more active holds than this build
+    takes."""
+    held = await active_held_set(org, namespace, owner=owner, ch=ch)
+    if not held.has_sources():
+        return set()
+    named = await addresses_naming(org, namespace, shas, ch=ch)
+    if not named:
+        return set()
+    names = await committed_names_of(org, namespace, list(named))
+    return {
+        sha
+        for uri, at in named.items()
+        if held.covers(names.get(uri, frozenset()), uri)
+        for sha in at
+    }
+
+
+async def addresses_naming(
+    org: str, namespace: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """Each address of `namespace` with a stored version, its head or an older one, that
+    names one of `shas` as its original or extraction artifact: address -> those of
+    `shas` its versions name. No LIMIT: a cut list would leave out an address that keeps
+    an original, and the caller binds one slice of hashes."""
+    rows = await _ch(ch).query_all(
+        "SELECT source_uri, groupUniqArray(sha) AS shas FROM ("
+        "SELECT source_uri, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (blob_path IN {shas:Array(String)} OR artifact_sha256 IN {shas:Array(String)})"
+        ") WHERE sha IN {shas:Array(String)} GROUP BY source_uri",
+        params={"org": org, "ns": namespace, "shas": sorted(set(shas))},
+    )
+    return {str(r["source_uri"]): [str(sha) for sha in r["shas"]] for r in rows}
 
 
 async def rows_page(
@@ -301,16 +380,38 @@ async def source_tags_of(
 ) -> Presence:
     """Each address of `uris` that has a row: the source names and the title of its head
     (the newest row, live or a tombstone). Sliced past one parameter's bound."""
-    rows = await query_all_sliced(
-        _ch(ch),
-        f"SELECT source_uri, {_HEAD_STAGS} AS stags, "
-        "argMax(title, version) AS title FROM loom.documents "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
-        {"org": org, "ns": namespace, "uris": list(dict.fromkeys(uris))},
-        "uris",
-    )
-    return _presence(rows)
+    with decision_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            f"SELECT source_uri, {_HEAD_STAGS} AS stags, "
+            "argMax(title, version) AS title FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
+            {"org": org, "ns": namespace, "uris": list(dict.fromkeys(uris))},
+            "uris",
+        )
+        return _presence(rows)
+
+
+async def committed_names_of(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, frozenset[str]]:
+    """Under the Postgres authority, the source names of the head committed in Postgres
+    at each address of `uris` that has one, published to ClickHouse or not, live or
+    deleted: the keyed read of the heads (`pg_documents.heads`), one statement per slice
+    of the addresses, cut where `source_tags_of` cuts them, so a statement reads the
+    heads of one slice whatever the length of the caller's list. {} with no read under
+    the ClickHouse authority, or for no address."""
+    if not pg.enabled():
+        return {}
+    names: dict[str, frozenset[str]] = {}
+    for part in ch_params.chunks(list(dict.fromkeys(uris))):
+        heads = await pg_documents.heads(
+            org, namespace, part, columns=("source_uri", "version", "tags")
+        )
+        for uri, head in heads.items():
+            names[uri] = source_names_of(head.row.get("tags") or ())
+    return names
 
 
 def _combo(held: Sequence[str]) -> frozenset[str]:
@@ -742,7 +843,7 @@ async def waiting_erasure_of(
     `uris` belongs to, over its addresses in `namespaces`: one statement for them all."""
     if not namespaces or not uris:
         return {}
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(
             _ch(ch),
             "SELECT source_uri, argMin(if(reference != '', reference, toString(erasure_id)), "
@@ -792,6 +893,29 @@ async def deferred_on_document_targets(
         (str(r["namespace"]), str(r["source_uri"]), str(r["source_name"]), str(r["cause"]))
         for r in rows
     ]
+
+
+async def deferred_at(
+    org: str, addresses: Collection[tuple[str, str]], *, cause: str, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """(namespace, address, source) of each record of `cause` deferred at one of
+    `addresses` (namespace, address), whether or not an active hold names the address yet,
+    as a draft's target does not: on the records' key by the address hash, a slice of
+    addresses at a time."""
+    keyed = sorted({(ns, sha256_text(uri)) for ns, uri in addresses})
+    if not keyed:
+        return []
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT namespace, source_uri, source_name FROM loom.document_removals FINAL "
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+            "AND (namespace, address_sha256) IN {at:Array(Tuple(String, FixedString(64)))} "
+            "AND state = 'deferred' AND cause = {cause:String}",
+            {"org": org, "nss": sorted({ns for ns, _ in keyed}), "at": keyed, "cause": cause},
+            "at",
+        )
+    return [(str(r["namespace"]), str(r["source_uri"]), str(r["source_name"])) for r in rows]
 
 
 async def deferred_causes(

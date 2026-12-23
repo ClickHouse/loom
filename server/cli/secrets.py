@@ -5,9 +5,11 @@
 LOOM_SEALING_SECRET_PREVIOUS, can then be removed. With no sealing root configured it
 refuses: the signing root opens no stored value. A removed repository's leftover fetch
 token and a removed tracker source's leftover password are written empty instead, and never
-listed as ones to enter again. `--check-open` asks whether every stored value opens under a
-sealing root, the check an upgrade runs before it changes anything. `loom secrets rotate
---audit-key` makes a new audit key.
+listed as ones to enter again. The governance journal's month keys are among the values:
+rows of `loom.governance_journal_keys`, or objects when the journal is on the document
+bucket, each rewritten only while it is still the version read. `--check-open` asks whether
+every stored value opens under a sealing root, the check an upgrade runs before it changes
+anything. `loom secrets rotate --audit-key` makes a new audit key.
 """
 
 from __future__ import annotations
@@ -55,6 +57,16 @@ GRANTS_LAPSE: Final = (
     "  under the Postgres authority no reseal rewrites the loom.oauth_state.upstream_refresh "
     "values, SSO sessions' refresh grants: each lapses 30 days after it was issued, with "
     "nothing to enter again"
+)
+# The month keys of a governance journal on the document bucket: objects under the journal's
+# root, not a table's column, which the reseal and the check reach through the journal store.
+_JOURNAL_BUCKET_KEYS: Final = SealedColumn(
+    "governance-journal",
+    "keys/data",
+    "governance_journal_data_key",
+    ("period",),
+    listed=False,
+    why_unlisted="a month key that seals personal ids in governance journal records",
 )
 
 
@@ -265,6 +277,34 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
         if unopened:
             lost[f"{entry.table}.{entry.column}"] = unopened
     return counts, lost
+
+
+def _journal_bucket() -> Any:
+    """The journal store when the deployment's governance journal is on the bucket, else
+    None."""
+    from server.core import governance_journal_store as journal_store
+
+    return journal_store.open_store("bucket") if journal_store.configured() == "bucket" else None
+
+
+async def reseal_journal_bucket(*, dry_run: bool) -> tuple[dict[str, int], dict[str, list[str]]]:
+    """The bucket journal's month keys that open only with the previous root, sealed again
+    (unless `dry_run`), each only while it is still the version read, so a key destroyed or
+    rewritten meanwhile stays as it is: how many, and the months whose key opens under no
+    root. Nothing without a journal on the bucket."""
+    st = _journal_bucket()
+    if st is None:
+        return {}, {}
+    where = f"{_JOURNAL_BUCKET_KEYS.table}.{_JOURNAL_BUCKET_KEYS.column}"
+    count = 0
+    unopened: list[str] = []
+    for period, sealed, tag in await st.sealed_data_keys():
+        new, opens = _resealed_value(sealed, (), _JOURNAL_BUCKET_KEYS.purpose)
+        if not opens:
+            unopened.append(period)
+        if new is not None and (dry_run or await st.reseal_data_key(period, new, tag)):
+            count += 1
+    return {where: count}, ({where: unopened} if unopened else {})
 
 
 async def _reseal_pg_table(
@@ -635,6 +675,7 @@ async def _reseal(ch: Any, args: argparse.Namespace) -> int:
     try:
         counts, cleared, lost = await reseal_all(ch, dry_run=dry)
         pg_counts, pg_lost = await reseal_postgres(dry_run=dry)
+        bucket_counts, bucket_lost = await reseal_journal_bucket(dry_run=dry)
     except ModelChangePending as e:
         # Nothing was written and every value still opens: the chart's hook ends on it.
         print(f"! {e}", file=sys.stderr)
@@ -642,8 +683,8 @@ async def _reseal(ch: Any, args: argparse.Namespace) -> int:
     except Exception as e:  # noqa: BLE001 — reported with a failing exit
         print(f"✗ reseal failed: {e}", file=sys.stderr)
         return 1
-    counts |= pg_counts
-    lost |= pg_lost
+    counts |= pg_counts | bucket_counts
+    lost |= pg_lost | bucket_lost
     try:
         pending, until = await in_flight(ch)
         # Read whole under the Postgres authority, so only for the check that needs it.
@@ -734,8 +775,9 @@ async def _stored_values(
     entry, whether it is the frozen ClickHouse copy of a registry Postgres holds, its row's
     keys joined by '/', and the value. An entry whose table or column the live schema lacks
     holds no value, and a removed row's leftover (`clear_retired`) is no stored value: no
-    build reads it, and the reseal clears it. Under the Postgres authority the sessions'
-    refresh grants come last."""
+    build reads it, and the reseal clears it. The month keys of a governance journal on the
+    bucket follow the tables', and under the Postgres authority the sessions' refresh grants
+    come last."""
     from server.core import pg
 
     frozen = pg.enabled()
@@ -754,6 +796,11 @@ async def _stored_values(
                 if sealed:
                     key = "/".join(str(row[f"k{i}"]) for i in range(len(entry.key)))
                     yield entry, frozen and entry.pg_head and not on_pg, key, sealed
+    if left != 0 and (st := _journal_bucket()) is not None:
+        for period, sealed, _ in (await st.sealed_data_keys())[:left]:
+            if left is not None:
+                left -= 1
+            yield _JOURNAL_BUCKET_KEYS, False, period, sealed
     if (_GRANTS.table, _GRANTS.column) not in in_pg or left == 0:
         return
     async for grant in _pg_grants(left):

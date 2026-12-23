@@ -19,6 +19,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.code.domain.index.repo_documents import KIND_TAG
+from server.core import label_scope, leg_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.read_envelope import CoverageNotes
@@ -218,6 +219,8 @@ class RepoSearch:
             )
             # A repository ranking that read a sample leaves the merged answer incomplete.
             output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # A cold repository read makes the merged answer's reads cold.
+            output._tier = leg_work.colder([output._tier, self.extra.output._tier])
             # Both searches take the same literal fields: they differ only when one's
             # literal leg failed.
             if self.extra.output._literal == "dropped":
@@ -288,16 +291,17 @@ async def resolve_repo_search(
 ) -> RepoSearchRequest:
     """The search `input` asks for, over `scope` when given (`resolve_search`), and the
     search of `repo_namespace`'s documents that joins it. They do not join a search with
-    a source filter, since they belong to no source, nor one ordered by date: ranked by
-    relevance and past its cursor, they would break its order and come back on every
-    page."""
+    a source filter, since they belong to no source, nor one with a link filter, which is
+    compiled over the base scope alone, nor one ordered by date: ranked by relevance and
+    past its cursor, they would break its order and come back on every page."""
     from server.knowledge.app.knowledge_search import resolve_search
 
     input = input.model_copy(deep=True)
     base = await resolve_search(input, scope=scope)
     extra = None
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    joins = not (input.sources or input.kinds) and input.order != "recent"
+    linked = input.linked_to is not None or input.not_linked is not None
+    joins = not (input.sources or input.kinds or linked) and input.order != "recent"
     if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):
@@ -468,7 +472,8 @@ class RepoDoc(TypedDict):
 
 DOCS_SECTION_MAX_TOKENS = 300
 DOCS_SECTION_MAX_DOCS = 12
-# (org, code namespace, limit) -> the unmarked listing's documents.
+# (org, code namespace, limit) -> the documents of an unmarked listing read under the plain
+# namespace filter, the same for every reader of the namespace.
 _LIST_CACHE: TtlCache[tuple[str, str, int], list[RepoDoc]] = TtlCache(
     lambda: settings.knowledge_repo_docs_list_ttl_s, name="knowledge.repo_docs", maxsize=10_000
 )
@@ -516,7 +521,10 @@ async def list_repo_docs(
             )
             plan = await prepare(org, list(request.namespaces))
             marked = plan.marked
-            if not plan.marked:
+            # A reader whose label scope narrows the listing neither reads nor fills the
+            # cache, so no reader is served another's rows.
+            shared = not marked and (await label_scope.scope(org, request.namespaces)).plain
+            if shared:
                 hit = _LIST_CACHE.get((org, ns, limit))
                 if hit is not None:
                     return RepoListing(ns, list(hit))
@@ -533,7 +541,7 @@ async def list_repo_docs(
         RepoDoc(source_uri=r.source_uri, title=r.title, description=r.description)
         for r in checked.output.rows
     ]
-    if not plan.marked:
+    if shared:
         _LIST_CACHE.put((org, ns, limit), docs)
     proof = checked.proofs
     if proof is not None:

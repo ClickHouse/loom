@@ -111,6 +111,12 @@ capacity is the whole day's requests, so copies that each kept it would admit th
 requests a copy. A client pinned to one replica is refused after that copy's share
 ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
 
+The `identity.members_in` bucket, one per caller in an org, divides its capacity too,
+never under one token. It makes probing for groups cost something, so the setting bounds
+the burst across the copies rather than at each: a caller whose calls all reach one copy,
+over a kept-alive connection, is refused once that copy's share is spent, and a setting
+below the number of copies still gives each copy one token.
+
 ## Code repositories
 
 Every process re-reads `loom.code_repos` every `LOOM_CODE_REPOS_REFRESH_SECONDS`
@@ -176,3 +182,7 @@ reconfiguration; see
 For an inaccessible host holding unknown legacy identities, positively terminate
 or fence the exact runtime before the documented
 [quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline).
+
+A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
+`LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
+before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)).

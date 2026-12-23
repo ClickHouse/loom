@@ -28,13 +28,14 @@ from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
 
 from server.code.app.index import git_proxy, output_mask
-from server.code.domain.index.remote import remote_host
+from server.code.domain.index.remote import parse_remote, remote_host
 from server.code.domain.index.state import (
     EGRESS_PROXY_REFUSAL,
     EGRESS_REMOTE_REFUSAL,
     GIT_PROXY_SANDBOX_REFUSAL,
     SANDBOX_REQUIRED_REFUSAL,
     UNCHECKED_NETWORK_REFUSAL,
+    UNREAD_REMOTE_REFUSAL,
 )
 from server.core import hosts, readiness
 from server.core.errors import EgressRefused
@@ -270,6 +271,13 @@ def sandbox_available() -> bool:
                 "probe failed); build-based tiers execute repository code on this host"
             )
     return _available
+
+
+def data_limited() -> bool:
+    """Whether each process of a repository job runs under RLIMIT_DATA
+    (code_sandbox_memory_mb): inside the sandbox on Linux. Seatbelt sets no memory
+    limit, and a plain child process keeps the server's limits."""
+    return not _SEATBELT and sandbox_available()
 
 
 def job_owed() -> bool:
@@ -1194,12 +1202,42 @@ class SandboxRequiredError(RuntimeError):
     cannot run the sandbox."""
 
 
+def unread_remote_refusal(job: Mapping[str, object]) -> str:
+    """Why a git job's remote is not one a job is started for, '' when it is, and for a
+    job that names none. `job` is `run_job`'s options, or `gitrepo.remote_access` alone
+    for a caller that asks before it writes anything about the job. A network remote is
+    one `parse_remote` takes, the rule `code.repo.add` asks of a network remote it
+    stores: the host and the port a job is checked by are read from a remote that rule
+    takes, and a URL it refuses for the credential its user info can hold is one no
+    entry is read or stored with. A job that reads a path on this host names no network
+    remote (`gitrepo.remote_access` sorts the two by `gitrepo.is_local_remote`) and is
+    not asked: `local_paths.path_entry_skip` and the mount decide an entry added by
+    path. A remote that holds a character that does not print is refused before the
+    parse. A fixed sentence that holds no part of the remote."""
+    named: str = getattr(job.get("network_git"), "remote", "")
+    if not named:
+        return ""
+    # git is handed the text as the entry holds it, and the parse reads another: it
+    # strips the ends of a value and its URL split drops a tab.
+    if not named.isprintable():
+        return UNREAD_REMOTE_REFUSAL
+    try:
+        parse_remote(named)
+    except ValueError:
+        return UNREAD_REMOTE_REFUSAL
+    return ""
+
+
 async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     """A repository job: inside the sandbox when the host has one, else a plain
     child process with the same environment, timeout and process-group kill,
     unless LOOM_CODE_SANDBOX_REQUIRED says to refuse instead. Without the
     sandbox a process that left the job's session (setsid) is not killed, and
     while it holds the job's output the job ends as a timeout.
+
+    A job that names a network remote (`network_git`) starts only for a remote
+    `unread_remote_refusal` passes: EgressRefused with `state.UNREAD_REMOTE_REFUSAL`
+    for any other, before the sandbox, the outbound host check or the git proxy is asked.
 
     Network git (`network_git`) under LOOM_CODE_GIT_PROXY_URL runs here, as a plain
     process, with the proxy and its credentials in a copy of the environment
@@ -1214,6 +1252,8 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     or puts it in an error; when one of them is too short to mask, the job's output
     is withheld whole (`_withheld`). stdout as printed stays in the result for the
     tiers' failure classification alone (`JobResult.printed`)."""
+    if refused := unread_remote_refusal(job):
+        raise EgressRefused(refused)
     if sandbox_available():
         done = await run_sandboxed(argv, **job)
     else:
@@ -1325,4 +1365,5 @@ __all__ = [
     "sandbox_state",
     "seccomp_filter",
     "tool_mounts",
+    "unread_remote_refusal",
 ]

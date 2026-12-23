@@ -36,6 +36,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     ("server.knowledge.store.document_facets", "COLUMNS", "loom.document_facets", frozenset()),
+    ("server.insights.store.compliance", "_COLUMNS", "loom.compliance_exports", frozenset()),
     ("server.knowledge.store.link_audits", "COLUMNS", "loom.link_audit_labels", frozenset()),
     ("server.identity.store.ontology", "ROW_COLUMNS", "loom.namespace_ontology", frozenset()),
     ("server.memory.store.entity_records", "COLUMNS", "loom.entity_records", frozenset()),
@@ -168,6 +169,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.code.store.index.rows",
+        "CODE_REGISTRATIONS_COLS",
+        "loom.code_registrations",
+        frozenset(),
+    ),
+    (
         "server.code.store.coverage_watches",
         "WATCH_COLS",
         "loom.code_coverage_watches",
@@ -285,3 +292,24 @@ async def test_source_push_put_carries_every_persisted_registration_column() -> 
     assert set(row) == set(schema) - {"updated_at", "version"}
     assert schema["updated_at"] == "DateTime64(3) DEFAULT now64(3)"
     assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+
+
+def test_an_export_row_carries_every_column_of_loom_compliance_exports() -> None:
+    """`fail_running` re-inserts the rows it read through `_COLUMNS`: the builder and that
+    list both hold the table's every column, so none lands as its DEFAULT under FINAL."""
+    from datetime import UTC, datetime
+
+    from server.insights.domain.compliance import Window
+    from server.insights.store import compliance
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    row = compliance.row(
+        "acme",
+        "e-1",
+        actor="human:ana@example.com",
+        window=Window(at, at),
+        sections=["audit"],
+        state="running",
+        created_at=at,
+    )
+    assert set(row) == set(column_names("compliance_exports"))

@@ -18,7 +18,8 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
@@ -27,10 +28,13 @@ from server.memory.api.models_common import (
     MemoryType,
     _Identity,
 )
-from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_crud import MemoryGetOutput, OntologyNote, ontology_notes_field
 from server.memory.domain.delete_marks import caller_trace
+from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.memory_stage import MemoryStage
+from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.arguments import PerItemInput
@@ -59,7 +63,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity, PerItemInput):
+class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -83,6 +87,9 @@ class _BulkSetEntry(BaseModel):
     evidence_class: EvidenceClass = ""
     ttl_seconds: int | None = None
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Whether anyone decided it, and where it applies, as memory.set's.
+    stage: MemoryStage = ""
+    only_for: OnlyFor = ""
     # Extracted named things for memory.related + search entity_filter. Normally
     # populated by the entity worker; set_from_messages gets them from extraction.
     entities: list[str] = Field(default_factory=list, fail_fast=True)
@@ -130,6 +137,10 @@ class _BulkSetEntry(BaseModel):
     grounding: str = ""
     # Sensitivity tier; '' = detect from the value.
     sensitivity: Sensitivity = ""
+    # Not on the wire: the ontology notes of the extracted fact this entry writes
+    # (`memory.set_from_messages`), answered once its row states its facts; None when the
+    # bulk write reads them itself.
+    _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
 
     @field_validator("source_trace")
     @classmethod
@@ -148,7 +159,7 @@ class _BulkSetEntry(BaseModel):
         return v
 
 
-class MemoryBulkSetInput(_Identity, PerItemInput):
+class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -177,6 +188,13 @@ class MemoryBulkSetInput(_Identity, PerItemInput):
     # key, which the capture's proposal names as the rows it replaces. Set once per
     # extraction, so every admission pass of the batch reads the same map.
     _replaces: dict[str, list[str]] = PrivateAttr(default_factory=dict)
+    # Not a wire field: set by the extraction pipeline, whose tags say in full where a fact
+    # applies. An entry that repeats a scoped row's text and names no scope then applies
+    # everywhere, where a caller's keeps the row's scope.
+    _states_scope: bool = PrivateAttr(default=False)
+    # Not a wire field: a model wrote the entries' text from messages, so the person whose
+    # own call it is verifies none of it (`bulk_rows._full_version_row`).
+    _extracted: bool = PrivateAttr(default=False)
 
 
 class _Message(BaseModel):
@@ -213,7 +231,7 @@ class _ChangedFile(BaseModel):
     )
 
 
-class MemorySetFromMessagesInput(_Identity, PerItemInput):
+class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     """Run LLM extraction on `messages` and write the extracted facts.
 
     The right path when the caller can't or shouldn't decide what to save
@@ -356,7 +374,8 @@ class _RefusedFact(BaseModel):
     # The key of an extracted fact the write refused.
     memory_key: str
     # Why: blacklisted | blacklist_unchecked (too long to check in this request's
-    # budget; retry in a smaller one, or shorten it) | pinned | locked | rejected
+    # budget; retry in a smaller one, or shorten it) | memory_protected (only a person
+    # changes the memory the key holds) | pinned | locked | rejected
     # (close to a pinned row) | forgotten (its writer deleted the value, or text it
     # contains) | checks_required (a required regression suite covers the key and holds
     # no passing results for the extracted text, which is not kept) | review_required
@@ -367,7 +386,7 @@ class _RefusedFact(BaseModel):
     verdict: str
 
 
-class MemorySetFromMessagesOutput(BaseModel):
+class MemorySetFromMessagesOutput(AudienceEcho):
     """One entry per extracted fact that was written. `tokens_in` /
     `tokens_out` are reported back so the caller can attribute LLM cost
     to a save batch."""
@@ -403,6 +422,10 @@ class MemorySetFromMessagesOutput(BaseModel):
     forgotten: int = 0
     # The keys of the memories those forget requests retired.
     forgotten_keys: list[str] = Field(default_factory=list)
+    # The keys of the memories left as they are because a person pinned or verified them
+    # and the namespace's `memory_protection` lets only a person change one: those a fact in
+    # `refused` would have changed, and those a forget request named.
+    skipped_protected: list[str] = Field(default_factory=list)
     # Requests to forget read from the user's own sentences and resolved by
     # content (a window's latest 50); with `forgotten` it says how many found
     # a row to retire.
@@ -432,8 +455,13 @@ class MemorySetFromMessagesOutput(BaseModel):
     # at a discount). With segments > 1 this is how much of the repeated
     # static prompt was actually shared.
     cached_tokens_in: int = 0
-    # Extracted entity types / relation verbs outside the namespace's ontology
-    # (loom.namespace_ontology). Never blocks the write. Empty on cold namespaces.
+    # Notes on terms the stored facts used that the namespace's vocabulary does not hold
+    # as written, each once. A note never means the write failed; nothing needs retrying.
+    # Content, as `ontology_warnings`: extraction over the messages chose the terms.
+    ontology_notes: Annotated[list[OntologyNote], CONTENT] = ontology_notes_field()
+    # The text of each of `ontology_notes` but an alias's: a verb or entity type the
+    # namespace's vocabulary does not accept as written. Never blocks the write; empty in
+    # a namespace with no accepted verb or type.
     ontology_warnings: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Evidence-first provenance: set when raw source evidence was persisted before
     # extraction and linked to the written memories.
@@ -464,8 +492,8 @@ class MemorySetFromMessagesOutput(BaseModel):
     # deployment's extraction_defer_agents chose for the caller)
     deferred_by: str = ""
     # Wall time per stage of the ingest: handler stages (evidence_write,
-    # pipeline, projections, ontology, total), pipeline steps (`step.<id>`)
-    # and bulk-write phases (`bulk.<phase>`).
+    # pipeline, projections, total), pipeline steps (`step.<id>`) and
+    # bulk-write phases (`bulk.<phase>`).
     stage_ms: dict[str, float] = Field(default_factory=dict)
     # Where the observation date the facts were anchored to came from:
     # "caller" | "request_time" | "" (none — undated rows).
@@ -492,6 +520,10 @@ BLACKLISTED = "blacklisted"
 UNCHECKED = "blacklist_unchecked"
 # The verdict of an entry skipped on a pinned key (memory.set answers 409 PINNED_CONFLICT).
 PINNED = "pinned"
+# The verdict of an entry an agent sends that would change a memory a person pinned or
+# verified, or pin beside one, where only people change those (memory.set answers 423
+# LOCKED, reason `memory_protected`).
+PROTECTED = REASON
 # The verdict of an entry skipped on a read_only key (memory.set answers 423 LOCKED).
 LOCKED = "locked"
 # The verdict of an entry close to a pinned peer (memory.set answers 409 PINNED_CONFLICT).
@@ -520,6 +552,7 @@ REFUSED = frozenset(
         BLACKLISTED,
         UNCHECKED,
         PINNED,
+        PROTECTED,
         LOCKED,
         REJECTED,
         CHECKS_REQUIRED,
@@ -538,8 +571,10 @@ class _BulkSetResult(BaseModel):
     # bulk_set can act on one entry without decoding the aggregate lists, plus
     # `blacklisted`, `blacklist_unchecked` (too long for this request's blacklist regexes:
     # send it in a smaller one, or shorten it if it is too long alone; every later entry
-    # of its key is answered so too, to be sent again after it), `pinned` or
-    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not),
+    # of its key is answered so too, to be sent again after it), `memory_protected` (only a
+    # person changes the memory the key holds, version 0), `pinned` or
+    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not,
+    # unless it says `stage: "undecided"` of a pinned one: a pin decides),
     # or `checks_required` (a required regression suite holds the text, version 0;
     # `skipped_checks_required` names the suite and the hash to record results under),
     # or `review_required` (the namespace requires independent review and the key holds
@@ -550,9 +585,18 @@ class _BulkSetResult(BaseModel):
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     next: str = ""
-    # With `pinned` or `rejected`: the pinned row that refused the entry, as memory.set's
-    # 409 names it ('' when it is outside the read scope).
+    # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
+    # memory.set's refusal names it ('' when it is outside the read scope).
     pinned_blocker_id: str = ""
+    # Notes on terms this entry used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, for an entry whose row states no fact: refused, locked,
+    # pinned, unchanged, merged, 'high', or a dry run. Content: in
+    # `memory.set_from_messages` extraction chose the terms.
+    ontology_notes: Annotated[list[OntologyNote], CONTENT] = ontology_notes_field()
+    # Not on the wire: the entry wrote a row the graph projections state its facts for
+    # (`bulk_set._projected`); its `ontology_notes` are answered only then.
+    _states_facts: bool = PrivateAttr(default=False)
 
 
 def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
@@ -564,15 +608,22 @@ def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     ]
 
 
-class MemoryBulkSetOutput(BaseModel):
+class MemoryBulkSetOutput(AudienceEcho):
     # One result per entry, in order: key, version (0 when not inserted) and verdict. A
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
     written: list[_BulkSetResult]
-    # Keys whose live row is pinned: skipped (result version=0) rather than
-    # overwritten, since overwriting would also unpin (entries default pinned=False).
-    # An entry that pins too replaces the value, as on memory.set.
+    # Keys a pinned row holds in the entry's scope, this writer's own or another agent's or
+    # session's: skipped (result version=0) rather than overwritten or contradicted, where
+    # memory.set would answer 409 PINNED_CONFLICT. An entry that pins too is written. An
+    # entry that repeats the pinned value with `stage: "undecided"` is skipped too: a pin
+    # decides.
     skipped_pinned: list[str] = Field(default_factory=list)
+    # Where only people change protected memories, for a batch that is not a person's own
+    # call: the keys of the entries that would change one (another text, an earlier end,
+    # another scope), or pin beside one. Skipped (result version=0), where memory.set would
+    # answer 423 LOCKED, reason `memory_protected`.
+    skipped_protected: list[str] = Field(default_factory=list)
     # Keys whose live row is locked read_only: skipped (result version=0), where memory.set
     # would answer 423 LOCKED. Unlocking is the owner's act (memory.unlock).
     skipped_locked: list[str] = Field(default_factory=list)
@@ -628,7 +679,7 @@ class MemoryBulkSetOutput(BaseModel):
 MemorySetFromMessagesOutput.model_rebuild()
 
 
-class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput):
+class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Fetch many memory entries by key in one CH round-trip."""
 
     # Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a
@@ -647,7 +698,7 @@ class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput):
     stated_dates_only: bool = False
 
 
-class MemoryBulkGetOutput(BaseModel):
+class MemoryBulkGetOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_unset_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -675,7 +726,7 @@ class MemoryBulkGetOutput(BaseModel):
 # conflicts surface in the response.
 
 
-class MemoryImportCuratedInput(PerItemInput):
+class MemoryImportCuratedInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Raw markdown; caller fetches the doc (the server doesn't read the filesystem).
@@ -695,24 +746,27 @@ class MemoryImportCuratedRow(BaseModel):
     # "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped" |
     # "rejected_checks_required" (a required regression suite holds the section's text;
     # `rejection_reason` names the suite and the hash to record results under) |
-    # "rejected_quota" (a new key past the org's memories limit; revisions still go in).
+    # "rejected_quota" (a new key past the org's memories limit; revisions still go in) |
+    # "rejected_protected" (only a person changes the memory the key holds).
     verdict: str
     rejection_reason: str = ""
     pinned_blocker_id: str | None = None
 
 
-class MemoryImportCuratedOutput(BaseModel):
+class MemoryImportCuratedOutput(AudienceEcho):
     # One entry per heading section: its key, verdict and bytes written.
     rows: list[MemoryImportCuratedRow]
     # Sections written as memories.
     written: int
     # Sections the write marked as duplicates of an existing memory.
     merged: int
-    # Sections refused: their key holds a pinned memory, or a required regression suite
-    # holds their text.
+    # Sections refused: their key holds a pinned memory or one only a person changes, or a
+    # required regression suite holds their text.
     rejected: int
     # Sections not written: an empty body or another write error.
     skipped: int
+    # The keys of the sections refused as `rejected_protected`.
+    skipped_protected: list[str] = Field(default_factory=list)
 
 
 class MemoryExtractionStatusInput(_Identity, ReplyResume):

@@ -32,11 +32,14 @@ from server.code.api.models_common import (
     _PrPostImage,
     _ResultLessons,
     _trim_namespaces,
+    _WorkingTree,
+    _WorkingTreeOut,
 )
 from server.code.api.models_grep import GrepText
 from server.code.api.models_repo_groups import CrossRepoBlock
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -56,7 +59,7 @@ _EditName = Annotated[
 ]
 
 
-class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput):
+class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     name: str = Field(
         default="",
         description="Name, path:symbol, path:line, or file with clues.",
@@ -108,7 +111,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
 # ============================================================
 
 
-class CodeSymbolInput(_NamedNamespace, ReplyResume, PerItemInput):
+class CodeSymbolInput(_NamedNamespace, _WorkingTree, ReplyResume, PerItemInput, AudienceInput):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
@@ -148,7 +151,10 @@ class CodeSymbolInput(_NamedNamespace, ReplyResume, PerItemInput):
     # `first_written` (the day it was first written) and, when the memory was written
     # against another path or symbol than the definition has now, `code_moved`: where it
     # is (`path`, `symbol`, `start_line`, `end_line`) and what the memory's text still
-    # calls it (`was_path`, `was_symbol`).
+    # calls it (`was_path`, `was_symbol`). On the trunk, what that code calls or reads that
+    # changed since the memory was written: `dependencies_changed` (the last recorded first;
+    # for several matched members, in their order), `dependencies_changed_more` and, as a
+    # sentence, `dependencies_note`.
     # `lessons_unread: true` when the read, or one matched member's, failed or ran
     # past its bound; the lessons then served may be incomplete.
     include_lessons: bool = True
@@ -295,7 +301,7 @@ class CodeEditReadSource(BaseModel):
     sites: list[CodeEditReadSite]
 
 
-class CodeSymbolOutput(BaseModel):
+class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_presence(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # presence / summary (and the other optional blocks) ride only when
@@ -315,7 +321,7 @@ class CodeSymbolOutput(BaseModel):
             data.pop("names_not_read", None)
         if not data.get("names_not_listed"):
             data.pop("names_not_listed", None)
-        return _lead_first(data)
+        return _lead_first(_drop_unset_overlay(data))
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
     # first function, method, class or type definition outside test files and documents,
@@ -350,7 +356,8 @@ class CodeSymbolOutput(BaseModel):
     # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
     # edge.
     hierarchy: Annotated[dict[str, list[dict[str, Any]]], CONTENT] = Field(default_factory=dict)
-    # Source pointers when nothing resolved, or other hits outside a file-clue target.
+    # Source pointers when nothing resolved, or other hits outside a file-clue target. With
+    # `working_files`, first the definition that stands where the edits removed the one asked.
     candidates: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Estimated tokens of the answer: lead, definitions, uses, cited documents,
     # neighbours and hierarchy blocks together.
@@ -434,6 +441,14 @@ class CodeSymbolOutput(BaseModel):
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
+    # code.symbol only, on the wire when a working tree was sent: true = a definition of a
+    # file in `working_files` has its lines, signature and body from that text (tier
+    # `overlay`, no `body_hash`) and the ids of its index row, and one in `working_deleted`
+    # is not answered. The `lead` counts the callers of the sent text, and of the index in a
+    # file of `overlay_unused`; every other block describes the indexed code.
+    overlay: bool = False
+    # `working:` and a digest of what was sent.
+    overlay_head_sha: str = ""
 
 
 # ============================================================
@@ -441,7 +456,15 @@ class CodeSymbolOutput(BaseModel):
 # ============================================================
 
 
-class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput):
+class CodeCallersInput(
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
+):
     # Bare, qualified or partly qualified name of the seed symbol, or `path:line` for the
     # innermost function containing that line.
     name: str = ""
@@ -472,9 +495,9 @@ class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume,
         default=None, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN
     )
     # An OPEN pull request whose head the mirror holds (`refs/pull/N/head`). Its
-    # post-image is parsed and merged over the index for this read: a function the PR
-    # adds resolves as a seed, and the call sites the PR itself introduces are edges
-    # (tier `overlay`). The answer says `overlay: true` and names the head; 0 = the
+    # post-image is parsed and laid over the index for this read: a function the PR adds
+    # resolves as a seed, and the calls of a file it changes are those of the file's text at
+    # the head (tier `overlay`). The answer says `overlay: true` and names the head; 0 = the
     # index only.
     pr_number: int = Field(default=0, ge=0)
     # The edge kinds the walk follows — a subset of calls | inherits | overrides |
@@ -492,12 +515,14 @@ class CodeEdgeWire(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_empty_via(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `via_override` is on the wire only when dispatch put the edge there;
-        # `via` only when the caller is a registration function
+        # `via` only when the caller is a registration function; `resolved` only when false
         data: dict[str, Any] = handler(self)
         if not data.get("via_override"):
             data.pop("via_override", None)
         if not data.get("via"):
             data.pop("via", None)
+        if data.get("resolved"):
+            del data["resolved"]
         return data
 
     edge_kind: str
@@ -518,6 +543,9 @@ class CodeEdgeWire(BaseModel):
     # reached through a registry that constructs it and drives its interface,
     # not through a call site. "" and off the wire otherwise.
     via: str = ""
+    # False when the pull request removes or renames the definition this call names. Off
+    # the wire otherwise.
+    resolved: bool = True
 
 
 class CodeCandidateSiteWire(BaseModel):
@@ -571,7 +599,7 @@ class CodeCandidateSitesWire(BaseModel):
     note: str = ""
 
 
-class CodeCallersOutput(_LessonsOut):
+class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unrequested_candidates(
         self, handler: SerializerFunctionWrapHandler
@@ -590,13 +618,15 @@ class CodeCallersOutput(_LessonsOut):
     # Qualified names of the definitions the walk started from; empty when refused as
     # ambiguous.
     seed_symbols: Annotated[list[str], CONTENT]
-    # On the wire only when `pr_number` was given. `overlay` true = the PR's post-image
-    # was merged over the index (edges of tier `overlay` are the PR's own call sites; a
-    # seed the PR adds has no index row); `overlay_head_sha` the head parsed;
-    # `overlay_added` how many functions the PR adds in its parsed files; `overlay_note`
-    # why the overlay is off or how many changed files a live one did not fully read.
+    # On the wire only when `pr_number` or `working_files` was given. `overlay` true = the
+    # PR's post-image, or the working tree, was laid over the index (edges of tier `overlay`
+    # are the calls of the files it changes; a seed it adds has no index row);
+    # `overlay_head_sha` the head parsed; `overlay_added` how many functions it adds in its
+    # parsed files; `overlay_note` why the overlay is off or how many changed files a live
+    # one did not fully read.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # The PR head commit whose post-image was parsed, `posted:` or `working:` and a digest of
+    # the text for one sent without its commit; "" when there is no overlay.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files.
     overlay_added: int = 0
@@ -604,7 +634,7 @@ class CodeCallersOutput(_LessonsOut):
     # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
     # read failed or its load raised, which `degraded` names; when it is on, "" or how many
     # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
-    # a brief would place its added lines).
+    # a brief would place its added lines) or compare with the index.
     overlay_note: str = ""
     # How a read-side name spelling bound —
     # `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a
@@ -688,7 +718,15 @@ class CodeCallersOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput):
+class CodeImpactInput(
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
+):
     """Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast
     radius. Diff-shaped is the CI/pre-commit question — "I changed these
     files: what feels it, which tests reach it, and what usually changes
@@ -743,7 +781,7 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, 
     repo_group: str = ""
 
 
-class CodeImpactOutput(_LessonsOut):
+class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -873,7 +911,7 @@ class CodeImpactOutput(_LessonsOut):
     # `overlay_added` counts the functions the PR adds in its parsed post-image files;
     # each is a `touched_symbols` seed.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # As on code.callers: the head parsed, or `working:` and a digest of the files sent.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files, each a `touched_symbols` seed.
     overlay_added: int = 0
@@ -881,7 +919,7 @@ class CodeImpactOutput(_LessonsOut):
     # gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store
     # read failed or its load raised, which `degraded` names; when it is on, "" or how many
     # changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when
-    # a brief would place its added lines).
+    # a brief would place its added lines) or compare with the index.
     overlay_note: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

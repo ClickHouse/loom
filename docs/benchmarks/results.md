@@ -185,6 +185,7 @@ reproduction command.
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                                                                                      | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                                                     | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 | [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations; type the entities a namespace's accepted types name, and draft those types with `namespace.tune`. | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check; a typed corpus of 320 notes (the 240, half with an untyped clause, and 80 cue-free) extracted by `claude-sonnet-5-5`, three repeats.                                                                                                                                                            | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`; typed arms read back with `memory.list` and `facts.related`, drafts from `namespace.tune`. | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm; typed F1, null precision and the typed decision rule on the paired, clustered bootstrap. No held-out split.                                                                                                        |
 | [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                                                                                      | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                                            | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
+| [Changed dependencies of linked notes](#changed-dependencies-of-linked-notes)         | After a function, method or constant that a note's linked code calls or reads changes, label whether the change is worth a second look at the code.                                                                                                                                           | 50 marks drawn with seed 0 from the 145 that a replay of golang/tools (2000 commits, 798 notes) and ClickHouse/loom (1000 commits, 1496 notes) collected. The notes are commit message paragraphs.                                                                                                                                                                                                                                                                             | The index brought forward in steps, `memory.set` of each note at the first step at or after its commit, the link pass after each, and the marks `memory.get` would show.                                                                                                                                                                                                                         | Share labelled worth a second look; a mark in search and lists needed 25 of 50. One labeller, shown only the notes and the diffs.                                                                                                                                                                                                                                                                                            |
 
 These protocols cover the public measurements, not every runnable harness. The
 [coverage matrix](./coverage.md) marks surfaces that currently have only a harness or no
@@ -1679,7 +1680,7 @@ what the comparison gives for the committed reports. The
 `bench/scale_load.py` loads synthetic memories straight into the stores and then runs the
 memory ops through one server built from source. Every key has 1 to 4 versions (2.4 on
 average), `created_at` spreads over 360 days, 13 monthly partitions, and each embedding
-row carries two 3072-dimension vectors (the fake embedder's width, which every `Quantized`
+row carries two 3072-dimension vectors (`fake-ngram-3072`'s width, which every `Quantized`
 column is declared for). Two shapes:
 
 - **single**: one org, one namespace, one agent and user `-`, so every search and every
@@ -2024,8 +2025,9 @@ reads:
 
 Reproduce, on a private ClickHouse and Postgres, with a server from source with background
 workers off (for `fleet`, one more process with them on, so the delivery worker drains what
-a flush leaves), auth off and the fake embedder (`.env` for the ClickHouse authority,
-`.env.pg`, a copy of `.env` that adds `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
+a flush leaves), auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` with
+`LOOM_EMBEDDING_DIM=3072` (in `.env` for the ClickHouse authority, and in `.env.pg`, a
+copy of `.env` that adds `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
 The artifact records each run's setup (shape, size, caps, setting values); the commands
 follow this pattern:
 
@@ -2418,9 +2420,9 @@ source is no faster than the search of the namespace: its statement reads the sa
 `backfill`) are not part of this result.
 
 Reproduce, on a private ClickHouse the run may load and merge, with a server from source
-with background workers off, auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`. The
-first call loads and merges the corpus; `--size full` needs about 60 GB of free disk and
-32 GB of memory:
+with background workers off, auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` with
+`LOOM_EMBEDDING_DIM=3072`. The first call loads and merges the corpus; `--size full`
+needs about 60 GB of free disk and 32 GB of memory:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \
@@ -3669,6 +3671,56 @@ image, the bench commit and the Loom commit the server ran.
 The dose is five cases of one repository. The number is how often the excerpt is on the
 page the bench would hand to a session. It is not a rate at which an agent avoids acting
 on a stale note.
+
+### Changed dependencies of linked notes
+
+`memory.get` and the lessons of a code answer name what a note's linked code calls or reads
+that changed after the note was written. **3 of 50** such marks were worth a second look at
+the code. Search, `memory.list`, `memory.for_file` and recalled context would have shown the
+mark at 25 of 50, a bar set before the replay ran, so they do not show it.
+
+| Language | Marks labelled | Worth a second look |
+| -------- | -------------: | ------------------: |
+| Go       |             15 |                   0 |
+| Python   |             35 |                   3 |
+| All      |             50 |                   3 |
+
+`bench/dependency_marks.py` replays the first-parent history of a repository. Its notes are
+paragraphs of commit messages that name code their commit changed, drawn with seed 0 and
+stored with the files that hold a name they write. After each step of the index the link
+pass runs, and the marks a reader of `memory.get` would see are kept, once per note,
+definition and commit. The sample is 50 of all the marks, drawn with seed 0. No model is
+called.
+
+| Repository                                          | Commits | Notes stored | Commits a step | Marks | In the sample |
+| --------------------------------------------------- | ------: | -----------: | -------------: | ----: | ------------: |
+| golang/tools: `gopls/internal/`, `go/`, `internal/` |    2000 |          798 |             20 |    51 |            15 |
+| ClickHouse/loom: `server/`                          |    1000 |         1496 |             50 |    94 |            35 |
+
+`memory.set` merged 2 of the 800 notes drawn for golang/tools and 4 of the 1500 for
+ClickHouse/loom into another note of much the same text.
+
+A mark counts when, from the note and the definition's diff, the change could make the note
+wrong or incomplete. In the other 47 the definition was reworded, rewritten with the same
+result, or changed in a way that leaves what the note says true. The
+[labels](../../bench/fixtures/dependency_marks_labels.json) give each mark's commit and the
+reason for its label.
+
+What the number does not cover:
+
+- The labels are one agent's, which saw only each note, the names of its linked code and
+  the diff, and was told that no share of either label is expected. Its session held the
+  agent instructions of Loom's repository, which 35 of the marks come from.
+- The agent that prepared the sample, and knew the bar, had labelled it first: 4 of 50, with
+  the same label on 49 of the marks.
+- A commit message paragraph often describes the change itself. Notes a team stores to be
+  read later may lean more on what their code calls.
+- A note is written at the first step of the index at or after its own commit, up to 19 or
+  49 commits later, so a change inside that step gives no mark.
+- The three are all in Loom's own repository, and only Go and Python are measured.
+- The index held the parser's calls and reads alone, without a language's own indexer.
+
+Commands: [running the benchmarks](./running.md#changed-dependencies-of-linked-notes).
 
 ### Living documents
 

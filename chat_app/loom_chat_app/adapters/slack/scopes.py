@@ -20,7 +20,7 @@ from loom_chat_app.adapters.slack.calls import METHODS, Method
 
 # Each event the app subscribes to, with the bot scopes it needs.
 EVENTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
-    {"message.im": frozenset({"im:history"})}
+    {"app_mention": frozenset({"app_mentions:read"}), "message.im": frozenset({"im:history"})}
 )
 PACKAGE_DIR: Final = Path(__file__).parent
 

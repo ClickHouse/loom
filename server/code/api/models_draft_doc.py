@@ -13,6 +13,7 @@ from server.code.api.models_common import _KeepsNamedNamespace
 from server.code.domain.draft_doc import DraftTargetKind
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
@@ -20,7 +21,7 @@ from server.operations.reply_shape import ReplyResume
 Stopped = Literal["", "author_drafts_max", "namespace_drafts_max"]
 
 
-class CodeDraftDocInput(_KeepsNamedNamespace, PerItemInput):
+class CodeDraftDocInput(_KeepsNamedNamespace, PerItemInput, AudienceInput):
     """Draft a cited document of a directory, a file or a tree of modules."""
 
     org: str = Field(
@@ -119,7 +120,7 @@ class DraftDocRow(BaseModel):
     note: str
 
 
-class CodeDraftDocOutput(BaseModel):
+class CodeDraftDocOutput(AudienceEcho):
     # The namespace written to.
     namespace: str
     # The repository, owner/name.
@@ -150,7 +151,7 @@ class CodeDraftDocOutput(BaseModel):
 DraftTargetState = Literal["none", "waiting", "unknown"]
 
 
-class CodeDraftTargetsInput(ReplyResume, PerItemInput):
+class CodeDraftTargetsInput(ReplyResume, PerItemInput, AudienceInput):
     """The scopes Explore offers to draft for the file a person views."""
 
     org: str = Field(
@@ -191,7 +192,7 @@ class DraftTarget(BaseModel):
     command: str
 
 
-class CodeDraftTargetsOutput(BaseModel):
+class CodeDraftTargetsOutput(AudienceEcho):
     # The repository, owner/name.
     repo: str
     # Its trunk code namespace, where the dashboard drafts.

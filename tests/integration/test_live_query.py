@@ -4,9 +4,9 @@ the test's own server, through the real HTTP router in this process: calls answe
 request order with their rows; a value is a bound parameter that matches only itself and
 runs the same statement shape; every statement is tagged in the target's query log with
 the request, and one request id sent twice at once runs statements of distinct ids; a
-refused parameter sends nothing; a source error, even after rows, answers fixed words; a
-call past its deadline is cut; and targets that never answer hold no thread Loom's own
-ClickHouse reads need."""
+refused parameter, or a call for an audience, sends nothing; a source error, even after
+rows, answers fixed words; a call past its deadline is cut; and targets that never answer
+hold no thread Loom's own ClickHouse reads need."""
 
 from __future__ import annotations
 
@@ -352,6 +352,21 @@ async def test_live_query_out_of_reach_answers_as_missing(
     assert hidden["rewrite"]["operations"] == missing["rewrite"]["operations"] == []
     assert hidden["rewrite"]["text"] == "No operation analytics/events/event that you can read."
     assert "events answered" not in json.dumps(out)
+
+
+async def test_live_query_for_an_audience_is_refused_before_any_statement(
+    served: Any, live_targets: LiveTargets, mint_test_token: Any
+) -> None:
+    """A live read cannot yet keep its rows to an audience: a call that names one is
+    refused 403 `audience_unsupported`, and the target runs no statement for it."""
+    org, viewer, user = await _source(served, mint_test_token, live_targets)
+    call = {"op": "analytics/events/event", "params": {"id": 1}, "id": "a"}
+    refused = await post(
+        served, viewer, "live.query", {"org": org, "calls": [call], "audience": "everyone"}
+    )
+    assert refused.status_code == 403, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "audience_unsupported"
+    assert _logged(live_targets, user["login"]) == []
 
 
 @dataclass

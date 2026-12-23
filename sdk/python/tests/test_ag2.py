@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _toolset_fake import LISTING, REPLY, loaded_toolset
 from ag2 import Agent as AG2Agent
 from ag2 import Middleware
 from ag2.assembly import AssemblerMiddleware
@@ -88,6 +89,21 @@ def test_every_verb_is_a_function_tool_with_looms_schema() -> None:
     for t, spec in zip(tools, LOOM_TOOL_SPECS, strict=True):
         assert t.schema.function.description == spec["description"]
         assert t.schema.function.parameters == spec["parameters"]
+
+
+def test_a_loaded_toolset_helper_serves_its_listed_tools() -> None:
+    agent, helper, calls = loaded_toolset()
+    tools = loom_tools(agent, tools=helper)
+    assert [t.name for t in tools] == [t["name"] for t in LISTING]
+    assert tools[0].schema.function.parameters == LISTING[0]["inputSchema"]
+    search = ToolCallEvent(name="loom_search", arguments=json.dumps({"query": "q"}))
+    config = TrackingConfig(TestConfig(search, "Done."))
+    reply = asyncio.run(AG2Agent("assistant", config=config, tools=tools).ask("Search."))
+    assert asyncio.run(reply.content()) == "Done."
+    # A search names no namespace: the server reads the caller's home and own namespaces.
+    assert calls == [{"name": "loom_search", "arguments": {"query": "q"}}]
+    (result,) = [m for m in config.calls[-1].messages if isinstance(m, ToolResultEvent)]
+    assert REPLY in str(result.result)
 
 
 def test_only_keeps_a_subset() -> None:

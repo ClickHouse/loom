@@ -11,6 +11,7 @@ import {
   formatMcpConfig,
   isClientId,
   pluginInstallLines,
+  setToolset,
   withToolset,
   type ClientId,
 } from "./clients";
@@ -30,6 +31,25 @@ describe("withToolset", () => {
   });
   it("leaves a URL that already names a toolset alone", () => {
     expect(withToolset(`${URL}?toolset=core`, "coding")).toBe(`${URL}?toolset=core`);
+  });
+});
+
+describe("setToolset", () => {
+  it("names the toolset on a bare URL and after a query", () => {
+    expect(setToolset(URL, "context")).toBe(`${URL}?toolset=context`);
+    expect(setToolset(`${URL}?a=1`, "coding+context")).toBe(`${URL}?a=1&toolset=coding+context`);
+  });
+  it("replaces every toolset the URL names where the first stood, keeping the rest", () => {
+    expect(setToolset(`${URL}?toolset=core&schema_profile=plugin`, "context")).toBe(
+      `${URL}?toolset=context&schema_profile=plugin`,
+    );
+    expect(setToolset(`${URL}?a=1&toolset=core&toolset=tracker`, "context")).toBe(`${URL}?a=1&toolset=context`);
+    expect(setToolset(`${URL}?mytoolset=x`, "context")).toBe(`${URL}?mytoolset=x&toolset=context`);
+  });
+  it("names none for the client default", () => {
+    expect(setToolset(`${URL}?toolset=core&schema_profile=plugin`, "")).toBe(`${URL}?schema_profile=plugin`);
+    expect(setToolset(`${URL}?toolset=core`, "")).toBe(URL);
+    expect(setToolset(URL, "")).toBe(URL);
   });
 });
 

@@ -237,6 +237,21 @@ async def test_an_update_of_an_unknown_namespace_is_refused(plane: Any) -> None:
         )
 
 
+async def test_a_rotated_token_the_remote_refuses_answers_with_its_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the refusal names the exception's kind in place of the sentence a
+    maintainer can act on, which an add with the same token answers."""
+
+    async def _refused(*_a: Any, **_k: Any) -> str:
+        raise ValueError("acme/widgets has no branch named 'main'")
+
+    monkeypatch.setattr(reg, "remote_has_branch", _refused)
+    with pytest.raises(ValidationError, match="has no branch named 'main'") as refused:
+        await admin._check_token(reg.row_to_config(_row()), "second-token")
+    assert refused.value.to_detail()["code"] == "REMOTE_REFUSED"
+
+
 async def test_a_rotated_token_is_read_against_the_remote_through_the_real_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

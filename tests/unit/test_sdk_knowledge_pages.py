@@ -346,3 +346,18 @@ def test_get_many_keeps_the_fresh_read_of_a_paged_items_first_page() -> None:
         lambda a: a.knowledge.get_many([{"source_uri": "a.md"}], fresh=True),
     )
     assert out["items"][0]["fresh_unavailable"] == "no_binding" and "fresh" not in out["items"][0]
+
+
+def test_get_many_with_links_raises_when_the_server_walks_no_graph() -> None:
+    """A server that reads several items without walking their links names `links` in
+    `ignored_args`: `get_many` raises `NotAppliedError` naming it; a server that walks
+    answers the graph."""
+    walked = {**_items_answer([_item("a.md", "A")]), "graph": {"nodes": [], "edges": []}}
+    out, sent = _run(
+        [walked], lambda a: a.knowledge.get_many([{"source_uri": "a.md"}], links={"depth": 2})
+    )
+    assert out["graph"] == walked["graph"] and sent[0][1]["links"] == {"depth": 2}
+    ignored = {**_items_answer([_item("a.md", "A")]), "ignored_args": ["links"]}
+    with pytest.raises(NotAppliedError) as caught:
+        _run([ignored], lambda a: a.knowledge.get_many([{"source_uri": "a.md"}], links={}))
+    assert caught.value.fields == ("links",)

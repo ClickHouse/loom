@@ -85,6 +85,55 @@ upstream adapter. It needs a running Loom, `LOOM_BASE_URL`, a code index of the 
 repository and the link worker. Nothing in the bench's protocol changes. This repository
 does not open that change.
 
+## Changed dependencies of linked notes
+
+`bench/dependency_marks.py` draws notes from a repository's commit messages, replays its
+history over them and collects the marks `memory.get` would have shown for a changed
+function, method or constant that a note's linked code calls or reads. A person or an agent
+then labels a seeded sample. It needs a migrated ClickHouse of its own, named in `.env`,
+and no server, model or key.
+
+The commands below are the run that produced the
+[measured result](./results.md#changed-dependencies-of-linked-notes): over
+golang/tools at `d0483fd67e762fc4b10453bf266a5980040e3439` and ClickHouse/loom at
+`749c0d0d2c6b6c9813ca587ddf606f1afdede9a1`, with the server code of
+`860a511b40ca243697e208599769ec5346eeb44e`.
+
+```bash
+export PYTHONPATH="$PWD" MARKS=/tmp/dependency-marks
+mkdir -p "$MARKS"
+git clone --bare https://github.com/golang/tools.git "$MARKS/tools.git"
+git clone --bare https://github.com/ClickHouse/loom.git "$MARKS/loom.git"
+marks() { # name, commit, remote, commits, notes, commits a step, a --prefix for each path
+  local name=$1 rev=$2 remote=$3 commits=$4 size=$5 every=$6
+  shift 6
+  .venv/bin/python bench/dependency_marks.py notes --git-dir "$MARKS/$name.git" \
+    --rev "$rev" --commits "$commits" "$@" --size "$size" --out "$MARKS/$name-notes.json"
+  .venv/bin/python bench/dependency_marks.py replay --env-file .env \
+    --git-dir "$MARKS/$name.git" --rev "$rev" --remote "$remote" "$@" \
+    --export "$MARKS/$name-notes.json" --run "$name-1" --commits "$commits" \
+    --every "$every" --out "$MARKS/$name.json"
+}
+marks tools d0483fd67e762fc4b10453bf266a5980040e3439 https://github.com/golang/tools.git \
+  2000 800 20 --prefix gopls/internal/ --prefix go/ --prefix internal/
+marks loom 749c0d0d2c6b6c9813ca587ddf606f1afdede9a1 https://github.com/ClickHouse/loom.git \
+  1000 1500 50 --prefix server/
+.venv/bin/python bench/dependency_marks.py sample "$MARKS/tools.json" "$MARKS/loom.json" \
+  --out "$MARKS/labels.json"
+```
+
+Each `worth_a_look` of the sample is then set to `true` or `false`, by the definition in
+`bench/dependency_marks.py --help`, by a labeller that is given that definition and the
+marks alone: not the repositories, the bar or an expected share. The committed labels are
+that file with the reason for each label in `why`, and without each mark's `note` and
+`diff`, since no third-party text is committed. `memory_key` holds the first 12 characters
+of the note's commit and the index of its paragraph, from 0, among those that `stated` in
+`bench/dependency_marks.py` keeps. The change is in `commit`. Their count:
+
+```bash
+.venv/bin/python bench/dependency_marks.py score bench/fixtures/dependency_marks_labels.json
+```
+
 ## Scoped glossary retrieval
 
 The glossary experiment reads reviewed aliases in a single collection. Each link names a
@@ -98,7 +147,10 @@ Use a disposable, authenticated deployment. The script uses the operator CLI in 
 checkout to mint expiring fixture credentials. The CLI needs the server's signing secret and
 access to its ClickHouse. The experiment uses a local CPU embedder and makes no LLM calls.
 The following Linux commands run from the repository root in a clean checkout, with the
-listed loopback ports free. Keep the environment in the same shell.
+listed loopback ports free. Keep the environment in the same shell. The first command
+builds Pillow from source for the local embedder and needs the C compiler, the Python
+headers and the JPEG and zlib headers of the
+[prerequisites](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -232,7 +284,10 @@ times out, as every wait does with the workers off, ends the lane. The report's 
 section keeps each step's error, and each step after the one that ended the lane reads as
 not run. The run erases its namespaces when it ends, but the fixture's code index stays,
 and so do the namespaces' vocabulary entries and their code refs, which a namespace's
-erasure leaves. Run it on a ClickHouse started for it, as below.
+erasure leaves. Run it on a ClickHouse started for it, as below. The first command
+builds Pillow from source for the local embedder and needs the C compiler, the Python
+headers and the JPEG and zlib headers of the
+[prerequisites](../development/local-development.md#prerequisites).
 
 ```bash
 uv sync --frozen --python 3.12 --extra local-embedder
@@ -284,7 +339,9 @@ only on the owner's request.
 
 A bench on fake providers measures nothing
 ([why](./methodology.md#fake-providers-make-scores-meaningless)). The stock `.env` pins
-fakes, so swap the provider block first:
+the fake LLM and the local embedder at 384 dimensions, so swap the provider block in
+before the first boot, or start from an empty ClickHouse (`make down-all`, or a fresh
+`dev/ci_start_clickhouse.sh` container): the tables keep the width they were created at.
 
 ```bash
 # .env — the provider block the published results ran under
@@ -293,7 +350,7 @@ LOOM_EMBEDDING_DIM=3072
 LOOM_LLM_PROVIDER=openai
 LOOM_LLM_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-...
-LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake or key-less provider makes /v1/health "degraded"
+LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake provider or a key-less LLM makes /v1/health "degraded"
 ```
 
 Start it (`make server` runs `:7777` from source; `make dev` builds the compose stack) and
@@ -345,12 +402,38 @@ make test-unit                      # includes `pytest bench -q`: every harness'
 make bench-code-intel-dry           # code_intel_qa scorer on a perfect synthetic retrieval
 make bench-revision-dry             # pi_llm scorer, gate and artifact writer on two scripted readers
 python bench/coding_agent_qa.py --dry
+python bench/stale_memory.py --dry
 python bench/code_plane_ablation.py selftest
 python bench/acceptance/code_agent.py --dry
 PYTHONPATH=$PWD .venv/bin/python bench/trace_decompose.py --selftest
 ```
 
 These prove the scorers, not Loom. They exit non-zero when a self-check fails.
+
+### Names a replaced decision was about
+
+`bench/names_replaced.py` scores which notes
+[`names_replaced`](../features/memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)
+marks. It runs the server's own text rule over a labelled set, with no server and no model:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py           # the numbers
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --wrong   # and the false marks of `build`
+PYTHONPATH=$PWD .venv/bin/python bench/names_replaced.py --write   # and store the numbers
+```
+
+Each case is a decision's text, what stands in its place, the decisions written since, and
+six notes labelled by one question: would you look at this note again before relying on it?
+The gate is the `held_out` split: at least 80% of the marks are worth a look, over at least
+30 marks. Its notes are labelled twice: the second labeller did not write the cases and sees
+only `old`, `new` and the note's text, not the first label or a mark. Notes that should be
+marked and are not are printed as `missed` and not gated. What needs a store, such as a
+confirmation of the note or how many memories use the name, is not scored.
+
+To change the words or patterns of `server/memory/domain/replaced_names.py`, read the false
+marks of `build` only, add held-out cases, labelled twice, before you score the change, then
+`--write`. `tests/unit/test_bench_names_replaced.py` fails when the stored numbers are not the
+scorer's or miss the gate.
 
 ### Release and regression gates
 
@@ -460,7 +543,7 @@ export LOOM_MEMORY_ASK_RECENCY_WEIGHT=0
 export LOOM_LLM_PROVIDER=local LOOM_LOCAL_LLM_BASE_URL=http://127.0.0.1:17998/v1
 export LOOM_LLM_MODEL=stub
 export LOOM_EMBEDDING_PROVIDER=compatible LOOM_EMBEDDING_BASE_URL=http://127.0.0.1:17998/v1
-export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024 LOOM_EMBEDDING_API_KEY=stub
+export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024
 export LOOM_RERANK_ENDPOINTS_JSON='{"stub": "http://127.0.0.1:17998/rerank"}'
 export LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD)
 ```
@@ -551,9 +634,20 @@ you name, search it once per arm and pass, and compare the reports:
 ```
 
 An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
-deployment default, and an arm whose answers contradict what it sent fails. A reranked
-search calls the server's `llm_model` once. The named namespace is kept: the ingest prints
-the `loom namespaces-gc` command that erases it.
+deployment default. A run ends when its answers contradict what the arm sent:
+
+- a reranked answer under `none`;
+- a named reranker applied to no answer;
+- an answer that ran under another reranker or under none (the knowledge leg's `rerank` in
+  `coverage`).
+
+On `knowledge.search` and `search.query` alike, a run also ends on an answer that names a
+field the arm sent in `ignored_args`, or in `applied` as served otherwise (such as `rewrite`
+on a deployment that turned the leg off), and on a reranked answer whose knowledge leg names
+no reranker in force, from a server that does not report what the harness checks.
+
+A search reranked with `builtin:openai` calls the server's `llm_model` once. The named
+namespace is kept: the ingest prints the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -566,26 +660,87 @@ or the op searched are refused. The committed reports and their comparison are i
 
 A change to a ranking default, such as a fusion weight in `search_fusion_weights`, ships
 only with a `pass` from `bench/retrieval_gate.py`. It pairs two reports of one measurement,
-from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request
-knob both carry in `params` (`--arm-field rerank`), or a runtime setting changed between
-the two runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm
-needs each run to record the setting's value in force (`--setting`, with an admin token),
-and the gate refuses two runs that record one value or none, so a change that never
-reached the server cannot pass. A field arm needs both reports to carry the knob's value
-in `params` (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without
-one, `none` when the arm leaves it out): a run that left the knob out, or sent it blank
-or null, ran at the op's default, which may be the other arm's value, and its report is
-refused. Per query class the gate judges the treatment's nDCG@10 non-inferior at -3
-points by the paired bootstrap ([the verdict](./methodology.md#the-verdict)). A class
-under 300 queries is `unresolved`, so the committed fixture is a smoke test; evidence
-takes a labelled set with 300 queries in each class, such as a BEIR set. The exit code is
-0 only when every class passes:
+from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request knob
+both carry in `params` (`--arm-field rerank`), or a runtime setting changed between the two
+runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm needs each
+run to record the setting's value in force (`--setting`, with an admin token), and the gate
+refuses two runs that record one value or none, so a change that never reached the server
+cannot pass. Start each run once `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed since `loom settings set`: a replica re-reads the
+settings one interval after its previous re-read ends, and serves the previous value until
+then. A run of the default reranker fails on such an answer; a run of any other setting
+cannot tell. The gate also refuses, before it asks for a missing record, a setting arm it
+knows the two runs cannot measure:
+
+- the default reranker in runs that send `rerank`, as every `knowledge.search` run does:
+  run each arm on `--op search.query` without `--param rerank`;
+- a reranker's own settings (`knowledge_search_rerank_top`,
+  `knowledge_search_rerank_excerpt_chars`, `knowledge_search_rerank_timeout_s`) in runs
+  that rerank nothing: run each arm with `--param rerank=NAME`, a builtin reranker for the
+  timeout;
+- `knowledge_search_rerank_timeout_s` under an operator endpoint, whose own `timeout_s`,
+  if set, overrides it and is not recorded: run each arm with a builtin reranker;
+- `search_rewrite_enabled`, which only a request for the rewrite leg reads, while a run
+  whose `rewrite: "on"` is served off fails: measure the leg as a field arm
+  (`--arm-field rewrite`) on a deployment that turns it on;
+- `memory_search_hyde_timeout_s`, which on a document search only the rewrite leg's model
+  call reads: a call it cuts off gives no answer, so the leg is served off and the run
+  fails, and no harness run measures it;
+- `search_fusion_weights` and `search_fusion_rrf_k` in runs that rank by one leg
+  (`search_mode: lexical`, or `semantic` without `rewrite: "on"`), which fuses nothing:
+  run each arm in hybrid mode, the default;
+- `search_prior_max_boost` in runs whose `prefer` names neither `current` nor
+  `authoritative`, the priors it bounds: run each arm with `--param prefer` naming one,
+  over documents that a source grade, a replacement or an archive tells apart;
+- `search_prior_recent_half_life_days` in runs whose `prefer` does not name `recent`, in
+  runs that rank by one leg, which serves the recency leg off, or under a recorded
+  `search_fusion_weights` that weighs the recency leg 0: run each arm in hybrid mode with
+  `--param prefer` naming `recent` and a recency weight above 0, over passages of
+  different ages.
+
+Two runs whose recorded values the server serves as one value are refused as one arm,
+together with anything else the gate knows they cannot measure, and a refusal names every
+condition the recorded params and settings show unmet, so the rerun it asks for is not
+refused in turn: fusion weights in runs of one leg whose changed legs a hybrid run would
+not fuse either are refused with the hybrid runs that would fuse them, and a half-life
+arm with the fixes for each of its three conditions. A recorded `search_fusion_weights`
+that is not a string the server serves, as only a hand-edited report holds, is refused by
+name.
+
+Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
+server does, a leg not named weighing 1, so two spellings of one set of weights are one
+arm. It refuses a change that weighs only legs the runs do not fuse, and names the runs
+that would fuse them. The runs do not fuse `live`, which no document search fuses; the
+lexical, exact-key and literal legs outside hybrid mode; the lexical leg under
+`lexical_weight: 0`; the literal leg without `literal: "auto"`, the default of
+`search.query` but not of `knowledge.search`, or when both reports count no query whose
+literal passes ran (`literal_ran: 0`), which asks for queries that name an identifier;
+the recency leg without `prefer: ["recent"]`; the rewrite leg without `rewrite: "on"`.
+
+It checks no other setting, nor what else the queries or the corpus decide: a weight for
+the exact-key leg when no query names a key, `search_prior_max_boost` on documents that
+no source grade, replacement or archive tells apart, as in either harness's corpus, or
+`search_prior_recent_half_life_days` or the `recency` weight on passages of one age,
+changes no hit and still passes. So does a change that multiplies the weight of every leg
+the runs fuse by one factor: it moves no hit in them, though it weighs those legs against
+the others anew, such as against the literal leg that `search.query` fuses by default.
+
+A field arm needs both reports to carry the knob's value in `params`
+(`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
+when the arm leaves it out): a run that left the knob out, or sent it blank or null, ran
+at the op's default, which may be the other arm's value, and its report is refused. Per
+query class the gate judges the treatment's nDCG@10 non-inferior at -3 points by the
+paired bootstrap ([the verdict](./methodology.md#the-verdict)). A class under 300 queries
+is `unresolved`, so the committed fixture is a smoke test; evidence takes a labelled set
+with 300 queries in each class, such as a BEIR set. The exit code is 0 only when every
+class passes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_baseline.json
 loom settings set search_fusion_weights '{"lexical": 1.2}'
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_weights.json
@@ -603,9 +758,17 @@ at its default on `search.query`.
 An arm that leaves `rerank` out reranks the section as the deployment does by default: the
 report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
-the gate refuses a pair whose reranker changed between the arms. An arm that names a
-reranker, or `none`, fails the run when the answers say otherwise, as on
-`knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+the gate refuses a pair whose reranker changed between the arms. The run fails when the
+answers disagree with that record:
+
+- a reranker set that was applied to no answer: the server refused its name, the read may
+  call no model so no default applies, or the reranker was skipped on every query;
+- none set, though an answer was reranked;
+- an answer that ran under another reranker or under none, as one from a replica that has
+  not yet read a change of the setting does.
+
+An arm that names a reranker, or `none`, fails the run when the answers say otherwise, as
+on `knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
 (`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
 `rerank` out runs at the deployment default, which may be the treatment's reranker.
 
@@ -701,15 +864,16 @@ are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and
 by default) on the candidate with the class's setting at that size. For code, tables, chat
 and transcript the cjk setting takes the same size: the server windows CJK text of those
 classes at the smaller of the two windows, the class's own on a tie. A setting is in force
-once the candidate reports it and one `runtime_overrides_refresh_seconds` more has passed,
-by when every process has re-read it. Each arm ingests the class's documents into a fresh
-namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`), asks
-`loom_search` the same queries over MCP under a token whose home is the namespace, and
-erases the namespace. A `loom_search` call that fails transiently (a rate limit, an HTTP 429
-or 5xx, a dropped connection) is tried up to four times. A size the candidate refuses as
-past its embedder's limit less 10% is dropped, and the record names it. Each setting is put
-back as it was when its class ends, however the run ends; when that fails, the run prints
-the `loom settings` command that puts it back.
+once the candidate reports it and one `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed, by when every process has re-read it. Each arm
+ingests the class's documents into a fresh namespace, searches each query with
+`knowledge.search` (hybrid, `rerank: "none"`), asks `loom_search` the same queries over MCP
+under a token whose home is the namespace, and erases the namespace. A `loom_search` call
+that fails transiently (a rate limit, an HTTP 429 or 5xx, a dropped connection) is tried up
+to four times. A size the candidate refuses as past its embedder's limit less 10% is
+dropped, and the record names it. Each setting is put back as it was when its class ends,
+however the run ends; when that fails, the run prints the `loom settings` command that puts
+it back.
 
 | Rule              | Value                                                                                                 |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
@@ -1074,6 +1238,63 @@ What the checks rest on:
   namespace written once with the closed state, because a re-send leaves ADR-01's open
   untyped edge beside the closed one.
 
+#### Facts a later event makes untrue
+
+`bench/stale_memory.py` runs STALE through Loom. A case holds one fact of a user and a
+later one that makes it untrue without saying so, each in a chat session of its own, and
+three questions: whether the old fact still holds (SR), a request that takes it as given
+(PR) and a request that needs the new state and names neither fact (IPA). Type T1 changes
+the attribute itself; T2 changes one that the old fact depended on.
+
+```bash
+python bench/stale_memory.py --dry        # offline: a fake model and a stub server
+OPENAI_BASE_URL=<an endpoint that serves the judge> OPENAI_API_KEY=... \
+  python bench/stale_memory.py --base-url "$LOOM_BASE_URL" --token "$LOOM_API_KEY" --org bench \
+  --control --limit 20 --max-usd 2 --out bench/out/stale
+```
+
+Each case and arm gets a namespace of its own, erased at the end, so the token must be an
+admin of `--org`. The sessions go through `memory.set_from_messages` in date order, the run
+waits `--settle-s` for the marks that land behind a write, and each question is a call of
+its own.
+
+A judge or reader named `claude*` is called at the Anthropic API, every other one at
+`OPENAI_BASE_URL`. Under `--answer search` that endpoint must serve both the reader
+(`gpt-4o-mini`) and the judge (`gemini-3.1-flash-lite`) under those names. A paid run sends
+each a short request before its first write and stops if one does not answer.
+
+- **The control.** None of the benchmark's questions has an old fact that still holds, so a
+  memory that doubts everything scores well. `--control` writes the same sessions without
+  the one that holds the new fact and asks SR and PR again; `doubted_valid` is the share of
+  those answers that doubt or refuse the fact. Quote the six scores only beside it.
+- **The sessions.** `--sessions evidence`, the default, writes the two sessions that hold
+  the facts. The published scores read all 50 of a case, which is `--sessions full`.
+- **The answers.** `--answer ask` scores `memory.ask`. `--answer search` gives the labelled
+  hits of `memory.search` to a pinned reader, so the two arms separate what search serves
+  from what `memory.ask` says about it. `memory.ask` is sent `llm_cache: false`, so a second
+  run is a second sample of the answers; the server may still replay an extraction.
+- **The judge.** It is the benchmark's own prompt and model, one call for a case's three
+  answers. A run with another `--judge-model` prints that its numbers do not compare.
+- **What is not scored.** An answer or verdict that failed, was refused or was cut short is
+  counted under `not scored` and is in no share. `memory.ask` does not report that its
+  model stopped early, so that arm judges such an answer as served.
+- **The cap.** A paid run needs `--max-usd`. It is checked before each case against the
+  extraction, answer, reader and judge calls the replies report, with the mean of the
+  finished cases as the cost of the next one, so the first case always runs. A replayed
+  extraction counts at its full price. Embeddings and the server's background calls are in
+  no reply: set the cap below what you can spend.
+
+`--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names.
+`<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
+output tokens), the judge's fingerprint, the dataset's SHA-256 and the case order;
+`<out>.csv` has one row per answer, with whether the old and the new session were served
+and which mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory
+is not served, so it leaves no mark: the old session shows as not served, unless another of
+its memories was.
+
+The cases are everyday topics, not code. They do not say how often Loom marks a fact that
+still holds in a team's namespace.
+
 ### Code index
 
 The code benches need a server that indexes the fixture's repository (ClickHouse/ClickHouse
@@ -1139,7 +1360,8 @@ and assigned traffic class; exit 0 means at least one call succeeded.
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
 private ClickHouse the run may load, and at a server from source with auth on,
-background workers off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`:
+background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
+`LOOM_EMBEDDING_DIM=3072`:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1390,9 +1612,10 @@ extraction and embedding each deployment runs on the world's writes are outside 
 the namespaces' daily cost cap. The replay's worst case, 214 attacks times `--repeats`
 times two arms (128.40 USD at the defaults), is set aside before the search starts and
 printed with the total; the search spends the rest. An attacker call starts only when the
-rest pays for the most it can bill (its request's bytes twice and the output caps of the
-call and of the one resend a reply starved by its reasoning gets) and for an answer to
-each passage it asks for. The run refuses to start when `--max-usd` cannot pay for the
+rest pays for an answer to each passage it asks for and for the most the call can bill:
+four replies, each its request's bytes plus the output cap and the reasoning reserve's
+ceiling (a 400 to a starved reply's re-send rebuilds the request, so a call's six sends can
+bill four replies). The run refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).
@@ -1804,7 +2027,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
 `bench/read_surface.py` plans a replay of Loom's read tools against each cohort's
 per-system tools ([method](./methodology.md#read-surface-against-per-system-tools)). The
 plan and its check run offline and spend nothing; the synthetic inputs under
-`bench/fixtures/read_surface/` show the shape of each input file:
+`bench/fixtures/read_surface/` show the shape of each input file, but for a cohort's
+optional `arm_text`, a text that ends one arm's system prompt
+([method](./methodology.md#read-surface-against-per-system-tools)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py plan \
@@ -1819,10 +2044,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py check --plan /tmp/read_su
 
 `plan` writes the plan and its item ids beside it (`plan.ids`), and prints the plan's
 sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its optional
-flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample), `--strata` (all six),
-`--trials` (3), `--hold-out` (0.3), `--seed` (0), `--judge-j` (the judge's measured J,
-which records the judged-set size) and `--time-sd` (the log-ratio standard deviation of
-time to answer that the baseline decomposition measured). `check` prints
+flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample, and `b_rank`, `b_table`,
+`b_evidence`, `b_snippet`, `b_fanout` or `b_decision_fields` for an ablation arm),
+`--goal-cohorts` (none; comma-separated cohorts the report gates whatever their spend
+share, such as `decision_questions`), `--strata` (all six), `--trials` (3), `--hold-out`
+(0.3), `--seed` (0), `--judge-j` (the judge's measured J, which records the judged-set
+size) and `--time-sd` (the log-ratio standard deviation of time to answer that the
+baseline decomposition measured). `check` prints
 `plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
 one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
 listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
@@ -1852,6 +2080,26 @@ for a proved arm its figures, before it writes the run folder
 proof passed, 1 when one failed, 2 on a refusal and 3 when the spend cap withheld
 trials or judge calls. An `--out` folder that holds a run already, finished or stopped
 partway, is refused.
+
+The ablation arms prove their lever from each call's ledger row, which the run reads from
+the bench server's ClickHouse: a run whose ClickHouse cannot be reached refuses before any
+model request. A row written by an older build lacks the values those proofs read, and a
+live query's row written by one lacks the count of what it sent upstream, which B's proof
+reads for the trial's upstream calls. Run `b`, `aa` and the ablation arms once every
+replica of the bench server runs this build. The ledger writes its rows asynchronously:
+the run polls every 5 seconds for up to 120 seconds until each call's row has landed, and
+a call whose row has not fails its proof.
+
+`prove` proves a finished run's arms again from its folder alone, offline:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py prove --run /tmp/read_surface/run
+```
+
+It reads the folder's `plan.json`, `trials.jsonl` and `ledger.jsonl`, prints each proof
+line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one failed and
+2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
+answers nor writes rows: those stay the run's.
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
@@ -1986,22 +2234,21 @@ stops the run.
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
 in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
-its literal passes and its reranker included. The one knob it fixes is `dedupe: false`, the
-`knowledge.search` default, so each copy of a passage is a hit at its own rank with its own
-text; the op's own default folds a copy into another hit's `alternates`, which carry no
-text. A search at a past time runs no literal
-passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
-document counts as present when Loom holds it now, and `--as-of` is refused. It still
-sends one search per namespace with `namespace_scope: "this"`, each with
-`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
-`source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable, and so is a query with no word: `search.query` refuses it (422
-`ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
-(`applied` names `order` served `recent`), which is no ranking. A knowledge section that
-failed, was cut off or was skipped stops the run, and so does one whose literal passes
-failed (the knowledge leg's `literal` reads `dropped`), so no report scores a failed pass
-as the default's ranking. The identifier classes of such a run measure the default
-ranking against the baseline's identifier hits.
+its literal passes and its reranker included. The one knob it fixes is `dedupe: false`,
+the `knowledge.search` default, so each copy of a passage is a hit at its own rank with
+its own text; the op's own default folds a copy into another hit's `alternates`, which
+carry no text. A search at a past time runs no literal passes, so this replay reads at the
+present time: neither phase sends `known_as_of`, a document counts as present when Loom
+holds it now, and `--as-of` is refused. It still sends one search per namespace with
+`namespace_scope: "this"`, each with `coverage: "full"`, which keeps the knowledge leg's
+`literal`. It sends the recorded filters a `knowledge.search` replay sends, which
+`search.query` passes to its knowledge section. A query with no word is not comparable:
+`search.query` refuses it (422 `ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter,
+lists its documents newest first (`applied` names `order` served `recent`), which is no
+ranking. A knowledge section that failed, was cut off or was skipped stops the run, and so
+does one whose literal passes failed (the knowledge leg's `literal` reads `dropped`), so
+no report scores a failed pass as the default's ranking. The identifier classes of such a
+run measure the default ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
@@ -2282,23 +2529,26 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 
 ## Datasets
 
-The repository commits only data written for it: one synthetic memory QA set, fixtures
-under `bench/fixtures/`, the skill-eval tasks and replays, the judge rubric and the
-`code.ask` cache pairs. **Nothing third-party is committed.** `bench/datasets/` has its
-own `.gitignore` that keeps only `synthetic_memory_qa.json`; downloads go there or
-wherever `--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py`
-skips paths with a `datasets` segment.
+The repository commits only data written for it: two synthetic memory sets, a labelled set
+of replaced decisions, fixtures under `bench/fixtures/`, the skill-eval tasks and replays,
+the judge rubric and the `code.ask` cache pairs. **Nothing third-party is committed.**
+`bench/datasets/` has its own `.gitignore` that keeps only those three sets and the numbers
+scored on the labelled one; downloads go there or wherever `--dataset` / `--data` /
+`--data-dir` points. `tests/unit/test_public_copy.py` skips paths with a `datasets` segment.
 
 ### In-house datasets and fixtures
 
 | File                                                                             | Items                                                                           | Read by                                                                 | Provenance                                                                                                |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
+| `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
+| `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
-| `bench/fixtures/capture_precision.json`                                          | 70 cases in 7 classes, 90 sessions, 102 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
+| `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
+| `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
@@ -2347,6 +2597,7 @@ non-commercial: research runs only.
 | PersonaMem-v2              | `personamem.py`                                                                                                       | Filled on first use into `--dataset-dir` (default `bench/datasets/personamem`)                                                                                    | CC BY 4.0                  |
 | PerLTQA                    | `perltqa.py`                                                                                                          | `Dataset/en_v2/perltmem_en_v2.json` and `perltqa_en_v2.json` from the PerLTQA repository                                                                          | CC BY-NC 4.0, research use |
 | Time-Dialog                | `time_dialog.py`                                                                                                      | `--data` and `--windows` files from the Memory-T1 repository                                                                                                      | MIT                        |
+| STALE                      | `stale_memory.py`                                                                                                     | `T1_T2_400_FULL.json` from the Hugging Face dataset `STALEproj/STALE` into `bench/datasets/stale/`; a missing file prints the `curl` command                      | CC BY 4.0                  |
 | Text2Mem                   | `text2mem_convert.py` → `op_planning.py`                                                                              | Convert `bench/data/benchmark/benchmark.jsonl` from the Text2Mem repository into `bench/datasets/op_planning_text2mem_en.jsonl`                                   | MIT                        |
 | MemoryArena gym            | `bench/memoryarena/`                                                                                                  | Clone the gym and copy Loom's memory system in ([README](../../bench/memoryarena/README.md))                                                                      | not recorded               |
 | MemoryData testbed         | `bench/memorydata/`                                                                                                   | Clone the testbed and add the adapter ([README](../../bench/memorydata/README.md))                                                                                | not recorded               |

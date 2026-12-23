@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 
 from server.core import org_registry, pg
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.memory.domain.excerpt import ESCAPED_TEXT_RE2
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.repair_walk import Key, KeySlice, key_of
 from server.memory.store.key_slices import slice_where
@@ -18,6 +19,7 @@ from server.memory.store.rows import (
     MemoryRow,
     _hydrate,
     identity_key,
+    key_in_namespace,
     next_version,
 )
 from server.memory.store.sql import (
@@ -298,7 +300,7 @@ async def _stub_rows(
                mentioned_at, source_resource_id, status, confidence,
                memory_key_embedding, memory_key_embedding_dim,
                source_class, verified, conflict_checked_at, content_sha256,
-               version
+               label_set_id, reach_removed, version
         FROM loom.memory_embeddings FINAL
         WHERE (org, namespace, agent, user_id, session_id, scope,
                embedding_model, memory_key)
@@ -350,6 +352,9 @@ EMBEDDING_MIRROR: dict[str, str] = {
             "confidence",
             "source_class",
             "invalid_at",
+            # The row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
+            "label_set_id",
+            "reach_removed",
         )
     },
     "verified": f"toUInt8({attested_sql('m.')})",
@@ -363,7 +368,7 @@ _EMBEDDING_MIRROR_COLUMNS = ", ".join(
 
 class ReindexPosition(NamedTuple):
     """Where a memory.reindex page ended, in its order: created_at (epoch seconds), then
-    the identity tuple."""
+    the identity tuple. A position of the walk's second part has `at` `DOCUMENT_WALK`."""
 
     at: int
     agent: str
@@ -383,6 +388,29 @@ class ReindexPosition(NamedTuple):
         )
 
 
+# The `at` of a position in memory.reindex's second part, over the search documents that
+# hold an escape: below every memory's creation, so a build that walks memories alone reads
+# none below it and ends the walk.
+DOCUMENT_WALK = -1
+# not a setting: the vectors, in key order, one call of memory.reindex's second part reads
+# the excerpts of; the caller's `limit` bounds what a call re-embeds. A call of this size
+# reads tens of MB whatever the namespace holds (docs/operations/maintenance.md).
+_DOCUMENT_WINDOW = 50_000
+
+# A vector's identity after a position's (`{agent}`, `{user}`, `{session}`, `{key}`) and
+# at or before an end's (`{end_agent}`, ...), in the walk's key order. Spelled out column
+# by column so that the primary index (org, namespace, agent, user_id, session_id, scope,
+# embedding_model, memory_key) skips the granules outside: it does not read a tuple
+# comparison of these four columns.
+_AFTER = """(agent > {agent:String} OR (agent = {agent:String} AND (user_id > {user:String}
+              OR (user_id = {user:String} AND (session_id > {session:String}
+              OR (session_id = {session:String} AND memory_key > {key:String}))))))"""
+_UP_TO = """(agent < {end_agent:String} OR (agent = {end_agent:String}
+              AND (user_id < {end_user:String} OR (user_id = {end_user:String}
+              AND (session_id < {end_session:String} OR (session_id = {end_session:String}
+              AND memory_key <= {end_key:String}))))))"""
+
+
 async def find_memories_to_reindex(
     org: str,
     namespace: str,
@@ -393,19 +421,68 @@ async def find_memories_to_reindex(
     after: ReindexPosition | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
-    """memory.reindex's input: the namespace's live memories, newest first, below
-    `after`, as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`) with the epoch
-    seconds of their position (`created_at_s`, `ReindexPosition.of`), and the position
-    of the last one when the page is full (None once the oldest was read). Without
-    `force`, only memories (by the whole identity: one key is often written per user)
-    with no vector under `embedding_model`: no live embedding row of the model (the
-    model is part of the embeddings sort key, so an old-model row coexists with the new
-    one), or only a stub, waiting or marked failed. The rows memory.set never embeds
-    are never returned: a 'high'-sensitivity row stays out of every search leg by having
-    no embedding row, and episodic/profile rows are unsearchable. One statement reads the
-    page whole: under `ORDER BY ... LIMIT` ClickHouse reads `m.value` only for the rows the
-    limit keeps (lazy materialization, on by default for limits up to 10,000), `FINAL` too."""
+    """memory.reindex's input below `after`, a walk in two parts, and the position of the
+    page's last row when the page is full (None once the walk ended). Each row carries
+    the epoch seconds of its position (`created_at_s`, `ReindexPosition.of`).
+
+    1. The namespace's live memories, newest first, as embedding-mirror rows
+       (`_EMBEDDING_MIRROR_COLUMNS`). Without `force`, only memories (by the whole identity:
+       one key is often written per user) with no vector under `embedding_model`: no live
+       embedding row of the model (the model is part of the embeddings sort key, so an
+       old-model row coexists with the new one), or only a stub, waiting or marked failed.
+    2. Then, at `DOCUMENT_WALK`, in key order, the namespace's live vectors of the model
+       whose excerpt holds a non-ASCII character as its JSON escape (`ESCAPED_TEXT_RE2`),
+       which `build_excerpt` reads back: a memory's (only without `force`, which read them
+       all in part 1) as its mirror row, and a shared copy's as its own row
+       (`shared.reindex_copies`), each with that excerpt (`stored_excerpt`). A call reads
+       the excerpts of the next `_DOCUMENT_WINDOW` vectors at most, so a page can be short,
+       or empty, before the walk ends.
+
+    The rows memory.set never embeds are never returned: a 'high'-sensitivity row stays out
+    of every search leg by having no embedding row, and episodic/profile rows are
+    unsearchable. Part 1 reads the page whole in one statement: under `ORDER BY ... LIMIT`
+    ClickHouse reads `m.value` only for the rows the limit keeps (lazy materialization, on
+    by default for limits up to 10,000), `FINAL` too. Part 2 reads the window's last key,
+    then the excerpts of the window, then the rows of the keys they name."""
     ch = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    position: ReindexPosition | None = None
+    if after is None or after.at != DOCUMENT_WALK:
+        rows = await _memories_to_reindex(
+            org, namespace, embedding_model, force=force, limit=limit, after=after, ch=ch
+        )
+        if len(rows) >= limit:
+            position = ReindexPosition.of(rows[-1])
+        after = None
+    if position is None:
+        documents, end = await _escaped_documents(
+            org,
+            namespace,
+            embedding_model,
+            force=force,
+            limit=limit - len(rows),
+            after=after,
+            ch=ch,
+        )
+        if len(documents) >= limit - len(rows):
+            position = ReindexPosition.of(documents[-1])
+        else:
+            position = end
+        rows += await _document_rows(org, namespace, embedding_model, documents, ch=ch)
+    return await _with_versions(org, namespace, embedding_model, rows, ch=ch), position
+
+
+async def _memories_to_reindex(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    *,
+    force: bool,
+    limit: int,
+    after: ReindexPosition | None,
+    ch: _CHClient,
+) -> list[dict[str, Any]]:
+    """Part 1 of `find_memories_to_reindex`: a page of memories below `after`."""
     missing_only = (
         ""
         if force
@@ -425,7 +502,7 @@ async def find_memories_to_reindex(
           AND (toUnixTimestamp(m.created_at), m.agent, m.user_id, m.session_id, m.memory_key)
               < ({at:Int64}, {agent:String}, {user:String}, {session:String}, {key:String})"""
     )
-    rows = await ch.query_all(
+    return await ch.query_all(
         f"""
         SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version,
                toUnixTimestamp(m.created_at) AS created_at_s
@@ -447,19 +524,110 @@ async def find_memories_to_reindex(
             **(after._asdict() if after else {}),
         },
     )
-    if not rows:
-        return [], None
-    position = ReindexPosition.of(rows[-1]) if len(rows) >= limit else None
-    # Each row is written one above the newest of its memory row and its key's rows of
-    # this model (an embedding-only re-emit or a stub tombstone can sit above the
-    # memory row), not at a version drawn after the embed call: a 'high' write that
-    # lands meanwhile fences above it. Keyed reads, a form field of keys each. They can
-    # also see a high write's fence landing after the row read; the reindex re-reads
-    # the heads after its insert for that (`memory.reindex`).
-    keys: list[tuple[str, str, str, str]] = [
-        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        for r in rows
+
+
+async def _escaped_documents(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    *,
+    force: bool,
+    limit: int,
+    after: ReindexPosition | None,
+    ch: _CHClient,
+) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
+    """Part 2 of `find_memories_to_reindex`: the identity, scope and excerpt of the live
+    vectors of the model after `after` whose excerpt holds an escape, in key order,
+    positioned at `DOCUMENT_WALK`, among the next `_DOCUMENT_WINDOW` vectors; and the
+    window's last key, None when the window reaches the namespace's end.
+
+    The window's end is read from the key columns alone, without FINAL and in the table's
+    own order, so ClickHouse stops at it (a key's older rows only shorten the window). The
+    excerpts are read under FINAL with every condition on the sorting key a PREWHERE, the
+    window's bounds included, so only the window's granules are read."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "model": embedding_model,
+        "scopes": ["shared"] if force else ["private", "shared"],
+        **(after._asdict() if after else {}),
+    }
+    above = f"\n          AND {_AFTER}" if after else ""
+    ends = await ch.query_all(
+        f"""
+        SELECT agent, user_id, session_id, memory_key FROM loom.memory_embeddings
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND scope IN {{scopes:Array(String)}} AND embedding_model = {{model:String}}{above}
+        ORDER BY agent, user_id, session_id, scope, embedding_model, memory_key
+        LIMIT 1 OFFSET {{last:UInt32}}
+        """,
+        params={**params, "last": _DOCUMENT_WINDOW - 1},
+    )
+    end = ReindexPosition.of({**ends[0], "created_at_s": DOCUMENT_WALK}) if ends else None
+    up_to = ""
+    if end is not None:
+        up_to = f"\n          AND {_UP_TO}"
+        params |= {f"end_{k}": v for k, v in end._asdict().items() if k != "at"}
+    documents = await ch.query_all(
+        f"""
+        SELECT agent, user_id, session_id, memory_key, toString(scope) AS scope,
+               content_excerpt AS stored_excerpt, {{walk:Int64}} AS created_at_s
+        FROM loom.memory_embeddings FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND scope IN {{scopes:Array(String)}} AND embedding_model = {{model:String}}{above}{up_to}
+        WHERE tombstoned_at IS NULL AND embedding_dim > 0
+          AND match(content_excerpt, {{escaped:String}})
+        ORDER BY agent, user_id, session_id, memory_key
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            **params,
+            "escaped": ESCAPED_TEXT_RE2,
+            "walk": DOCUMENT_WALK,
+            "lim": int(limit),
+        },
+    )
+    return documents, end
+
+
+async def _document_rows(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    documents: list[dict[str, Any]],
+    *,
+    ch: _CHClient,
+) -> list[dict[str, Any]]:
+    """The rows of part 2's `documents`, in their order: a memory's live, embedded head as
+    its mirror row, a live shared copy's vector row (`shared.reindex_copies`); a key with
+    neither is left out."""
+    from server.memory.store.shared import reindex_copies
+
+    private = [(org, namespace, *key_in_namespace(d)) for d in documents if d["scope"] != "shared"]
+    shared = [d["memory_key"] for d in documents if d["scope"] == "shared"]
+    found = {
+        key_in_namespace(r): r
+        for r in await memory_mirror_rows_for_keys(private, ch=ch)
+        + await reindex_copies(org, namespace, embedding_model, shared, ch=ch)
+    }
+    return [
+        {**row, "stored_excerpt": d["stored_excerpt"], "created_at_s": d["created_at_s"]}
+        for d in documents
+        if (row := found.get(key_in_namespace(d)))
     ]
+
+
+async def _with_versions(
+    org: str, namespace: str, embedding_model: str, rows: list[dict[str, Any]], *, ch: _CHClient
+) -> list[dict[str, Any]]:
+    """`rows` with the version each reindexed row is written at. A memory's row is written
+    one above the newest of its memory row and its key's rows of this model (an
+    embedding-only re-emit or a stub tombstone can sit above the memory row), not at a
+    version drawn after the embed call: a 'high' write that lands meanwhile fences above
+    it. Keyed reads, a form field of keys each. They can also see a high write's fence
+    landing after the row read; the reindex re-reads the heads after its insert for that
+    (`memory.reindex`), against the version it read (`memory_version`). A shared copy's
+    row is written one above the vector it replaces, as the embedding worker fills one."""
     newest = await query_all_sliced(
         ch,
         """
@@ -471,23 +639,25 @@ async def find_memories_to_reindex(
               IN {keys:Array(Tuple(String, String, String, String))}
         GROUP BY agent, user_id, session_id, memory_key
         """,
-        {"org": org, "ns": namespace, "model": embedding_model, "keys": keys},
+        {
+            "org": org,
+            "ns": namespace,
+            "model": embedding_model,
+            "keys": [key_in_namespace(r) for r in rows if r.get("scope") != "shared"],
+        },
         "keys",
     )
-    ev = {
-        (str(n["agent"]), str(n["user_id"]), str(n["session_id"]), str(n["memory_key"])): int(
-            n["ev"]
-        )
-        for n in newest
-    }
+    ev = {key_in_namespace(n): int(n["ev"]) for n in newest}
     return [
-        {
+        {**r, "version": int(r["version"]) + 1}
+        if r.get("scope") == "shared"
+        else {
             **r,
             "memory_version": int(r["version"]),  # the head it read; the caller re-checks it
-            "version": max(int(r["version"]), ev.get(k, 0)) + 1,
+            "version": max(int(r["version"]), ev.get(key_in_namespace(r), 0)) + 1,
         }
-        for r, k in zip(rows, keys, strict=True)
-    ], position
+        for r in rows
+    ]
 
 
 def in_flight_cutoff(version: int) -> int:

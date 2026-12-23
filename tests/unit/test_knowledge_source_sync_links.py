@@ -26,6 +26,7 @@ from server.knowledge.domain.item_links import (
     LinkTally,
     WriteCounts,
 )
+from server.knowledge.domain.source_profile import SourceProfile, class_digests, digest_text
 from server.knowledge.domain.sources import MIRRORED_ACCESS, sync_of, sync_shown
 from server.knowledge.store import item_links as links_store
 from server.knowledge.store.documents import DocumentRow
@@ -49,14 +50,18 @@ REV1 = "2026-01-01T00:00:00.000Z"
 URI = "https://docs.example.com/document/d/doc1/edit"
 
 
-def _record(state: str, revision: int = 1) -> DerivationRecord:
+# A record derived under the defaults, the profile of a source that stores none.
+DEFAULTS = digest_text(class_digests(SourceProfile(), item_links_write.derive_classes()))
+
+
+def _record(state: str, revision: int = 1, digest: str = DEFAULTS) -> DerivationRecord:
     return DerivationRecord(
         source_uri=URI,
         source_name="decks",
         revision=revision,
         content_sha256="",
         profile_version=0,
-        profile_digest="",
+        profile_digest=digest,
         state=state,
         agent="-",
         user_id="-",
@@ -98,14 +103,14 @@ def stored(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert ns == NS
         return list(seen["pending"][:limit])
 
-    async def _caught_up(org: str, ns: str, uris: list[str]) -> int:
+    async def _caught_up(org: str, ns: str, uris: list[str], **_: Any) -> int:
         seen["caught_up"].append(uris)
         return len(uris)
 
     monkeypatch.setattr(item_links_write, "links_open", _open)
     monkeypatch.setattr(links_store, "derivation_records", _records)
     monkeypatch.setattr(links_store, "pending_items", _pending)
-    monkeypatch.setattr(item_links_write, "_caught_up", _caught_up)
+    monkeypatch.setattr(item_links_write, "catch_up_wave", _caught_up)
     world.upserts.clear()
     world.requests.clear()
     return seen
@@ -164,7 +169,9 @@ def test_turn_counters_reach_the_sync_state(world: _World, monkeypatch: pytest.M
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(item_links_write, "load_relations", registry)
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), _refs),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), _refs),)
+    )
     monkeypatch.setattr(settings, "knowledge_links_per_item_max", 100)
     stored = writes.handle_knowledge_upsert
 
@@ -251,7 +258,9 @@ def test_the_catch_up_waits_once_the_pass_is_spent(
 ) -> None:
     real = item_links_write.catch_up
 
-    async def _spent(src: Any, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
+    async def _spent(
+        src: Any, uris: Sequence[str], exhausted: Callable[[], bool]
+    ) -> item_links_write.CaughtUp:
         return await real(src, uris, lambda: True)
 
     monkeypatch.setattr(item_links_write, "catch_up", _spent)
@@ -271,7 +280,9 @@ def test_the_catch_up_runs_after_the_revalidation_pass(
     async def phase(*_: Any, **__: Any) -> None:
         ran.append("revalidation")
 
-    async def catch_up(src: Any, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
+    async def catch_up(
+        src: Any, uris: Sequence[str], exhausted: Callable[[], bool]
+    ) -> item_links_write.CaughtUp:
         ran.append("catch_up")
         return await real(src, uris, exhausted)
 

@@ -81,6 +81,7 @@ def test_consolidation_reads_no_row_judged_alone() -> None:
         "unmerged": sorted(JUDGED_ALONE_TYPES),
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "guarded": 0,
         "ids": [],  # a preview's read: no id and no key named
         "keys": [],
     }
@@ -277,11 +278,14 @@ async def test_a_postgres_batch_of_rows_judged_alone_waits_for_no_search(
     async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
         return {}
 
+    async def settled(*a: Any) -> None:
+        return None
+
     monkeypatch.setattr(bulk_set.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_admission, "catch_up", catch_up)
     monkeypatch.setattr(bulk_set.pg_memory, "generation", generation)
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
-    monkeypatch.setattr(bulk_set, "_apply_verdicts", lambda *a: None)
+    monkeypatch.setattr(bulk_set, "_apply_verdicts", settled)
 
     async def run(memory_type: str) -> None:
         state = _BulkWriteState()

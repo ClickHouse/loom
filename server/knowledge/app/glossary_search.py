@@ -25,6 +25,7 @@ import logging
 import math
 from collections.abc import Awaitable, Callable
 
+from server.auth.context import current_auth
 from server.core.background import create_deferred_task
 from server.core.error_summary import error_summary
 from server.core.hashing import query_text
@@ -39,7 +40,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import hit_copies, source_publication
+from server.knowledge.app import hit_copies, permission_recheck, source_publication
 from server.knowledge.app.knowledge_search import resolve_search, run_checked_search
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import prepare
@@ -265,7 +266,10 @@ async def _added(
     coverage notes, None when it adds none. The pass ranks by the names' words and takes
     the ordinary search's query vector for its distances, so it calls no embedder. Under
     `snippet_chars` it cuts each passage around the literal, else the names' words, the
-    words that found it; the checks read each passage whole."""
+    words that found it; the checks read each passage whole. It rechecks no access: a hit
+    of an item the ordinary search's recheck found revoked is not added, nor kept among
+    the copies folded into an added hit, and one added in the first rechecked places is
+    named as unrechecked unless a recheck of the request admitted its item."""
     served = output.results
     extra = input.model_copy(
         update={
@@ -278,6 +282,9 @@ async def _added(
             "live_sources": [],
             # The ordinary hits may come back too: read past them.
             "top_k": min(settings.search_top_k_max, input.top_k + room),
+            # Most of the pass's hits are never served: asking their sources would spend
+            # past the `2n` items a recheck is bounded to.
+            "recheck_permissions": 0,
         }
     )
     request = dataclasses.replace(
@@ -295,6 +302,8 @@ async def _added(
         if input.dedupe
         else set()
     )
+    auth = current_auth()
+    revoked = permission_recheck.revoked(auth)
     added: list[_SearchHit] = []
     for hit in checked.output.results:
         if len(added) == room:
@@ -304,15 +313,26 @@ async def _added(
         copy = listed or not shared.isdisjoint(hit_copies.copy_keys(hit))
         # The whole passage: a snippet's window, placed by the names' words or the
         # literal, may leave the name out.
-        if key in seen or copy or (name := held_name(hit.passage_text, prepared)) is None:
+        if (
+            key in seen
+            or copy
+            or hit._stored_at in revoked
+            or (name := held_name(hit.passage_text, prepared)) is None
+        ):
             continue
         hit.glossary_name = name
         added.append(hit)
         seen.add(key)
+    # The pass folds its own copies, a revoked item's included: its address and title
+    # would be served, and the copy counted, under a hit the pass adds.
+    permission_recheck.without_copies(added, revoked)
     # The pass's documents are evidence of the answer only when one of its hits is served.
     if added:
         source_publication.retain(checked.proofs)
-        return added, checked.output._coverage_notes
+        notes = checked.output._coverage_notes
+        if input.recheck_permissions:
+            notes.add(permission_recheck.item_notes(added, auth))
+        return added, notes
     checked.discard()  # nothing of the pass is served: neither its proofs nor its notes
     return added, None
 

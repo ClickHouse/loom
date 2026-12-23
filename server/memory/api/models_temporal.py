@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, MemoryType, _Identity
 from server.memory.api.models_decision import RestingDocumentOut
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
@@ -23,7 +23,7 @@ from server.operations.reply_shape import ReplyResume
 # ============================================================
 
 
-class MemoryDigestsInput(_Identity, ReplyResume, PerItemInput):
+class MemoryDigestsInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """List the session digests of a namespace. `session_id`
     "*" (the default of a namespace audit) or "-" lists every session; a concrete
     session id lists that one."""
@@ -47,14 +47,14 @@ class _DigestRow(BaseModel):
     version: int = 0
 
 
-class MemoryDigestsOutput(BaseModel):
+class MemoryDigestsOutput(AudienceEcho):
     # The live (not tombstoned) session digests, ordered by creation time then session id.
     rows: list[_DigestRow]
     # True when more digests matched than `limit` returned.
     truncated: bool = False
 
 
-class MemoryOutlineInput(_Identity, ReplyResume, PerItemInput):
+class MemoryOutlineInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """A namespace's table of contents, read from structure alone: row counts by type,
     the dated sessions with their digest's first line, the hub entities by degree, the
     communities when a pass has computed them, and whether a consolidated profile exists
@@ -89,7 +89,7 @@ class _OutlineCommunity(BaseModel):
     computed_at: str = ""
 
 
-class MemoryOutlineOutput(BaseModel):
+class MemoryOutlineOutput(AudienceEcho):
     # Count of live, active rows per `memory_type`; document chunks are not counted.
     rows_by_type: dict[str, int] = Field(default_factory=dict)
     # Sessions with a digest, newest first: date, the digest's first sentence,
@@ -106,7 +106,7 @@ class MemoryOutlineOutput(BaseModel):
     profile_chars: int = 0
 
 
-class MemoryBacklinksInput(_Identity, ReplyResume, PerItemInput):
+class MemoryBacklinksInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """What points at one memory: its version chain, the
     digests whose lineage names it, the typed links in and out of it, how
     many evidence turns support it, and the memories that share its
@@ -140,7 +140,7 @@ class _BacklinkRelated(BaseModel):
     shared_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
-class MemoryBacklinksOutput(BaseModel):
+class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
     # True when the key has at least one stored version.
@@ -170,7 +170,7 @@ class MemoryBacklinksOutput(BaseModel):
     resting_documents_total: int = 0
 
 
-class MemoryHistoryInput(_Identity, ReplyResume, PerItemInput):
+class MemoryHistoryInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Enumerate the version history of one memory_key. Returns rows
     ordered newest-version-first, including tombstoned and redacted
     rows so callers can audit the full timeline."""
@@ -264,7 +264,7 @@ class _MemoryHistoryRow(BaseModel):
         return self
 
 
-class MemoryHistoryOutput(BaseModel):
+class MemoryHistoryOutput(AudienceEcho):
     # Every recorded version of the key, newest first, tombstoned and redacted
     # ones included; empty when the key was never written. A revision's text is
     # returned only where memory.get of that `version` would return it: a key whose
@@ -374,7 +374,7 @@ class MemoryChangesOutput(BaseModel):
 # ============================================================
 
 
-class MemoryTimelineInput(_Identity, ReplyResume, PerItemInput):
+class MemoryTimelineInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Return memories about an entity (or matching a tag filter) in strict
     temporal order — newest first, with optional since/until windows. Serves
     the temporal-reasoning case vector search can't.
@@ -412,7 +412,7 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
     namespace: str = ""
 
 
-class MemoryTimelineOutput(OmitsEmptyIdentity):
+class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):
     # Matching private memories in time order, each with a content excerpt.
     events: list[_MemoryTimelineEntry]
     # Total matches before top_k truncation, so callers can detect "there's more".
@@ -431,8 +431,8 @@ class MemoryOutcomeInput(BaseModel):
     """External outcome signal for a memory row.
 
     Each positive outcome bumps `evidence_count`; a negative records a `harm`
-    event — the caller relied on the row and the work ended badly — which the
-    fold subtracts from the search-side reinforcement at
+    and a `misled` event — the caller relied on the row and the work ended badly.
+    The fold subtracts the `harm` from the search-side reinforcement at
     LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT (default 0: counted, not charged),
     floored at the write-time base, so one bad reference takes back earned
     boost but never unlearns the row.
@@ -453,8 +453,9 @@ class MemoryOutcomeInput(BaseModel):
     memory_key: str = ""
     agent: str = "*"
     user_id: IdentityName = "-"
-    # `positive` adds evidence, `negative` records harm (and counts toward the
-    # auto-quarantine threshold), `used` adds search-side reinforcement.
+    # `positive` adds evidence (from the dashboard also a use), `negative` records harm and
+    # that the memory misled (and counts toward the auto-quarantine threshold), `used` adds
+    # search-side reinforcement.
     outcome: Literal["positive", "negative", "used"]
     # How many events this outcome counts as.
     weight: int = Field(default=1, ge=1, le=100)
@@ -509,7 +510,7 @@ class MemoryOutcomeRunOutput(BaseModel):
 # ============================================================
 
 
-class MemoryRecallInput(_Identity, ReplyResume, PerItemInput):
+class MemoryRecallInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Search the raw conversation turns behind this namespace's memories —
     the messages `memory.set_from_messages` extracted from — by text and by
     time. This is the read for what the extractor did not keep as a fact:
@@ -573,7 +574,7 @@ class _RecallTurn(BaseModel):
     matched_tokens: int = 0
 
 
-class MemoryRecallOutput(BaseModel):
+class MemoryRecallOutput(AudienceEcho):
     # The matching turns of this page, each with content cut to `max_chars`.
     turns: list[_RecallTurn]
     # Turns matching the filter in the whole namespace scope, not just this

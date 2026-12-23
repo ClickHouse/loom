@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from server.auth import reach
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
@@ -30,7 +31,13 @@ from server.core.hashing import served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
-from server.core.read_envelope import SERVED_STATES, Coverage, LegCoverage, present_coverage
+from server.core.read_envelope import (
+    SERVED_STATES,
+    Coverage,
+    LegCoverage,
+    audience_marked,
+    present_coverage,
+)
 from server.identity.app import vocabulary
 from server.identity.app.request_scope import request_scope
 from server.identity.app.vocabulary import VocabularyPlan, VocabularyUnread
@@ -70,6 +77,8 @@ from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
 from server.memory.app.search.payload import _get_call
 from server.memory.app.serve_line import (
+    OUT_OF_LINE_SLACK,
+    UNSETTLED_SLACK,
     current_serve_line,
     line_scope_label,
     pack_hits,
@@ -127,7 +136,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
-from server.memory.domain.request_repo import current_request_repo
+from server.memory.domain.request_repo import current_request_repo, current_request_repos
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
 from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
@@ -880,9 +889,8 @@ def _startup_listing(
         session_id=_own_session(input) or "*",
     )
     # Transcripts, the duplicate, superseded, proposed, lapsed, undecided, refuted and
-    # set-aside rows and the rows off the request's line leave in the statement, before the
-    # limit, or they would take listed rows' places: an undecided memory answers queries,
-    # never session start.
+    # set-aside rows, the rows off the request's line and another repository's leave in the
+    # statement, before the limit, or they would take listed rows' places.
     # Across sessions the recall also leaves out what an unfiltered memory.search does
     # (session replays, profiles, reflections).
     shape: dict[str, Any] = {
@@ -899,6 +907,7 @@ def _startup_listing(
         "order_by": "created_at_desc",
         "scope": request_scope(),
         "line": line,
+        "repo_tags": current_request_repos(),
     }
     return ident, shape
 
@@ -1087,9 +1096,10 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
     transcript, no duplicate, superseded, proposed, lapsed, undecided, refuted or set-aside
-    row, inside the request's read scope. The limit therefore counts `active` and
-    `conflicted` rows only. A pin the request's repository already carries in an
-    instruction file is left out after the limit (`drop_stated`)."""
+    row, none of another repository, no private note, inside the request's read scope. The
+    limit therefore counts `active` and `conflicted` rows only. A pin the request's
+    repository already carries in an instruction file is left out after the limit
+    (`drop_stated`)."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -1101,6 +1111,7 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
         ident,
         pinned_only=True,
         limit=_OTHER_NAMESPACE_PINS,
+        private_tag="",
         **shape,
     )
     listed = [SimpleNamespace(row=pin, memory_key=pin.memory_key) for pin in pins]
@@ -1499,7 +1510,7 @@ _PLACES_PER_RECORD = 6
 def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any]:
     """`code_places` for the memories section's meta, absent when it lists nothing: by
     citation, the `path`, `name` and `code_namespace` of the code each record served is
-    linked to and was found at (`code_change.LOCATED`, read from the hit's `_code_links`),
+    linked to and was found at (`code_change.located`, read from the hit's `_code_links`),
     each place once, in path order. A client that holds the checkout reads from it which
     records `memory.for_file` gives it at the read of one of those files, so a place is
     listed only where that read reaches the record: `memory.for_file` reads the request's
@@ -1517,7 +1528,7 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
                     str(link["code_namespace"]),
                 )
                 for link in getattr(hit, "_code_links", None) or ()
-                if link["state"] in code_change.LOCATED
+                if code_change.located(link)
                 and link["path"]
                 and home in (namespace, link["code_namespace"])
             }
@@ -1527,19 +1538,14 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
     return {"code_places": places} if places else {}
 
 
-# A decision record's stage as the memory stage of its row.
-_RECORD_STAGES = {"proposed": "undecided", "decided": "decided"}
-
-
 async def _pack_decisions_from_hits(
     st: _PackState, decision_hits: list[Any], actors: _KeyWriters, search: MemorySearchOutput
 ) -> None:
     """Decision-typed hits leave the memories block and render as their
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
-    sees which plane each line came from. An undecided decision (a proposed record,
-    or an idea a coding session floated) is labelled before its text, the section opens
-    with the label legend, and its outcome is not called decided. The section's meta
+    sees which plane each line came from. An undecided hit was left out before
+    (`serve_line.pack_hits`). The section opens with the label legend, and its meta
     carries the `search`'s verdict, as the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
@@ -1565,14 +1571,11 @@ async def _pack_decisions_from_hits(
             matches = served_content_sha256(statement) == digest if digest else statement == excerpt
             if ns != input.namespace or not matches:
                 rec = {}
-        # The hit's stage is read from its tags, so a hit with no record is labelled too;
-        # a hit whose tags were not read takes its record's.
-        record_stage = _RECORD_STAGES.get(str(rec.get("stage") or ""), "")
-        stage = str(getattr(h, "stage", "") or "") or record_stage
+        stage = str(getattr(h, "stage", "") or "")
         event = getattr(h, "event", None)
         label = served_label.line_label(
             stage,
-            str(getattr(h, "said_by", "") or ""),
+            "",  # who said it: read for an undecided row alone
             event,
             not_current=served_label.not_current_of(h),
             contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
@@ -1587,7 +1590,11 @@ async def _pack_decisions_from_hits(
             turn += served_label.SOURCE_GONE_LABEL
         labels.append(label + turn)
         served = served_label.text(
-            excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+            excerpt,
+            stage,
+            str(getattr(h, "memory_type", "") or ""),
+            json_text=True,
+            memory_key=str(h.memory_key),
         )
         scenario = str(rec.get("scenario") or "").strip() or served
         # One date per line: the said day in the bracket replaces the record's after it.
@@ -1599,7 +1606,7 @@ async def _pack_decisions_from_hits(
         # beside it.
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
         line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
-        line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
+        line += f" {served_label.lead(label)}{scenario}{_record_tail(rec)}"
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
@@ -1688,13 +1695,12 @@ def _turn_labels(t: TrustFields | None, q: QuoteOut | None) -> str:
     )
 
 
-def _record_tail(rec: dict[str, Any], stage: str) -> str:
-    """What a decisions line adds from its record: the outcome (` → decided: …` on a
-    decided line; an undecided line's label already says so, and "proposed" is never
-    printed), the reasoning it states and the realized outcome."""
+def _record_tail(rec: dict[str, Any]) -> str:
+    """What a decisions line adds from its record: the outcome, the reasoning it states and
+    the realized outcome."""
     tail = ""
     if outcome := str(rec.get("outcome") or "").strip():
-        tail += f" → decided: {outcome}" if stage == "decided" else f" → {outcome}"
+        tail += f" → decided: {outcome}"
     if states_reason(rec):
         tail += f" (because {str(rec.get('reasoning') or '').strip()[:160]})"
     if realized := str(rec.get("realized_outcome") or "").strip():
@@ -1740,11 +1746,15 @@ def _hit_evidence(
     stage = str(getattr(h, "stage", "") or "")
     event = getattr(h, "event", None)
     served = served_label.text(
-        _line_text(h), stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+        _line_text(h),
+        stage,
+        str(getattr(h, "memory_type", "") or ""),
+        json_text=True,
+        memory_key=str(h.memory_key),
     )
     label = served_label.line_label(
         stage,
-        str(getattr(h, "said_by", "") or ""),
+        "",  # who said it: read for an undecided row alone
         event,
         not_current=served_label.not_current_of(h),
         contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
@@ -1879,23 +1889,10 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     )
 
 
-# The hits a startup pack's search asks for beyond `top_k`, so the undecided, refuted and
-# set-aside hits it drops (`_standing_only`) do not leave the primer short.
-STARTUP_SLACK = 5  # not a setting: a few more rows scored by the same search
-# The hits every pack's search asks for beyond `top_k`, so the hits off the request's line
-# it drops (`serve_line.pack_hits`) do not leave the section short.
-OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
-
-
 def _standing_only(hits: list[Any]) -> list[Any]:
-    """`hits` without the undecided (`memory_stage`), refuted and set-aside
-    (`record_kinds.pursuit`) ones, as the startup listing leaves them out."""
-    return [
-        h
-        for h in hits
-        if getattr(h, "stage", "") != "undecided"
-        and not record_kinds.pursuit(getattr(h, "kind_state", None))
-    ]
+    """`hits` without the refuted and set-aside ones (`record_kinds.pursuit`), as the
+    startup listing leaves them out."""
+    return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
 
 
 async def _pack_memories(st: _PackState) -> None:
@@ -1933,10 +1930,10 @@ async def _pack_memories(st: _PackState) -> None:
         session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
-        # The hits off the request's line, and at session start the undecided, refuted and
-        # set-aside hits, are dropped below, so the search asks for a few more, and the
-        # section is not left short.
-        top_k=input.top_k + OUT_OF_LINE_SLACK + (STARTUP_SLACK if input.mode == "startup" else 0),
+        # A few more than the pack prints: the search drops the undecided hits after its cut,
+        # and the pack drops below the ones off the request's line and, at session start,
+        # the refuted and set-aside ones.
+        top_k=input.top_k + OUT_OF_LINE_SLACK + UNSETTLED_SLACK,
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
@@ -1965,8 +1962,11 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
-    # A taken-up hit off the line gives its place before the search cuts them.
+    # Marks a pack's search: it drops the undecided hits before its verdict, and a taken-up
+    # hit off the line before it cuts those.
     search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
+    # A row of another repository leaves in each leg's statement, whatever its rank.
+    search_input._repo_tags = repo_tags = current_request_repos()
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.
@@ -1980,11 +1980,13 @@ async def _pack_memories(st: _PackState) -> None:
     found = list(out.results or [])
     taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
-        # An undecided, refuted or set-aside memory answers queries, never the primer: the
-        # memories and decisions sections print none, as the listing without a query.
+        # A refuted or set-aside memory answers queries, never the primer: the memories and
+        # decisions sections print none, as the listing without a query.
         found = _standing_only(found)
         taken_up_found = _standing_only(taken_up_found)
-    found, taken_up_found = pack_hits(found, taken_up_found, line, top_k=input.top_k)
+    found, taken_up_found = pack_hits(
+        found, taken_up_found, line, repo_tags=repo_tags, top_k=input.top_k
+    )
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
@@ -2209,6 +2211,7 @@ async def _pack_procedures(st: _PackState) -> None:
         top_k=min(input.top_k, 5),
     )
     match_input._serve_line = await current_serve_line(input.org, input.namespace)
+    match_input._repo_tags = current_request_repos()
     out = await handle_procedure_match(match_input)
     matches = own_procedures(list(out.matches))
     explore_meta: dict[str, Any] = {}
@@ -2938,9 +2941,20 @@ def _render_checked_pack(
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section it lists
     (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
-    section searched; and the copies that section's reads left out for their state
-    (`st.tally`). `empty` says no section rendered anything."""
-    legs = [_pack_leg(st, name) for name in _PACK_SECTIONS if _listed(st.wanted, st.input, name)]
+    section searched; and the copies that section's reads left out for their state and
+    the chunks they left out for the audience (`st.tally`). `empty` says no section
+    rendered anything. When the request lost a namespace to its audience, every leg reads
+    partly searched for it but the knowledge leg, whose reads counted what the audience
+    cost them: that one reads so when part of it went uncounted."""
+    cut = reach.audience_cut()
+    legs = [
+        audience_marked(
+            _pack_leg(st, name),
+            st.tally.audience_uncounted if name == "knowledge" else cut,
+        )
+        for name in _PACK_SECTIONS
+        if _listed(st.wanted, st.input, name)
+    ]
     served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
     sources = st.sources if served and isinstance(st.sources, list) else []
     return present_coverage(
@@ -2949,6 +2963,7 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
         withheld=st.tally.counts() if served else None,
         empty=empty,
         view="summary",
+        narrowed=reach.narrowed(),
     )
 
 

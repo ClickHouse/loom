@@ -29,6 +29,7 @@ from server.auth import agents
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.label_scope import LabelScope
 from server.core.naming import SENTINEL
 from server.identity.api import models_worklist
 from server.identity.api.models_worklist import (
@@ -211,6 +212,7 @@ FIXED_ORDER = [
     "document_draft",
     "suite_draft",
     "channel_pending_notice",
+    "channel_proposed",
     "question",
     "correction",
 ]
@@ -829,6 +831,23 @@ class _SlackSources:
         self.rows: list[KnowledgeSource] = []
         self.details: dict[str, dict[str, Any]] = {}
 
+    def proposed(self, name: str, *channels: str) -> None:
+        """A Slack source whose propose item offered each of `channels` since `AT`."""
+        offer = {"type": "propose", "include": ["*"], "exclude": []}
+        self.rows.append(KnowledgeSource("o", "n", name, "slack", f"id-{name}", items=[offer]))
+        since = AT.replace(tzinfo=UTC).isoformat()
+        self.details[name] = {
+            "slack_channels": {
+                cid: {
+                    "name": cid.lower(),
+                    "follow": "proposed",
+                    "origin": "propose",
+                    "proposed_since": since,
+                }
+                for cid in channels
+            }
+        }
+
     def waiting(self, name: str, *channels: str) -> None:
         """A Slack source following channels, each of `channels` waiting since `AT`."""
         follow = {"type": "follow", "include": [], "exclude": []}
@@ -1084,6 +1103,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "document_draft",
         "suite_draft",
         "channel_pending_notice",
+        "channel_proposed",
         "question",
         "correction",
     ]
@@ -1188,6 +1208,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("document_draft", 0),
         ("suite_draft", 0),
         ("channel_pending_notice", 0),
+        ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
     ]
@@ -1365,6 +1386,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("document_draft", 0),
         ("suite_draft", 0),
         ("channel_pending_notice", 0),
+        ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
     ]
@@ -1687,6 +1709,28 @@ def test_a_channel_waiting_for_its_notice_is_listed_to_an_admin_alone(
 
 
 @pytest.mark.parametrize("role", ["viewer", "writer"])
+def test_a_channel_a_propose_item_offered_is_listed_to_an_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, slack_sources: _SlackSources, role: str
+) -> None:
+    """Fails when a caller below admin is told of an offered channel or its count, or
+    when an offer is listed as a channel waiting for its notice."""
+    slack_sources.proposed("eng-slack", "C0API", "C0WEB")
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, role)
+    out = _run(kinds=["channel_proposed"])
+    assert all(k.kind != "channel_proposed" for k in out.kinds) and out.entries == []
+    assert "C0API" not in str(out) and "eng-slack" not in str(out)
+    _as(monkeypatch, "admin")
+    out = _run(kinds=["channel_proposed", "channel_pending_notice"])
+    totals = {k.kind: k.total for k in out.kinds}
+    assert (totals["channel_proposed"], totals["channel_pending_notice"]) == (2, 0)
+    assert [(e.kind, e.target_key, e.ref, e.state, e.label) for e in out.entries] == [
+        ("channel_proposed", "eng-slack", "C0API", "proposed", "#c0api"),
+        ("channel_proposed", "eng-slack", "C0WEB", "proposed", "#c0web"),
+    ]
+
+
+@pytest.mark.parametrize("role", ["viewer", "writer"])
 def test_a_possibly_stale_term_is_listed_to_an_admin_alone(
     monkeypatch: pytest.MonkeyPatch, stale_terms: _StaleTerms, role: str
 ) -> None:
@@ -1762,6 +1806,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
                 "listing_role": "admin",
                 "code": "",
             },
+            {"kind": "channel_proposed", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out.entries == []
@@ -1776,6 +1821,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         "curator_draft",
         "suite_draft",
         "channel_pending_notice",
+        "channel_proposed",
     ]
     for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
         _as(monkeypatch, role)
@@ -1810,7 +1856,12 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # writer for any decision. memory.proposal_decide admits a writer for the session
     # memories it wrote in its own namespace; an accept takes an admin who did not propose
     # the row. knowledge.source.update changes a source only for an admin of its namespace.
-    assert above_op == ["discussion_decision", "proposal", "channel_pending_notice"]
+    assert above_op == [
+        "discussion_decision",
+        "proposal",
+        "channel_pending_notice",
+        "channel_proposed",
+    ]
     # The kinds of memory rows are listed to every reader of the namespace, but the
     # duplicates, which only an admin lists, as memory.dedup_list. The proposals leave out
     # another writer's captures outside the caller's own namespace since rule 2.
@@ -1863,6 +1914,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "suite_draft": ("admin", "knowledge.suites.publish", "admin", 1),
         # A channel waiting for its notice is its admins' to list and to confirm.
         "channel_pending_notice": ("admin", "knowledge.source.update", "admin", 1),
+        # A channel a propose item offered is its admins' to list and to confirm.
+        "channel_proposed": ("admin", "knowledge.source.update", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
         # A possibly stale vocabulary term is its admins' to read and to confirm, as only
@@ -1873,6 +1926,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "upstream_changed": ("viewer", "memory.link", "writer", 1),
         # A suggestion is every reader's to see and a writer's to accept or reject.
         LINK_SUGGESTION: ("viewer", "memory.suggestion_decide", "writer", 1),
+        # What an agent asked to change is every reader's to see and a writer's to decide.
+        "change_request": ("viewer", "memory.change_request_decide", "writer", 1),
         # A question is every reader's to see, for them or for anyone, and a writer's to
         # answer.
         "question": ("viewer", "question.answer", "writer", 1),
@@ -1889,6 +1944,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # Nor does the waiting channels' read.
     assert worklist_app.LISTERS["channel_pending_notice"] is knowledge_worklist.channels_waiting
     assert "channel_pending_notice" in worklist_app.ANY_CALLER
+    assert worklist_app.LISTERS["channel_proposed"] is knowledge_worklist.channels_proposed
+    assert "channel_proposed" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
@@ -2298,6 +2355,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
     slack_sources.waiting("eng-slack", "C0API")
+    slack_sources.proposed("ops-slack", "C0OPS")
     stale_terms.flag("customer", "changed")
     drafts.rows.append(_draft(1))
     decision_queue.keys.append(_decision_key(1))
@@ -2327,6 +2385,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
 
     assert asyncio.run(scenario()) == {
         "channel_pending_notice": 1,
+        "channel_proposed": 1,
         "curator_draft": 1,
         "definition_dispute": 1,
         "discussion_decision": 1,
@@ -2652,6 +2711,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("document_draft", 0),
         ("suite_draft", 0),
         ("channel_pending_notice", 0),
+        ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
     ]
@@ -2811,6 +2871,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "document_draft",
         "suite_draft",
         "channel_pending_notice",
+        "channel_proposed",
         "question",
         "correction",
     ]
@@ -2851,13 +2912,17 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     assert (out.entries, out.not_listed, out.unknown_kinds) == ([], [], [])
 
 
+# The request's scope of the namespace, as its caller loads it from label_scope.
+_LABEL = LabelScope(targets=("n",))
+
+
 def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
     # A predicate for each kind of memory rows but the changed-evidence kind, and for no
     # other, in the table's order.
     static = [k.kind for k in KINDS if k.row and k.kind != EVIDENCE_CHANGED]
     assert static == list(worklist_store.KIND_SQL)
     assert EVIDENCE_CHANGED in ROWS
-    sql = worklist_store._statement("")
+    sql = worklist_store._statement(_LABEL, {}, "")
     for kind, predicate in worklist_store.KIND_SQL.items():
         assert f"if({predicate}, '{kind}', '')" in sql
         # A predicate that holds an OR of its own is one operand of the filter.
@@ -2865,7 +2930,7 @@ def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
     assert EVIDENCE_CHANGED not in sql
     # The changed-evidence kind's predicate is rendered from the lists of ids a call
     # binds: one operand of the filter, whatever the number of lists.
-    sql = worklist_store._statement("", ["evidence_ids_0", "evidence_ids_1"])
+    sql = worklist_store._statement(_LABEL, {}, "", ["evidence_ids_0", "evidence_ids_1"])
     named = "memory_id IN {evidence_ids_0:Array(UUID)} OR memory_id IN {evidence_ids_1:Array(UUID)}"
     assert f"if({named}, '{EVIDENCE_CHANGED}', '')" in sql
     assert f"({named})" in sql.split("tombstoned_at IS NULL", 1)[1]

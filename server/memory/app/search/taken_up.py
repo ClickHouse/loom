@@ -25,14 +25,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core.background import create_deferred_task, gather_or_cancel
-from server.core.ch import pool_has_room, stops_when_cut
+from server.core.ch import NoRoom, pool_has_room, stops_when_cut
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import (
     MemorySearchInput,
@@ -46,12 +46,20 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
-from server.memory.app.serve_line import current_serve_line, mark_hits, on_line
-from server.memory.domain.fact_scope import ServeLine
+from server.memory.app.serve_line import (
+    OUT_OF_LINE_SLACK,
+    UNSETTLED_SLACK,
+    current_serve_line,
+    mark_hits,
+    on_line,
+    settled,
+)
+from server.memory.domain.fact_scope import DROP_STAGE, ServeLine
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
+from server.observability.metrics import record_memory_drop
 
 log = logging.getLogger(__package__)
 
@@ -112,17 +120,13 @@ async def _handed_over(namespaces: list[str]) -> list[str]:
     return list(namespaces)
 
 
-class _NoRoom(Exception):
-    """A taken-up read was not sent: the ClickHouse pool had no free slot for it."""
-
-
 async def _take_up_read(input: MemorySearchInput) -> list[str]:
     from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
     # A statement that waits for a slot stands in the pool's queue ahead of the home
     # statements sent after it; a failed task is what `_read` notes as `taken_up_unread`.
     if not pool_has_room(TAKE_UP_READ_SLOTS):
-        raise _NoRoom(f"no {TAKE_UP_READ_SLOTS} free ClickHouse pool slots")
+        raise NoRoom(f"no {TAKE_UP_READ_SLOTS} free ClickHouse pool slots")
     return await taken_up_memory_namespaces(input.org, input.namespace)
 
 
@@ -159,21 +163,25 @@ class _Read:
     noted: list[Any] = field(default_factory=list)
 
 
+def answers_beside(input: MemorySearchInput) -> bool:
+    """Whether the search of the settled `input` may answer hits of other namespaces apart
+    from its own: not a read below the whole namespace, a promoted-scope read, whose rows
+    have no head `current_rows` reads, a pass its parent merges, or a re-read of the home pool,
+    whose parent holds the request's one read of them."""
+    return (
+        input.read_scope == "namespace"
+        and input.scope != "shared"
+        and not input._merged_into_parent
+        and not input._pass_depth
+    )
+
+
 def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | None:
     """Start the read of which memory namespaces the caller took up, for the settled
-    `input`. None when the request gets no taken-up hit: another scope, a read below the
-    whole namespace, a promoted-scope read, whose rows have no head `_rows` reads, a
-    pass its parent merges, or a re-read of the home pool, whose parent holds the one
-    taken-up read of the request. Inside `resolved` the task answers the list handed
-    over."""
-    if (
-        input.namespace_scope != "taken_up"
-        or input.read_scope != "namespace"
-        or input.scope == "shared"
-        or request_narrowed()
-        or input._merged_into_parent
-        or input._pass_depth
-    ):
+    `input`. None when the request gets no taken-up hit: another scope, a request narrowed
+    to one user or session, or a search that answers none (`answers_beside`). Inside
+    `resolved` the task answers the list handed over."""
+    if input.namespace_scope != "taken_up" or not answers_beside(input) or request_narrowed():
         return None
     given = _RESOLVED.get()
     task = create_deferred_task(
@@ -181,6 +189,35 @@ def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | N
     )
     task.add_done_callback(_retain_task_result)
     return task
+
+
+def nested_context(ctx: SearchContext, *, private_tag: str, **fields: Any) -> SearchContext:
+    """The context `namespace_hits` reads another namespace with: the request's query
+    vector and filters, less what `fields` replaces, the private notes `private_tag` asks
+    for, and counters of its own."""
+    # The dense leg alone, so a hit's distance is a cosine its namespace's verdict can
+    # judge, and no reinforcement or recency weight: the rows are ranked by that cosine,
+    # so the leg is one statement. A pack asks for a few more rows, as `answered` drops
+    # some of them.
+    slack = UNSETTLED_SLACK + OUT_OF_LINE_SLACK if ctx.input._serve_line is not None else 0
+    input = ctx.input.model_copy(
+        update={
+            "search_mode": "semantic",
+            "include_top_n_unmatched": 0,
+            "reinforcement_weight": 0.0,
+            "recency_pool_weight": 0.0,
+            **_ACCEPTED_ONLY,
+            **fields,
+        }
+    )
+    input._private_tag = private_tag
+    return replace(
+        ctx,
+        input=input,
+        search_plan=replace(ctx.search_plan, planes=["fact"]),
+        pool_top_k=HITS_PER_NAMESPACE + slack,
+        actual_work={"vector_queries": 0},
+    )
 
 
 def launch(
@@ -191,25 +228,8 @@ def launch(
     taken-up hit."""
     if namespaces is None:
         return None
-    # The dense leg alone, so a hit's distance is a cosine its namespace's verdict can
-    # judge, and no reinforcement or recency weight: the rows are ranked by that cosine,
-    # so the leg is one statement. The request's query vector and filters, and counters
-    # of its own.
-    nested = replace(
-        ctx,
-        input=ctx.input.model_copy(
-            update={
-                "search_mode": "semantic",
-                "include_top_n_unmatched": 0,
-                "reinforcement_weight": 0.0,
-                "recency_pool_weight": 0.0,
-                **_ACCEPTED_ONLY,
-            }
-        ),
-        search_plan=replace(ctx.search_plan, planes=["fact"]),
-        pool_top_k=HITS_PER_NAMESPACE,
-        actual_work={"vector_queries": 0},
-    )
+    # A person's private note is only ever shown to them, by `search.private`.
+    nested = nested_context(ctx, private_tag="")
     read = _Read(work=nested.actual_work)
     read.task = create_deferred_task(_read(read, nested, namespaces))
     read.task.add_done_callback(_retain_task_result)
@@ -255,7 +275,7 @@ async def _read(
 async def _guarded(read: _Read, nested: SearchContext, ns: str) -> None:
     """One namespace's kept hits, onto `read.answers`; None when its read failed."""
     try:
-        read.answers[ns] = await _namespace_hits(nested, ns)
+        read.answers[ns] = (await namespace_hits(nested, ns)).hits
     except Exception as e:  # noqa: BLE001 — one namespace's read never fails the search
         log.warning("memory.search: taken-up namespace %s dropped: %r", ns, e)
         read.answers[ns] = None
@@ -269,10 +289,19 @@ async def _dense(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
         return await vector_legs._search_one(nested, ns)
 
 
-async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchHit]:
-    """The hits of one taken-up namespace that its own verdict keeps: none when it
-    abstains, else the ones at or above its abstain threshold, less the ones the
-    Postgres authority no longer serves."""
+@dataclass(frozen=True, slots=True)
+class NamespaceHits:
+    """What one namespace answered beside the addressed one: the hits its own verdict kept
+    and its confidence."""
+
+    hits: list[_MemorySearchHit] = field(default_factory=list)
+    confidence: float = 0.0
+
+
+async def namespace_hits(nested: SearchContext, ns: str) -> NamespaceHits:
+    """The hits of one namespace that its own verdict keeps: none when it abstains, else
+    the ones at or above its abstain threshold, less the ones the Postgres authority no
+    longer serves."""
     from server.memory.app.embedder_calibration import (
         effective_abstain_threshold,
         resolve_calibration,
@@ -299,22 +328,21 @@ async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchH
         for h in leg_hits
     ]
     threshold = effective_abstain_threshold(settings.memory_search_abstain_threshold, calibration)
-    abstain, _, _ = verdict._finalize_abstain(
-        hits,
-        calibration=calibrate_retrieval(
-            top_similarity=verdict._gate_top_sim(hits) or 0.0,
-            second_similarity=1.0 - hits[1].distance if len(hits) > 1 else 0.0,
-            result_count=len(hits),
-            abstain_threshold=threshold,
-        ),
+    judged = calibrate_retrieval(
+        top_similarity=verdict._gate_top_sim(hits) or 0.0,
+        second_similarity=1.0 - hits[1].distance if len(hits) > 1 else 0.0,
+        result_count=len(hits),
         abstain_threshold=threshold,
-        query_text=input.query,
+    )
+    abstain, _, _ = verdict._finalize_abstain(
+        hits, calibration=judged, abstain_threshold=threshold, query_text=input.query
     )
     if abstain:
-        return []
+        return NamespaceHits(confidence=judged.confidence)
     hits = [h for h in hits if not h.below_threshold]
     stale = await pg_validation.stale_flags(input.org, ns, hits)
-    return [h for h, gone in zip(hits, stale, strict=True) if not gone]
+    kept = [h for h, gone in zip(hits, stale, strict=True) if not gone]
+    return NamespaceHits(kept, judged.confidence)
 
 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
@@ -361,11 +389,13 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     rows: dict[int, dict[str, Any]] = {}
     if hits:
         try:
-            rows = await asyncio.wait_for(_rows(input, hits), deadline - loop.time())
+            rows = await asyncio.wait_for(current_rows(input, hits), deadline - loop.time())
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
-    output.taken_up_results = _answered(hits, output.results, rows, input._serve_line)
+    output.taken_up_results = answered(
+        hits, output.results, rows, input._serve_line, input._repo_tags
+    )
     mark_hits(
         input.org, output.taken_up_results, await current_serve_line(input.org, input.namespace)
     )
@@ -382,7 +412,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     count_stated(output.retrieval_work, stated)
 
 
-async def _rows(
+async def current_rows(
     input: MemorySearchInput, hits: list[_MemorySearchHit]
 ) -> dict[int, dict[str, Any]]:
     """The current row of each hit, by its position, that is accepted and holds the body
@@ -412,26 +442,31 @@ async def _rows(
     }
 
 
-def _answered(
+def answered(
     hits: list[_MemorySearchHit],
     home: Sequence[Any],
     rows: dict[int, dict[str, Any]],
     line: ServeLine | None,
+    repo_tags: Collection[str],
 ) -> list[_MemorySearchHit]:
     """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`, and
     its `said_by`, `stage` and scope read from its current row, as a home hit's are
     (`attach_stage`). A hit with no row in `rows` is left out, and so is a copy: a hit
     whose content hash is that of a home hit or of a taken-up hit before it. A hit whose
-    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it is
-    left out too, and the next one takes its place."""
+    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it, an
+    undecided one and one of repositories other than `repo_tags` are left out too, on the
+    current row's tags, and the next one takes the place; they are counted with the ones
+    `serve_line.pack_hits` drops, which sees none of them."""
     seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
+    dropped = 0
     for i, hit in enumerate(hits):
         digest = hit._row_content_sha256
         if i not in rows or digest in seen:
             continue
         attach_stage(hit, rows[i])
-        if line is not None and not on_line(hit, line):
+        if line is not None and not (settled(hit, repo_tags) and on_line(hit, line)):
+            dropped += 1
             continue
         if digest:
             seen.add(digest)
@@ -439,4 +474,6 @@ def _answered(
         out.append(hit)
         if len(out) == TAKEN_UP_HITS:
             break
+    if dropped:
+        record_memory_drop(stage=DROP_STAGE, reason="context_pack", n=dropped)
     return out

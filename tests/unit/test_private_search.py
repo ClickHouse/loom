@@ -1,0 +1,251 @@
+"""The caller's private notes beside a memory search, through the real handler: the vector
+leg and the head read are faked. The namespace's results are those of the same search
+without the notes, whatever the read of the notes does."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from server.core import cut_deadline
+from server.memory.api.models_search import MemorySearchInput
+from server.memory.app import private_notes, search_pages
+from server.memory.app.search import guidance, handle_memory_search, handler, taken_up
+from server.memory.app.serve_line import mark_hits
+from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.record_kinds import private_where
+from server.memory.domain.search_types import SearchHit
+from server.observability import degradations
+from tests.unit._memory_search_pkg import patch_handler_name
+from tests.unit._search_pages_fakes import PageStore, search_hit
+from tests.unit.memory_search_fakes import install_search_fakes
+
+TEAM, HOME, TAG = "ns", "personal-ada", "private-to:ns"
+
+
+def _hit(key: str, sim: float, *, agent: str | None = None) -> SearchHit:
+    return SearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=f"fact about {key}",
+        distance=1.0 - sim,
+        rank_score=sim,
+        version=1,
+        identity=(agent, "-", "-") if agent else None,
+        content_sha256=key,
+        tags=[TAG] if agent else [],
+    )
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A team with one row, and a home whose leg answers four notes about it."""
+    env = install_search_fakes(monkeypatch)
+    env.hits_by_ns[TEAM] = [_hit("rule", 0.9)]
+    env.hits_by_ns[HOME] = [_hit(f"note-{i}", 0.8 - i / 100, agent="helper") for i in range(4)]
+
+    async def held(org: str, team: str) -> private_notes.PrivateReach:
+        env.asked = team
+        return private_notes.PrivateReach(HOME, team, "ada@example.com", org)
+
+    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+        row = {"version": 1, "status": "active", "actor": "human:ada", "tags": [TAG]}
+        return {k: {**row, "content_sha256": k[-1]} for k in keys}
+
+    env.asked = ""
+    monkeypatch.setattr(private_notes, "held", held)
+    monkeypatch.setattr(taken_up, "guidance_heads", heads)
+    return env
+
+
+async def _search(*, private: bool = True, **more: Any) -> Any:
+    asked = MemorySearchInput(
+        org="o", namespace=TEAM, agent="a", query="what is the rule", auto_touch=False, **more
+    )
+    asked._private_notes = private
+    degradations.begin()
+    return await handle_memory_search(asked)
+
+
+def _team(out: Any) -> list[tuple[str, float]]:
+    return [(h.memory_key, h.rank_score) for h in out.results]
+
+
+@pytest.fixture
+def stalled(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The home's leg never answers."""
+    import server.memory.app.retrieval as retrieval
+
+    faked = retrieval.vector_search
+
+    async def leg(q: Any, **_: Any) -> list[SearchHit]:
+        if q.namespace == HOME:
+            await asyncio.Event().wait()
+        return list(await faked(q))
+
+    monkeypatch.setattr(retrieval, "vector_search", leg)
+
+
+@pytest.mark.parametrize("cut", [False, True])
+async def test_a_slow_home_is_cut_and_noted(
+    stalled: None, monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """After the read's own bound, or sooner when the caller cuts the search before it: a
+    section of `search.query` that is still running then answers nothing."""
+    alone = await _search(private=False)
+    monkeypatch.setattr(taken_up, "BUDGET_S", 60 if cut else 0.05)
+    ends = asyncio.get_running_loop().time() + (0.1 if cut else 60)
+    with cut_deadline.cut_at(ends):
+        out = await asyncio.wait_for(_search(), 10)
+    assert _team(out) == _team(alone) == [("rule", 0.9)]
+    assert out.private_results == [] and out._private_verdict == (True, 0.0)
+    assert degradations.current() == ["memory.search: private_notes_unread (TimeoutError)"]
+
+
+async def test_three_notes_of_any_agent_by_their_tag_alone(world: Any) -> None:
+    out = await _search()
+    assert _team(out) == [("rule", 0.9)] and "private_results" in out.model_dump()
+    assert [(h.namespace, h.memory_key, h.author) for h in out.private_results] == [
+        (HOME, f"note-{i}", "human:ada") for i in range(3)
+    ]
+    abstained, confidence = out._private_verdict
+    assert not abstained and confidence > 0
+    (read,) = [q for q in world.search_queries if q.namespace == HOME]
+    assert (read.private_tag, read.agent) == (TAG, "*")
+    assert degradations.current() == []
+
+
+async def test_a_taken_up_namespace_is_read_without_its_private_notes(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They are its owner's: a colleague who took the namespace up is answered none."""
+
+    async def taken(org: str, namespace: str) -> list[str]:
+        return ["personal-lee"]
+
+    path = "server.identity.app.namespace_membership.taken_up_memory_namespaces"
+    monkeypatch.setattr(path, taken)
+    await _search(namespace_scope="taken_up")
+    tags = {q.namespace: q.private_tag for q in world.search_queries}
+    assert tags == {TEAM: None, "personal-lee": "", HOME: TAG}
+
+
+def test_a_statement_asks_for_every_row_for_no_note_or_for_one_teams() -> None:
+    for asked, where, bound in (
+        (None, [], {}),
+        ("", ["NOT arrayExists(t -> startsWith(t, 'private-to:'), tags)"], {}),
+        (TAG, ["has(tags, {private_tag:String})"], {"private_tag": TAG}),
+    ):
+        params: dict[str, Any] = {}
+        assert (private_where(asked, params), params) == (where, bound)
+
+
+@pytest.mark.parametrize(
+    "asked", [{"private": False}, {"scope": "shared"}, {"read_scope": "own_user", "user_id": "ada"}]
+)
+async def test_a_search_that_serves_none_asks_for_none(world: Any, asked: dict[str, Any]) -> None:
+    """A search another op runs in process, and one below the whole namespace."""
+    out = await _search(**asked)
+    assert world.asked == "" and "private_results" not in out.model_dump()
+
+
+@pytest.fixture
+def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """What an `all_mine` search from the team over it and its caller's home asks with."""
+
+    async def mine(org: str, subject: str | None = None) -> list[str]:
+        return [TEAM, HOME]
+
+    monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
+    monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    return {"private": False, "namespace_scope": "all_mine"}
+
+
+async def test_the_teams_count_leaves_out_a_note_the_floor_took_off_the_page(
+    world: Any, all_mine: dict[str, Any]
+) -> None:
+    world.hits_by_ns[TEAM] = [_hit(f"rule-{i}", 0.7) for i in range(3)]
+    world.hits_by_ns[HOME] = [_hit("note", 0.5, agent="helper")]
+    out = await _search(**all_mine, top_k=10, min_similarity=0.6, floor_mode="drop")
+    assert len(out.results) == 3 and out.candidates_total == 4
+    assert handler._without_notes(out, TEAM).candidates_total == 3
+
+
+@pytest.mark.parametrize(
+    ("rules", "first_pass", "total"),
+    [
+        pytest.param(2, 0.5, 3, id="ranked past the page, then on it"),
+        pytest.param(2, None, 2, id="in no count"),
+        pytest.param(1, None, 2, id="on a page longer than the pool"),
+    ],
+)
+async def test_a_note_a_retry_found_leaves_the_teams_count_as_it_was(
+    world: Any,
+    all_mine: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    rules: int,
+    first_pass: float | None,
+    total: int,
+) -> None:
+    """The retry's rows join the page, not the pool the count is of: a note is taken off
+    the count once where the first pass ranked it too, and not at all where none counts it."""
+    world.hits_by_ns[TEAM] = [_hit(f"rule-{i}", 0.6 - i / 100) for i in range(rules)]
+    world.hits_by_ns[HOME] = [_hit("note", first_pass, agent="helper")] if first_pass else []
+
+    async def judge(query: str, excerpts: list[str]) -> tuple[bool, str]:
+        world.hits_by_ns[HOME] = [_hit("note", 0.8, agent="helper")]
+        return False, "the rule in other words"
+
+    monkeypatch.setattr("server.memory.app.search_llm.judge_results_iteratively", judge)
+    out = await _search(**all_mine, top_k=2, recipe="quality")
+    assert "note" in [h.memory_key for h in out.results] and out.candidates_total == total
+    assert handler._without_notes(out, TEAM).candidates_total == rules
+
+
+@pytest.mark.parametrize("cut", [False, True])
+async def test_the_teams_count_leaves_out_the_notes_a_page_does_not_hold(
+    all_mine: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """An `all_mine` search ranks its caller's notes after the rule: neither its own ledger
+    row nor that of a later page, of its ranked tail or of a reply cut from it, counts one."""
+    store = PageStore()
+    patch_handler_name(monkeypatch, "get_client", lambda: store)
+    monkeypatch.setattr(search_pages, "get_client", lambda: store)
+    asked = MemorySearchInput(
+        org="o",
+        namespace=TEAM,
+        agent="*",
+        query="what is the rule",
+        namespace_scope="all_mine",
+        top_k=2 if cut else 1,
+        paging=not cut,
+    )
+
+    def counts(out: Any) -> tuple[list[str], int, list[str], int]:
+        team = private_notes.team_part(out)
+        keys = [[h.memory_key for h in part.results] for part in (out, team)]
+        return keys[0], out.candidates_total, keys[1], team.candidates_total
+
+    out = await handler.handle_memory_search_op(asked)
+    first, pool = (["rule", "note-0"], 5) if cut else (["rule"], 4)
+    assert counts(out) == (first, pool, ["rule"], 1)
+    page = out.next_page
+    if cut:
+        park = search_pages.memory_search_parker(out, None, asked)
+        parked = await park([out.results[1].model_dump()], 1)
+        assert parked is not None
+        page = parked.arguments["page"]
+    later = await handler.handle_memory_search_op(asked.model_copy(update={"page": page}))
+    assert counts(later) == (["note-0"], pool, [], 1)
+
+
+def test_a_note_marked_again_says_private_once() -> None:
+    """Both passes of a search that retried label the row the second one found."""
+    note = search_hit("note", 0.9, ns=HOME)
+    note._scope_tags = (TAG,)
+    note.mark_private(note._scope_tags)
+    for _ in range(2):
+        mark_hits("o", [note], ServeLine())
+        assert note.fact_scope_label == "(private)"

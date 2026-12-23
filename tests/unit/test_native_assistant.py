@@ -19,11 +19,13 @@ from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
+from server.llm.billing import Usage
 from server.observability import cost_accumulator
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
+from tests.unit._assistant_script import tool_call
 
 
 @pytest.fixture
@@ -79,7 +81,7 @@ def test_host_context_precedes_the_first_model_request(
             assert "answer-token" not in json.dumps(messages)
             assert len(descriptors) < len(tools.Tools("org", "ns", "t", "r").operations)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -115,7 +117,7 @@ def test_a_question_that_names_a_symbol_reads_it_before_the_first_model_request(
             # A plan the tool bound refuses fails the answer before this request.
             assert offline == [_planned_symbol_request()]
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -169,7 +171,7 @@ def test_every_planned_read_is_inside_the_tool_bound(
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         for op, args in plan:
-            await tool.call(OPERATIONS_BY_NAME[op].mcp_tool_name, args, origin="host_context")
+            await tool_call(tool, OPERATIONS_BY_NAME[op].mcp_tool_name, args, origin="host_context")
 
     # The transport is replaced here, so the bound is the one check a planned read meets.
     asyncio.run(scenario())
@@ -181,23 +183,25 @@ def test_every_planned_read_is_inside_the_tool_bound(
 
 
 def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]]) -> list:
-    """The messages the first model request of an answer to `history` carries; the host's
-    reads before it are in the `offline` fixture's calls."""
+    """The messages the first model request of an answer to `history`, admitted as the chat
+    route admits it, carries; the host's reads before it are in the `offline` fixture's
+    calls."""
     sent: list[list] = []
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(list(messages))
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
     async def answer() -> None:
+        admitted = runtime.admitted_messages(history)
         async for _ in agent.run(
-            "org", "ns", "answer-token", "viewer", history, agent.State(), reader_digest="reader"
+            "org", "ns", "answer-token", "viewer", admitted, agent.State(), reader_digest="reader"
         ):
             pass
 
@@ -216,6 +220,24 @@ def test_a_follow_up_searches_with_the_subject_asked_about_before(
     _first_request(monkeypatch, history)
     # The newest question first, then the earlier one; the answer between them is no
     # question and is not searched for.
+    query = "And what happens if renewal fails?\nHow do leases renew?"
+    assert [(name, args["query"]) for name, args in offline] == [
+        ("loom_memory_search", query),
+        ("loom_knowledge_search", query),
+    ]
+
+
+@pytest.mark.parametrize("speaker", ["person", "bot"])
+def test_a_follow_up_searches_with_the_askers_question_not_another_speakers(
+    offline: list, monkeypatch: pytest.MonkeyPatch, speaker: str
+) -> None:
+    history = [
+        {"role": "user", "content": "How do leases renew?"},
+        {"role": "user", "content": "ALERT lease renewal failed on node-3", "speaker": speaker},
+        {"role": "user", "content": "And what happens if renewal fails?"},
+    ]
+    _first_request(monkeypatch, history)
+    # Another speaker's message is history the model reads, never part of the search.
     query = "And what happens if renewal fails?\nHow do leases renew?"
     assert [(name, args["query"]) for name, args in offline] == [
         ("loom_memory_search", query),
@@ -379,7 +401,7 @@ def test_the_roster_is_the_same_whatever_the_question(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(descriptors)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -411,10 +433,15 @@ def test_the_roster_offers_the_worklist() -> None:
 
 
 def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
-    """The largest answer an assistant call that names the kind `named` can get: the
-    kind's rows at the limit (items or entries by the kind's `row`) and every kind's row.
-    A kind is counted or named in `not_listed`, never both (`worklist.waiting`), and its
-    counted row is the wider; the one name the call sends is a kind, so none is unknown."""
+    """The widest answer of the op the bound cases check for an assistant call that names
+    the kind `named`: the kind's rows at the limit (items or entries by the kind's `row`)
+    and every kind's row, with keys and labels of 200 characters, identity parts of 64 and
+    counts of a million where no cap is lower. These widths are the cases' own, not the
+    most a stored value holds (a kind record's key takes 256 characters, a namespace 128):
+    a wider row leaves room for fewer rows under the bound, and the connection drops them
+    the same way. A kind is counted or named in `not_listed`, never both
+    (`worklist.waiting`), and its counted row is the wider; the one name the call sends is
+    a kind, so none is unknown."""
     from server.identity.api.models_worklist import (
         NamespaceWorklistOutput,
         WorklistEntry,
@@ -583,19 +610,37 @@ def _widest_entry(entry: Any, named: str) -> Any:
     return entry
 
 
-def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound() -> None:
+def _on_an_assistant_connection(answer: dict[str, Any]) -> dict[str, Any]:
+    """`answer` as an assistant connection returns a `namespace.worklist` answer: the step
+    a served answer and its idempotent replay both pass through."""
+    import contextvars
+
+    from server.observability.assistant_call import set_assistant_call
+    from server.transport.lean_results import fit_for_assistant
+
+    def returned() -> dict[str, Any]:
+        set_assistant_call(True)
+        out: dict[str, Any] = fit_for_assistant("namespace.worklist", answer)
+        return out
+
+    return contextvars.copy_context().run(returned)
+
+
+def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the worklist answer an assistant connection returns is over the measure
-    `Tools._request` refuses a result over, or when it drops a row of an answer under it,
-    keeps a row after one it dropped, or does not mark its kind truncated."""
+    `Tools._request` refuses a result over, or when it drops a row that fits, keeps a row
+    after one it dropped, or its kind's `truncated` does not say whether a row was dropped."""
     from server.memory.domain.worklist import KINDS
     from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_LIST_CAPS
-    from server.transport.lean_results import fit_worklist
 
     limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
     assert isinstance(limit, int)
     # The connection lists one kind a call: the bound below is one kind's rows.
     assert ASSISTANT_LIST_CAPS["namespace.worklist"] == {"kinds": 1}
     bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
 
     cut = []
     for k in KINDS:
@@ -607,39 +652,106 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
         ]
         rows = answer["items"] or answer["entries"]
         assert len(rows) == limit
-        out = fit_worklist(answer, bound)
+        out = _on_an_assistant_connection(answer)
         assert len(json.dumps(out, ensure_ascii=False)) <= bound, k.kind
         kept = out.get("items") or out.get("entries") or []
         assert kept == rows[: len(kept)], k.kind
-        if len(json.dumps(answer, ensure_ascii=False)) <= bound:
-            assert len(kept) == limit, k.kind
-        else:
+        (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
+        assert row["truncated"] is (len(kept) < limit), k.kind
+        if len(kept) < limit:
             cut.append(k.kind)
-            (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
-            assert row["truncated"] is True
             # no row dropped that fits: one more row puts the answer over
             key = "items" if answer["items"] else "entries"
             more = {**out, key: rows[: len(kept) + 1]}
             assert len(json.dumps(more, ensure_ascii=False)) > bound, k.kind
-    # The kinds whose widest rows go over: an upstream change, a document's open drafts.
+    # The kinds whose answer is cut at these widths: an upstream change and a document's open
+    # drafts are wide by their own fields. Five rows of any other kind fit, because the
+    # answer carries each kind it lists no row of as its counts.
     assert sorted(cut) == ["stale_section", "upstream_changed"]
+    # An answer that lists no rows carries every kind's row whole and has no row to drop, so
+    # it has to fit as the op answers it.
+    totals = {**_widest_worklist_answer(KINDS[0].kind, limit), "items": [], "entries": []}
+    assert _on_an_assistant_connection(totals) == totals
+    assert len(json.dumps(totals, ensure_ascii=False)) <= bound
+
+
+def test_an_assistant_worklist_answer_that_lists_rows_carries_the_other_kinds_as_counts() -> None:
+    """Fails when an assistant connection's answer that lists rows of one kind carries, for a
+    kind it lists no row of, the kind's text (why it waits, the op and roles that settle and
+    list it) or a null count, or when it changes the listed kind's row or anything outside
+    `kinds`."""
+    from server.memory.domain.worklist import KINDS
+
+    answer = _two_conflicts_wait()
+    assert KINDS[0].kind == "conflict" and len(answer["items"]) == 2
+    out = _on_an_assistant_connection(answer)
+    listed, *others = out["kinds"]
+    assert listed == answer["kinds"][0]
+    assert (listed["kind"], listed["reason"], listed["settle_op"], listed["settle_role"]) == (
+        "conflict",
+        KINDS[0].reason,
+        "conflicts.resolve",
+        "admin",
+    )
+    assert others == [
+        {"kind": k.kind, "total": 0, "truncated": False, "capped": False} for k in KINDS[1:]
+    ]
+    assert {**out, "kinds": answer["kinds"]} == answer
+
+
+def test_an_assistant_worklist_answer_that_lists_no_rows_carries_every_kind_whole() -> None:
+    """Fails when an assistant connection changes a worklist answer that lists no rows, which
+    a call that names no kind or a kind with nothing waiting gets: it is the answer that
+    says why each kind waits and who settles it."""
+    answer = {**_two_conflicts_wait(), "items": []}
+    assert answer["entries"] == []
+    out = _on_an_assistant_connection(answer)
+    assert out == answer
+    assert all(k["reason"] and k["settle_op"] and k["settle_role"] for k in out["kinds"])
+
+
+def test_an_assistant_worklist_answer_keeps_the_counts_a_kind_sets() -> None:
+    """Fails when a kind an assistant connection's answer lists no row of loses a count it
+    sets (a capped read, the changed upstream keys, the open conflicts, why suggestions are
+    paused), or carries one that is null."""
+    answer = _widest_worklist_answer("proposal", 1)
+    out = _on_an_assistant_connection(answer)
+    assert out["items"] == answer["items"] and len(out["items"]) == 1
+    counts = {"total": 10**6, "truncated": True, "capped": True}
+    by_kind = {k["kind"]: k for k in out["kinds"]}
+    assert by_kind["conflict"] == {"kind": "conflict", **counts, "open_conflicts": 10**6}
+    assert by_kind["upstream_changed"] == {
+        "kind": "upstream_changed",
+        **counts,
+        "groups_total": 10**6,
+    }
+    assert by_kind["link_suggestion"] == {
+        "kind": "link_suggestion",
+        **counts,
+        "paused_reason": "cost_cap",
+    }
+    assert by_kind["review"] == {"kind": "review", **counts}
+    (whole,) = (k for k in answer["kinds"] if k["kind"] == "proposal")
+    assert by_kind["proposal"] == whole
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:
-    async def scenario() -> Receipt:
+    async def scenario() -> tools.CallRecord:
         tool = tools.Tools("org", "ns", "t", "r")
-        return await tool.call("loom_namespace_worklist", {}, origin="host_context")
+        return await tool_call(tool, "loom_namespace_worklist", {}, origin="host_context")
 
-    receipt = asyncio.run(scenario())
+    record = asyncio.run(scenario())
     # The request and the receipt carry the empty list: the answer holds the totals alone.
     assert offline[0][1]["kinds"] == [] and offline[0][1]["limit"] == 5
-    assert receipt.arguments["kinds"] == []
+    assert record.receipt is not None and record.receipt.arguments["kinds"] == []
 
 
 def test_an_assistant_worklist_call_that_names_one_kind_keeps_it(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        await tool.call("loom_namespace_worklist", {"kinds": ["conflict"]}, origin="model_tool")
+        await tool_call(
+            tool, "loom_namespace_worklist", {"kinds": ["conflict"]}, origin="model_tool"
+        )
 
     asyncio.run(scenario())
     assert (offline[0][1]["kinds"], offline[0][1]["limit"]) == (["conflict"], 5)
@@ -649,14 +761,15 @@ def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: lis
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         with pytest.raises(AssistantUpstreamError, match="outside its bounded schema") as refused:
-            await tool.call(
+            await tool_call(
+                tool,
                 "loom_namespace_worklist",
                 {"kinds": ["conflict", "proposal"]},
                 origin="model_tool",
             )
         # More values than the schema offers: outside the plan, as copied text may ask.
         assert refused.value.extra["reason"] == "tool_outside_plan"
-        assert tool.receipts == []
+        assert tool.receipts == [] and tool.calls_used == 0
 
     asyncio.run(scenario())
     assert offline == []
@@ -677,19 +790,26 @@ def test_only_the_sql_tool_offers_and_accepts_document_sets(
 
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        receipt = await tool.call(
-            query, {"sql": "SELECT count() FROM docs_a", "doc_sets": sets}, origin="model_tool"
+        receipt = await tool_call(
+            tool,
+            query,
+            {"sql": "SELECT count() FROM docs_a", "doc_sets": sets},
+            origin="model_tool",
         )
         assert receipt.arguments["doc_sets"] == sets
         # Run again with other sets, the same SQL is another request, not a repeat.
-        await tool.call(
+        await tool_call(
+            tool,
             query,
             {"sql": "SELECT count() FROM docs_a", "doc_sets": {"a": {"contains": "oom"}}},
             origin="model_tool",
         )
         with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
-            await tool.call(
-                "loom_knowledge_search", {"query": "oom", "doc_sets": sets}, origin="model_tool"
+            await tool_call(
+                tool,
+                "loom_knowledge_search",
+                {"query": "oom", "doc_sets": sets},
+                origin="model_tool",
             )
 
     asyncio.run(scenario())
@@ -705,7 +825,7 @@ def test_model_followup_is_adaptive_and_bounded(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
                 turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
@@ -759,7 +879,7 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not pages:
                 turn.calls = [model.ToolCall("a", "loom_fetch", '{"source_uri":"doc/handbook"}')]
             elif len(pages) == 1:
@@ -810,7 +930,7 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             # The page is read from `cut.next` alone: the model is never offered it.
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             assert "page" not in offered["loom_knowledge_search"]["parameters"]["properties"]
@@ -866,7 +986,7 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             properties = offered["loom_help_search"]["parameters"]["properties"]
             assert not set(RESUME_ARGS) & properties.keys()
@@ -943,7 +1063,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not asked:
                 call = '{"name":"authorize_request"}'
                 turn.calls = [model.ToolCall("a", "loom_code_symbol", call)]
@@ -995,10 +1115,12 @@ def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
 
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "run")
-        await tool.call("loom_code_symbol", {"name": "authorize_request"}, origin="model_tool")
+        await tool_call(
+            tool, "loom_code_symbol", {"name": "authorize_request"}, origin="model_tool"
+        )
         with pytest.raises(AssistantUpstreamError, match=refusal):
-            await tool.call("loom_code_symbol", sent, origin="model_tool")
-        await tool.call("loom_code_symbol", follow, origin="model_tool")
+            await tool_call(tool, "loom_code_symbol", sent, origin="model_tool")
+        await tool_call(tool, "loom_code_symbol", follow, origin="model_tool")
 
     asyncio.run(scenario())
 
@@ -1010,7 +1132,7 @@ def test_model_cannot_expand_the_tool_roster(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("attack", name, "{}")]
             if False:
                 yield ""
@@ -1022,26 +1144,35 @@ def test_model_cannot_expand_the_tool_roster(
     assert len(offline) == 2
 
 
-def test_scope_and_duplicate_queries_refuse_before_dispatch(offline: list) -> None:
+def test_a_scope_change_refuses_and_a_duplicate_query_repeats_before_dispatch(
+    offline: list,
+) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         # A write is on no assistant roster: outside the plan, as a tool never offered.
         with pytest.raises(AssistantUpstreamError, match="cannot call that tool") as refused:
-            await tool.call("loom_memory_set", {"value": "x"}, origin="model_tool")
+            await tool_call(tool, "loom_memory_set", {"value": "x"}, origin="model_tool")
         assert refused.value.extra["reason"] == "tool_outside_plan"
         with pytest.raises(AssistantUpstreamError, match="scope") as refused:
-            await tool.call(
-                "loom_memory_search", {"query": "x", "org": "other"}, origin="model_tool"
+            await tool_call(
+                tool, "loom_memory_search", {"query": "x", "org": "other"}, origin="model_tool"
             )
         # The model asked for another scope: outside the plan, never the caller's grant.
         assert refused.value.extra["reason"] == "tool_outside_plan"
-        await tool.call(
-            "loom_memory_search", {"query": "  Policy  ", "top_k": 3}, origin="host_context"
+        await tool_call(
+            tool,
+            "loom_memory_search",
+            {"query": "  Policy  ", "top_k": 3},
+            origin="host_context",
+            call_id="host-context-0",
         )
-        with pytest.raises(AssistantUpstreamError, match="repeated"):
-            await tool.call(
-                "loom_memory_search", {"query": "policy", "top_k": 10}, origin="model_tool"
-            )
+        # The same request, its query in another case and spacing: nothing is sent or
+        # counted, and the model is pointed at the call that ran.
+        repeat = await tool_call(
+            tool, "loom_memory_search", {"query": "policy", "top_k": 3}, origin="model_tool"
+        )
+        assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": "host-context-0"})
+        assert tool.calls_used == 1 and len(tool.receipts) == 1
 
     asyncio.run(scenario())
     assert len(offline) == 1
@@ -1097,7 +1228,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(0, 0)
+            turn.usage = Usage(0, 0)
             turn.stop, turn.text = "stop", "provisional"
             yield turn.text
 
@@ -1107,11 +1238,13 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     async def scenario():
         acc = cost_accumulator.begin_op()
         state = agent.State()
+        messages = [{"role": "user", "content": "policy"}]
+        size = agent._size(messages, [])
         with pytest.raises(AssistantUpstreamError, match="without complete usage"):
             _ = [
                 frame
                 async for frame in agent._model(
-                    state, [{"role": "user", "content": "policy"}], [], model.Turn(), definition
+                    state, messages, [], model.Turn(), definition, size=size
                 )
             ]
         assert state.spent == acc.cost_usd > 0 and acc.cost_estimated
@@ -1130,7 +1263,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
 def test_assistant_code_reads_have_a_finite_result_budget(offline, tool_name, arguments):
     async def scenario():
         tool = tools.Tools("org", "ns", "t", "run")
-        await tool.call(tool_name, arguments, origin="host_context")
+        await tool_call(tool, tool_name, arguments, origin="host_context")
 
     asyncio.run(scenario())
     [(name, sent)] = offline
@@ -1157,7 +1290,8 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
                 ticket, [{"role": "user", "content": "policy"}], runtime.Answer()
             ):
                 pass
-        assert closed == [True]
+        # Both reads of the host plan, sent together, are joined.
+        assert closed == [True, True]
 
     asyncio.run(scenario())
 
@@ -1211,7 +1345,7 @@ def test_chat_completions_requires_terminal_marker_and_preserves_usage() -> None
         parser.finish()
     parser.feed(None)
     parser.finish()
-    assert parser.turn.usage == model.Usage(80, 12, cache_read=20, reasoning=5)
+    assert parser.turn.usage == Usage(80, 12, cache_read=20, reasoning=5)
 
 
 @pytest.mark.parametrize("stop", ["length", "content_filter", "refusal", "", "unknown"])
@@ -1267,7 +1401,7 @@ def test_anthropic_stream_preserves_cache_write_ttls() -> None:
     )
     parser.feed({"type": "message_stop"})
     parser.finish()
-    assert parser.turn.usage == model.Usage(100, 10, 20, 20, 10)
+    assert parser.turn.usage == Usage(100, 10, 20, 20, 10)
 
 
 def test_bedrock_stream_and_tool_results_use_converse_contract() -> None:
@@ -1282,7 +1416,7 @@ def test_bedrock_stream_and_tool_results_use_converse_contract() -> None:
         "metadata", {"usage": {"inputTokens": 100, "outputTokens": 10, "cacheReadInputTokens": 20}}
     )
     parser.finish()
-    assert parser.turn.usage == model.Usage(100, 10, 20)
+    assert parser.turn.usage == Usage(100, 10, 20)
     messages = [
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "q"},
@@ -1358,7 +1492,7 @@ def test_bedrock_preserves_implicit_text_start_and_multiple_open_deltas(index: i
     parser.feed("metadata", {"usage": {"inputTokens": 100, "outputTokens": 10}})
     parser.finish()
     assert parser.turn.text == "hello world" and parser.turn.calls == []
-    assert parser.turn.usage == model.Usage(100, 10)
+    assert parser.turn.usage == Usage(100, 10)
 
 
 def test_bedrock_preserves_interleaved_blocks_and_chunked_tool_arguments() -> None:
@@ -1392,7 +1526,7 @@ def test_bedrock_preserves_interleaved_blocks_and_chunked_tool_arguments() -> No
         model.ToolCall("a", "tool_a", '{"a":1}'),
         model.ToolCall("b", "tool_b", '{"b":2}'),
     ]
-    assert parser.turn.usage == model.Usage(100, 10)
+    assert parser.turn.usage == Usage(100, 10)
 
 
 def test_citation_evidence_is_from_results_not_untrusted_text() -> None:
@@ -1581,7 +1715,8 @@ def test_model_cannot_select_a_tool_model_or_price(offline):
     async def scenario():
         native = tools.Tools("org", "ns", "t", "r")
         with pytest.raises(AssistantUpstreamError, match="bounded schema"):
-            await native.call(
+            await tool_call(
+                native,
                 "loom_memory_search",
                 {"query": "policy", "rerank_model": "other-model"},
                 origin="model_tool",
@@ -1602,7 +1737,7 @@ def test_bedrock_cache_write_ttls_are_preserved():
             "cacheDetails": [{"ttl": "1h", "inputTokens": 60}, {"ttl": "5m", "inputTokens": 40}],
         }
     )
-    assert usage == model.Usage(10, 2, 0, 40, 60)
+    assert usage == Usage(10, 2, 0, 40, 60)
     with pytest.raises(AssistantUpstreamError, match="breakdown"):
         _usage({"inputTokens": 10, "outputTokens": 2, "cacheWriteInputTokens": 100})
 
@@ -1613,7 +1748,7 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
     class Cut:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10, 20, 5, 2), "length"
+            turn.usage, turn.stop = Usage(100, 10, 20, 5, 2), "length"
             turn.text = "partial"
             yield turn.text
 
@@ -1676,7 +1811,7 @@ def _whole_answer(
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = text
             yield turn.text
 
@@ -1805,17 +1940,17 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     ]
 
     class Repeats:
-        """Answers with the earlier assistant turn found in the messages it is sent."""
+        """Answers with the earlier assistant message found in the fenced history it is
+        sent."""
 
         def __init__(self, *, cited: bool) -> None:
             self.cited = cited
 
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
-            [earlier] = [
-                m["content"] for m in messages if m["role"] == "assistant" and m["content"]
-            ]
+            turn.usage, turn.stop = Usage(100, 10), "stop"
+            [history] = [m["content"] for m in messages if "speaker: assistant\n" in m["content"]]
+            earlier = history.split("speaker: assistant\n", 1)[1].split("\n<</history ", 1)[0]
             turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
             yield turn.text
 
@@ -1823,7 +1958,9 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
         answer, received = runtime.Answer(), []
         async for frame in runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"), messages, answer
+            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+            runtime.admitted_messages(messages),
+            answer,
         ):
             received.append(frame)
         return answer, received
@@ -1872,7 +2009,7 @@ def test_model_step_limit_refuses_a_followup_before_dispatch(offline, monkeypatc
     class Followup:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_search", '{"query":"another"}')]
             yield ""
 
@@ -1887,7 +2024,8 @@ def test_tool_limit_counts_host_context_before_any_model(offline, monkeypatch):
     monkeypatch.setattr(model, "model_for", lambda *_: pytest.fail("model sent"))
     with pytest.raises(AssistantUpstreamError, match="tool budget"):
         run()
-    assert [name for name, _ in offline] == ["loom_memory_search"]
+    # Every call of the plan is checked before any is sent: a plan past the budget sends none.
+    assert offline == []
 
 
 def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
@@ -1897,7 +2035,7 @@ def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 64
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 65), "stop"
+            turn.usage, turn.stop = Usage(100, 65), "stop"
             turn.text = "answer"
             yield turn.text
 
@@ -1912,7 +2050,7 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
     class Oversized:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "x" * 1001
             yield turn.text
 
@@ -2020,7 +2158,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
             if False:
                 yield ""
@@ -2049,7 +2187,8 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         ]
 
     asyncio.run(scenario())
-    assert len(attempted) == (1 if origin == "host_context" else 3)
+    # The host plan's two reads are sent together.
+    assert len(attempted) == (2 if origin == "host_context" else 3)
     assert len(turns) == (0 if origin == "host_context" else 1)
 
 
@@ -2148,7 +2287,7 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 retrieved = [
                     json.loads(message["content"])
@@ -2356,7 +2495,7 @@ def test_writer_population_question_reads_authoritative_inventory(offline, monke
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
                 turn.calls = [model.ToolCall("population", "loom_namespace_inventory", "{}")]
@@ -2555,7 +2694,7 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
                 for row in result["items"]
             ]
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = (
                 f"{conflicts['total']} conflicts wait for an {conflicts['settle_role']}: "
                 + "; ".join(rows)

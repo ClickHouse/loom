@@ -16,6 +16,7 @@ private, which a person attests before they are read.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import math
 import time
 from collections.abc import Awaitable, Callable, Collection
@@ -28,6 +29,7 @@ from server.clients._checked_access import CheckedAccess, Credential
 from server.core.errors import BadConfigError
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
     channel_items,
@@ -105,6 +107,8 @@ class Probe:
     # (`installed`: named by the pages of the installation's list the probe read, or
     # private; a public one the list does not name is read too).
     repositories: list[dict[str, Any]] = field(default_factory=list)
+    # A tracker source of team or workspace items: the private teams it withholds.
+    withheld: int = 0
 
 
 class SourceUnreachable(Exception):
@@ -297,6 +301,8 @@ async def _probe_linear(
 ) -> Probe:
     from server.clients import linear
 
+    if any(i["type"] in ("team", "workspace") for i in items):
+        return await _probe_linear_teams(items, credential)
     try:
         # One page of each project: every project must be one the key sees.
         async with asyncio.TaskGroup() as group:
@@ -318,6 +324,54 @@ async def _probe_linear(
     titles = [str(node.get("title") or "") for node in found[:SAMPLE_TITLES]]
     more = any(page.result()[1] for page in pages)
     return Probe(documents=len(found), sample=titles, more=more, items=items)
+
+
+async def _probe_linear_teams(items: list[dict[str, Any]], credential: Credential) -> Probe:
+    """Every team item must be one the key sees; one page of issues is read over the public
+    teams named (or the workspace's), and private teams are counted, never sampled."""
+    from server.clients import linear
+    from server.knowledge.domain.kinds import linear as tracker
+
+    ids = [str(i["id"]) for i in items if i["type"] == "team"]
+    workspace = any(i["type"] == "workspace" for i in items)
+    try:
+        listed = await linear.teams(credential, None if workspace else ids)
+    except linear.LinearError as e:
+        raise _tracker_refusal(e) from None
+    teams = {str(t["id"]): t for t in listed}
+    if lost := [i for i in ids if i not in teams]:
+        raise SourceUnreachable(f"team {lost[0]}: not visible to the credential", lost[0])
+    public = [i for i, t in teams.items() if not tracker.team_private(t.get("visibility"))]
+    found: list[dict[str, Any]] = []
+    more = ""
+    if public:
+        try:
+            # Newest change first: the page's first titles are the sample.
+            found, more = await linear.issue_page(credential, tracker.issue_filter(public))
+        except linear.LinearError as e:
+            raise _tracker_refusal(e) from None
+    titles = [
+        f"{node.get('identifier') or ''} {node.get('title') or ''}".strip()
+        for node in found[:SAMPLE_TITLES]
+    ]
+    return Probe(
+        documents=len(found),
+        sample=titles,
+        more=bool(more),
+        items=items,
+        withheld=len(teams) - len(public),
+    )
+
+
+def _tracker_refusal(e: Exception) -> Exception:
+    """A tracker read's failure as a probe's refusal; any other error as it is."""
+    from server.clients import linear
+
+    if isinstance(e, linear.CredentialRefused):
+        return CredentialRefused(str(e))
+    if isinstance(e, linear.LinearError):
+        return SourceUnreachable(str(e))
+    return e
 
 
 # Databases whose pages a page-store probe samples. Every listed id is read; only
@@ -483,8 +537,11 @@ async def _probe_github(
 
     try:
         app = source_sync_github.application(credential if isinstance(credential, str) else "")
-    except ValueError as e:
-        raise CredentialRefused(str(e), detail={"reason": "credential_form"}) from None
+    except ValueError:
+        # The form's own text, which echoes no value, and nothing of the caught error's.
+        raise CredentialRefused(
+            github.CREDENTIAL_FORM, detail={"reason": "credential_form"}
+        ) from None
     keys = item_ids(items, "repository")
     attested: bool | Collection[int] = config.get(GITHUB_ATTESTED) or ()
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)
@@ -733,30 +790,50 @@ async def resolve(
     kind: str, items: list[dict[str, Any]], credential: Credential
 ) -> list[dict[str, Any]]:
     """`items` with each tracker project named by its short id (a link's) named by
-    its UUID, bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S; SourceUnreachable
-    names a short id the tracker does not know."""
+    its UUID, and each tracker team named by its key named by its id with its `include`,
+    bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S; SourceUnreachable names a short id
+    or a key the tracker does not know, or a key more than one team holds."""
     slugs = [i["slug_id"] for i in items if "slug_id" in i]
-    if kind != "linear" or not slugs:
+    keys = [i["key"] for i in items if i["type"] == "team" and "key" in i]
+    if kind != "linear" or not (slugs or keys):
         return items
     from server.clients import linear
 
     limit = float(settings.knowledge_source_probe_timeout_s)
+    what = "projects" if slugs else "teams"
     try:
         async with asyncio.timeout(limit):
             with upstream_draw.step(deadline=time.monotonic() + limit):
-                found = await linear.project_ids(credential, slugs)
+                found = await linear.project_ids(credential, slugs) if slugs else {}
+                what = "teams"
+                teams: dict[str, list[dict[str, Any]]] = {}
+                for batch in itertools.batched(keys, linear.PAGE_SIZE):
+                    teams |= await linear.teams_by_key(credential, batch)
     except TimeoutError:
         raise SourceUnreachable(f"the tracker did not answer within {limit:g} s") from None
     except linear.CredentialRefused:
         raise CredentialRefused("the tracker refused the key") from None
     except linear.LinearError:
-        raise SourceUnreachable("the tracker could not look the projects up") from None
+        raise SourceUnreachable(f"the tracker could not look the {what} up") from None
     lost = [s for s in slugs if s not in found]
     if lost:
         raise SourceUnreachable(
             f"project {lost[0]}: not found; the key's account must see it", lost[0]
         )
-    return [{"type": "project", "id": found[i["slug_id"]]} if "slug_id" in i else i for i in items]
+    if unknown := [k for k in keys if len(teams.get(k, ())) != 1]:
+        raise SourceUnreachable(
+            f"team {unknown[0]}: not found; the credential's account must see it", unknown[0]
+        )
+
+    def resolved(item: dict[str, Any]) -> dict[str, Any]:
+        if "slug_id" in item:
+            return {"type": "project", "id": found[item["slug_id"]]}
+        if item["type"] == "team" and "key" in item:
+            team = {"type": "team", "id": str(teams[item["key"]][0]["id"])}
+            return team | ({"include": item["include"]} if "include" in item else {})
+        return item
+
+    return [resolved(i) for i in items]
 
 
 __all__ = [

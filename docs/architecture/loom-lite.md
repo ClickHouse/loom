@@ -13,9 +13,9 @@ full server. A git repository can hold its memory and restore it on another mach
 ([keep memory in a git repository](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
-everything it runs. That package is published once the chdb-core release it pins
-(`server.core.chdb.MIN_CHDB_CORE`) is on PyPI: no install of Lite resolves before then,
-and from a checkout `loom lite` needs that chdb-core installed. `LOOM_STORAGE=chdb` selects
+everything it runs. Publication waits for the pinned chdb-core and Pillow
+releases on PyPI. From a checkout `loom lite` needs the chdb-core version named
+by `server.core.chdb.MIN_CHDB_CORE`. `LOOM_STORAGE=chdb` selects
 the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that
 holds its data.
 
@@ -115,6 +115,82 @@ can stop both when it receives Ctrl-C.
   Only one start at a time runs on a directory. A start that finds it held waits, up to 10
   minutes, for that start to serve, then prints its URL; one that finds it free after
   the other start ended without serving goes on itself.
+- Before it takes the lock, it writes the local-LLM preset into the directory's
+  `loom.env` (`server/cli/local_llm_preset.py`). Running before the lock lets a start
+  beside a running Lite, such as the user service, write the file; it then says to
+  restart that Lite.
+  - **The lines.** The preset holds the lines install.sh writes, which a unit test holds
+    install.sh to, with `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and no
+    endpoint allowance, since loopback needs none.
+  - **The option.** `--local-llm ollama` writes it over whatever LLM the file chooses.
+    `--local-llm off`, or `LOOM_LOCAL_MODELS=off` without the option, writes nothing and
+    never asks.
+  - **The variable.** `LOOM_LOCAL_MODELS=ollama`, which
+    `loom.lite.start(local_llm="ollama")` sets at each start it makes, writes it only on
+    the first start of a new directory (no `metadata/`, which every start leaves) with no
+    LLM chosen: no `LOOM_LLM_PROVIDER` in the environment, not even an empty one, no
+    non-empty `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` the server reads from it or from
+    `loom.env`, and no provider or model as the settings resolve them (`none` is a
+    provider). For each, the first of the environment, `loom.env` and the YAML file
+    `LOOM_SETTINGS_FILE` names that sets it wins, and an empty value counts as unset; the
+    note names the YAML file where it sets either. A key counts as the user's choice of
+    its provider, also one only in `loom.env`: the server copies the file's keys into its
+    environment before it chooses its provider, all but those the environment sets, even
+    empty, and none while `PYTHON_DOTENV_DISABLED` is true (`1`, `true`, `t`, `yes` or
+    `y`, in any letter case) ([models and
+    keys](../getting-started/models-and-keys.md#on-loom-lite)). A directory Lite has
+    served can hold an LLM saved in Models & keys, which its store keeps and a start
+    does not read. Once written, the preset chooses one, so a repeated start keeps the
+    file's edits and the model it names. When the variable writes nothing, the start
+    says so, unless the local provider runs with the preset's lines: every preset key is
+    set, whatever its value, in the environment, in the dotenv file Lite reads
+    (`loom.env` unless `LOOM_ENV_FILE` names another) or in the YAML file
+    `LOOM_SETTINGS_FILE` names. The preset written into the file sets them all, and so
+    do the lines set in the environment where Lite says to set them when `LOOM_ENV_FILE`
+    is empty. A bare `LOOM_LLM_PROVIDER=local`, in any of them, gets the note: that
+    provider runs without the preset's other lines. The note names the option, or, with
+    `LOOM_ENV_FILE` naming another file or empty, that setting.
+  - **The question.** With neither the option nor the variable, that first start asks,
+    on a terminal, while Ollama answers `http://localhost:11434/api/version`, Lite reads
+    the directory's own `loom.env` (`LOOM_ENV_FILE` unset or naming that file) and
+    Lite's settings load with the preset's lines in it (below). A decline, or the end of
+    input, writes nothing. The user service and `loom.lite.start` have no terminal and
+    are never asked. On Unix neither is a start outside the terminal's foreground
+    process group, which a read would stop. An ephemeral start is never asked either:
+    its answer would go with its directory, so every start would ask again. Nor is a
+    start with `--stop-on-stdin-close`, whose standard input is its caller's stop
+    request, even on a terminal.
+  - **The environment's LLM.** A `LOOM_LLM_PROVIDER` or `LOOM_LLM_MODEL` the environment
+    sets wins over `loom.env`, also when its name is spelled in another letter case: the
+    server's copy of `loom.env` into its environment skips a `LOOM_*` name the
+    environment sets in any letter case. Lite resolves the two over the preset's lines
+    as the server does. A model alone runs on the preset's `local` provider, so the
+    option writes the preset and names the model's variable; a provider other than
+    `local`, or an empty one, refuses. With the variable, the start names the variables
+    to unset, then the option to start with, or, with `LOOM_ENV_FILE` naming another
+    file or empty, that setting. The option refuses (exit 2) ahead of the
+    `LOOM_ENV_FILE` refusal below, since the preset's lines in any file would lose to
+    it.
+  - **Another settings file.** Lite edits only the directory's own file. With
+    `LOOM_ENV_FILE` naming another file, or empty, a write the option or the variable
+    asks for refuses and prints the lines. The option refuses whatever that file or
+    Lite's environment holds, so its refusal says to start without it once the lines are
+    set.
+  - **An ephemeral start** writes it into the directory it made, for that run alone
+    ([an ephemeral start](#an-ephemeral-start)).
+  - **The edit.** It sets each preset key's first line in place, drops a later line for
+    it, appends the missing keys, and keeps every other line and its line ending. A
+    symlinked `loom.env` is written where it points, owner-only. On Windows the data
+    directory and the directory the file is written in must both pass the privacy check
+    before the write reads the file, since a rewritten file takes the access list of its
+    directory. The question checks the data directory alone, where its settings check
+    copies the file's text.
+  - **Settings that refuse it.** Lite loads its settings from the edited text, in a
+    temporary file in the data directory, before it asks and before it writes. When they
+    refuse, as under a required inference gateway that does not list the preset's model
+    server, the question is not asked and the start goes on; with the option, or the
+    variable where it would write, the start refuses (exit 2). Either way `loom.env`
+    stays as it was, so a later start, `--local-llm off` included, still loads.
 - A Loom serving the directory is the server `lite.json` names, when the process that
   answers `/v1/health` at its URL is that server (the body's `instance` is
   `hostname:pid`); it is reported, and nothing starts. A file that names any other
@@ -139,9 +215,25 @@ can stop both when it receives Ctrl-C.
   `LOOM_STORAGE=chdb`, and waits until its own server (by `instance`) answers
   `/v1/health/ready` with 200, the criterion a load balancer reads; every 10 s it says
   which required checks still fail. A server whose `status` is `degraded` but ready
-  serves, and the banner lists its error problems with their fixes. Another process
-  holding the directory stops that start at the preflight: "another process has `<path>`
-  open: Loom Lite is already running there".
+  serves, and the banner lists its error problems with their fixes. With sign-in off it
+  also says, for a local model server, whether it serves Ask AI's model, on the live
+  `LOOM_LOCAL_LLM_BASE_URL` that `/v1/admin/settings.list` lists, and the model jobs'
+  (`llm_provider` and `llm_model` from `/v1/health`). The jobs' line probes the API root
+  that `GET /v1/admin/models` says the jobs call, for a setup saved in Models & keys or
+  the environment's, and that live base URL only for an environment root the report
+  leaves out because it carries a credential. Ask AI's base URL, model and provider are
+  live settings, which Admin → Settings changes in the server and not in the start's
+  settings, as Models & keys changes the jobs' model and root. So a line whose read gets
+  no answer is left out: Ask AI's, and the jobs' on a credentialed environment root, when
+  `/v1/admin/settings.list` does not answer (a 503 while a model change is in progress,
+  which lets `/v1/admin/models` through); the jobs' when `/v1/admin/models` does not.
+  With sign-in on the start holds no token to read either, so both lines are left out.
+  Either way the banner names no server or model that Ask AI or the jobs may no longer
+  use. `/v1/admin/settings.list` shows a credential as `***`: a value the server shows as
+  it would show the start's own is probed with the start's credential, and a line whose
+  masked root differs is left out, since the start does not know that credential.
+  Another process holding the directory stops that start at the preflight: "another
+  process has `<path>` open: Loom Lite is already running there".
 - Once the server is ready it writes `lite.json` (`{"pid", "server_pid", "port", "url"}`,
   `0600`, replaced whole) for a second start and for `loom.lite.start` in the Python SDK,
   and removes it on the way out. An extractor that exits is started again, after 2 s,
@@ -194,14 +286,15 @@ can stop both when it receives Ctrl-C.
   - So a child that was starting as the signal came is stopped with the other, and
     two signals at once make one stop.
   - Before it serves, between two looks the supervisor waits on its requests: up to
-    three health requests as the server starts, and behind the banner two settings
-    requests and one to a local model server. An ephemeral start with `--port` makes
-    one health request to that port before its first look. A health request and the
-    one to the model server wait 2 seconds for the connection and for each read of
-    the answer, a settings request 5, so a peer that keeps sending holds the
-    supervisor for as long as it does. A model server named by a host name is looked
-    up first, for as long as the system's resolver takes, and each of its addresses
-    gets the 2 seconds.
+    three health requests as the server starts, and behind the banner, with sign-in
+    off, two settings requests, one model-setup request and one to each local model
+    server it names, two when Ask AI's and the jobs' differ. An ephemeral start with
+    `--port` makes one health request to that port before its first look. A health
+    request waits 2 seconds for the connection and for each read of the answer, one to a
+    model server 3, and a settings or model-setup request 5, so a peer that keeps
+    sending holds the supervisor for as long as it does. A model server named by a host
+    name is looked up first, for as long as the system's resolver takes, and each of its
+    addresses gets the 3 seconds.
   - A write of the supervisor's own output is one more wait. While its standard
     output is a pipe that is full and that nobody reads, the write does not return,
     and the stop begins when the pipe is read.
@@ -212,7 +305,7 @@ can stop both when it receives Ctrl-C.
     neither: Node resets signal handling as it starts, so a hangup stops a Lite
     started as `nohup npx @clickhouse/loom-lite`.
   - `lite.json` is removed even when the stop is cut short. A Ctrl-C while it waits
-    for another start on the directory exits with 130.
+    for another start on the directory, or at the local-LLM question, exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
 - The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An
   application that embeds Loom does the same: `loom.lite.start(path)` returns the URL of
@@ -220,7 +313,10 @@ can stop both when it receives Ctrl-C.
   `~/.loom/lite`) once it is ready, by the same `lite.json`, `instance` and
   `/v1/health/ready` checks, and starts `clickhouse-loom-lite` when none is named there
   (else `uvx --python ">=3.12,<3.14"` at the SDK's version, or `@latest` for a candidate
-  SDK), so Lite's pinned dependencies never share the application's environment.
+  SDK), so Lite's pinned dependencies never share the application's environment. Its
+  `local_llm` (`"ollama"` or `"off"`) is the started Lite's `LOOM_LOCAL_MODELS`, so
+  `"ollama"` writes the preset only on the first start of a new directory with no LLM
+  chosen.
 
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
@@ -249,8 +345,18 @@ side by side and none meets the Lite on `~/.loom/lite`.
   in the file `LOOM_ENV_FILE` names, or `adoption_telemetry_enabled` in the settings
   file `LOOM_SETTINGS_FILE` names. Every new directory would count as one more
   installation.
-- The start reads the environment and no `loom.env`: a new directory has none.
-  `LOOM_ENV_FILE` names one to read. `LOOM_CHDB_PATH` is not read.
+- The start reads the environment, and a `loom.env` only once the local-LLM preset
+  wrote one into its directory (next bullet). `LOOM_ENV_FILE` names another file to
+  read. `LOOM_CHDB_PATH` is not read.
+- The local-LLM preset applies to that run alone. `--local-llm ollama` writes it into
+  the new directory, and so does `LOOM_LOCAL_MODELS=ollama` with no LLM chosen, since
+  the directory is new at every start. The server reads it there, the banner names it
+  as the settings file, and it goes with the directory. Nothing outside the directory
+  is written: with `LOOM_ENV_FILE` set, the option, and the variable where it would
+  write, stop the start with exit 2, as on any start. That refusal, and the variable's
+  note, name "its temporary directory's loom.env" rather than its path, which is gone
+  once the start exits. The start never asks. The ready file holds what it holds on any
+  start; `/v1/health` names the LLM the server runs (`llm_provider`, `llm_model`).
 - `--ephemeral` goes without `--path` and `--restore-cleanup`, so it removes only a
   directory it made, and a service is never ephemeral.
 - The local embedding model stays where every Lite reads it
@@ -281,12 +387,21 @@ application holds and in a session of its own:
   still holds Lite's output file open.
 - A Lite that fails while the block runs is a `RuntimeWarning` as the block ends,
   with the end of Lite's output.
+- `local_llm="ollama"` runs Lite with `--local-llm ollama`, so the preset applies to
+  that Lite alone, over a provider key in the environment. `loom.lite.start` sets
+  `LOOM_LOCAL_MODELS` instead, which keeps a kept directory's edits; a new directory
+  has none to keep. While the environment sets `LOOM_ENV_FILE`, another provider or an
+  empty one, or while Lite's settings refuse the preset (a required inference gateway
+  that does not list its model server), Lite exits with 2, and `ephemeral()` raises
+  `RuntimeError` with Lite's output.
 - `uvx` runs the Lite of the SDK's release, and the newest published Lite for a
   candidate SDK. A Lite older than these flags, whether `uvx` ran it or
   `clickhouse-loom-lite` is installed, refuses `--ephemeral`, and
   `loom.lite.start(port=0)` on it ends at its timeout: that Lite serves a port it does
   not name. It stays up and holds the directory, so the next start there fails until
-  its process is stopped.
+  its process is stopped. It also ignores `LOOM_LOCAL_MODELS`, so
+  `loom.lite.start(local_llm="ollama")` on it writes nothing into `loom.env` and says
+  nothing.
 
 ```python
 import pytest
@@ -361,6 +476,11 @@ under every source: the environment, the data directory's `loom.env` (`server.cl
 names it as `LOOM_ENV_FILE`, and `loom lite` reads no start-directory `.env`) and the
 settings file each win over them, and the model settings saved in the dashboard and the
 live settings changed under Admin → Settings win over all of those.
+
+The local-LLM preset is not one of these defaults: it is lines Lite writes into
+`loom.env` (above), so each value shows as the dotenv file's under Admin → Settings,
+and the model it names stays the one the machine pulled when the default changes, until
+`--local-llm ollama` writes the preset again.
 
 | Setting                                       | Value                        | Why                                                                  |
 | --------------------------------------------- | ---------------------------- | -------------------------------------------------------------------- |
@@ -497,10 +617,10 @@ With its defaults Lite is a single-user server that only this machine reaches
 by its path, under a directory `LOOM_CODE_LOCAL_ROOTS` lists
 ([a checkout on a single-user server](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
 The setting goes in the data directory's `loom.env`, followed by a restart, or in the
-environment of an ephemeral start, which reads no `loom.env`. A list that names the
-home directory itself, as `~/` or its absolute path, loads, and each add under it is
-then refused, since no repository job mounts it: list a directory below it, such as
-`~/src`. A path inside the directories where Lite keeps its mirrors and checkouts is
+environment of an ephemeral start, whose directory is new at every start. A list that
+names the home directory itself, as `~/` or its absolute path, loads, and each add under
+it is then refused, since no repository job mounts it: list a directory below it, such
+as `~/src`. A path inside the directories where Lite keeps its mirrors and checkouts is
 refused. With Lite running, a call to its address adds the checkout:
 
 ```bash
@@ -525,8 +645,9 @@ Two wheels, both pure Python:
   release build sets `LOOM_WHEEL_SHIPPED=require`, under which a missing one fails it.
 - **`clickhouse-loom-lite`**: metadata alone. It requires the server with its
   `extractor`, `local-embedder`, `code` and `aws` extras, and `chdb-core` at the release
-  Lite was tested with, and pins every package beneath the server's extras to the
-  version `uv.lock` holds (`lite/hatch_build.py`). The `lemma` extra's pins (lemmagen3)
+  Lite was tested with. The server builds Pillow from source. Lite pins its matching
+  release in `lite/pyproject.toml` so installation needs only wheels. The remaining
+  dependencies use the versions in `uv.lock` (`lite/hatch_build.py`). The `lemma` pins
   carry a marker for macOS and Linux x86_64, the platforms it has wheels for; on Linux
   arm64 and Windows the lemma column holds plain lowercase tokens. Stemming works
   on all four platforms. Windows pins `tzdata` for the extractor so Parquet timestamps
@@ -535,28 +656,33 @@ Two wheels, both pure Python:
   `clickhouse-loom-lite`, is `loom lite`, and it puts no other `loom` command on PATH.
   It is installed as an application (uvx, pipx), which is what makes exact pins safe.
 
-Every pinned package has a wheel for macOS 14 or later on Apple silicon and for Linux on
+Every pinned package needs a wheel for macOS 14 or later on Apple silicon and for Linux on
 x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python 3.12.4 or
 later in the 3.12 or 3.13 series for private directory creation. Intel
 macOS is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
 silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
-below `pyarrow`'s. The `lite` workflow first checks that the chdb-core release Lite pins
-is on PyPI (`scripts/gates/lite_engine.py`), since no install resolves before it is:
-until then it warns, the smoke does not run, and a release publishes no Lite and does
-not hold the Python SDK for it; a manual run, for the integration suite on Lite, fails,
-and so does a release's check when PyPI does not answer, which turns the run red and, on
-a final, holds the Python SDK until its failed jobs are re-run.
+below `pyarrow`'s. The `lite` workflow checks that PyPI has the chdb-core and Pillow
+releases Lite pins (`scripts/gates/lite_engine.py`). If either release is missing, the
+workflow warns and skips the smoke tests. A release publishes no Lite and the
+Python SDK proceeds independently. Manual integration from source needs only the
+chdb-core release. If PyPI does not answer,
+the release check fails and holds the final Python SDK until the failed jobs run again.
 It builds both wheels, checks what the server wheel carries, scans the pinned set for a
 critical CVE with a fix, installs binaries only on each platform with Python 3.12 and
-3.13, and runs `scripts/gates/lite_smoke.py`. It also packs the npx launcher and
+3.13, and runs `scripts/gates/lite_smoke.py`. On the Linux x86_64 cell with Python 3.12
+it then runs `scripts/gates/no_network_smoke.py` against the installed Lite with the
+network fenced off
+([what CI checks](../operations/run-with-no-network.md#what-ci-checks)). It also packs
+the npx launcher and
 checks that it can invoke the Lite command from the built wheels on each platform.
 The release workflow calls it at the tag (`lite`). On a final release, `pypi-lite`
 publishes both wheels before `npm-lite` publishes the tested tarball.
 The Lite workflow runs on a pull request that
-touches anything the server wheel ships or the Python SDK the smoke drives, on every
+touches anything the server wheel ships, the Python SDK the smoke drives or a script the
+smoke runs (`scripts/gates/lite_*.py`, `scripts/gates/no_network_*`), on every
 cell when Lite's own files change and on one cell (Linux x86_64, Python 3.12) otherwise,
 and on every cell on main and nightly. In the release workflow the preflight reports the
-same engine check as a warning, and once that chdb-core release is on PyPI the job that
+same check as a warning, and once both releases are on PyPI the job that
 publishes a final's Python SDK waits until `pypi-lite` published that Lite, so no tag
 then publishes an SDK whose `uvx` fallback names a Lite that is not on PyPI, while the
 images and the other packages do not wait on it. A candidate publishes no Lite, so an

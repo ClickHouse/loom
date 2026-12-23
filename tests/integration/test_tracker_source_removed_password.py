@@ -93,7 +93,9 @@ async def test_a_removed_source_keeps_every_column_but_its_password(org: str) ->
     await rs.refresh_db_sources(force=True)
     before = await _head(rs.TABLE, org, "widgets")
     assert rs.decrypt_password(before["password_enc"]) == "example-password"
-    assert await rs.deactivate_source(org, "widgets")
+    registered = rs.find(org, "widgets")
+    assert registered is not None
+    await rs.deactivate_source(registered)
     after = await _head(rs.TABLE, org, "widgets")
     changed = {"active", "password_enc", "updated_at", "version"}
     assert {k: v for k, v in after.items() if k not in changed} == {

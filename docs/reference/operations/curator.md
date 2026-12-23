@@ -39,6 +39,7 @@ Report what in a namespace needs a person and what its sessions start with.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget', 'stewardship', 'drafts']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of them. |
@@ -49,6 +50,7 @@ Report what in a namespace needs a person and what its sessions start with.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `mode` | `str` | The curator mode the namespace's registry row holds, `off` for a namespace that set none or takes none; '' from a build that does not state it. |
 | `state` | `Literal['off', 'deployment_off', 'waiting', 'ok', 'failed', 'overdue'] \| None` | Whether the scheduled pass runs in the namespace: the first of `off`, `deployment_off`, `waiting`, `overdue`, `failed`, `ok` that holds; null from a build that does not state it. |
 | `next_due_at` | `str \| None` | When the next pass is due: the newest pass's start plus the cadence, or the time of the call for a namespace with no pass. |

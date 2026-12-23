@@ -1,0 +1,823 @@
+"""How a search under an audience counts the chunks of the namespaces the caller reads
+and the audience does not: its ranked statements read those namespaces beside its own
+(`HybridSearchQuery.audience_withheld`), select their rows as held and `aud_held`, serve
+none of them, and count each document ranked ahead of the last row they serve under
+`audience` alone; a postings ranking leaves them to the count beside it, which ranks
+them from their text; the keyword leg ranks each once and counts against the page it
+serves; the vector leg ranks them in a read of their own, through their vector index
+where the request may read it, and counts those at or nearer than its page's last hit;
+a search of several passes counts them once, against the page its passes serve
+together; a statement that does not rank (`search._where`) never reads them; and a count
+that fails, runs past the wait once the page is read or is not sent for want of a free
+pool slot, cut namespaces past the cap or in a named set, or an active mirrored source in
+the namespaces a search reads for an audience, whose copies no count covers, mark the
+tally.
+
+A defect these fail on: a row of a cut namespace served, a cut namespace bound in an
+unranked read or a postings ranking, a postings ranking that takes a key set for them, a
+cut namespace ranked by both keyword rankings or counted against a part's own page, an
+audience-held copy counted under a copy reason too, a row past the served head counted,
+the cut read reading text or under the request's query tag, a pass counted against its
+own short page or a shallower fetch, a count made before the passes end, a failed count
+that fails the page or leaves the leg reading as counted, a slow cut read the page waits
+for without end or one sent into a full pool, a failed count named for copies it never
+held, a copy of a cut namespace left out of its count, mirrored registrations asked again
+by each search of one answer, a native withheld document counted, the rewrite leg
+ranking the cut, or cut namespaces past the cap or in a named set or mirrored copies
+lost to the audience dropped without a mark."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from typing import Any
+
+import pytest
+
+from server.auth import fanout
+from server.auth.fanout import AudienceCut
+from server.core import per_item_scope
+from server.core.ch import current_query_tag
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.app import (
+    copy_freshness,
+    coverage_tally,
+    knowledge_search,
+    lexical_leg,
+    search,
+    source_access,
+)
+from server.knowledge.app.copy_freshness import Withheld, count_held
+from server.knowledge.domain.assigned_source import assigned_uri, counted_columns, stale_column
+from server.observability import degradations
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.fusion_fake import DEFAULT_FUSION
+
+ONE = "11111111-1111-4111-8111-111111111111"
+CUT = Withheld(audience=frozenset({"s", "j"}))
+
+
+def _query(**kw: Any) -> search.HybridSearchQuery:
+    return search.HybridSearchQuery(
+        org="acme",
+        namespaces=("k",),
+        embedding_model="m",
+        query_vec=[0.0, 1.0],
+        top_k=2,
+        **kw,
+    )
+
+
+def _hit(ns: str, uri: str, *, held: bool = False, aud: bool = False) -> dict[str, Any]:
+    return {
+        "namespace": ns,
+        "source_uri": uri,
+        "held": int(held or aud),
+        "stale": 0,
+        "aud_held": int(aud),
+        "chunk_idx": 0,
+        "doc_version": 1,
+        "content": "",
+        "context": "",
+        "tags": [],
+        "distance": 0.1,
+    }
+
+
+def _nothing_withheld(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> Withheld:
+        return Withheld()
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+
+
+def test_the_cut_namespaces_are_one_bound_term_left_out_and_selected() -> None:
+    plain: dict[str, Any] = {}
+    assert CUT.sql(plain) == "NOT has({aud_wh:Array(String)}, namespace)"
+    assert plain == {"aud_wh": ["j", "s"]}
+    counted: dict[str, Any] = {}
+    held, stale, audience = CUT.held_sql(counted)
+    assert held == audience == "has({aud_wh:Array(String)}, namespace)"
+    assert stale == "0" and counted == plain
+    assert CUT and CUT.hides_address("s", "doc/1", tags=())
+    assert not CUT.hides_address("k", "doc/1", tags=())
+
+
+def test_a_cut_beside_withheld_copies_holds_both_from_one_params_dict() -> None:
+    both = Withheld(pairs=frozenset({("k", ONE)}), audience=frozenset({"s"}))
+    params: dict[str, Any] = {}
+    term = both.sql(params)
+    counted: dict[str, Any] = {}
+    held, _stale, audience = both.held_sql(counted)
+    assert term.endswith(" AND NOT has({aud_wh:Array(String)}, namespace)")
+    assert held.endswith(") OR has({aud_wh:Array(String)}, namespace)")
+    assert audience == "has({aud_wh:Array(String)}, namespace)"
+    assert counted == params and params["aud_wh"] == ["s"]
+
+
+def test_only_a_statement_of_an_audience_selects_aud_held() -> None:
+    assert counted_columns(("h", "s", "a")) == (", h AS held, s AS stale, a AS aud_held", " * 2")
+    assert stale_column("s", "a") == (", s AS stale, a AS aud_held", "")
+    assert stale_column("s", "") == (", s AS stale", "")
+
+
+def test_a_row_of_a_cut_namespace_is_counted_under_audience_alone() -> None:
+    copy = assigned_uri(ONE, "page-1")
+    rows = [
+        {"namespace": "s", "source_uri": copy, "held": 1, "stale": 1, "aud_held": 1},
+        {"namespace": "s", "source_uri": copy, "held": 1, "stale": 1, "aud_held": 1},
+        {"namespace": "k", "source_uri": copy, "held": 1, "stale": 1, "aud_held": 0},
+    ]
+    with coverage_tally.collect() as tally:
+        count_held(rows)
+    assert tally.counts() == {"audience": 1, "stale_copy": 1}
+
+
+async def test_a_native_withhold_beside_a_cut_holds_both_and_counts_the_cut_alone() -> None:
+    """A native source's withheld documents and the cut namespaces are both left out and
+    both held; only the cut's rows are counted, a native one under no reason."""
+    both = Withheld(org="acme", tagged=frozenset({("k", "source:wiki")}), audience=frozenset({"s"}))
+    params: dict[str, Any] = {}
+    term = both.sql(params)
+    assert term.startswith("NOT (namespace, source_uri) IN (SELECT")
+    assert term.endswith(" AND NOT has({aud_wh:Array(String)}, namespace)")
+    held, _stale, audience = both.held_sql({})
+    assert held.endswith(") OR has({aud_wh:Array(String)}, namespace)") and audience
+    copy = assigned_uri(ONE, "page-1")
+    rows = [
+        {"namespace": "k", "source_uri": "doc/1", "held": 1, "stale": 0, "aud_held": 0},
+        {"namespace": "s", "source_uri": "doc/2", "held": 1, "stale": 0, "aud_held": 1},
+        {"namespace": "k", "source_uri": copy, "held": 1, "stale": 0, "aud_held": 0},
+    ]
+    with coverage_tally.collect() as tally:
+        count_held(rows)
+    assert tally.counts() == {"audience": 1, "unverified_copy": 1}
+
+
+async def test_a_ranked_scope_reads_the_cut_namespaces_and_an_unranked_one_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _nothing_withheld(monkeypatch)
+    q = _query(audience_withheld=("s",))
+    _scope, params, held = await search._held_where(q, RecordingCH())
+    assert params["nss"] == ["k", "s"] and held.audience == {"s"}
+    where, params = await search._where(q, RecordingCH())
+    assert params["nss"] == ["k"] and "aud_wh" not in params
+    assert not any("aud_wh" in term for term in where)
+    _scope, params, held = await search._held_where(q, RecordingCH(), other_models=True)
+    assert params["nss"] == ["k"] and not held
+
+
+async def test_a_counted_scan_serves_none_of_the_cut_and_counts_its_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A counted scan (the literal leg's) reads the cut namespace in the statement that
+    ranks its page: the cut rows ranked before the last served row are counted once
+    each, under `audience`; one ranked after it is not."""
+    _nothing_withheld(monkeypatch)
+    ranked = [
+        _hit("k", "a"),
+        _hit("s", "doc/1", aud=True),
+        _hit("s", "doc/1", aud=True),
+        _hit("k", "b"),
+        _hit("s", "doc/2", aud=True),
+        _hit("k", "c"),
+    ]
+    ch = RecordingCH(strict=False).on("AS held", ranked)
+    with coverage_tally.collect() as tally:
+        hits = await search._scan(_query(audience_withheld=("s",)), ch)
+    assert [(h.namespace, h.source_uri) for h in hits] == [("k", "a"), ("k", "b")]
+    assert tally.counts() == {"audience": 1}
+    [statement] = ch.calls
+    sql = " ".join(statement.sql.split())
+    assert "has({aud_wh:Array(String)}, namespace) AS aud_held" in sql
+    assert "NOT has(" not in sql
+    assert statement.params["nss"] == ["k", "s"] and statement.params["aud_wh"] == ["s"]
+
+
+async def test_a_short_page_counts_every_cut_row_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _nothing_withheld(monkeypatch)
+    ranked = [_hit("s", "doc/1", aud=True), _hit("k", "a"), _hit("j", "doc/9", aud=True)]
+    ch = RecordingCH(strict=False).on("AS held", ranked)
+    with coverage_tally.collect() as tally:
+        hits = await search._scan(_query(audience_withheld=("s", "j")), ch)
+    assert [h.source_uri for h in hits] == ["a"]
+    assert tally.counts() == {"audience": 2}
+
+
+def _row(ns: str, uri: str, distance: float) -> dict[str, Any]:
+    return {
+        "namespace": ns,
+        "source_uri": uri,
+        "chunk_idx": 0,
+        "doc_version": 1,
+        "distance": distance,
+    }
+
+
+async def test_the_cut_scan_reads_no_text_and_ranks_the_cut_alone() -> None:
+    tags: list[str] = []
+
+    class Tagged(RecordingCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            tags.append(current_query_tag())
+            return await super().query_all(sql, params, **kw)
+
+    ch = Tagged(strict=False).on("FROM loom.chunks", [_row("s", "doc/1", 0.2)])
+    q = _query(audience_withheld=("s", "j"), tags=["policy"])
+    [hit] = await search._cut_nearest(q, ch)
+    assert (hit.namespace, hit.source_uri, hit.distance, hit.content) == ("s", "doc/1", 0.2, "")
+    [statement] = ch.calls
+    columns, _, where = " ".join(statement.sql.split()).partition(" FROM loom.chunks ")
+    assert "content" not in columns and "LIMIT {top_k:UInt32}" in where
+    assert statement.params["nss"] == ["s", "j"] and statement.params["top_k"] == 2
+    assert "aud_wh" not in statement.params, "every row of it is counted, none served"
+    assert any("policy" in str(v) for v in statement.params.values()), "the request's filters"
+    assert tags == ["knowledge.search.audience_count"], "its cost is told apart in the log"
+
+
+class _CutFails:
+    """The vector leg's scans: the page's answers one row, the cut read's fails, or waits
+    until it is cancelled with `slow`, which it then records."""
+
+    def __init__(self, *, slow: bool = False) -> None:
+        self.slow = slow
+        self.stopped = False
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if "k" in params["nss"]:
+            return [{**_hit("k", "a"), "distance": 0.1}]
+        if not self.slow:
+            raise ConnectionError("store down")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.stopped = True
+            raise
+        return []
+
+
+async def test_the_cut_read_names_the_vector_leg_and_leaves_the_pages_tier(
+    settings_override: Any,
+) -> None:
+    """Fails when the cut read's statements stop naming the vector leg, whose CPU they
+    spend, or when its slow statement makes the page's reads cold: it ranks nothing the
+    answer serves."""
+    from server.core import leg_work
+    from server.knowledge.app import vector_index_read
+
+    settings_override(vector_cold_read_ms=150)
+    legs: list[str] = []
+
+    class Timed:
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            legs.append(leg_work.comment_word().rpartition(":")[0])
+            page = "k" in params["nss"]
+            leg_work.note({"elapsed_ns": (10 if page else 500) * 1_000_000})
+            return [{**_hit("k", "a"), "distance": 0.1}] if page else []
+
+    with vector_index_read.reporting() as report:
+        await search.hybrid_search(_query(audience_withheld=("s",)), ch=Timed())
+    assert legs == ["leg:knowledge_vector"] * 2
+    assert report.tier() == "warm"
+
+
+async def test_a_cut_read_that_fails_leaves_the_page_and_marks_the_tally(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _nothing_withheld(monkeypatch)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        page = await search.hybrid_search(_query(audience_withheld=("s",)), ch=_CutFails())
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
+    assert tally.audience_uncounted and tally.counts() == {}
+    assert degradations.current() == ["knowledge: audience_uncounted (ConnectionError)"]
+
+
+async def test_a_cut_read_still_running_after_the_wait_is_stopped_and_marks_the_tally(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page waits `COUNT_WAIT_S` at most once it is read: the cut read still running
+    then is cancelled, which stops its statements, and the page is served."""
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    ch = _CutFails(slow=True)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        page = await search.hybrid_search(_query(audience_withheld=("s",)), ch=ch)
+    assert ch.stopped and [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
+    assert tally.audience_uncounted and tally.counts() == {}
+    assert degradations.current() == ["knowledge: audience_uncounted (TimeoutError)"]
+
+
+@pytest.mark.parametrize(
+    ("narrowed", "reads_mirrors", "asked"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_a_read_for_an_audience_asks_about_mirrored_copies_once_an_answer(
+    monkeypatch: pytest.MonkeyPatch, narrowed: bool, reads_mirrors: bool, asked: bool
+) -> None:
+    """Only a read for an audience by a caller whose own read would read mirrored copies
+    asks, and an answer of several searches asks about each namespace once; nothing
+    without an open tally."""
+    monkeypatch.setattr(source_access.reach, "narrowed", lambda: narrowed)
+    monkeypatch.setattr(source_access, "_reads_mirrors", lambda auth, nss: reads_mirrors)
+    with coverage_tally.collect():
+        assert source_access.audience_mirrors_unasked(["s", "k"]) == (["k", "s"] if asked else [])
+        wider = source_access.audience_mirrors_unasked(["k", "p", "s"])
+        assert wider == (["p"] if asked else []), "the namespaces asked are not asked again"
+    assert source_access.audience_mirrors_unasked(["k"]) == [], "no open tally: nothing to mark"
+
+
+def test_a_per_item_scope_that_serves_no_mirrored_copy_asks_about_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's own read under that scope serves no mirrored copy, so the audience
+    cost it none."""
+    monkeypatch.setattr(source_access.reach, "narrowed", lambda: True)
+    monkeypatch.setattr(source_access, "_reads_mirrors", lambda auth, nss: True)
+    scope = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.ADMITTED)
+    with per_item_scope.bound(scope), coverage_tally.collect():
+        assert source_access.audience_mirrors_unasked(["k", "s"]) == []
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_an_active_mirrored_source_an_audience_cost_marks_the_tally(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """A read for an audience reads no mirrored copy, and no count covers them: an active
+    mirrored source in the namespaces asked marks the tally, with no note, since nothing
+    failed. The read asks only whether one exists."""
+    read: list[list[str]] = []
+
+    async def holds_active_sources(org: str, namespaces: list[str], *, workers: bool) -> bool:
+        read.append(namespaces)
+        return held
+
+    monkeypatch.setattr(source_access.store, "holds_active_sources", holds_active_sources)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        await source_access.note_audience_mirrors("acme", ["k", "s"])
+    assert read == [["k", "s"]]
+    assert tally.audience_uncounted is held and tally.counts() == {}
+    assert degradations.current() == []
+
+
+async def test_the_mirrored_registrations_are_asked_once_and_stop_at_the_first() -> None:
+    from server.knowledge.store import source_access as source_access_store
+
+    ch = RecordingCH(strict=False).on("FROM loom.knowledge_sources", [{"held": 1}])
+    assert not await source_access_store.holds_active_sources("acme", [], ch=ch)
+    assert ch.calls == []
+    assert await source_access_store.holds_active_sources("acme", ["s", "k", "s"], ch=ch)
+    [statement] = ch.calls
+    sql = " ".join(statement.sql.split())
+    assert "FINAL" in sql and "access = 'mirrored'" in sql and sql.endswith("LIMIT 1")
+    assert statement.params == {"org": "acme", "names": ["k", "s"]}
+
+
+async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count starts with the page and only when the pool has a slot for each of its
+    statements; one not sent, one that fails and one still running after the wait,
+    which is stopped, leave the page served, noted and the tally marked; a page that
+    raises stops the count."""
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def page() -> str:
+        await asyncio.wait_for(started.wait(), 5)
+        return "page"
+
+    async def count() -> int:
+        started.set()
+        return 3
+
+    async def failing() -> int:
+        raise ConnectionError("store down")
+
+    async def slow() -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+        return 0
+
+    def beside(count: Any, *, slots: int = 2) -> Any:
+        return coverage_tally.count_beside(page(), count, provider="knowledge", slots=slots)
+
+    def noted() -> list[str]:
+        return [n.split(" (")[0] for n in degradations.current()]
+
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        assert await beside(count) == ("page", 3), "the page waits for its count to start"
+    assert not tally.audience_uncounted and degradations.current() == []
+    for broken in (failing, slow):
+        started.set()
+        degradations.begin()
+        with coverage_tally.collect() as tally:
+            assert await beside(broken) == ("page", None)
+        assert tally.audience_uncounted and noted() == ["knowledge: audience_uncounted"]
+    assert stopped.is_set()
+    rooms: list[int] = []
+
+    def no_room(slots: int) -> bool:
+        rooms.append(slots)
+        return False
+
+    monkeypatch.setattr(coverage_tally, "pool_has_room", no_room)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        assert await beside(failing, slots=3) == ("page", None)
+    assert rooms == [3] and tally.audience_uncounted
+    assert degradations.current() == [
+        "knowledge: audience_uncounted (no 3 free ClickHouse pool slots)"
+    ]
+    monkeypatch.setattr(coverage_tally, "pool_has_room", lambda slots: True)
+    stopped.clear()
+
+    async def raising() -> str:
+        await asyncio.sleep(0)
+        raise ConnectionError("page failed")
+
+    with pytest.raises(ConnectionError, match="page failed"):
+        await coverage_tally.count_beside(raising(), slow, provider="knowledge", slots=1)
+    assert stopped.is_set()
+
+
+async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cut read asks for a slot for its scan and each keyed read of an index read it
+    sends at once; with no room it is not sent, and the page is served."""
+    _nothing_withheld(monkeypatch)
+    rooms: list[int] = []
+
+    def no_room(slots: int) -> bool:
+        rooms.append(slots)
+        return False
+
+    monkeypatch.setattr(coverage_tally, "pool_has_room", no_room)
+    ch = RecordingCH(strict=False).on("FROM loom.chunks", [{**_hit("k", "a"), "distance": 0.1}])
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        q = dataclasses.replace(_query(audience_withheld=("s",)), top_k=125)
+        page = await search.hybrid_search(q, ch=ch)
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
+    assert [statement.params["nss"] for statement in ch.calls] == [["k"]]
+    # A page of 125 rows reads its 135 candidate keys in three keyed reads.
+    assert rooms == [4] and tally.audience_uncounted
+
+
+def test_the_cut_rows_at_or_nearer_than_the_last_hit_are_counted() -> None:
+    page = [-0.1, -0.3]
+    cut = [(("s", "doc/1"), -0.05), (("s", "doc/1"), -0.2), (("s", "doc/2"), -0.3)]
+    cut.append((("j", "doc/9"), -0.31))
+    with coverage_tally.collect() as tally:
+        coverage_tally.rank_withheld("semantic", ("k",), cut, page, 2)
+    assert tally.withheld == {"audience": {("s", "doc/1"), ("s", "doc/2")}}
+    with coverage_tally.collect() as tally:
+        coverage_tally.rank_withheld("semantic", ("k",), cut, page, 3)
+    assert tally.counts() == {"audience": 3}, "a short page counts every cut row"
+
+
+class _Scans:
+    """The two scans of the vector leg, the page's and the cut read's, each answered
+    from the rows here of the namespaces it binds, nearest first."""
+
+    def __init__(self, *rows: dict[str, Any]) -> None:
+        self.rows = [{**_hit(r["namespace"], r["source_uri"]), **r} for r in rows]
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        found = sorted(
+            (r for r in self.rows if r["namespace"] in params["nss"]), key=lambda r: r["distance"]
+        )
+        return found[: params["top_k"]]
+
+
+async def test_a_search_of_two_passes_counts_the_cut_once_against_their_merged_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The private pass serves a page of one, short of the page, so on its own every
+    cut chunk it read would count; the public pass fills the page, and only the cut
+    chunks at or nearer than the merged page's last hit are counted, after both."""
+    _nothing_withheld(monkeypatch)
+    ch = _Scans(
+        _row("k", "a", 0.1),
+        _row("p", "b", 0.2),
+        _row("p", "c", 0.4),
+        _row("s", "doc/1", 0.15),
+        _row("s", "doc/2", 0.3),
+    )
+    q = _query(audience_withheld=("s",))
+    with coverage_tally.collect() as alone:
+        await search.hybrid_search(q, ch=ch)
+    assert alone.counts() == {"audience": 2}, "a short page counts every cut chunk"
+    with coverage_tally.collect() as tally:
+        with coverage_tally.passes():
+            await search.hybrid_search(q, ch=ch)
+            await search.hybrid_search(dataclasses.replace(q, namespaces=("p",)), ch=ch)
+            assert tally.counts() == {}, "nothing is counted before the passes end"
+    # The merged page is a (0.1) and b (0.2): doc/2 (0.3) is past it.
+    assert tally.withheld == {"audience": {("s", "doc/1")}}
+
+
+def test_a_deeper_page_of_the_same_namespaces_replaces_the_shallower_one() -> None:
+    """A deeper fetch of a pass serves its page alone: the shallower page's floor does
+    not count what the deeper one served; a pass that raises counts nothing."""
+    cut = [(("s", "doc/1"), 2.0), (("s", "doc/2"), 0.5)]
+    with coverage_tally.collect() as tally:
+        with coverage_tally.passes():
+            coverage_tally.rank_withheld("lexical", ("k",), cut, [3.0, 1.0], 2)
+            coverage_tally.rank_withheld("lexical", ("k",), cut, [3.0], 2)
+    assert tally.counts() == {"audience": 2}, "the deeper page is short"
+    with coverage_tally.collect() as tally:
+        with pytest.raises(LookupError), coverage_tally.passes():
+            coverage_tally.rank_withheld("lexical", ("k",), cut, [3.0], 2)
+            raise LookupError
+    assert tally.counts() == {}
+
+
+async def test_a_knowledge_search_counts_what_its_passes_withheld_once_they_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search's passes run inside one count (`_run_search`): the private pass's own
+    short page would count every cut candidate, the merged page only the nearer one. The
+    mirrored registrations are asked about beside the search: the embedding here waits
+    for that read to start."""
+    from server.core import ch as ch_mod
+
+    asking = asyncio.Event()
+
+    class Embedder:
+        model_name = "m"
+
+        async def embed(self, text: str) -> list[float]:
+            await asyncio.wait_for(asking.wait(), 5)
+            return [0.5]
+
+    async def named(org: str, namespace: str, names: list[str]) -> list[str]:
+        return names
+
+    async def passes(input: Any, namespaces: list[str], run: Any, **_kw: Any) -> Any:
+        cut = [(("s", "doc/1"), -0.15), (("s", "doc/2"), -0.5)]
+        coverage_tally.rank_withheld("semantic", ("k",), cut, [-0.1], 2)
+        assert coverage_tally.withheld() == {}
+        coverage_tally.rank_withheld("semantic", ("p",), cut, [-0.2, -0.4], 2)
+        return []
+
+    mirrors: list[list[str]] = []
+
+    async def note_audience_mirrors(org: str, namespaces: list[str]) -> None:
+        mirrors.append(namespaces)
+        asking.set()
+
+    monkeypatch.setattr(knowledge_search, "get_embedder", Embedder)
+    monkeypatch.setattr(knowledge_search, "readable_namespaces", named)
+    monkeypatch.setattr(knowledge_search, "_search_private_first", passes)
+    monkeypatch.setattr(knowledge_search, "audience_mirrors_unasked", list)
+    monkeypatch.setattr(knowledge_search, "note_audience_mirrors", note_audience_mirrors)
+    monkeypatch.setattr(ch_mod, "get_client", RecordingCH)
+    out = await knowledge_search.handle_knowledge_search(
+        KnowledgeSearchInput(
+            org="acme",
+            namespace="k",
+            namespaces=["k", "p"],
+            query="renewal",
+            search_mode="semantic",
+            coverage="full",
+        )
+    )
+    assert out.coverage is not None and out.coverage.withheld == {"audience": 1}
+    assert mirrors == [["k", "p"]], "asked beside the embedding, over the namespaces read"
+
+
+@pytest.mark.parametrize("slow", [False, True])
+async def test_a_postings_count_of_the_cut_that_fails_leaves_the_page_and_its_copies(
+    monkeypatch: pytest.MonkeyPatch, slow: bool
+) -> None:
+    """The cut namespaces' count is a statement of its own beside the ranking: one that
+    fails, or still runs after the wait and is stopped, leaves the page served with the
+    copies it held, is noted and marks the tally, and no copy count is named for it."""
+    stopped = asyncio.Event()
+
+    class Failing(RecordingCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            if not slow:
+                raise ConnectionError("store down")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+            return []
+
+    copy = {"namespace": "k", "source_uri": assigned_uri(ONE, "p"), "stale": 0, "lexical": 2.0}
+
+    async def reads(q: Any, ch: Any, pruned: Any) -> lexical_leg._Postings:
+        scope, common = ["org = {org:String}"], {"org": "acme"}
+        copies = Withheld(pairs=frozenset({("k", ONE)}))
+        return lexical_leg._Postings(q, Failing(), scope, common, {}, True, held=copies)
+
+    async def ranked(reads: Any) -> lexical_leg.LexicalPage:
+        return _page("k", 4.0, 1.0)
+
+    async def held_rows(reads: Any) -> list[dict[str, Any]]:
+        return [copy]
+
+    monkeypatch.setattr(lexical_leg, "_postings_reads", reads)
+    monkeypatch.setattr(lexical_leg, "_ranked_postings", ranked)
+    monkeypatch.setattr(lexical_leg, "_held_rows", held_rows)
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        page = await lexical_leg._postings_page(_keyword(audience_withheld=("s",)), RecordingCH())
+    assert [hit.lexical_score for hit in page.hits] == [4.0, 1.0] and page.held == [copy]
+    assert tally.audience_uncounted and stopped.is_set() is slow
+    assert [n.split(" (")[0] for n in degradations.current()] == ["knowledge: audience_uncounted"]
+
+
+def _keyword(**kw: Any) -> search.HybridSearchQuery:
+    return dataclasses.replace(_query(**kw), tokens=["deploy"], idfs=[1.0], avgdl=3.0)
+
+
+def _held_row(ns: str, uri: str, score: float) -> dict[str, Any]:
+    return {"namespace": ns, "source_uri": uri, "stale": 0, "aud_held": 1, "lexical": score}
+
+
+def _page(ns: str, *scores: float, held: list[dict[str, Any]] | None = None) -> Any:
+    hits = [lexical_leg._unread_hit((ns, f"d{n}", 0, 1), s, 0.0) for n, s in enumerate(scores)]
+    return lexical_leg.LexicalPage(hits, held=held or [])
+
+
+async def test_a_postings_ranking_leaves_the_cut_namespaces_to_its_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ranking reads the namespace it serves alone, so with no filter and no held
+    copy it takes no key set; the count beside it ranks the cut namespace alone from its
+    text, under a query tag of its own, and the rows ahead of the page are counted."""
+    _nothing_withheld(monkeypatch)
+    rows = [_held_row("s", "doc/1", 3.0), _held_row("s", "doc/2", 0.5)]
+    tags: list[str] = []
+
+    class Tagged(RecordingCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            tags.append(current_query_tag())
+            return await super().query_all(sql, params, **kw)
+
+    ch = Tagged(strict=False).on("AS aud_held", rows)
+    reads = await lexical_leg._postings_reads(_keyword(audience_withheld=("s",)), ch, ())
+    assert not reads.narrowed and reads.key_set == ()
+    assert reads.params["nss"] == ["k"] and "aud_wh" not in reads.params
+    assert not any("aud_wh" in term for term in reads.where)
+    held = await lexical_leg._cut_rows(reads)
+    [statement] = ch.calls
+    assert statement.params["nss"] == ["s"] and statement.params["aud_wh"] == ["s"]
+    assert "has({aud_wh:Array(String)}, namespace) AS aud_held" in statement.sql
+    assert tags == ["knowledge.search.audience_count"], "its cost is told apart in the log"
+    with coverage_tally.collect() as tally:
+        lexical_leg._count_ahead(_keyword(audience_withheld=("s",)), held, _page("k", 4.0, 1.0))
+    assert tally.withheld == {"audience": {("s", "doc/1")}}
+
+
+async def test_with_both_rankings_each_cut_namespace_is_ranked_once_against_the_merged_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The postings ranking alone ranks the cut namespace, and its held rows are counted
+    against the page `rank` serves: doc/2 scores above the postings part's last hit but
+    below the merged page's, which it would not have reached."""
+    asked: dict[str, tuple[str, ...]] = {}
+
+    async def posted(ch: Any, *, org: str, namespaces: list[str], embedding_model: str) -> Any:
+        return frozenset({"k"})
+
+    async def pruned(ch: Any, *, org: str, namespaces: list[str], embedding_model: str) -> Any:
+        return frozenset()
+
+    async def postings_page(q: search.HybridSearchQuery, ch: Any, pruned: Any = ()) -> Any:
+        asked["postings"] = q.audience_withheld
+        return _page(
+            "k", 4.0, 1.0, held=[_held_row("s", "doc/1", 4.5), _held_row("s", "doc/2", 2.0)]
+        )
+
+    async def text_page(q: search.HybridSearchQuery, ch: Any) -> Any:
+        asked["text"] = q.audience_withheld
+        return _page("t", 5.0, 3.0)
+
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", posted)
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "pruned_namespaces", pruned)
+    monkeypatch.setattr(lexical_leg, "_postings_page", postings_page)
+    monkeypatch.setattr(lexical_leg, "_text_page", text_page)
+    q = _keyword(audience_withheld=("s",))
+    with coverage_tally.collect() as tally:
+        page = await lexical_leg.rank(
+            dataclasses.replace(q, namespaces=("k", "t")), ch=RecordingCH()
+        )
+    assert asked == {"postings": ("s",), "text": ()}
+    assert [hit.lexical_score for hit in page.hits] == [5.0, 4.0]
+    assert tally.withheld == {"audience": {("s", "doc/1")}}
+
+
+def test_cut_namespaces_past_the_cap_mark_the_tally() -> None:
+    """The ones past the cap are neither read nor counted: the leg cannot say what it
+    lost there."""
+
+    def built(cut: AudienceCut) -> coverage_tally.Tally:
+        input = KnowledgeSearchInput(org="acme", namespace="k", query="renewal")
+        with coverage_tally.collect() as tally:
+            knowledge_search._namespaces_search(
+                input,
+                None,
+                [],
+                10,
+                knowledge_search._Dropped(),
+                audience_cut=cut,
+                rewrite_vec=[],
+                fusion=DEFAULT_FUSION,
+            )
+        return tally
+
+    assert built(AudienceCut(("s",), uncounted=True)).audience_uncounted
+    assert not built(AudienceCut(("s",))).audience_uncounted
+
+
+async def test_an_all_mine_search_takes_its_cut_namespaces_from_its_one_fan_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved: list[tuple[Any, ...]] = []
+
+    async def resolve_fanout(org: str, cap: int, kinds: str) -> fanout.Fanout:
+        resolved.append((org, cap, kinds))
+        cut = AudienceCut(("j", "s"), uncounted=True)
+        return fanout.Fanout(org=org, namespaces=("k", "p"), cap=cap, audience_cut=cut)
+
+    monkeypatch.setattr(fanout, "resolve_fanout", resolve_fanout)
+    input = KnowledgeSearchInput(org="acme", namespace="k", query="renewal")
+    request = await knowledge_search.resolve_search(input)
+    assert request.namespaces == ("k", "p") and request.audience_cut == AudienceCut(
+        ("j", "s"), True
+    )
+    assert len(resolved) == 1
+
+
+@pytest.mark.parametrize("lost", [True, False])
+async def test_a_named_set_counts_no_name_the_audience_cut_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    """A named set is checked name by name before any search reads it, so it holds no
+    name the audience cut, and no read counts one: its fan-out, read whatever scope a
+    leg asks for, marks the cut uncounted whenever the request lost a namespace."""
+    monkeypatch.setattr(fanout.reach, "audience_cut", lambda: lost)
+    with fanout.named_scope("acme", ["k", "p"]):
+        fanned = await fanout.fanout_to_search("acme", "this", cap=5)
+    assert fanned is not None and fanned.split("k").read == ["k", "p"]
+    assert fanned.audience_cut == AudienceCut(uncounted=lost)
+    assert await fanout.fanout_to_search("acme", "this") is None
+
+
+def test_the_rewrite_leg_reads_no_cut_namespace() -> None:
+    """The vector leg beside it counts them: a rewrite leg that ranked them too would
+    hand its ranking over in the vector leg's place."""
+    rewritten = search.rewrite_query(_query(audience_withheld=("s",), rewrite_vec=[1.0, 0.0]))
+    assert rewritten.audience_withheld == () and rewritten.query_vec == [1.0, 0.0]
+
+
+class _Directory:
+    def __init__(self, kinds: dict[str, str]) -> None:
+        self.kinds = kinds
+        self.asked: list[list[str]] = []
+
+    async def fanout_namespaces(
+        self, org: str, namespaces: list[str], kinds: str | None = None
+    ) -> list[str]:
+        self.asked.append(list(namespaces))
+        wanted = (kinds or "memory").split(",")
+        return [ns for ns in namespaces if self.kinds[ns] in wanted]
+
+
+async def test_the_fan_out_names_the_cut_namespaces_of_its_kinds_up_to_its_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only names the gate noted, none the caller's fan-out reads, of the kinds the
+    search spans, sorted and cut at the cap, which says it cut; none under no audience."""
+    directory = _Directory({"s": "collection", "j": "collection", "m": "memory", "z": "memory"})
+    monkeypatch.setattr(fanout, "directory", lambda: directory)
+    monkeypatch.setattr(fanout.reach, "narrowed", lambda: True)
+    monkeypatch.setattr(
+        fanout.reach, "withheld_namespaces", lambda: frozenset({"s", "j", "m", "k"})
+    )
+    got = await fanout._audience_cut("acme", ["k"], "collection,memory", 10)
+    assert got == AudienceCut(("j", "m", "s")) and directory.asked == [["j", "m", "s"]]
+    assert await fanout._audience_cut("acme", ["k"], None, 10) == AudienceCut(("m",))
+    capped = await fanout._audience_cut("acme", ["k"], "collection,memory", 2)
+    assert capped == AudienceCut(("j", "m"), uncounted=True)
+    monkeypatch.setattr(fanout.reach, "narrowed", lambda: False)
+    directory.asked.clear()
+    assert await fanout._audience_cut("acme", ["k"], "collection", 10) == AudienceCut()
+    assert directory.asked == []

@@ -21,12 +21,15 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
+from server.memory.domain.clean_up import GROUPS
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
@@ -900,8 +903,90 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
+    await V.written_7d(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
+
+
+async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every copy row of `loom.chunk_ivf` written inside ClickHouse: those of a moved
+    revision's chunks, of a re-flagged revision's, and of a tag rewrite's."""
+    from server.knowledge.store import vector_copy as C
+    from server.knowledge.store.chunks import ChunkFlags, RevisionMove
+
+    stamp = (30, 365, 7)
+    flags = ChunkFlags(idx=(0, 1), reason=("", "hidden"), passage=("", "p"), hidden=(0, 1))
+    for f in (None, flags):
+        await C.copy_revision_rows(
+            ORG,
+            NS,
+            "doc://a",
+            revision=2,
+            upto_version=5,
+            to_namespace="n2" if f is None else NS,
+            to_version=7,
+            stamp=stamp,
+            flags=f,
+            ch=ch,
+        )
+    move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
+    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, ch=ch)
+
+
+async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A split of an oversized cluster by the clustered copy's upkeep
+    (`vector_ivf_maintenance`): the count of each cluster's rows; the halving of one
+    (its sample, the copy of its rows nearer the second centre under the new cluster,
+    the copies whose rows a delete outside the clusters lease took and their delete,
+    each side's mean, and the delete of the copies when a side is empty or reads never
+    switched to the split); then the delete of the copied rows from the cluster they
+    left, a page of keys at a time, the re-centre of the split clusters from their live
+    rows when a re-centre since the switch took their means with the copied rows, and
+    the delete of the generations below the serving one."""
+    import numpy as np
+
+    from server.knowledge.app.vector_ivf_maintenance import NONE_ERASED
+    from server.knowledge.store import vector_centroids
+    from server.knowledge.store import vector_copy as C
+
+    centres = (np.ones(4, dtype=np.float32), np.zeros(4, dtype=np.float32))
+    key = (0, "doc://a", 0, 1)
+    await C.cluster_sizes(ORG, NS, model=MODEL, ch=ch)
+    await C.split_sample(ORG, NS, model=MODEL, cid=1, rows=10, ch=ch)
+    await C.copy_side_b(ORG, NS, model=MODEL, cid=1, to=2, centres=centres, ch=ch)
+    await C.unheld_copies(ORG, NS, model=MODEL, cid=1, to=2, ch=ch)
+    await C.delete_moved(ORG, NS, model=MODEL, cid=2, keys=[key], wait=True, ch=ch)
+    await C.split_means(ORG, NS, model=MODEL, cid=1, to=2, centres=centres, ch=ch)
+    await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
+    await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
+    await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
+    # `_resume` re-centres the clusters it split, not the new ones. More ids send more
+    # statements of the same text (`mean_batches`), so one id renders the shape.
+    await C.survivor_means(
+        ORG,
+        NS,
+        model=MODEL,
+        cids=[1],
+        where=NONE_ERASED.where,
+        params=dict(NONE_ERASED.params),
+        rows={1: 1},
+        ch=ch,
+    )
+    await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=3, ch=ch)
+
+
+async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`) and of
+    the copy back-fill's check (`vector_copy_backfill`): whether the generation it
+    trained is still stored, which an erasure may have deleted, and the delete of the
+    generations below one but the serving one (`keep`; the check keeps none). Their reads
+    of a generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
+    from server.knowledge.store import vector_centroids
+
+    await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
+    await vector_centroids.delete_generations_below(
+        ORG, NS, "documents", "", generation=2, keep=1, ch=ch
+    )
 
 
 # The index build's reads find one partition, one index row and one process below the
@@ -1350,17 +1435,17 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "dim": len(SMALL_VEC),
         **fact_scope.peer_params(ew),
     }
+    label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
-        await conflict_candidates.peer_candidates(ch, _peer, "", 50, method=method)
-    await ch.query_all(
-        conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
-    )
+        await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # Its candidates all inside the reach with places left: its pinned rows past them.
-    await CF._pinned_past(ch, dict(_peer), one_user, set())
+    await CF._pinned_past(ch, dict(_peer), one_user, set(), label)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
     await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
@@ -1907,6 +1992,29 @@ async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     await provider_staging.session_chunks(ORG, NS, "s1", 0, 64, ch=ch)
 
 
+async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The clean-up report: a group's rows, the last day each was served, and since when
+    the org's reads are kept."""
+    from server.memory.store import clean_up
+
+    await clean_up.group_rows(
+        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+    )
+    await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
+
+
+_CLEAN_UP_ROW = {
+    "mid": _UUID,
+    "memory_key": "k",
+    "agent": AGENT,
+    "user_id": "-",
+    "session_id": "-",
+    "sha": "",
+    "written_on": _DT.date(),
+    "total": 1,
+}
+
+
 async def _profiles(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The profile schema reads and the structured profile's source reads: a
     user's facts (with and without the fold's key rule), their digest, the
@@ -2050,7 +2158,7 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
     )
-    await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
     await grants_repo.pending_to_decide(
@@ -2306,6 +2414,97 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
                 windowed=windowed,
             )
             await ch.query_all(walked, params={**at, **hop})
+
+
+async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A `facts.list` over a registered relation with aliases or an inverse: its forms as
+    stated and its inverse forms with the ends swapped, merged per served row, under each
+    anchor, with and without the support test and its window, now and at a past time;
+    each with and without the inverse half and the merged `min_co_occur` test, and from a
+    bound end the halves of a verb that is its own inverse."""
+    from server.memory.store import fact_relations
+
+    past = bool(c["past"])
+    ends = {"pair": ["subj", "obj"], "side": ["subj"], "entity": ["ent"], "none": []}[c["anchor"]]
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        fact_relations.interval_sql(past=past),
+    ]
+    params: dict[str, Any] = {
+        "org": ORG,
+        "ns": NS,
+        "lim": 51,
+        "min_co": 2,
+        "subj": ["alice"],
+        "obj": ["acme"],
+        "ent": ["alice"],
+        "fwd": ["own", "hold"],
+        "bwd": ["own_by"],
+        "shown": "owns",
+    }
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    # (backward, symmetric): a verb that is its own inverse reads its forms the other way
+    # only from a bound end (`Forms.read_by`).
+    halves = [(False, False), (True, False)]
+    if c["anchor"] in ("pair", "side"):
+        halves.append((True, True))
+    for backward, symmetric in halves:
+        for min_co in (False, True):
+            shape = {
+                "ends": ends,
+                "backward": backward,
+                "symmetric": symmetric,
+                "min_co": min_co,
+                "sort_by": c["sort_by"],
+            }
+            if c["read"] == "plain":
+                sql = fact_relations.oriented_list_sql(where, **shape)
+                await ch.query_all(sql, params=params)
+                continue
+            first, second = fact_relations.oriented_statements(where, past=past, **shape)
+            await ch.query_all(first if c["read"] == "window" else second, params=params)
+
+
+async def _facts_inverse_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a namespace that registers a verb with an inverse beside the oriented
+    list: the neighbours of an entity, each relation stored under an inverse counted on the
+    other side, and a closure hop that walks the inverse's facts from the other end, with
+    and without the support test, now and at a past time."""
+    from server.core.ch_params import one_of
+    from server.memory.app.facts import RELATIONS_SQL
+    from server.memory.app.facts_closure import INVERSE_SQL
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    past = bool(c["past"])
+    inverse, bound = one_of("relation", ["own_by"], "inv")
+    params: dict[str, Any] = {"org": ORG, "ns": NS, "lim": 21, "ent": ["alice"], **bound}
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    await ch.query_all(fact_relations.related_sql(past=past, inverse=inverse), params=params)
+    for sql in fact_relations.related_statements(past=past, inverse=inverse):
+        await ch.query_all(sql, params=params)
+    hop = _traverse_hop_sql(
+        typed=True,
+        relation_predicate=RELATIONS_SQL,
+        validity_predicate=f"AND {fact_relations.interval_sql(past=past)}",
+        supported=bool(c["supported"]),
+        past=past,
+        closure=c["closure"],
+        inverse_predicate=INVERSE_SQL,
+    )
+    walked = {
+        "min_co": 1,
+        "rels": ["depend_on"],
+        "irels": ["need_by"],
+        "frontier": ["checkout"],
+        "visited": ["checkout"],
+        "top_k_per_hop": 5,
+        "cap": 401,
+    }
+    await ch.query_all(hop, params={**params, **walked})
 
 
 async def _facts_relation_hop(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2682,7 +2881,7 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     that `code.repos` shows a maintainer (`code_plane_reads.undecided_pr_decisions`)."""
     from server.memory.store import code_plane_reads
 
-    await code_plane_reads.undecided_pr_decisions([(ORG, NS), (ORG, "code-x")], ch=ch)
+    await code_plane_reads.undecided_pr_decisions(ORG, [NS, "code-x"], ch=ch)
 
 
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3031,12 +3230,13 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     documents per source tag and the namespace's own retention; what a release lets run
     (its groups, their addresses, those another hold keeps) and the erasures it lets
     finish (per erasure, and the addresses another hold keeps), the waiting deletions per
-    hold and per document, the erasures waiting per hold and the one each document waits
-    on, a source's held documents, the release leg's reads of hold versions and its delete
-    of a scrubbed hold's older versions, and the two reads the record of the holds is kept
-    level by: the recorded holds ClickHouse lacks or holds at an older version, and a page
-    of the walk that records them; and a document purge's read of the originals the stored
-    versions of held documents name, cut to the purge's hashes."""
+    hold and per document and those at a draft's document targets, the erasures waiting
+    per hold and the one each document waits on, a source's held documents, the release
+    leg's reads of hold versions and its delete of a scrubbed hold's older versions, and
+    the two reads the record of the holds is kept level by: the recorded holds ClickHouse
+    lacks or holds at an older version, and a page of the walk that records them; and a
+    document purge's read of the originals the stored versions of held documents name, cut
+    to the purge's hashes."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -3079,6 +3279,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.waiting_erasure_of(ORG, [NS, other], ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
+    at = [(NS, "kb://a.md"), (other, "kb://b.md")]
+    await store.deferred_at(ORG, at, cause="credential_revoked", ch=ch)
     await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)
     await store.held_count_of_source(ORG, NS, "weekly", ch=ch)
     await store.holds_versions([(ORG, NS), (ORG, other)], ch=ch)
@@ -3087,6 +3289,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
     await store.copy_page(None, ch=ch)
     await store.held_originals(ORG, NS, ["0" * 64], ch=ch)
+    await store.addresses_naming(ORG, NS, ["0" * 64], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3136,7 +3339,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     pairs = [("k1", "a" * 64), ("k2", "b" * 64)]
     await receipt_reads.readers_by_key(ORG, NS, pairs, since=_DT, ch=ch)
-    await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    await rows_at_keys(ORG, "n2", ["k1", "k2"], label=LabelScope(targets=("n2",)), ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
@@ -3240,6 +3443,23 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
         ],
     }
 )
+
+
+async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The namespaces a person owns, one of which a private save is addressed to, the heads a
+    namespace holds under a note's keys, whether it holds a note about a team, and
+    memory.list's page and count of those notes."""
+    from server.auth.personal_namespace import OWN_PREFIXES
+    from server.memory.store import private_notes
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    await private_notes.owned_namespaces(ORG, "alice@example.test", OWN_PREFIXES)
+    await private_notes.heads(ORG, NS, ["k1", "k2"])
+    await private_notes.tagged(ORG, NS, "private-to:team")
+    every = Identity(org=ORG, namespace=NS, agent="*")
+    notes: dict[str, Any] = {"scope": WHOLE_NAMESPACE, "private_tag": "private-to:team", "ch": ch}
+    await list_by_namespace(every, preview=True, limit=51, **notes)
+    await count_by_namespace(every, **notes)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3369,7 +3589,7 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         shared_only=c["shared_only"],
         **filters,
     )
-    where, common = _common_where(query)
+    where, common = await _common_where(query)
     params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
     scope: dict[str, Any] = {
         "tokens": len(tokens),
@@ -3709,6 +3929,9 @@ def cases() -> list[Case]:
         )
     )
     out.append(
+        Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
+    )
+    out.append(
         Case(
             "definition_draft_reads",
             "server.knowledge.store.query_history",
@@ -3852,6 +4075,17 @@ def cases() -> list[Case]:
             {},
         )
     )
+    out.append(
+        Case(
+            "clean_up.report",
+            "server.memory.store.clean_up",
+            _clean_up,
+            {"group": GROUPS},
+            rows=rows_by_substring(
+                {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
+            ),
+        )
+    )
     out.append(Case("profiles", "server.memory.store.profile_sources", _profiles, {}))
     out.append(Case("grants_repo", "server.identity.store.grants", _grants_repo, {}))
     out.append(
@@ -3954,6 +4188,27 @@ def cases() -> list[Case]:
             "server.memory.store.fact_graph",
             _facts_relation_hop,
             {"closure": (None, "out", "in"), "supported": (False, True), "past": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "facts_oriented_list",
+            "server.memory.store.fact_relations",
+            _facts_oriented_list,
+            {
+                "anchor": ("pair", "side", "entity", "none"),
+                "read": ("plain", "exact", "window"),
+                "sort_by": ("co_occur", "recency"),
+                "past": (False, True),
+            },
+        )
+    )
+    out.append(
+        Case(
+            "facts_inverse_reads",
+            "server.memory.store.fact_relations",
+            _facts_inverse_reads,
+            {"closure": ("out", "in"), "supported": (False, True), "past": (False, True)},
         )
     )
     out.append(
@@ -4234,6 +4489,14 @@ def cases() -> list[Case]:
             ),
         ),
         Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
+        Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
+        Case("vector_copy.split", "server.knowledge.store.vector_copy", _vector_copy_split, {}),
+        Case(
+            "vector_centroids.build_generations",
+            "server.knowledge.store.vector_centroids",
+            _ivf_build_generations,
+            {},
+        ),
         Case(
             "vector_index_build",
             "server.knowledge.store.vector_index",

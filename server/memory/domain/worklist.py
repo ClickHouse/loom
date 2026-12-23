@@ -61,9 +61,15 @@ LEARNING = "learning"
 # The kind of the pending link and kind suggestions the suggestion pass made
 # (`server.memory.app.link_suggestions`).
 LINK_SUGGESTION = "link_suggestion"
+# The kind of the memories agents ask a person to change
+# (`server.memory.app.change_requests`): one entry a memory.
+CHANGE_REQUEST = "change_request"
 # The kind of the Slack channels a follow item matched that wait for their notice, listed
 # by the knowledge plane: one entry a channel.
 CHANNEL_PENDING_NOTICE = "channel_pending_notice"
+# The kind of the public Slack channels a propose item offered that wait for an admin's
+# confirmation, listed by the knowledge plane: one entry a channel.
+CHANNEL_PROPOSED = "channel_proposed"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -251,6 +257,20 @@ KINDS: tuple[Kind, ...] = (
         listing_role="viewer",
     ),
     Kind(
+        kind=CHANGE_REQUEST,
+        reason=(
+            "An agent asks to change a memory that a person pinned or verified, or that is "
+            "pinned, and its own write was refused. A person who may write to the namespace "
+            "reads what it asks with memory.change_requests and rejects it, or accepts a new "
+            "text, which is then their own change and keeps the pin. They make any other "
+            "change on the memory, which settles the request."
+        ),
+        settle_op="memory.change_request_decide",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
         kind=DUPLICATE,
         reason=(
             "The row was stored as a duplicate of another live row of the namespace, the "
@@ -329,7 +349,25 @@ KINDS: tuple[Kind, ...] = (
             "channel is read until a namespace admin posts the source's notice in it and "
             "confirms it with knowledge.source.update confirm_channels and members_notified. A "
             "channel not to be read leaves the list, with nothing read, after two syncs once the "
-            "app is removed from it, or at once under an exclude pattern."
+            "app is removed from it, or at once under an exclude pattern. A channel read "
+            "before the source's decision mining was turned on waits too, with state "
+            "mining_pending_notice: it is read, and none of its documents is mined until an "
+            "admin posts the notice, which now says a model reads the channel, and confirms "
+            "it the same way."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=CHANNEL_PROPOSED,
+        reason=(
+            "A public channel the source's propose item matches. Loom never joins a channel: "
+            "a namespace admin who wants it read posts the source's notice there, confirms "
+            "it with knowledge.source.update confirm_channels and members_notified, and adds "
+            "the app. A channel not to be read leaves the list at once under an exclude "
+            "pattern."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",

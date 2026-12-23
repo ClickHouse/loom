@@ -582,11 +582,17 @@ async def linked_runs_in(
 
 
 def run_decision_refs(
-    runs: Iterable[LinkedRun], seen: set[tuple[str, str]], limit: int
+    runs: Iterable[LinkedRun],
+    seen: set[tuple[str, str]],
+    limit: int,
+    versions: dict[tuple[str, str, str], tuple[str, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """The decisions `runs` recorded as `CodeDecisionRef` dumps (`via: run`, in the run's
     namespace), runs in their order and each run's newest first, at most `limit`. A
-    (namespace, key) in `seen` is left out; each one listed is added to it."""
+    (namespace, key) in `seen` is left out; each one listed is added to it. `versions`
+    takes each listed ref's (run id, namespace, key), the first listed kept, to the
+    namespace that holds its row and the version its record was read with: the read
+    receipt of a ref, which carries no version, names it."""
     out: list[dict[str, Any]] = []
     for run in runs:
         for d in run.decisions or ():
@@ -596,6 +602,9 @@ def run_decision_refs(
             if len(out) >= limit:
                 return out
             seen.add(key)
+            if versions is not None:
+                held = (d.namespace or run.namespace, d.version or 0)
+                versions.setdefault((run.run_id, *key), held)
             line = f"{d.scenario} -> {d.outcome}" if d.outcome else d.scenario
             ref = CodeDecisionRef(
                 memory_key=d.memory_key,

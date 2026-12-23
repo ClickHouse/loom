@@ -26,6 +26,7 @@ from server.memory.api.models_import import MemoryImportInput
 from server.settings import LITE_DEFAULTS, settings
 from server.tasks.api.ops_task import OPERATIONS as TASK_OPERATIONS
 from server.transport.body_limit import BodyLimitMiddleware
+from tests.unit.served_routes import flattened
 
 MIB = admission.MIB
 
@@ -385,29 +386,30 @@ async def test_streams_take_held_slots_and_leave_the_request_pool() -> None:
         assert _in_use("held") == 0  # a closed stream frees its slot
 
 
-def _routes(routes: list[Any]) -> Iterator[Any]:
-    for route in routes:
-        included = getattr(route, "original_router", None)
-        yield from _routes(included.routes) if included is not None else (route,)
-
-
 def test_the_stream_paths_are_the_routes_that_stream() -> None:
-    """Every route of the server whose module answers with a streamed response is held."""
+    """Every route of the server whose module answers with a streamed response, or with a
+    class of its own derived from one, is held."""
     from fastapi.routing import APIRoute
 
     from server.main import app
 
     streaming = set()
-    for route in _routes(app.routes):
+    for route in flattened(app.routes):
         if not isinstance(route, APIRoute):
             continue
         tree = ast.parse(Path(inspect.getsourcefile(route.endpoint) or "").read_text())
+        streams = {"StreamingResponse"} | {
+            n.name
+            for n in ast.walk(tree)
+            if isinstance(n, ast.ClassDef)
+            and any(isinstance(b, ast.Name) and b.id == "StreamingResponse" for b in n.bases)
+        }
         calls = {
             n.func.id
             for n in ast.walk(tree)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
         }
-        if calls & {"StreamingResponse", "_AnswerStream"}:
+        if calls & streams:
             streaming.add(route.path)
     assert streaming == admission.STREAM_PATHS
 

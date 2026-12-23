@@ -386,6 +386,21 @@ async def test_a_page_of_a_named_set_checks_its_names_once(
     assert listing.named == [plan.Named((NS,), 0)]
 
 
+async def test_a_later_page_of_the_listing_rechecks_as_the_first_call_asked(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when the knowledge section a version 4 page runs from its cursor rechecks
+    no access: a hit the first page left out as revoked after its last kept hit sits past
+    the cursor, and this page would serve it as last synced, unnamed."""
+    listing = _Listing(monkeypatch)
+    blob = _blob([])
+    blob["args"] = {**blob["args"], "recheck_permissions": 3}
+    page = await parked.search_query_recent_page(_call(page="page/x@0"), ("page/x", 0, blob))
+    assert page is not None
+    [(leg, cursor)] = listing.asked
+    assert cursor == CURSOR and leg.recheck_permissions == 3
+
+
 async def test_a_page_whose_refs_fill_top_k_keeps_the_cursor(
     monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:

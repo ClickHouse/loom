@@ -36,7 +36,12 @@ from server.knowledge.api.models_source_push import (
 from server.knowledge.app import source_draw, sources
 from server.knowledge.domain import source_push as domain
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
-from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    is_worker_source,
+    json_object,
+    reads_issues,
+)
 from server.knowledge.store import source_push as store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as source_store
@@ -352,7 +357,8 @@ async def receive(
             raise DeliveryRefused("unverifiable delivery")
         if reg.status == "active":
             relevant = _relevant(reg, _secrets(reg), raw, headers)
-            await _fresh(reg, current=reg)
+            src = await _fresh(reg, current=reg)
+            relevant = relevant or _reads_issue(reg, raw, src)
             # Proven, but about nothing a turn writes, or a request already waits on the
             # request worker: the sync state is not read.
             if not relevant or await request_markers.read(reg.org, reg.namespace, reg.name):
@@ -383,8 +389,15 @@ async def receive(
                         )
                     )
                 return
-            if _relevant(current, data, raw, headers):
+            if _relevant(current, data, raw, headers) or _reads_issue(current, raw, fresh):
                 await request_sync(fresh)
+
+
+def _reads_issue(reg: PushRegistration, raw: bytes, src: KnowledgeSource) -> bool:
+    """Whether a proven delivery is an issue or a comment that the tracker source `src`,
+    of team or workspace items, reads: those types are on the deny-list for any other
+    source, so this is asked only after `_relevant` and its proof."""
+    return reg.provider == "linear" and reads_issues(src) and domain.about_issues(raw)
 
 
 def _relevant(
@@ -423,7 +436,8 @@ def _relevant(
 
 async def request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
     """Record a proven delivery about `src`'s documents as a sync request and mark it for
-    the request worker (`sources.start_soon`, whose refusals apply). The caller holds
+    the request worker (`sources.start_soon`, whose refusals apply: a paused source's
+    request waits, with no marker, for its first turn after the resume). The caller holds
     `sources_lease`. While the source's marker reads pending a request already waits on
     that worker: the sync state, which can be a megabyte, is neither read nor written.
     A delivery that finds a request no marker waits on (a turn is running on it, or it
@@ -479,7 +493,9 @@ async def renew_drive(reg: PushRegistration, *, initial: bool = False) -> None:
 async def _renew_drive(reg: PushRegistration, *, initial: bool) -> None:
     """Watch the drive's changes again. Its requests draw from the source's budget as the
     `push` principal, waiting for it only within the timeout they run under, so a refusal
-    that outlasts it is the client's rate-limit error rather than that timeout."""
+    that outlasts it is the client's rate-limit error rather than that timeout. A paused
+    source's channels are not renewed: they lapse, and the first renewal after its resume
+    watches again. A delivery meanwhile records a request its first turn serves."""
     created: list[dict[str, Any]] = []
     publication_attempted = False
     token = ""
@@ -494,6 +510,8 @@ async def _renew_drive(reg: PushRegistration, *, initial: bool) -> None:
                     raise DeliveryRefused("setup missing")
                 data = _secrets(current)
                 old = data.get("channels") or []
+                if not initial and src.paused:
+                    return
                 if (
                     not initial
                     and old

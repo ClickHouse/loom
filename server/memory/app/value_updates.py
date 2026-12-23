@@ -327,23 +327,16 @@ async def link_value_updates(
             scoped = fact_scope.scope_key(row.tags, row.session_id) != fact_scope.EVERYWHERE_KEY
             return moved or scoped or refuses_cross_key_retirement(row)
 
-        tracker = RetirementTracker(_refused, behind=behind)
-        try:
+        async def _supersede(**how: Any) -> None:
             for older_id, ln in by_older.items():
                 inv = _as_dt(newer_at.get(ln.newer_id))
                 await memory_repo.write_versions_by_ids(
-                    org,
-                    [older_id],
-                    _supersession_update(ln.newer_id, inv),
-                    namespace=namespace,
-                    ch=ch,
-                    skip=tracker.skip,
-                    # Read-your-writes: a lagging replica's row would be rebuilt over a
-                    # revision.
-                    strong=True,
-                    on_written=tracker.written,
-                    on_unconfirmed=tracker.unconfirmed,
+                    org, [older_id], _supersession_update(ln.newer_id, inv), **how
                 )
+
+        tracker = RetirementTracker(_refused, behind=behind)
+        try:
+            await tracker.retire(_supersede, org=org, namespace=namespace, ch=ch)
         except Exception as e:  # noqa: BLE001 — fails open: counted in report.errors
             log.warning("value_updates: supersession write failed (open): %s", e)
             report.errors += 1

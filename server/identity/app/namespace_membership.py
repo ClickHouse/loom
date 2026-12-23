@@ -12,8 +12,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.auth import namespace_labels
 from server.auth.aliases import lowered
 from server.auth.authz import CachedGate
+from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
@@ -21,6 +23,7 @@ from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
 from server.core.principals import is_public
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
@@ -152,6 +155,60 @@ async def holds_live_row(org: str, namespace: str, subject: str) -> bool:
 
     spellings = await verified_spellings(org, subject)
     return bool(await grants_repo.stored_spellings(org, namespace, spellings))
+
+
+async def kept_from(auth: Any, org: str, namespace: str) -> tuple[bool, bool]:
+    """Whether a configured `namespace` of `org` that the gate refused to the caller is
+    answered as a name that does not exist, as `code.repos` and the join answer it: a
+    restricted one is when it has no active directory row, or, unless it is a repository
+    whose rule resolves to approval (`join_policy.listed_when_restricted`), when the caller
+    (a delegated token, neither its creator nor itself) holds no grant or request there
+    (`holds_live_row`); a closed one is when the caller holds none
+    there either and the token's claim does not name it (`authz.names_namespace`: such a
+    token knows the name, and the gate's refusal, which names it too, tells it nothing
+    new); any other is not. Beside it, whether a read it needed failed, which keeps the
+    name from the caller too. A namespace the cached classification and the repository
+    entries call standard, and that the snapshot holds as not closed (`may_be_closed`),
+    reads nothing."""
+    from server.auth.authz import may_be_restricted, names_namespace
+    from server.identity.app.namespace_classification import is_restricted_cached, may_be_closed
+    from server.identity.app.registration import namespace_row
+
+    if not await may_be_restricted(org, namespace) and not may_be_closed(org, namespace):
+        return False, False
+    try:
+        row = await namespace_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread rule keeps the name, as the listing does
+        logging.getLogger(__name__).warning(
+            "directory row of %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
+    # `may_be_restricted` is True while the classification cannot be read, and
+    # `may_be_closed` while the snapshot holds nothing: the repository entry, the last
+    # snapshot and the row just read decide then.
+    row = row or {}
+    restricted = is_restricted_cached(org, namespace) or row.get("classification") == RESTRICTED
+    active = bool(row.get("active"))
+    policy = _jp.effective_join_policy(row)
+    if not (restricted or (active and policy == _jp.CLOSED)):
+        return False, False
+    if not active:
+        return True, False  # the join takes nothing there, and `code.repos` lists nothing
+    if restricted and _jp.listed_when_restricted(str(row.get("kind") or "memory"), policy):
+        return False, False
+    if not restricted and names_namespace(auth, org, namespace):
+        return False, False
+    subjects = [str(getattr(auth, k, "") or "") for k in ("creator", "subject")]
+    try:
+        for subject in dict.fromkeys(filter(None, subjects)):
+            if await holds_live_row(org, namespace, subject):
+                return False, False
+        return True, False
+    except Exception as e:  # noqa: BLE001 — an unread standing keeps the name, as the listing does
+        logging.getLogger(__name__).warning(
+            "standing on %s/%s unread: %s", log_value(org), log_value(namespace), log_value(e)
+        )
+        return True, True
 
 
 def _asked(row: GrantState) -> GrantRole | None:
@@ -1050,6 +1107,11 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        # The gate refuses a namespace whose label settings name a default label: the list
+        # names it nowhere (`namespace_labels.hidden_names`).
+        if hidden := set(await namespace_labels.hidden_names(input.org)):
+            out_rows = [r for r in out_rows if r.namespace not in hidden]
+            owned_rows = [r for r in owned_rows if r["namespace"] not in hidden]
         read = auth is not None and await _say_token_roles(auth, input.org, out_rows)
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)
@@ -1071,19 +1133,39 @@ async def handle_namespace_list_accessible(
     A wildcard token may reach namespaces the list does not enumerate.
 
     A failed role lookup fails the request: the token's roles are
-    required to answer it.
+    required to answer it. So does a read the list needs that failed without an outage
+    (`fail_closed.noting_failures`), such as the caller's shared collections, which then
+    leaves out namespaces the token reads: 503, retryable, never a shorter list.
     """
-    from server.auth.context import current_auth, resolve_my_namespaces
-    from server.core.errors import AuthInsufficientError
-    from server.core.naming import present
+    from server.auth.context import current_auth
+    from server.core.errors import AuthInsufficientError, BackendUnavailableError
 
     auth = current_auth()
     if auth is None:
         raise AuthInsufficientError("namespace.list_accessible requires authentication")
 
-    namespaces = await resolve_my_namespaces(input.org)
     wildcard_role = _wildcard_role(auth, input.org)
-    gate = CachedGate(auth, input.org)
+    roles, cut = await noting_failures(_accessible_roles(auth, input.org, wildcard_role))
+    if cut:
+        raise BackendUnavailableError(
+            "which namespaces this token can read cannot be told yet", retryable=True
+        )
+    return NamespaceListAccessibleOutput(
+        rows=[NamespaceAccessibleEntry(namespace=ns, role=role) for ns, role in roles.items()],
+        wildcard_role=wildcard_role,
+    )
+
+
+async def _accessible_roles(
+    auth: AuthInfo, org: str, wildcard_role: GrantRoleStr | None
+) -> dict[str, GrantRoleStr]:
+    """The namespaces the token reads, with `ns_write` names past a wildcard claim the gate
+    admits, and its highest role in each."""
+    from server.auth.context import resolve_my_namespaces
+    from server.core.naming import present
+
+    namespaces = await resolve_my_namespaces(org)
+    gate = CachedGate(auth, org)
 
     if wildcard_role is not None and auth.write_namespaces:
         seen = set(namespaces)
@@ -1096,12 +1178,7 @@ async def handle_namespace_list_accessible(
                 namespaces.append(ns)
                 seen.add(ns)
 
-    roles = await _resolve_held_roles(gate, namespaces)
-
-    return NamespaceListAccessibleOutput(
-        rows=[NamespaceAccessibleEntry(namespace=ns, role=role) for ns, role in roles.items()],
-        wildcard_role=wildcard_role,
-    )
+    return await _resolve_held_roles(gate, namespaces)
 
 
 def asks_token_role(auth: Any, role: str, status: str) -> bool:
@@ -1182,15 +1259,21 @@ async def _held_roles(
     """For each of `namespaces` the gate admits the token at, the highest of admin, writer
     and viewer it admits; a namespace it admits at none (a restricted one, a collection no
     grant reaches) is left out. None when the gate could not answer, noted: the list answers
-    without."""
+    without. So too when a read the gate needed failed without an outage, which it refuses
+    as if no role were held (`fail_closed.noting_failures`): a role left out there may be
+    one the token holds."""
     try:
-        return await _resolve_held_roles(CachedGate(auth, org), namespaces)
+        held, cut = await noting_failures(_resolve_held_roles(CachedGate(auth, org), namespaces))
     except Exception as e:  # noqa: BLE001 — the list answers without the token roles
         logging.getLogger(__name__).warning(
             "namespace.list_mine: token roles unread (%s); none served", e
         )
         degradations.partial("namespace.list_mine", "token_roles_unread", e)
         return None
+    if cut:
+        degradations.partial("namespace.list_mine", "token_roles_unread")
+        return None
+    return held
 
 
 async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:

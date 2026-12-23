@@ -4,7 +4,7 @@ search and the build agree on, whatever table the index copies.
 A state table holds at most one row per namespace and slot. Each slot has one kind of
 writer, so no writer overwrites another's fact:
 
-- `method`: the namespace's vector search method, `brute_force` or `hnsw`.
+- `method`: the namespace's vector search method, `brute_force`, `hnsw` or `ivf`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
   holds the reason.
 - `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed`
@@ -14,6 +14,11 @@ writer, so no writer overwrites another's fact:
   setting that queues or holds the build, and `fill_started_at`, when its last fill
   statement started, by ClickHouse's clock. The row is written again each time the
   build is verified, so its `written_at` says when the index was last known whole.
+- `build` of a namespace whose method is `ivf`: what its `ivf` build did, `queued`,
+  `held`, `clustering`, `verifying`, `ready` or `failed`; its `detail` says `method:
+  ivf`. The build's `generation`, `copy` and `table` rows say which centroids reads
+  route by, whether the namespace's coded copy is complete, and the band its copy rows
+  take (`server/knowledge/app/vector_ivf_build.py`).
 - `purge`: a request to drop vector copies whose source rows a writer deleted, which
   the build's next audit answers by building the index again (both indexes: the
   document purge writes it too).
@@ -37,6 +42,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -77,6 +83,21 @@ BUILD: Final = "build"
 PURGE: Final = "purge"
 PURGE_DUE: Final = "purge_due"
 SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
+# The other slots a layered statement writes (`write_slot`), each named as a literal of
+# its statement: `<kind>`, `<kind>/<class>` or `<kind>/<class>/<scope>` (`methods.slot`),
+# where a scope is '' or an id of letters, digits and `_ . : -`, so no name ends a literal.
+_WRITABLE_SLOT: Final = re.compile(r"[a-z_]+(/[a-z_]+(/[A-Za-z0-9_.:-]{0,160})?)?")
+
+
+def writable_slot(slot: str) -> str:
+    """`slot`, as a statement of `write_slot` names it; raises ValueError for a name
+    `methods.slot` does not give, or a slot of the index's own (`SLOTS`), which has its
+    own writer."""
+    if not _WRITABLE_SLOT.fullmatch(slot) or slot in SLOTS:
+        raise ValueError(f"no layered statement writes the slot {slot!r}")
+    return slot
+
+
 # How long the first windowed purge request of a namespace waits before the audit
 # rebuilds: every automatic purge of the window shares that one rebuild. The window, an
 # audit period and a rebuild stay inside the 24 hours a privacy removal's copies may
@@ -90,7 +111,13 @@ PURGE_WINDOW_SECONDS: Final = 43_200
 PURGE_DUE_BY: Final = timedelta(hours=22)
 
 BRUTE_FORCE: Final = "brute_force"
+EXACT: Final = "exact"
+CODES_FIRST: Final = "codes_first"
 HNSW: Final = "hnsw"
+IVF: Final = "ivf"
+# The word a `method` row holds for a cleared override: the scope reads its class
+# default (`methods.method_for`).
+DEFAULT: Final = "default"
 
 # What a `build` row says. A `queued` build waits for a free build slot; a `held` one
 # has filled its index and waits for room in the memory budget, then for a slot for its
@@ -101,8 +128,22 @@ HELD: Final = "held"
 READY: Final = "ready"
 FAILED: Final = "failed"
 OFF: Final = "off"
-# Why a build failed, in its `detail`.
+# What an `ivf` build's row says while it trains and fills (`clustering`) and while it
+# checks recall (`verifying`), and what a coded copy's `copy` row says while its fill
+# walks (`backfilling`).
+CLUSTERING: Final = "clustering"
+VERIFYING: Final = "verifying"
+BACKFILLING: Final = "backfilling"
+# Where a `clustering` or `verifying` build is, in its `detail`: training the centroids,
+# copying the rows the copy lacks with their cluster (`PHASE_FILL`), moving the rows of
+# no cluster of the generation into one, checking recall.
+PHASE_TRAIN: Final = "train"
+PHASE_REWRITE: Final = "rewrite"
+PHASE_VERIFY: Final = "verify"
+# Why a build failed, in its `detail`: its recall check stayed below its floor, or an
+# `ivf` build waited too long for ClickHouse to apply the deletes of the rows it moved.
 RECALL_CHECK_FAILED: Final = "recall_check_failed"
+DELETES_UNAPPLIED: Final = "deletes_unapplied"
 # The reason a build of the release before this one gave a build it wrote as failed
 # for the index cache: this release reads such a row as held.
 CACHE_TOO_SMALL: Final = "cache_too_small"
@@ -150,6 +191,16 @@ STATE_CACHE_SECONDS: Final = 30.0
 # start. The statement itself is stopped sooner than this, by a margin the store names.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
+# How long a training of the copy back-fill may run past the latest time its sample's
+# read may end.
+# not a setting: with that read it bounds the training's start to its write
+COPY_TRAIN_SECONDS: Final = 60
+# How long after a start that a coded copy's `copy/documents` row records, of a batch or
+# of a training of its back-fill, it can still write: the fill limit, and a training's
+# own time on top of the sample's read. An erasure waits it out before it deletes copy
+# rows or forgets clusters.
+# not a setting: derived from those two
+COPY_FILL_LIMIT_SECONDS: Final = FILL_TIME_LIMIT_SECONDS + COPY_TRAIN_SECONDS
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
 FILL_STARTED_AT: Final = "fill_started_at"
 # The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
@@ -168,6 +219,8 @@ BUILD_TIMES: Final = (STARTED_AT, DROPPED_AT, READY_AT, AUDITED_AT, QUEUED_AT)
 RESCORING_BOUND_ROWS: Final = 40_000
 # The recall@10 a build must reach on the namespace's own vectors, against the exact scan.
 RECALL_FLOOR: Final = 0.97
+# The recall@10 an `ivf` build must reach before reads route through its clusters.
+RECALL_FLOOR_METHOD: Final = 0.95
 
 # What a candidate read asks for at the default page, and the candidate list the graph
 # keeps while it is searched.
@@ -214,8 +267,9 @@ INDEX_SKIP_SECONDS: Final = 30.0
 SKIP_BUILDING: Final = "building"
 # The indexes' parts hold too many rows to rescore for the request's candidates.
 SKIP_MERGING: Final = "merging"
-# The request narrows the rows or a source of the namespace is withheld, the request
-# asks for more rows than a candidate read returns, or it asks for brute force.
+# The request narrows the rows, a source of the namespace is withheld or the caller's
+# label condition leaves rows of it out, the request asks for more rows than a candidate
+# read returns, or it asks for brute force.
 SKIP_FILTERED: Final = "filtered"
 SKIP_PAGE_SIZE: Final = "page_size"
 SKIP_REQUESTED: Final = "requested"
@@ -235,6 +289,17 @@ SKIP_REASONS: Final = (
 )
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
+
+# The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
+# each with its rows: every namespace holding live chunk rows of the model bound as
+# `{model:String}` that carry a vector. The copy back-fill walks these namespaces, and
+# a check of the upgrade lists the same ones, so the statement is one constant. It reads
+# narrow columns only: no vector.
+COPY_NAMESPACES: Final = (
+    "SELECT org, namespace, count() AS n FROM loom.chunks "
+    "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
+    "AND doc_superseded_at IS NULL GROUP BY org, namespace"
+)
 
 # A pending window that closes this little after a request's `due_by` counts as no
 # later: two hosts' clocks never write a row a call.
@@ -452,14 +517,24 @@ def rescored_by(estimate: int, candidates: int) -> float:
     return estimate * max(1.0, candidates / CANDIDATE_COUNT)
 
 
+def graph_in_place(method: str | None, build: str | None) -> bool:
+    """Whether a namespace's partitions of the index table may hold a graph's rows, from
+    the values of its `method` and `build` rows (None for no row): its method is `hnsw`,
+    or another method that the build has still to drop the graph for and write `off`.
+    An `ivf` namespace holds none: a set names `ivf` only once no graph is in place, and
+    no writer copies a row into the index of a namespace that is not `hnsw`."""
+    return method not in (None, IVF) and build != OFF
+
+
 def drop_to_come(rows: Iterable[Mapping[str, Any]], namespace: str) -> bool:
     """Whether the index build has still to drop the partitions of a namespace whose
-    method was turned off, from an org's state rows: a `method` row that is not `hnsw`
-    and no `build` row that says `off`. A search may read such an index for
-    `SEARCH_HOLD_SECONDS` after the method row, and the build drops it later than
-    that."""
+    method was turned off, from an org's state rows: a `method` row that is neither
+    `hnsw` nor `ivf` and no `build` row that says `off` (`graph_in_place`). A search may
+    read such an index for `SEARCH_HOLD_SECONDS` after the method row, and the build
+    drops it later than that."""
     held = {r.get("slot"): r.get("value") for r in rows if r.get("namespace") == namespace}
-    return held.get(METHOD) not in (None, HNSW) and held.get(BUILD) != OFF
+    method = held.get(METHOD)
+    return method != HNSW and graph_in_place(method, held.get(BUILD))
 
 
 def recall(hits: int, wanted: int) -> float:

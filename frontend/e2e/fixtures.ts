@@ -709,6 +709,8 @@ const CODE_REPOS_ALWAYS = [
   "inheritance_blocked_by",
   "may_turn_on_inheritance",
   "trunk_namespace",
+  "audience_grants",
+  "audience_grants_source",
 ];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
@@ -1100,6 +1102,60 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
       rate: sourceRateFixture(),
     },
   ];
+}
+
+/** `knowledge.get` of any document: its text, and with `links` its links' graph, strong
+ *  links one hop away, the two-hop nodes when `depth` is 2 and a lead when `authority` is
+ *  `all`. Routed after `installApi`. Returns the `links` each read sent. */
+export async function routeDocumentLinks(page: Page): Promise<Record<string, unknown>[]> {
+  const sent: Record<string, unknown>[] = [];
+  const node = (address: string, title: string, hop: number) => ({
+    address,
+    title,
+    kind: "document",
+    namespace: NAMESPACE,
+    state: "live",
+    hop,
+  });
+  const edge = (from: string, to: string, relation: string, hop: number, authority = "strong") => ({
+    from,
+    to,
+    relation,
+    direction: "in",
+    authority,
+    basis: "declared",
+    asserters: [`field:${relation}`],
+    attributes: {},
+    validity: {},
+    hop,
+  });
+  await page.route("**/v1/knowledge.get", (route) => {
+    const body = posted(route);
+    const uri = String(body.source_uri);
+    const doc = {
+      found: true,
+      source_uri: uri,
+      title: "Runbook 0: lane 0 recovery",
+      content: "# Runbook",
+      revision: 1,
+      tags: [],
+    };
+    if (!isRecord(body.links)) return route.fulfill({ json: doc });
+    const links = body.links;
+    sent.push(links);
+    const nodes = [node(uri, doc.title, 0), node("changes/7.md", "Batch cart price lookups", 1)];
+    const edges = [edge("changes/7.md", uri, "fixed_by", 1)];
+    if (links.depth === 2) {
+      nodes.push(node("changes/8.md", "Batch cart price lookups for release 2.3", 2));
+      edges.push(edge("changes/8.md", "changes/7.md", "backported_as", 2));
+    }
+    if (links.authority === "all") {
+      nodes.push(node("notes/standup.md", "Standup notes", 1));
+      edges.push(edge("notes/standup.md", uri, "mentioned_by", 1, "lead"));
+    }
+    return route.fulfill({ json: { ...doc, graph: { nodes, edges, truncated: false }, applied: [] } });
+  });
+  return sent;
 }
 
 /** A Zoom source whose retention Privacy and retention… sets, with `knowledge.source.list`,
@@ -2255,23 +2311,21 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           days: [],
           not_shown: [],
         });
-      // A namespace that holds no documents: the settings dialog reads the estimate of
-      // this answer, which the default answer does not carry.
+      // A namespace that holds no vectors: every class with its default and no scope, so
+      // the settings dialog offers no method to set.
       case "/v1/knowledge.vector_search_status":
         return json({
-          method: "brute_force",
-          state: "off",
-          serving: false,
-          detail: "",
-          chunks_live: 0,
-          chunks_indexed: 0,
-          checked_recall: null,
-          index_bytes: 0,
-          memory_bytes: 0,
-          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
-          reference: null,
-          eligible: false,
-          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+          classes: ["documents", "memory", "code", "conversations", "entities", "tracker", "other"].map((c) => ({
+            vector_class: c,
+            default: c === "documents" ? "hnsw" : "codes_first",
+            exact_tables: [],
+            embedding_model: "m",
+            embedding_dim: 1536,
+            vector_copy: null,
+            scopes: [],
+          })),
+          can_change_defaults: false,
+          org_budget: null,
         });
       // A namespace no SQL user is granted: the settings dialog's SQL read access line.
       case "/v1/insights.sql_access":

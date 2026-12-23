@@ -16,7 +16,8 @@ import pytest
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import date_window, taken_up
-from server.memory.domain import fact_scope, served_label
+from server.memory.app.serve_line import OUT_OF_LINE_SLACK, UNSETTLED_SLACK
+from server.memory.domain import fact_scope
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -322,6 +323,7 @@ def test_the_memory_leg_names_the_limit_of_the_scope_the_search_read(
     """A `taken_up` request read as `all_mine` names the fan-out's limit for the
     namespaces it left unread, not the scope ceiling; fails when the reason follows the
     scope the request sent. A parked page (no settled input) settles the request's."""
+    from server.knowledge.app import coverage_tally
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.search import handler
     from server.memory.app.search.request import _settle_scope
@@ -332,7 +334,7 @@ def test_the_memory_leg_names_the_limit_of_the_scope_the_search_read(
     out = MemorySearchOutput(results=[], embedding_model="m", namespaces_skipped=["ops"])
     if settled:
         out._settled_input = _settle_scope(asked)
-    (leg,) = handler._coverage(asked, out).legs
+    (leg,) = handler._coverage(asked, out, coverage_tally.Tally()).legs
     assert (leg.state, leg.reason, leg.namespaces) == ("partial", reason, ["ops"])
 
 
@@ -437,13 +439,12 @@ async def test_a_hit_whose_current_row_is_not_the_one_it_read_is_dropped(world: 
     """Fails when a taken-up hit is answered with the excerpt of a row that was since
     redacted, rejected, retired or rewritten: its vector row lags the row, and every
     other served hit is judged by its current row."""
-    world.namespace(
-        "t1", ("redacted", 0.95), ("rejected", 0.9), ("retired", 0.85), ("current", 0.5)
-    )
+    world.namespace("t1", ("redacted", 0.95), ("rejected", 0.9), ("current", 0.5))
     world.namespace("t2", ("rewritten", 0.8), ("new-body", 0.75), ("touched", 0.4))
+    world.namespace("t3", ("retired", 0.85))
     world.heads[_id("t1", "redacted")]["redacted_at"] = "2001-01-01 00:00:00"
     world.heads[_id("t1", "rejected")]["status"] = "rejected"
-    world.heads[_id("t1", "retired")]["status"] = "superseded"
+    world.heads[_id("t3", "retired")]["status"] = "superseded"
     # another revision holding another body, and the same revision holding another body
     world.heads[_id("t2", "rewritten")] = _head("the row as rewritten", version=2)
     world.heads[_id("t2", "new-body")] = _head("another body")
@@ -451,7 +452,7 @@ async def test_a_hit_whose_current_row_is_not_the_one_it_read_is_dropped(world: 
     world.heads[_id("t2", "touched")]["version"] = 3
     out = await _search()
     assert _keys(out) == [("t1", "current"), ("t2", "touched")]
-    assert out.namespaces_searched == [HOME, "t1", "t2"]
+    assert out.namespaces_searched == [HOME, "t1", "t2", "t3"]
 
 
 async def test_a_stale_hit_is_dropped_under_the_postgres_authority(
@@ -482,7 +483,8 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     from server.memory.domain.request_repo import set_request_client, set_request_repo
     from server.memory.store.instructions import RefRow
 
-    world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7), ("d", 0.6))
+    world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7))
+    world.namespace("t2", ("d", 0.6))
     ref = RefRow(
         namespace="t1",
         memory_id="00000000-0000-4000-8000-000000000001",
@@ -504,7 +506,7 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     set_request_repo("repo:0123456789")
     set_request_client("claude-code")
     out = await _search()
-    assert _keys(out) == [("t1", "b"), ("t1", "c"), ("t1", "d")]
+    assert _keys(out) == [("t1", "b"), ("t1", "c"), ("t2", "d")]
     assert out.retrieval_work["in_instruction_file_dropped"] == 1
 
 
@@ -1461,8 +1463,11 @@ async def test_a_taken_up_person_row_is_labelled_with_its_writer(world: _World) 
     ]
 
 
-async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: str) -> Any:
-    """context.pack's memories over the real search, whose home namespace has no hit."""
+async def _taken_up_pack(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str, *home: SearchHit
+) -> Any:
+    """context.pack's memories over the real search, whose home namespace has the hits
+    `home` alone."""
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
 
@@ -1470,7 +1475,7 @@ async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: s
         return {}
 
     monkeypatch.setattr("server.memory.store.actors_by_key", _no_writers)
-    world.env.hits_by_ns[HOME] = []
+    world.env.hits_by_ns[HOME] = list(home)
     return await handle_context_pack(
         ContextPackInput(
             org="o",
@@ -1501,17 +1506,60 @@ async def test_a_taken_up_hit_off_the_pack_line_gives_its_place(
     ]
 
 
-async def test_an_undecided_taken_up_memory_is_labelled_in_a_task_pack_and_left_out_at_startup(
+@pytest.mark.parametrize(
+    ("mode", "tag"),
+    [
+        ("startup", "decision:proposed"),
+        ("task", "decision:proposed"),
+        ("task", "repo:fedcba3210"),
+    ],
+)
+async def test_a_taken_up_memory_a_pack_does_not_serve_gives_its_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str, tag: str
+) -> None:
+    """Fails when a pack prints a taken-up memory nobody decided or whose current row is
+    another repository's, when such rows, nearest the query, fill the places a namespace's
+    read has, or when the drops metric does not count them."""
+    from server.memory.domain.request_repo import set_request_repos
+
+    counted: list[dict[str, Any]] = []
+    monkeypatch.setattr(taken_up, "record_memory_drop", lambda **drop: counted.append(drop))
+    set_request_repos("repo:0123456789")
+    left_out = [("out_1", 0.95), ("out_2", 0.9), ("out_3", 0.85)]
+    world.namespace("t1", *left_out, ("b", 0.8), ("c", 0.7), ("d", 0.6), ("e", 0.55))
+    for key, _ in left_out:
+        world.heads[_id("t1", key)]["tags"] = [tag]
+    section = (await _taken_up_pack(world, monkeypatch, mode)).sections["taken_up_memories"]
+    keys = ("out_1", "out_2", "out_3", "b", "c", "d", "e")
+    assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]
+    assert counted == [{"stage": "fact_scope", "reason": "context_pack", "n": 3}]
+
+
+async def test_a_pack_reads_past_the_taken_up_hits_of_both_kinds_it_drops(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the startup primer prints a taken-up memory nobody decided, or a task
-    pack prints it without its label and the legend that explains it."""
-    _assistant_preference(world, "t1", ("test_run_before_commit", 0.9))
-    startup = await _taken_up_pack(world, monkeypatch, "startup")
-    assert _IDEA not in startup.rendered and "taken_up_memories" not in startup.sections
+    """Fails when the rows a pack reads of a taken-up namespace make room for its undecided
+    ones alone: with as many kept for another session nearest too, none is left to print."""
+    near = [(f"out_{i}", 0.95 - i / 100) for i in range(UNSETTLED_SLACK + OUT_OF_LINE_SLACK)]
+    world.namespace("t1", *near, ("b", 0.8), ("c", 0.7), ("d", 0.6), ("e", 0.55))
+    for i, (key, _) in enumerate(near):
+        tag = "scope:session" if i % 2 else "decision:proposed"
+        world.heads[_id("t1", key)]["tags"] = [tag]
+    section = (await _taken_up_pack(world, monkeypatch, "task")).sections["taken_up_memories"]
+    keys = [*(key for key, _ in near), "b", "c", "d", "e"]
+    assert [key for key in keys if f"memory:t1/{key} " in section] == ["b", "c", "d"]
 
-    task = await _taken_up_pack(world, monkeypatch, "task")
-    legend, line = task.sections["taken_up_memories"].splitlines()
-    assert legend == served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
-    assert line.endswith(f"] (undecided, said=assistant) {_IDEA}")
-    assert line.startswith("- [memory:t1/test_run_before_commit by=")
+
+async def test_a_home_hit_a_pack_leaves_out_hides_no_taken_up_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a taken-up memory leaves as a copy of a home idea the pack does not print,
+    so that neither is served."""
+    world.namespace("t1", ("copy", 0.8), text="same text")
+    decided = _leg_hit("home", 0.9, agent=None, text="same text")
+    pack = await _taken_up_pack(world, monkeypatch, "task", decided)
+    assert pack.sections.keys() == {"memories"}
+    idea = replace(decided, tags=["decision:proposed"])
+    pack = await _taken_up_pack(world, monkeypatch, "task", idea)
+    assert pack.sections.keys() == {"taken_up_memories"}
+    assert "memory:t1/copy " in pack.sections["taken_up_memories"]

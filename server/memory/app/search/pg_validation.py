@@ -256,8 +256,9 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
 
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
-    updating `final_hits`, `page_tail`, `candidates_total`, `stale_dropped` and
-    `stale_versions` on `ctx`. The page as it is without the Postgres authority."""
+    updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
+    `stale_dropped` and `stale_versions` on `ctx`. The page as it is without the Postgres
+    authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
@@ -277,6 +278,7 @@ async def validate(ctx: SearchContext) -> list[Any]:
     gone = {hit_row_key(h) for h in gone_hits}
     gone -= {hit_row_key(h) for h in kept} | {hit_row_key(h) for h in ctx.page_tail}
     ctx.candidates_total = max(0, ctx.candidates_total - len(gone))
+    ctx.candidate_notes -= gone
     ctx.stale_versions = {
         doc_key(h, ctx.input.namespace): doc_version(h)
         for h in gone_hits

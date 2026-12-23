@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_search import (
     SEARCH_BODY_BUDGET_MAX,
@@ -48,7 +48,7 @@ class _RecentMessage(BaseModel):
     timestamp: str = Field(default="", max_length=40)
 
 
-class MemoryAskInput(_Identity, ReplyChars, PerItemInput):
+class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """Ask a question and get a grounded answer synthesized from the caller's
     recalled memories (or, with allow_synthesis=False, just the memories)."""
 
@@ -284,7 +284,7 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput):
     gh_items_fallback: bool | None = None
 
 
-class MemoryAskOutput(BaseModel):
+class MemoryAskOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_absent_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `coverage` only on an answer to a request that sent a time field.
@@ -313,8 +313,9 @@ class MemoryAskOutput(BaseModel):
     )
     # True when retrieval abstained and no record answered: `answer` is empty.
     abstain: bool = False
-    # Carries the retrieval abstain reason, or "budget_capped" when synthesis
-    # was skipped because the namespace is over its cost cap.
+    # Carries the retrieval abstain reason, "budget_capped" when synthesis
+    # was skipped because the namespace is over its cost cap, or "llm_disabled" when
+    # no server-side LLM job runs (LOOM_LLM_PROVIDER=none) and it answered retrieval_only.
     abstain_reason: str = ""
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).

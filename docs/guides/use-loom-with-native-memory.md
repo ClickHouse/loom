@@ -98,7 +98,7 @@ while a second clone of the repository, or another person's import, keeps its ow
 Codex's summary is keyed by the short hash of your token's subject alone. Writes are
 `imported` content tagged `source:native-memory`, `native-type:<the note's type>`, the
 batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag, or
-`project:<folder name>` without a git remote that has a repository identity. The
+`project:<folder name>` without a git remote that names a repository for a checkout. The
 repository tag is the one the plugin's captures carry from the same remote, by
 [the server's reduction](../features/code-index/repositories.md#how-loom-reads-a-repository-reference);
 the plugin names no repository for a remote of more than 1,024 characters once read (its
@@ -168,7 +168,7 @@ Total: 1 changed, 1 unchanged, 1 skipped.
 ## Undo an import
 
 `--undo` with the batch id the import printed removes what that import wrote. A key it
-created is deleted, a proposal it made is withdrawn, a key it revised gets its earlier
+created is deleted, a proposal it made is retracted, a key it revised gets its earlier
 value back, and a key changed in Loom since is kept. A revised key is deleted instead
 when its earlier value was redacted, or when Loom holds that value under another key,
 which the undo names. It is kept when Loom refuses that value, because it was deleted or
@@ -181,7 +181,7 @@ would do; with `--apply` it removes them:
 $ loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
   removed    native/claude-code/acme-dafbd2a5/feedback-testing
   removed    native/claude-code/acme-dafbd2a5/project-layout
-Undo of imp_40de03264309814e: 2 removed, 0 withdrawn, 0 restored, 0 kept.
+Undo of imp_40de03264309814e: 2 removed, 0 retracted, 0 restored, 0 kept.
 Loom now refuses the removed text: a later import lists these notes as deleted, and with --include-deleted writes one again once its text no longer holds what was removed.
 ```
 

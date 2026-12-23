@@ -164,8 +164,10 @@ turn as `conversation.get` does, above. None of them shows:
 - any row of a mirror (a namespace named `acl-` and 24 hex digits), whatever the grant:
   each of its documents is shown only to a reader its store's permission list admits
   ([document sources](../architecture/document-sources.md#the-mirror)), which a view
-  cannot check; and any row of a namespace named `crs-` and 24 hex digits, which is
-  reserved for code stores;
+  cannot check; any row of a namespace named `crs-` and 24 hex digits, which is
+  reserved for code stores; and any row of a namespace whose name ends in `~derived`
+  after at least one character, a derived shadow whose
+  [labels](../architecture/labels.md#derived-namespaces) a view cannot check;
 - tables outside the six views: tokens, grants, secrets, the audit log, documents,
   embeddings and request arguments; and a view the user's grant does not name;
 - the `system` tables that show other users' statements, such as `system.query_log`,
@@ -238,7 +240,9 @@ at most `insights_doc_sets_max` sets (8 by default, up to 32), and past it answe
 `limit_exceeded` naming the setting. A set's filters are refused as the search refuses
 them, with the set's `name`, and a `query` with no letter or digit answers `reason`
 `doc_set_no_word`: a search ordered by date reads it as no query and would list every
-document. A set matches a query's words as that search does, so `query: "UI"` matches
+document. A [key kind](../features/knowledge.md#searching-by-key-kind) in a set's
+`kinds` keeps the documents with a chunk that holds a term of its `query` as that kind's
+key, so a set that sends one needs a `query` (`key_kind_needs_query`). A set matches a query's words as that search does, so `query: "UI"` matches
 the word `ui`.
 
 The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the

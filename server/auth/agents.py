@@ -22,6 +22,7 @@ from server.auth.grant_claims import account_change, bot_change
 from server.core import pg, pg_grants, pg_registry
 from server.core.ch import get_client
 from server.core.errors import GrantBusyError
+from server.core.principals import SERVICE_ACCOUNT
 from server.observability import metrics
 
 if TYPE_CHECKING:
@@ -77,9 +78,17 @@ def bot_of(auth: AuthInfo | None) -> str:
     if auth is None:
         return ""
     for principal in (auth.subject, auth.impersonated_by, auth.act):
-        if principal.startswith("sa:"):
-            return principal.removeprefix("sa:").partition(":")[0]
+        if principal.startswith(SERVICE_ACCOUNT):
+            return principal.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
     return ""
+
+
+def bot_is_bearer(auth: AuthInfo) -> bool:
+    """Whether the bot `bot_of` names is the bearer's, `impersonated_by`: an `sa:<bot>`
+    bearer acting for a subject that is no service account."""
+    return auth.impersonated_by.startswith(SERVICE_ACCOUNT) and not auth.subject.startswith(
+        SERVICE_ACCOUNT
+    )
 
 
 def person_read(op_name: str, auth: AuthInfo | None, traffic_class: str) -> bool:

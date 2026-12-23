@@ -689,7 +689,9 @@ def test_a_leg_is_judged_under_the_labels_of_the_call_that_asked_for_it(monkeypa
         # no kept call.
         request_work.begin()
         grep = OPERATIONS_BY_NAME["code.grep"]
-        policy_gate.keep_call(grep, labels, {}, request_id="r", asked=("o", "n"))
+        policy_gate.keep_call(
+            grep, labels, {}, request_id="r", asked=("o", "n"), exposed_as=("bot", "u7", "s9")
+        )
         await lead.definition_leads("code.grep", "o", "n", _ROWS, started=0, **_WHO)
 
     asyncio.run(go())
@@ -1035,6 +1037,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
         ns,
         rows,
         *,
+        indexed=None,
         agent,
         user_id,
         started,

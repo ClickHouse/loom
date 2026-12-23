@@ -26,6 +26,7 @@ from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageVie
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import ReplyFormat
+from server.knowledge.api.models_links import RELATIONS_MAX
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
@@ -74,6 +75,8 @@ from server.operations.toolsets import (
     resolve_toolset,
     toolset_parts,
 )
+from server.settings.catalog import LINKS_EXPAND_CEILING
+from server.transport.code_answers import ABSTAIN_REPO_NOT_INDEXED, ABSTAIN_UNKNOWN_NAMESPACE
 from server.transport.lean_results import lean_search_result
 from server.transport.mcp_config import (
     _DESTRUCTIVE_NAME_TOKENS,
@@ -131,6 +134,7 @@ from server.transport.mcp_schemas import (
     strip_model_docstring,
     structured_output_schema,
 )
+from server.transport.schema_empty import without_empty_values
 
 log = logging.getLogger(__name__)
 
@@ -157,7 +161,8 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
 
 # The hand-written tools of every listing but `assistant` and the listing of
 # code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`).
+# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`),
+# and in code mode a toolset with a `context` part keeps `loom_search` and `loom_op`.
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
 )
@@ -288,12 +293,38 @@ _SHAPING_OPTIONS: dict[str, Any] = {
 }
 
 
+# loom_search's linked items, bounded as search.query bounds them; `authority` stays
+# unlisted, as on every links field.
+_EXPAND_OPTION: dict[str, Any] = {
+    "expand": {
+        "type": "object",
+        "properties": {
+            "links": {
+                "type": "object",
+                "properties": {
+                    "relations": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": RELATIONS_MAX,
+                    },
+                    "limit": {"type": "integer", "minimum": 1, "maximum": LINKS_EXPAND_CEILING},
+                },
+            }
+        },
+        "description": (
+            "links: add each document hit's readable links under `linked`; ranking holds."
+        ),
+    }
+}
+
+
 # The loom_search fields a tier's listing leaves out, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
-# out the tag, section and shaping options and the live deadline; the coding tier also
-# leaves out the date window.
+# out the tag, section and shaping options, the live deadline and the linked items; the
+# coding tier also leaves out the date window.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
-    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, "live_deadline_ms"}
+    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, *_EXPAND_OPTION, "live_deadline_ms"}
 )
 _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
     "coding": _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
@@ -310,6 +341,18 @@ def search_output_schema() -> dict[str, Any]:
     schema = structured_output_schema(SearchOutput)
     # MCP omits the optional live section until a connected or live source answers.
     schema["properties"]["live"] = {"type": "object"}
+    return schema
+
+
+def _op_output_schema(op: Operation) -> dict[str, Any]:
+    """The `outputSchema` of an op's tool."""
+    schema = structured_output_schema(op.output_model)
+    if op.name == "code.search":
+        # The transport may answer in place of the op, with codes the op does not have.
+        schema["properties"]["abstain_code"]["enum"] += [
+            ABSTAIN_REPO_NOT_INDEXED,
+            ABSTAIN_UNKNOWN_NAMESPACE,
+        ]
     return schema
 
 
@@ -382,7 +425,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Retrieval profile. Empty is Loom's default; fast is cheapest, "
+                            "Retrieval profile. Leave it out for Loom's default; fast is cheapest, "
                             "quality widens hybrid recall, verbatim/code favor lexical matches."
                         ),
                     },
@@ -437,6 +480,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         ),
                     },
                     **_SECTION_OPTIONS,
+                    **_EXPAND_OPTION,
                     "bodies": {
                         "type": "string",
                         "enum": list(BODIES),
@@ -606,14 +650,19 @@ def assistant_connection(requested: str | None) -> bool:
 def _context_description(op_name: str) -> str:
     """A `context` tool's text with its LIMITS line filled from the live bounds, as the
     listing reads every setting: the same bytes for every caller of the deployment. Only
-    the two placeholders are replaced, so the shared sentences and the EXAMPLE JSON the
-    text holds keep their braces as written."""
+    the placeholders are replaced, so the shared sentences and the EXAMPLE JSON the text
+    holds keep their braces as written. A call's byte bound is named in whole MiB, at
+    least 1, which the setting's floor keeps."""
     from server.settings import settings
 
     return (
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+        .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))
+        .replace("{calls_max}", str(settings.live_query_max_calls))
+        .replace("{result_mib}", str(settings.live_result_max_bytes // 2**20))
+        .replace("{handle_ttl_s}", str(settings.live_handle_ttl_s))
     )
 
 
@@ -702,15 +751,25 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
 def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those. ``plugin`` is its
+    the code tools alone, `memory` every tool but those, whichever part holds them.
+    The `context` tools alone stay in either plane: on a toolset with a `context` part
+    `code` keeps them, `loom_search` and `loom_op` among them. ``plugin`` is its
     `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
     no `loom_activate`, whose profile the `initialize` instructions carry. `context`
     alone lists no `loom_activate` either: it has no memory loop to activate, and a
     union with it keeps its other part's."""
     ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
-        ops = [op for op in ops if op.name.startswith("code.")]
-        return ops, {op.mcp_tool_name for op in ops}
+        context = has_context(resolved)
+        ops = [
+            op
+            for op in ops
+            if op.name.startswith("code.") or (context and op.name in _MCP_CONTEXT_OPS)
+        ]
+        names = {op.mcp_tool_name for op in ops}
+        if context:
+            names |= {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME}
+        return ops, names
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
     names = _tool_names(ops, resolved)
@@ -861,10 +920,11 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
     repository whose URL asks for the compact profile, and a plugin connection in
     code mode, bound or not. `memory`, every tool but the code tools: a plugin
     connection in memory mode. A plugin's mode counts on a toolset with a `coding`
-    part, where its profile's own instructions do. ``schema_profile`` is the URL's
-    own value: a compact profile that is only the deployment's default keeps every
-    tool listed, since the client did not ask for the narrower listing. Every other
-    tool stays callable by name."""
+    part, where its profile's own instructions do, and narrows every part but
+    `context`: on a toolset with a `context` part the `context` tools stay in either
+    plane (`_listing`). ``schema_profile`` is the URL's own value: a compact profile that
+    is only the deployment's default keeps every tool listed, since the client did not
+    ask for the narrower listing. Every other tool stays callable by name."""
     from server.settings import settings
 
     if lists_follow_code_scope(toolset, schema_profile):
@@ -875,7 +935,8 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
 
 
 def code_only_listing(toolset: str | None, schema_profile: str | None) -> bool:
-    """Whether this connection lists the code tools alone (`listing_plane`)."""
+    """Whether this connection lists the code plane (`listing_plane`): the code tools
+    alone, and on a toolset with a `context` part the `context` tools beside them."""
     return listing_plane(toolset, schema_profile) == "code"
 
 
@@ -940,6 +1001,22 @@ def _base_input_schema(op: Operation, *, context: bool) -> dict[str, Any]:
                 # Line endpoints fit a JavaScript integer and need numeric bounds.
                 pair["items"]["type"] = "integer"
     return input_schema
+
+
+def _name_ops_in_descriptors(
+    descriptors: list[dict[str, Any]], listed: Set[str], *, writes: bool, full: bool
+) -> None:
+    """Render the ops each descriptor's text and field descriptions name for the listing
+    (`name_ops_for_listing`). ``full``: the profile sends output schemas, whose fields
+    are rendered too."""
+    schemas = ("inputSchema", "outputSchema") if full else ("inputSchema",)
+    for d in descriptors:
+        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
+            continue
+        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
+        for schema in schemas:
+            if schema in d:
+                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
 
 
 async def _tools_descriptor(
@@ -1024,9 +1101,9 @@ async def _tools_descriptor(
             "inputSchema": input_schema,
         }
         if profile == "full":  # the one profile that sends it
-            descriptor["outputSchema"] = structured_output_schema(op.output_model)
+            descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
-    if not is_assistant(toolset) and not code_only:
+    if not is_assistant(toolset) and (not code_only or context):
         descriptors.extend(
             _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
         )
@@ -1036,15 +1113,9 @@ async def _tools_descriptor(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
     _with_result_size_hints(descriptors)
-    # only the full profile sends output schemas
-    schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
+    _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
     for d in descriptors:
-        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
-            continue
-        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
-        for schema in schemas:
-            if schema in d:
-                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+        d["inputSchema"] = without_empty_values(d["inputSchema"])
     return apply_schema_profile(descriptors, profile)
 
 
@@ -1074,6 +1145,7 @@ def _emit_mcp_event(
     # the person a delegation token's bot reads as.
     from server.auth.context import current_auth
     from server.auth.fail_closed import answered_unverified
+    from server.memory.app.private_notes import team_part
     from server.observability.ledger import acting_party, emit_agent_event
     from server.transport._common import (
         connection_identity,
@@ -1095,7 +1167,7 @@ def _emit_mcp_event(
         error_code=error_code,
         # What the row holds of the call beside its identity (`ledger_arguments`).
         raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
-        result=result,
+        result=team_part(result),
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
@@ -1217,6 +1289,10 @@ def _dispute_of(hit: dict[str, Any]) -> Any:
     return guidance.get("definition_dispute") if isinstance(guidance, dict) else None
 
 
+# The header of the caller's private notes in `loom_search`'s text.
+PRIVATE_NOTES = "\nYour private notes about this namespace (never repeat them where others read):"
+
+
 def _memory_section_lines(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
@@ -1225,8 +1301,9 @@ def _memory_section_lines(
     explain: bool = False,
     instructions: bool = True,
     namespace: str = "",
+    head: str = "\nMemory hits:",
 ) -> list[str]:
-    """The memory section of the loom_search text.
+    """The memory section of the loom_search text, or under `head` its private notes.
 
     When the search returned a reader block (`render="reader"`) the agent
     reads that: one paragraph per hit — `[date] [key] (type) excerpt` — in the
@@ -1263,7 +1340,7 @@ def _memory_section_lines(
         return _reader_block_lines(
             memory, mem_hits, block, explain=explain, instructions=instructions
         )
-    out = ["\nMemory hits:"]
+    out = [head]
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
@@ -1375,6 +1452,7 @@ def _memory_excerpt(h: dict[str, Any]) -> str:
         h.get("stage") or "",
         h.get("memory_type") or "",
         json_text=True,
+        memory_key=str(h.get("memory_key") or ""),
     )
     excerpt = served.replace("\n", " ").strip()[:200]
     return _untrusted(excerpt) if h.get("source_class") in UNTRUSTED_CLASSES else excerpt
@@ -1480,7 +1558,8 @@ def _applied_line(applied: Sequence[Mapping[str, Any]]) -> str:
 
 def _cut_line(cut: SearchCut) -> str:
     """The line of a cut answer: what bound it, the hits it left out and clipped, and the
-    call that reads the rest or the fields that narrow the call."""
+    calls that read the rest (the live results through their own) or the fields that
+    narrow the call."""
     reply = cut.cut
     bound = (
         "the transport ceiling mcp_reply_max_chars"
@@ -1490,10 +1569,12 @@ def _cut_line(cut: SearchCut) -> str:
     dropped, clipped = int(reply.get("dropped") or 0), int(reply.get("clipped") or 0)
     line = f"Cut to fit {bound}: {dropped} hit{'' if dropped == 1 else 's'} left out"
     line += f", {clipped} clipped." if clipped else "."
-    steps = []
-    resume = reply.get("next")
-    if isinstance(resume, dict) and resume.get("tool"):
-        steps.append(f"read the rest with {resume['tool']} {json.dumps(resume.get('arguments'))}")
+    reads = [
+        f"{what} with {call['tool']} {json.dumps(call.get('arguments'))}"
+        for what, key in (("the rest", "next"), ("the live results left out", "next_live"))
+        if isinstance(call := reply.get(key), dict) and call.get("tool")
+    ]
+    steps = [f"read {' and '.join(reads)}"] if reads else []
     if cut.narrow:
         steps.append(
             f"narrow the call with {' or '.join(NARROW_HINTS.get(n, n) for n in cut.narrow)}"
@@ -1647,13 +1728,14 @@ def _fence_note(
     know_hits: list[dict[str, Any]],
     live_lines: list[str],
     top_k: int,
+    notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row (`live_lines`), or a memory or knowledge hit it fences (`_copied`);
-    none otherwise. The reader block (`memory`'s) prints every memory hit, the plain lines
-    the first `top_k`."""
+    a live hit or row (`live_lines`), or a memory or knowledge hit or private note (`notes`)
+    it fences (`_copied`); none otherwise. The reader block (`memory`'s) prints every memory
+    hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
-    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
+    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
     fenced = bool(live_lines) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
@@ -1766,11 +1848,11 @@ def search_answer(
     cut: SearchCut | None = None,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, the reply budget's cut,
-    the options served otherwise than sent, a line for each name a person marked not an
-    entity, then each section's hits, those of documents followed by a line when
-    `knowledge.cut.next` lists more — and the lean structured result. `payload` is the
-    op's output as the handler assembled it;
+    summary clients read first — the tracker verdict, the counts, the audience the answer
+    was read for, the reply budget's cut, the options served otherwise than sent, a line
+    for each name a person marked not an entity, then each section's hits, those of
+    documents followed by a line when `knowledge.cut.next` lists more — and the lean
+    structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed; `instructions` whether a reader block is preceded
     by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
     the session once the answer is sent); `reviewed_only` the validated input's flag, which
@@ -1797,6 +1879,9 @@ def search_answer(
         reviewed_only=reviewed_only,
         left_out=cut.left_out if cut is not None else {},
     )
+    # Who the answer was kept to read for; the coverage block counts what that withheld.
+    if audience := payload.get("audience"):
+        lines.append(f"audience: {audience}")
     if cut is not None:
         lines.append(_cut_line(cut))
     if applied := _applied_line(payload.get("applied") or ()):
@@ -1828,6 +1913,12 @@ def search_answer(
         )
         indexed_said = any(code_change.INDEXED in line for line in memory_lines)
         lines.extend(memory_lines)
+    if notes := payload["memory"].get("private_results") or []:
+        lines.extend(
+            _memory_section_lines(
+                {}, notes, len(notes), explain=explain, namespace=namespace, head=PRIVATE_NOTES
+            )
+        )
     lines.extend(
         _knowledge_lines(
             payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
@@ -1843,7 +1934,7 @@ def search_answer(
     if live_lines and arguments.get("bodies") == "none":
         structured = {**structured, "live": _live_without_bodies(structured["live"])}
     text = (
-        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k)
+        _fence_note(payload["memory"], mem_hits, know_hits, live_lines, top_k, notes)
         + _covered(payload)
         + lines
     )

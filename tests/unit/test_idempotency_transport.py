@@ -1,8 +1,9 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
 the key is scoped to the verified caller, the end user its token is pinned to
 included, or for an anonymous call to the authorized org; the validated input is
-hashed; a read-only op, one that keeps no replay (`replays`) or a call without a
-key never reads the cache, and a keyed write of any other op does."""
+hashed; a read-only op, one that keeps no replay (`replays`), a dry run of one whose
+dry run keeps none (`dry_run_replays`) or a call without a key never reads the cache,
+and a keyed write of any other op does."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from pydantic import BaseModel
 import server.core.idempotency as idempotency
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
+from server.core.read_envelope import AudienceInput
 from server.operations.base import Operation, Role
 from server.transport import gates
 
@@ -341,6 +343,38 @@ def test_a_field_the_transport_filled_is_not_part_of_the_hash(reads: list[Any]) 
     assert stamped.body_hash == asked.body_hash
 
 
+class _Read(_In, AudienceInput):
+    pass
+
+
+class _OwnAudience(_In):
+    audience: str | None = None
+
+
+def test_the_audience_a_call_reads_for_is_part_of_the_hash(reads: list[Any]) -> None:
+    """An audience the header or the token's claim names is outside the input, so the
+    one the call was resolved for stands in the `audience` field: a retry of the key for
+    another audience is another request, and one sent by field or by header the same. A
+    call for none hashes as the same body on a model without the field, so a key sent
+    to a build before the field replays on this one and back."""
+    from server.auth import reach
+
+    def _for(audience: str, inp: _In) -> str | None:
+        name = audience.partition(":")[2]
+        resolved = reach.Reach(org="acme", audience=reach.Audience("group", name, audience))
+        with reach.bound(resolved):
+            return _decide(_op(), None, "k", inp).body_hash
+
+    alone = _decide(_op(), None, "k", _Read(text="x")).body_hash
+    assert alone == _decide(_op(), None, "k", _In(text="x")).body_hash
+    by_header = _for("group:g", _Read(text="x"))
+    assert by_header not in (alone, _for("group:h", _Read(text="x")))
+    assert by_header == _for("group:g", _Read(text="x", audience="Group:G"))
+    # An op's own `audience` field is its input, never the audience it reads for.
+    own = _OwnAudience(text="x", audience="containers")
+    assert _for("group:g", own) == idempotency.request_hash(own)
+
+
 def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     """Its answer names the person (emails, sample turns, titles): a stored replay would
     keep that in `loom.idempotency`, which no erasure reaches."""
@@ -355,6 +389,40 @@ def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
     assert replay == gates.Replay()
     assert reads == []
+
+
+def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
+    """Fails when `knowledge.source.update` sent with `dry_run` and a key reads the stored
+    answer. A dry run changes nothing and answers what the caller may read now, so a stored
+    answer would outlive that access: the repeat runs. The same change sent without
+    `dry_run` is a write, checked like any other."""
+    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    assert op.replays and not op.dry_run_replays
+
+    def decide(**sent: Any) -> gates.Replay:
+        inp = KnowledgeSourceUpdateInput(org="acme", namespace="n", name="docs", **sent)
+        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+
+    profile = {"trust": [{"id": "own", "rule": "text"}]}
+    assert decide(profile=profile, dry_run=True) == gates.Replay()
+    assert decide(reads_as={"team": ["group:eng"]}, dry_run=True) == gates.Replay()
+    assert reads == []
+    applied = decide(profile=profile)
+    assert applied.scope is not None and reads == [(applied.scope.key, applied.body_hash)]
+
+
+class _Dry(_In):
+    dry_run: bool = False
+
+
+def test_a_dry_run_of_any_other_op_is_checked(reads: list[Any]) -> None:
+    """The switch is the op's: a dry run that stores what its apply names, or that costs a
+    model call, keeps its replay."""
+    kept = _decide(_op(idempotent=False), None, "k", _Dry(dry_run=True))
+    assert kept.scope is not None and reads == [(kept.scope.key, kept.body_hash)]
 
 
 def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:

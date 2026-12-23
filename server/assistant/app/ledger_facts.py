@@ -10,6 +10,7 @@ them (`event_args.marked_request_args`).
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
@@ -43,8 +44,15 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     - With the state: `cache_read_tokens` and `cache_write_tokens`, the prompt tokens
       its model turns read from and wrote to the provider's cache; `corpus_mode`, `true`
       when it ran in corpus mode; `planned_ops`, the ops of its host plan, comma-joined;
-      and, once it read its catalogue, `catalogue_read`, `ok` or `failed`, which tells a
-      failed read from a namespace without a corpus.
+      `wrapped_up`, `true` when it was asked to finish from what it held;
+      `wrap_up_trigger`, the budget that asked ('' for none); `recoverable_codes`, each
+      code its calls were refused with as the model could correct and how often
+      (`CODE:n`, comma-joined in code order); `repeats`, how many of its calls repeated
+      an earlier one; `effort`, the reasoning effort its turns were sent with ('' for
+      none); `reasoning_tokens`, their reasoning tokens ('' unless every turn reported a
+      count: unknown, never 0); once it read its catalogue, `catalogue_read`, `ok` or
+      `failed`, which tells a failed read from a namespace without a corpus; and, once
+      it fitted the caller's history, `history_used` as `read/left_out/cut`, counts alone.
     - With `searched`: `searched_count`, how many distinct sets of search filters it used.
     - With a coverage block: `coverage_complete` and `coverage_legs` as a search's own
       row has them (`event_args.coverage_columns`): leg states and reasons, never a
@@ -59,8 +67,17 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         out["cache_write_tokens"] = str(state.cache_write_tokens)
         out["corpus_mode"] = "true" if state.corpus else "false"
         out["planned_ops"] = ",".join(state.planned)
+        out["wrapped_up"] = "true" if state.wrapped else "false"
+        out["wrap_up_trigger"] = state.wrap_up_trigger
+        codes = Counter(c.code for c in state.calls if c.outcome == "recoverable")
+        out["recoverable_codes"] = ",".join(f"{code}:{n}" for code, n in sorted(codes.items()))
+        out["repeats"] = str(sum(c.outcome == "repeat" for c in state.calls))
+        out["effort"] = state.effort
+        out["reasoning_tokens"] = "" if state.reasoning is None else str(state.reasoning)
         if state.catalogue is not None:
             out["catalogue_read"] = "failed" if state.catalogue.failed else "ok"
+        if (used := state.history_used) is not None:
+            out["history_used"] = f"{used.read}/{used.left_out}/{used.cut}"
     if (searched := answer.get("searched")) is not None:
         out["searched_count"] = str(len(searched))
     if (coverage := answer.get("coverage")) is not None:

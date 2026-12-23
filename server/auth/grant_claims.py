@@ -17,13 +17,16 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot; then a grant (several sorted by namespace), or a
-person's consent to the bot (`consent_change`), inside which nothing is claimed.
+admins, or the trusts; then a bot; then a grant (several sorted by namespace), a
+person's consent to the bot (`consent_change`) or a group's (`group_consent_change`),
+inside which nothing is claimed.
 The retention clauses' claim (`retention_clauses_change`) comes after an account claim
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
 503. An invitation's claim (`invite_change`) is held alone: accepting spends the
-link under it and grants after leaving it.
+link under it and grants after leaving it. A tracker source's claim (`source_change`)
+is held alone, or by `tracker.source.add` inside its namespaces' account claims, and
+nothing is claimed inside it.
 """
 
 from __future__ import annotations
@@ -130,13 +133,19 @@ def account_change(
     return _claimed(*_account(org, namespace), wait_s=wait_s, statement_s=statement_s)
 
 
-def accounts_change(org: str, namespaces: list[str]) -> AbstractAsyncContextManager[None]:
-    """`account_change` for several namespaces of `org`, taken sorted within one wait,
-    then one bound on the change, ending inside the first claim's TTL."""
+def accounts_change(
+    org: str, namespaces: list[str], *, wait_s: float | None = None
+) -> AbstractAsyncContextManager[None]:
+    """`account_change` for several namespaces of `org`, taken sorted within one wait
+    (`WAIT_S` by default, 0: each at once), then one bound on the change, ending inside
+    the first claim's TTL."""
     names = sorted(set(namespaces))
     keys = [_account(org, ns) for ns in names]
     return _claimed_all(
-        keys, f"the accounts {', '.join(names)} of {org}", wait_s=WAIT_S, statement_s=_STATEMENT_S
+        keys,
+        f"the accounts {', '.join(names)} of {org}",
+        wait_s=WAIT_S if wait_s is None else wait_s,
+        statement_s=_STATEMENT_S,
     )
 
 
@@ -172,12 +181,33 @@ def bot_change(name: str) -> AbstractAsyncContextManager[None]:
     return _claimed("bot:" + json.dumps(name), f"the bot {name}")
 
 
+def source_change(org: str, name: str) -> AbstractAsyncContextManager[None]:
+    """Hold the registry row of the tracker source `name` of `org` from the read that
+    takes it as stored to the write of its next version. Every op that writes the row
+    holds it: a change is written over the row as another change left it, of two adds of
+    a name one finds it free, and a change that began before a removal ended writes
+    nothing."""
+    return _claimed(
+        "tracker_source:" + json.dumps([org, name]), f"the tracker source {quoted_name(name)}"
+    )
+
+
 def consent_change(org: str, bot: str, person: str) -> AbstractAsyncContextManager[None]:
     """Hold the person's consents to the bot from the read that finds the live one to the
     version written: two approvals at once must not each start a consent, nor a renewal
     write a live version over a revoke."""
     return _claimed(
         "consent:" + json.dumps([org, bot, person]), f"the consent of {person!r} to bot {bot!r}"
+    )
+
+
+def group_consent_change(org: str, bot: str, group: str) -> AbstractAsyncContextManager[None]:
+    """Hold an org admin's group consent of the bot for one group from the read that finds
+    the live one to the version written: two sets at once must not each start a consent,
+    nor a set write a live version over a revoke."""
+    return _claimed(
+        "group_consent:" + json.dumps([org, bot, group]),
+        f"the group consent of {group!r} to bot {bot!r}",
     )
 
 
@@ -240,7 +270,9 @@ async def _claimed_all(
     try:
         for name, guarded in keys:
             left = deadline - time.monotonic()
-            if held and left <= 0:  # the wait is spent: another attempt would outlast it
+            # The wait is spent: another attempt would outlast it. With no wait, each
+            # claim is tried once.
+            if held and wait_s > 0 and left <= 0:
                 raise GrantBusyError(f"{guarded} could not be claimed in time; retry shortly")
             try:
                 with statement_timeout(statement_s):

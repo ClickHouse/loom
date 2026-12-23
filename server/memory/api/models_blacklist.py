@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -53,6 +54,9 @@ class BlacklistAddOutput(BaseModel):
     # `<code>: <message>` (rerun with blacklist.sweep), RE2's reason when a regex cannot
     # run (no query ran), or the kind of error the match query failed with.
     sweep_error: str = ""
+    # Matched rows the sweep left: a person pinned or verified them, and the namespace's
+    # `memory_protection` lets only a person's own call delete one.
+    skipped_protected: int = 0
 
 
 class BlacklistSweepInput(BaseModel):
@@ -67,7 +71,7 @@ class BlacklistSweepOutput(BaseModel):
     # The pattern swept with, echoed.
     pattern_id: str
     # Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus,
-    # under the Postgres authority, the parked heads this call tombstoned.
+    # under the Postgres authority, the parked heads this call tombstoned or left protected.
     matched: int
     # Rows this call tombstoned.
     tombstoned: int
@@ -77,9 +81,12 @@ class BlacklistSweepOutput(BaseModel):
     # again), RE2's reason when a regex cannot run (no query ran), or the kind of error
     # the match query failed with; a failure before that is the call's.
     error: str = ""
+    # Matched rows this call left: a person pinned or verified them, and the namespace's
+    # `memory_protection` lets only a person's own call delete one.
+    skipped_protected: int = 0
 
 
-class BlacklistListInput(ReplyResume, PerItemInput):
+class BlacklistListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # scope=None returns every pattern that applies to this (org, namespace),
@@ -104,7 +111,7 @@ class _BlacklistRow(BaseModel):
     created_at: datetime
 
 
-class BlacklistListOutput(BaseModel):
+class BlacklistListOutput(AudienceEcho):
     # The live patterns that match the scope filter, newest first.
     rows: list[_BlacklistRow]
 

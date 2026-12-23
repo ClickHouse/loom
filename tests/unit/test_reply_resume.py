@@ -27,6 +27,7 @@ from server.operations.reply_shape import OFFSET, ReplyShape
 from server.settings import Settings
 from server.transport.reply_budget import (
     CLIP_MARKER,
+    CUT_NEXT_DROPPED,
     DEFAULT_SHAPE,
     HTTP_MEASURE,
     MIN_MARGIN_CHARS,
@@ -489,6 +490,58 @@ async def test_a_call_that_leaves_its_page_no_room_for_its_next_is_cut_with_none
     least = small.value.extra["min_reply_chars"]
     held = await _page(payload, DEFAULT_SHAPE, least, args=args)
     assert held.payload["cut"]["next"]["arguments"]["diff"] == args["diff"]
+
+
+async def test_a_pin_is_stored_once_a_reply_is_over_its_budget_and_rides_its_next():
+    """An answer that rests on a ranking pins it (`PINNERS`): a cut stores the pin once,
+    however many measures the fit takes, and its `next` sends the pin's arguments beside the
+    call's own; a reply within its budget stores none."""
+    stored: list[str] = []
+    handle = "page/0123456789abcdef0123@0"
+
+    async def pin() -> dict[str, Any]:
+        stored.append(handle)
+        return {"page": handle}
+
+    async def fitted(payload: dict[str, Any]) -> Fitted:
+        return await fit_reply(
+            payload,
+            ReplyBudget(4_200, "call"),
+            op="audit.list",
+            args=ARGS,
+            shape=DEFAULT_SHAPE,
+            measure=HTTP_MEASURE,
+            pin=pin,
+        )
+
+    assert "cut" not in (await fitted({"rows": _rows(3)})).payload and stored == []
+    page = await fitted({"rows": _rows(50)})
+    assert HTTP_MEASURE.whole(page.payload) <= 4_200 and stored == [handle]
+    arguments = page.payload["cut"]["next"]["arguments"]
+    assert arguments["page"] == handle and {k: arguments[k] for k in ARGS} == ARGS
+
+
+async def test_a_pin_that_cannot_be_stored_cuts_with_no_next_and_says_so(caplog):
+    """A replay without its pin would rank again: a pin that cannot be stored leaves the
+    reply cut with no `next`, logged, and its `degraded` names it."""
+
+    async def refused() -> dict[str, Any]:
+        raise RuntimeError("the page store refused the insert")
+
+    with caplog.at_level("WARNING", logger="server.transport.reply_budget"):
+        page = await fit_reply(
+            {"rows": _rows(50), "degraded": []},
+            ReplyBudget(4_200, "call"),
+            op="audit.list",
+            args=ARGS,
+            shape=DEFAULT_SHAPE,
+            measure=HTTP_MEASURE,
+            pin=refused,
+        )
+    assert HTTP_MEASURE.whole(page.payload) <= 4_200
+    assert page.payload["cut"]["dropped"] > 0 and "next" not in page.payload["cut"]
+    assert page.payload["degraded"] == [f"audit.list: {CUT_NEXT_DROPPED} (RuntimeError)"]
+    assert "the page store refused the insert" in caplog.text
 
 
 async def test_a_replay_without_a_budget_is_served_from_its_position_whole():

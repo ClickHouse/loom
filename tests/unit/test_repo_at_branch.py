@@ -719,6 +719,9 @@ def test_an_entry_from_another_remote_is_never_its_repositorys_trunk(
     # an operator's entry comes before one a member added, whenever that was
     entries[0] = _entry("code-a-fork", "Acme/kj", "main", git_remote=_FORK)
     assert repo_scope.trunk_namespace_of(ORG, "code-kj") == "code-a-fork"
+    # and of several of the operator's, the one marked the trunk
+    entries[1] = _entry("code-kj", "Acme/kj", branch, git_remote=_OWN, trunk=True)
+    assert repo_scope.trunk_namespace_of(ORG, "code-a-fork") == "code-kj"
 
 
 # ------------------------------------------------------------------ the callers keep their answers

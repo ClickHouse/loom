@@ -38,7 +38,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core import tenant_slots
+from server.core import label_scope, tenant_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
@@ -243,10 +243,12 @@ async def _legs(
     so they run at once: the search waits for the slower one."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
+    label = await label_scope.scope(input.org, [input.namespace])
     as_of = store.as_of_set(
         search,
         instants.record_ns,
         scope=request_scope(),
+        label=label,
         since_s=started_s,
         margin_s=LEDGER_CLOCK_MARGIN_S,
     )
@@ -254,7 +256,9 @@ async def _legs(
     async def by_vector() -> list[Candidate]:
         if vector is None:
             return []
-        sql, params = store.vector_leg(as_of, input.org, input.namespace, model, vector, limit)
+        sql, params = store.vector_leg(
+            as_of, input.org, input.namespace, model, vector, limit, label=label
+        )
         codes_clause = await store.codes_settings(limit)
         with tenant_slots.vector_scan(input.org):
             return await store.candidates(sql + codes_clause, params, "value_distance")
@@ -263,8 +267,10 @@ async def _legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
-        sql, params = store.words_leg(as_of, score, limit)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
+        sql, params = store.words_leg(as_of, score, limit, label=label)
         return await store.candidates(sql, params | score_params, "score")
 
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
@@ -445,7 +451,10 @@ async def _shared_legs(
     async def by_vector() -> list[Candidate]:
         if vector is None:
             return []
-        sql, params = store.shared_vector_leg(org, namespace, model, vector, limit, *types)
+        label = await label_scope.scope(org, [namespace])
+        sql, params = store.shared_vector_leg(
+            org, namespace, model, vector, limit, *types, label=label
+        )
         sql += await store.codes_settings(limit)
         # The scan of the shared vectors runs on the request's slot, as the private one.
         with tenant_slots.vector_scan(org):
@@ -455,7 +464,9 @@ async def _shared_legs(
         if input.search_mode == "semantic":
             return []
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(_words_query(input, model, "lexical"), score_params)
+        score = _lexical_score_expr(
+            _words_query(input, model, "lexical"), score_params, stored_json=True
+        )
         sql, params = store.shared_words_leg(org, namespace, score, limit, *types)
         return await store.shared_candidates(sql, params | score_params, pairs, "score")
 

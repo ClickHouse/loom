@@ -63,6 +63,7 @@ from server.cli.instance_plan import (
     takes_approval,
 )
 from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
+from server.core.ascii_case import ascii_lower
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -77,7 +78,6 @@ from server.core.principals import USER
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import MapFile
-from server.memory.domain.fact_scope import ascii_lower
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
@@ -197,8 +197,8 @@ async def load_target(
         named[g["org"]].add(str(g["subject"]))
     # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked, in every org or by the org's own SCIM token. A map names none of them, as it
-    # names no deleted account.
+    # revoked, in every org, in the org alone or by the org's own SCIM token. A map names
+    # none of them, as it names no deleted account.
     asked = {(org, n.lower()) for org, ns in named.items() for n in ns} | landed
     barred = {(str(r["org"]), str(r["subject"])) for r in await revocations(ch, asked)}
     out: dict[str, TargetOrg] = {}
@@ -314,8 +314,8 @@ async def _name_problems(
 ) -> None:
     """`check`'s created names the target holds no row of: one in use there, as the apply
     tests it (`directory().in_use`), or an account handle that holds access there or that
-    the target revoked outright, in every org or by the target org's own SCIM token, is a
-    problem with another name proposed (`legacy_name`)."""
+    the target revoked outright, in every org, in the target org alone or by its own SCIM
+    token, is a problem with another name proposed (`legacy_name`)."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -334,7 +334,7 @@ async def _name_problems(
     live = {d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)}
     asked = {(d.target_org, d.target.lower()) for d in live}
     gone = {str(r["subject"]) for r in await revoked_among(ch, sorted({n for _, n in asked}))}
-    gone_in_org = await org_revoked(asked)
+    gone_in_org = await org_revoked(ch, asked)
     for d in fresh:
         if await directory().in_use(d.target_org, d.target, ch=ch):
             why = (
@@ -347,8 +347,8 @@ async def _name_problems(
             why = "is revoked on the target, in every org: no token for it would sign in"
         elif d in live and (d.target_org, d.target.lower()) in gone_in_org:
             why = (
-                "is revoked in the target org by its own SCIM token: no token for it would "
-                "sign in there"
+                "is revoked in the target org, by an operator or its own SCIM token: no "
+                "token for it would sign in there"
             )
         else:
             try:
@@ -1383,11 +1383,12 @@ async def _batched(
 async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
     from server.memory.app import snapshot_rows as snap
     from server.memory.app.entity_resolution import resolve_entities_for_write
-    from server.memory.domain import review_policy
+    from server.memory.domain import protection, review_policy
 
-    # The rows were served in the instance they came from: the target's review rule,
-    # which the command's own writes would meet as no person's, does not judge them.
-    with _for(d), review_policy.restoring():
+    # The rows were served in the instance they came from: the target's review rule and
+    # memory protection, which the command's own writes would meet as no person's, do not
+    # judge them.
+    with _for(d), review_policy.restoring(), protection.exempt("restore"):
         if d.action == "merge":
             await _merge_memories(run, d, kept)
             return

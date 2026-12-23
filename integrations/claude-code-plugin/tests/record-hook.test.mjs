@@ -31,6 +31,7 @@ import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { addShown, shown } from "../lib/shown-records.mjs";
 import { agentLine, confirmationText } from "../lib/session-switches.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { askedDecisionsNotice } from "../lib/asked-decisions.mjs";
@@ -805,6 +806,34 @@ test("a prompt's hook prints a recalled memory with what is not drawn escaped", 
     assert.doesNotMatch(additionalContext, /[\u202e\u{e0049}]/u);
     loom.release();
     assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a no-recall prompt is heard and not searched", async () => {
+  // Its words reach the topic gate, so the prompt after it on the same subject is a follow-up.
+  const box = sandbox();
+  const loom = await heldLoom({ replies: { "context.pack": PACK } });
+  loom.release();
+  const packs = () => loom.ops.filter((op) => op === "context.pack").length;
+  const ask = async (prompt) => {
+    const mode = { LOOM_PROMPT_RECALL: "topic" };
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, mode),
+      payload("UserPromptSubmit", box, { prompt }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    return packs();
+  };
+  try {
+    assert.equal(await ask("why does the login test fail on the second attempt?"), 1);
+    assert.equal(await ask("loom: no-recall\nUnrelated: the billing export drops cents"), 1);
+    assert.equal(await ask("Next: the billing export drops cents"), 1);
+    assert.equal(await ask("Unrelated: avatars"), 2);
+    assert.ok(await quiet(box));
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2241,9 +2270,10 @@ test("an off prompt's copy replayed after the session is back on journals nothin
   }
 });
 
-test("an off PreCompact runs nothing", async () => {
+test("a compaction off the record clears shown records and sends nothing", async () => {
   const box = sandbox();
   offRecord(box);
+  withTmpdir(box.tmp, () => addShown(SESSION, "", ["memory:n/k"]));
   const loom = await heldLoom();
   loom.release();
   try {
@@ -2252,6 +2282,10 @@ test("an off PreCompact runs nothing", async () => {
     await quiet(box);
     assert.deepEqual(loom.ops, []);
     assert.equal(fs.existsSync(sessionStatePath("wm", SESSION, { tmp: box.tmp })), false);
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => shown(SESSION)),
+      [],
+    );
   } finally {
     await loom.close();
     await removeSandbox(box);

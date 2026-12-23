@@ -1,18 +1,20 @@
-"""A definition's head, docstring-blind and own prints (`declaration.Prints`), which tell
-a document anchor what kind of change its code took: a body edit keeps the head, a
-parameter or a base changes it, a docstring edit leaves the docstring-blind print, and a
-member's edit leaves its container's own print while its member print moves. The own
-print a vocabulary ref compares also leaves a class's string statements (its docstring,
-an attribute docstring) added, removed or edited.
+"""A definition's head, docstring-blind and own prints (`declaration.Prints`), which
+tell a document anchor what kind of change its code took: a body edit keeps the head, a
+parameter or a base changes it, a first-statement docstring edit leaves the
+docstring-blind print, and a member's edit leaves its container's own print while its
+member print moves. The own print a vocabulary ref compares also leaves a class's string
+statements (such as its docstring, an attribute docstring or a string after a method)
+added, removed or edited.
 
 A defect these fail on: a body edit read as a signature change (or the reverse), a
 comment, layout or rename that changes the head, a docstring added or removed that moves
-a function's head, a docstring edit that marks a section, a container whose own print
-moves with every member, a class's string statement added, removed or edited that moves
-a vocabulary ref's own print, an edit of its text that leaves a memory link's, an
-f-string that interpolates read as a string statement, a constructor read as a
-container, an inline Rust module read as a leaf, and an unparsed declaration of a name
-whose edit leaves the name's head and docstring-blind prints."""
+a function's head, a docstring edit that marks a section, an attribute docstring's text
+blanked by the docstring-blind print, a container whose own print moves with every
+member, a class's string statement added, removed or edited that moves a vocabulary
+ref's own print, an edit of its text that leaves a memory link's, an f-string that
+interpolates read as a string statement, a constructor read as a container, an inline
+Rust module read as a leaf, and an unparsed declaration of a name whose edit leaves the
+name's head and docstring-blind prints."""
 
 from __future__ import annotations
 
@@ -215,6 +217,14 @@ _DOCUMENTED = (
 _MEMBER_FIRST = _DOCUMENTED.replace("    register(1)\n", "")
 
 
+def test_an_attribute_docstring_edit_moves_the_docstring_blind_print() -> None:
+    """Only a first-statement docstring's text is blanked: a string after a field is hashed
+    as written; the refs' own print leaves it out."""
+    was = _one("a.py", _DOCUMENTED, "a::Invoice")
+    now = _one("a.py", _DOCUMENTED.replace("In percent.", "In basis points."), "a::Invoice")
+    assert was.doc_blind_hash != now.doc_blind_hash
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
@@ -250,13 +260,13 @@ def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
         "string-added-after-a-method",
     ],
 )
-def test_a_docstring_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
+def test_a_string_statement_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
     src: str, old: str, new: str
 ) -> None:
     """Memory links and document anchors store `own_hash`, which keeps a class's string
     statements; a vocabulary ref compares `docless_own_hash`, which leaves them out, so
-    an edit of the docstring's text leaves it as it leaves `doc_blind_hash`, and so does
-    removing one (or, the other way round, adding it), whatever comes after it."""
+    editing, adding or removing one (such as the docstring, an attribute docstring or a
+    string after a method) leaves it, whatever comes after it."""
     was = _one("a.py", src, "a::Invoice")
     now = _one("a.py", src.replace(old, new), "a::Invoice")
     assert was.docless_own_hash == now.docless_own_hash

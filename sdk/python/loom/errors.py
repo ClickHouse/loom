@@ -261,18 +261,25 @@ class NotAppliedError(LoomError):
     as an older build does during a rolling upgrade. `.fields` names them (`.field` the
     first); `.stored` is True when the call was a write the server made without them. The
     SDK raises it on a 2xx answer (`loom._not_applied.check_applied`); retryable only when
-    nothing was stored."""
+    nothing was stored. `.answer` is that 2xx answer where the caller needs it because the
+    write stands, such as a minted token, which no later call shows again; else None."""
 
     code = "NOT_APPLIED"
     fields: tuple[str, ...] = ()
     stored: bool = False
+    answer: dict[str, Any] | None = None
 
     def __init__(
-        self, message: str = "", fields: tuple[str, ...] = (), stored: bool = False
+        self,
+        message: str = "",
+        fields: tuple[str, ...] = (),
+        stored: bool = False,
+        answer: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.fields = fields
         self.stored = stored
+        self.answer = dict(answer) if answer is not None else None
         _set_sdk_class(self, "dependency", not stored)
 
     @property
@@ -306,10 +313,16 @@ class PreconditionFailed(LoomError):
     the current text again and attest or approve that: never resend
     `.current_sha256` unseen. Any 409 the SDK has no class for (such as
     `DEFINITION_NAME_TAKEN`) arrives as this class, with no hash: check `.code`.
+
+    A write under a pinned key (`PINNED_CONFLICT`) has `.next` and `.rejected_on` as
+    `Locked` has them for a protected memory: the call that asks a person for the change,
+    or the day a person rejected it. Neither is set when nothing can be asked.
     """
 
     code = "PRECONDITION_FAILED"
     current_sha256: str = ""
+    next: dict[str, Any] | None = None
+    rejected_on: str = ""
 
     def __init__(self, message: str = "", current_sha256: str = "") -> None:
         super().__init__(message)
@@ -318,14 +331,18 @@ class PreconditionFailed(LoomError):
 
 class Locked(LoomError):
     """423 LOCKED: nothing was stored because what the call changes is locked. A memory
-    under a lock names `.refused_action`; only its user unlocks it. A document a person
+    under a lock names `.refused_action`; only its user unlocks it. A memory only a person
+    changes (`.reason == "memory_protected"`) names `.memory_key`, `.version` and
+    `.refused_action`; `.next` is the call (`op` and `arguments`) that asks a person for the
+    change, and None with `.rejected_on` when a person already rejected it. A document a person
     protected, or an address under a protected prefix (`.reason == "document_protected"`),
     names `.protected_by`, `.protected_at`, `.refused_action` and `.prefix` (the whole
     namespace's is '', and `.detail["prefix"]` is None when no prefix covers it): leave
     it and tell the user. A document mirrored from a repository file names `.repo` and
     `.repo_path`, the file to edit and commit instead. Each attribute is the error's
-    `detail` field of that name, '' when it has none: `.reason`, `.protected_by`,
-    `.protected_at`, `.refused_action`, `.prefix`, `.repo`, `.repo_path`."""
+    `detail` field of that name, '' (0 for `.version`, None for `.next`) when it has none:
+    `.reason`, `.protected_by`, `.protected_at`, `.refused_action`, `.prefix`, `.repo`,
+    `.repo_path`, `.memory_key`, `.version`, `.next`, `.rejected_on`."""
 
     code = "LOCKED"
     reason: str = ""
@@ -335,9 +352,14 @@ class Locked(LoomError):
     prefix: str = ""
     repo: str = ""
     repo_path: str = ""
+    memory_key: str = ""
+    version: int = 0
+    next: dict[str, Any] | None = None
+    rejected_on: str = ""
 
 
-#: The `detail` fields a `Locked` error carries as attributes.
+#: The `detail` fields `from_response` copies onto a `Locked` error as text; `rejected_on`
+#: is set with `next`, for `PreconditionFailed` too.
 _LOCKED_FIELDS = (
     "reason",
     "protected_by",
@@ -346,6 +368,7 @@ _LOCKED_FIELDS = (
     "prefix",
     "repo",
     "repo_path",
+    "memory_key",
 )
 
 
@@ -390,6 +413,16 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     # draft a newer revision overtook. Both are 409s; `.code` tells them apart.
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
+    # A private note that was not saved (the token cannot keep one, or the person's own
+    # namespace holds the key for something else) or not moved (the team holds the key).
+    "PRIVATE_UNAVAILABLE": AuthInsufficient,
+    "KEY_IN_USE": PreconditionFailed,
+    "KEY_TAKEN": PreconditionFailed,
+    # A change asked of a person: a memory an agent may change itself, a queue that is
+    # full, and a decision on a memory that changed since (`.detail["current"]` is it now).
+    "NOT_PROTECTED": PreconditionFailed,
+    "CHANGE_REQUEST_LIMIT": RateLimited,
+    "MEMORY_MOVED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
     "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     # The store refused an override: no precondition, and not retried.
@@ -463,4 +496,9 @@ def from_response(
     if isinstance(err, Locked):
         for name in _LOCKED_FIELDS:
             setattr(err, name, str(err.detail.get(name) or ""))
+        err.version = int(err.detail.get("version") or 0)
+    if isinstance(err, Locked | PreconditionFailed):
+        err.rejected_on = str(err.detail.get("rejected_on") or "")
+        following = err.detail.get("next")
+        err.next = following if isinstance(following, dict) else None
     return err

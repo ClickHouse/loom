@@ -246,7 +246,14 @@ async def test_a_name_in_use_in_the_org_is_refused(receiving: Any) -> None:
     receiving.ch.taken.add("widgets-main")
     with pytest.raises(ValidationError) as refused:
         await admin.handle_code_repo_add(_external())
-    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    detail = refused.value.to_detail()
+    assert detail["code"] == "REPO_EXISTS"
+    # Another namespace here alone would fit no shipment: the sentence says the condition.
+    assert detail["message"] == (
+        "the namespace 'widgets-main' is taken in this org; a shipment fits an entry only "
+        "under the namespace of the indexer's own entry, so give both entries the same "
+        "other namespace"
+    )
     assert _registered(receiving) == []
 
 

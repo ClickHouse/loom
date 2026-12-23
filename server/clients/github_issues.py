@@ -9,7 +9,8 @@ caller's entry point opened before it is sent and reports its answer
 (`server.clients.upstream_draw`). A rate limit is told apart from a refusal before
 anything else, so an exhausted budget never reads as a repository the installation cannot
 see. No redirect is followed, and a next link is used only on this host and on the path
-it continues. Errors carry the status, never a response body.
+it continues. Errors carry the status, never a response body, and a permission refusal
+names a permission and its level only where each has its checked shape.
 """
 
 from __future__ import annotations
@@ -57,8 +58,12 @@ REQUIRED = MappingProxyType({"issues": "read", "metadata": "read"})
 _NEXT_PATH = re.compile(r"/(repos/[^/]+/[^/]+|repositories/\d+)/issues")
 _REPOSITORIES_PATH = re.compile(r"/installation/repositories")
 _PERMISSION_WORD = re.compile(r"[a-z_]{1,64}")
+# The shape of a level a refusal names: `write` and `admin` have it.
+_LEVEL_WORD = re.compile(r"[a-z_]{1,16}")
 # How a refusal names a permission whose key has any other shape: never echoed.
 UNRECOGNISED_PERMISSION = "unrecognised_permission"
+# How a refusal names, after its permission, a level of any other shape: never echoed.
+UNRECOGNISED_LEVEL = "unrecognised_level"
 # Every request this client sends, each the method class it draws its budget as.
 METHOD_CLASSES = frozenset({"rest", "graphql", "token"})
 # not a setting: the upstream's published 5,000 requests an hour per installation.
@@ -93,7 +98,8 @@ class RateLimited(_vendor.RateLimited):
 
 
 class PermissionRefused(CredentialRefused):
-    """The installation holds a permission beyond read: `names`, each `<permission>:<level>`."""
+    """The installation holds a permission beyond read: `names`, each `<permission>:<level>`
+    or UNRECOGNISED_PERMISSION, in lower-case letters, underscores and that one colon."""
 
     def __init__(self, names: tuple[str, ...]) -> None:
         super().__init__(f"github installation: beyond read: {', '.join(names)}")
@@ -242,10 +248,11 @@ def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
 async def installation(app: github_feed.Application) -> Installation:
     """A token for the whole installation, with the permissions it holds. PermissionRefused
     naming every permission beyond read (UNRECOGNISED_PERMISSION for a name of another
-    shape), MissingPermission naming each missing read of issues or metadata (both, when it
-    states none), CredentialRefused when the key cannot sign or GitHub refuses it: a 401, a
-    404 (no such installation of the App, or the App was uninstalled) or a 403 that is no
-    rate limit (a suspended installation)."""
+    shape, UNRECOGNISED_LEVEL for a level of another shape), MissingPermission naming each
+    missing read of issues or metadata (both, when it states none), CredentialRefused when
+    the key cannot sign or GitHub refuses it: a 401, a 404 (no such installation of the
+    App, or the App was uninstalled) or a 403 that is no rate limit (a suspended
+    installation)."""
     try:
         assertion = github_feed.app_assertion(app)
     except github_values.FeedInputError:
@@ -261,9 +268,12 @@ async def installation(app: github_feed.Application) -> Installation:
         )
     except VendorError as e:
         # `_send` tells a rate limit apart first: a 403 or a 404 left is the credential's.
-        if e.status not in (403, 404):
-            raise
-        raise CredentialRefused(str(e), status=e.status) from None
+        # Each refusal's text is written here, with nothing of the caught error's own.
+        if e.status == 404:
+            raise CredentialRefused("github installation: http_404", status=404) from None
+        if e.status == 403:
+            raise CredentialRefused("github installation: http_403", status=403) from None
+        raise
     token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(token, str) or not token:
         raise VendorError("github installation: no token in the answer")
@@ -275,7 +285,11 @@ async def installation(app: github_feed.Application) -> Installation:
             # Refused whatever its level, since what it grants is unknown; never echoed.
             beyond.add(UNRECOGNISED_PERMISSION)
         elif v != "read":
-            beyond.add(f"{k}:{v[:16]}")
+            # The level is the answer's text: named only where it states a string in the
+            # shape of one, since the text of any other value is a word it did not state.
+            shaped = isinstance(stated[k], str) and _LEVEL_WORD.fullmatch(v)
+            level = v if shaped else UNRECOGNISED_LEVEL
+            beyond.add(f"{k}:{level}")
     if beyond:
         raise PermissionRefused(tuple(sorted(beyond)))
     missing = tuple(f"{k}:{v}" for k, v in REQUIRED.items() if permissions.get(k) != v)
@@ -451,6 +465,7 @@ __all__ = [
     "PAGE_SIZES",
     "REPOSITORY_PAGE",
     "REQUIRED",
+    "UNRECOGNISED_LEVEL",
     "UNRECOGNISED_PERMISSION",
     "CredentialRefused",
     "Installation",

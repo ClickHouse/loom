@@ -2,18 +2,20 @@
 version and copy of the extractor's decisions, under every `memory_id` a key ever held,
 when the document they were mined from is removed for privacy or a speaker is erased.
 
-Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read
-first; then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the
-Postgres authority's rows (the memory heads, then the record heads and the record jobs'
-copies, each step waiting out the sends it scrubbed), under Postgres the wait for the
-namespace's content sends in flight, and then every ClickHouse table of
-`DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too. Once every group
-has run, and under Postgres once the org's content key partition is rewritten
-(`key_rewrite`), the lineage edges of the keys with nothing left are written `deleted`. A
-key whose rows are still readable (a running mutation, a fence that was busy, a delivery
-that landed during the deletes) keeps its edges and is answered unconfirmed, for the
-caller's next call, as is the group while a content send of its namespace may still land. No
-content refusal is recorded: a purged decision is not refused.
+Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read first,
+and the names only the group's rows hold are pruned from the entity alias map (again once
+its rows are gone); then, inside the rule-256 fence a forget takes
+(`refusals.forget_fence`), the Postgres authority's rows (the memory heads, then the record
+heads and the record jobs' copies, each step waiting out the sends it scrubbed), under
+Postgres the wait for the namespace's content sends in flight, and then every other
+ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads
+too, and only for the keys with nothing left are the lineage edges written `deleted`. A key
+whose rows are still readable (a running mutation, a fence that was busy, a delivery that
+landed during the deletes) keeps its edges and is answered unconfirmed, for the caller's
+next call, as is the group while a content send of its namespace may still land. No content
+refusal is recorded: a purged decision is not refused. Under Postgres the keys' content keys
+go with their rows and mark the org owed a retirement: they are unreadable after its next
+one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
@@ -39,14 +41,14 @@ from server.core import (
     ch_params,
     content_deliveries,
     governance_journal,
-    key_rewrite,
     lease_writes,
     pg,
     rmt_carry,
 )
 from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
-from server.memory.app import webhooks
+from server.erasure.app import entity_names
+from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -62,7 +64,7 @@ from server.memory.store import (
     refusals,
 )
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
-from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, KeyInNamespace
+from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, KeyInNamespace, MemoryRow
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -139,40 +141,39 @@ async def purge_decisions(
     pass_id: str,
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
+    saga: str = "",
 ) -> int:
     """Remove these extractor decisions with every version, under every `memory_id` the
     key ever held, and every derived copy. Another identity's key raises ValueError.
     Takes the rule-256 fence itself, per group, around its deletes only; a caller holds
     no fence (it would wait on itself). `vectors`: `window` joins the memory index's purge
     window, closed no later than `due_by`; `now` asks for the rebuild at the next audit.
-    Idempotent. Answers the keys confirmed purged (edges written `deleted`); the caller
-    calls again with the rest."""
+    `saga`: the erasure whose receipt counts the content keys the purge deletes ('' for
+    none). Idempotent. Answers the keys confirmed purged (edges written `deleted`); the
+    caller calls again with the rest."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
-    clean: list[tuple[str, list[MemoryKey]]] = []
+    confirmed = 0
     for namespace, names in _groups(keys).items():
         for start in range(0, len(names), store.GROUP_KEYS):
             group = names[start : start + store.GROUP_KEYS]
             with governance_journal.not_journalled("decision.purge"):
                 ready = await _purge_group(
-                    org, namespace, store.EXTRACTOR, group, vectors=vectors, due_by=due_by
+                    org,
+                    namespace,
+                    store.EXTRACTOR,
+                    group,
+                    vectors=vectors,
+                    due_by=due_by,
+                    saga=saga,
                 )
-            if ready:
-                clean.append((namespace, [(namespace, *store.EXTRACTOR, k) for k in ready]))
-    if clean and pg.enabled():
-        # The keys' content keys went with their rows, in this call, an earlier one or an
-        # erasure page: no edge reads `deleted` before a rewrite of their partition has
-        # dropped them, so a rewrite that fails leaves the keys to the caller's next call.
-        # One rewrite serves every group, and none runs while the last one covered each key
-        # delete in the partition.
-        await key_rewrite.rewrite(org)
-    confirmed = 0
-    for namespace, read_clean in clean:
-        with governance_journal.not_journalled("decision.purge"):
-            done = await _confirm(org, read_clean, cause=cause, pass_id=pass_id)
-            if done:
-                await _focus_resting(org, namespace, done)
-        confirmed += len(done)
+                if not ready:
+                    continue
+                clean = [(namespace, *store.EXTRACTOR, k) for k in ready]
+                done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
+                if done:
+                    await _focus_resting(org, namespace, done)
+            confirmed += len(done)
     return confirmed
 
 
@@ -200,8 +201,7 @@ async def purge_derived(
     fails is logged and noted and left for the next pass; once the pass is asked to stop,
     neither the first statements nor a further group start. Answers the rows whose deletes
     ran and those with nothing left (`DerivedPurge`). No content refusal is recorded, and
-    no edge is written: the decision purge that follows rewrites the key partition under
-    Postgres before any edge reads `deleted`."""
+    no edge is written."""
     if not identities or pass_context.stop_requested():
         return DerivedPurge(set(), set())
     whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
@@ -290,13 +290,15 @@ async def _purge_group(
     vectors: Literal["now", "window"],
     due_by: datetime | None,
     mutations: dict[KeyInNamespace, set[str]] | None = None,
+    saga: str = "",
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
     and the tables only a derived row fills. `kept`: the rows at the keys that stay.
     `mutations`: the call's rows, each with every id it held, which the group's join once
     its deletes ran, for the call to send their mutations once (`_send_mutations`); without
-    it the group sends its own inside its fence."""
+    it the group sends its own inside its fence. `saga`: the erasure whose receipt counts
+    the content keys the deletes take ('' for none)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -325,12 +327,15 @@ async def _purge_group(
     # the deletes and the residue check bind one part at a time.
     parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
     sends: list[content_deliveries.InFlight] = []
+    read = {i for held in ids.values() for i in held}
 
     async def deletes(uncertain: Uncertain) -> None:
         nonlocal parts, sends
+        # A write since the prune, which the fence now holds back, may add a name.
+        names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
             pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
-            await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
+            await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows, saga=saga)
             every = {r for held in records.values() for r in held}
             gone = await pg_records.purge_writer_heads(
                 org, namespace, group, every, writer=identity, schemas=schemas
@@ -361,18 +366,17 @@ async def _purge_group(
             mutations.update(deleted)
         uncertain(False)
 
+    await _projections_landed(org, namespace)
+    names = await _names_held(org, namespace, identity, parts, ids)
+    await _prune_names(org, namespace, names, read)
     if not await _fenced(org, namespace, rows, deletes, waiting="the group"):
         return []
-    live = [row for ident, row in heads.items() if row.tombstoned_at is None]
-    for key in group:
-        try:
-            await downgrade_consolidated_dependents(org, namespace, key)
-        except Exception as e:  # noqa: BLE001 — a summary's downgrade must not keep the purge back
-            log.warning("decision purge: summaries of a purged key kept: %s", type(e).__name__)
-    if live:
-        await webhooks.announce(
-            [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
-        )
+    await _downgrade_and_announce(org, namespace, group, heads.values())
+    if names:
+        # Again once the rows are gone: a purge of other keys beside this one, whose prune
+        # ran while these rows held its names, left them to this one.
+        await _projections_landed(org, namespace)
+        await _prune_names(org, namespace, names, read)
     if sends:
         # The next call deletes by key what such a send landed, then confirms.
         log.info(
@@ -384,6 +388,23 @@ async def _purge_group(
         )
         return []
     return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
+
+
+async def _downgrade_and_announce(
+    org: str, namespace: str, group: Sequence[str], heads: Iterable[MemoryRow]
+) -> None:
+    """Once the group's rows are deleted: the summaries consolidated from each key
+    downgraded, and a `memory.tombstoned` event for each head that was live."""
+    live = [row for row in heads if row.tombstoned_at is None]
+    for key in group:
+        try:
+            await downgrade_consolidated_dependents(org, namespace, key)
+        except Exception as e:  # noqa: BLE001 — a summary's downgrade must not keep the purge back
+            log.warning("decision purge: summaries of a purged key kept: %s", type(e).__name__)
+    if live:
+        await webhooks.announce(
+            [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
+        )
 
 
 async def _focus_resting(org: str, namespace: str, keys: list[str]) -> None:
@@ -525,6 +546,58 @@ async def _delete(
             org, namespace, sorted(set().union(*part_ids.values()))
         )
         await store.delete_heads(org, namespace, part, identity=identity)
+
+
+async def _names_held(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    parts: Sequence[list[str]],
+    ids: Mapping[str, Collection[str]],
+) -> set[str]:
+    """The names the group's rows hold (`store.names_held`)."""
+    names: set[str] = set()
+    with decision_reads():
+        for part in parts:
+            names.update(
+                await store.names_held(org, namespace, part, _ids_of(part, ids), identity=identity)
+            )
+    return names
+
+
+async def _projections_landed(org: str, namespace: str) -> None:
+    """Wait for the namespace's graph projections in flight, at most `STALE_PENDING_S`: a
+    projection writes its names after its row."""
+    with decision_reads():
+        await graph_write_marks.wait_projections(
+            org, namespace, wait_s=graph_write_marks.STALE_PENDING_S
+        )
+
+
+async def _prune_names(
+    org: str, namespace: str, names: Collection[str], read: Collection[str]
+) -> None:
+    """The names no other row holds and no person decision names, removed from the alias
+    map, its blocking keys, the degree rows and the one-time pass's entries
+    (`entity_names.prune_names`). Neither a row of the ids the purge `read` nor a link row
+    whose memory row is gone (`store.links_without_rows`) holds one, whatever its writer:
+    its mutation is still to run. Under Postgres a row whose publication is pending is in
+    no ClickHouse table yet, so a link row of an id with a live head still holds.
+
+    Run before the fence, while the group's rows exist: a row left naming one raises
+    before any of them goes, so the next call reads the names again. Run again after the
+    deletes, over the names read before and inside the fence. Never inside the fence,
+    whose deadline has no room for the mutations it awaits."""
+    if not names:
+        return
+    with decision_reads():
+        gone = await store.links_without_rows(org, namespace, names)
+        if gone and pg.enabled():
+            gone -= (await pg_memory.heads_by_ids(org, namespace, sorted(gone))).keys()
+        others, params = store.name_holders({*read, *gone})
+        await entity_names.prune_names(
+            org, {(namespace, name) for name in names}, others=others, params=params
+        )
 
 
 async def _clean(

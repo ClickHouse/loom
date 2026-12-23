@@ -1,6 +1,51 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "export"],
+    "ops": ["compliance.export"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "export",
+      "--org",
+      "acme",
+      "--from",
+      "2026-01-01",
+      "--to",
+      "2026-01-31",
+      "--check",
+      "--json"
+    ],
+    "answers": {
+      "compliance.export": {
+        "org": "acme",
+        "since": "2026-01-01T00:00:00Z",
+        "until": "2026-02-01T00:00:00Z",
+        "role": "org_admin",
+        "scope": "caller_reach",
+        "scope_statement": "This pack holds what an org admin's own reads return for the window. Those reads leave out restricted namespaces without the admin's direct grant and literal claim, and collections the admin holds no grant on.",
+        "sections": [
+          { "section": "audit", "bytes": 4096 },
+          { "section": "reads_summary", "bytes": 1024 },
+          { "section": "erasures", "bytes": 512 }
+        ],
+        "estimated_bytes": 5632,
+        "max_bytes": 2147483648,
+        "key_id": "ak-1",
+        "stream": {
+          "path": "/v1/compliance/pack",
+          "body": {
+            "org": "acme",
+            "since": "2026-01-01T00:00:00Z",
+            "until": "2026-02-01T00:00:00Z"
+          }
+        }
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["docs", "cat"],
     "ops": ["knowledge.get"],
     "json": true,
@@ -439,6 +484,60 @@
         "items": [],
         "served_recorded": true,
         "served_covers": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "update"],
+    "ops": ["knowledge.source.update"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "update",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--name",
+      "tickets",
+      "--profile-file",
+      "tests/fixtures/links/profile_samples/links/fixed_by.json",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.update": {
+        "name": "tickets",
+        "preview": {
+          "sampled": 2,
+          "items": [
+            {
+              "source_uri": "https://tracker.example.com/acme/41",
+              "title": "Login fails",
+              "added": [
+                {
+                  "relation": "fixes",
+                  "from": "https://code.example.com/acme/app/changes/9",
+                  "to": "https://tracker.example.com/acme/41",
+                  "basis": "declared",
+                  "authority": "strong",
+                  "authority_rule": "own_fields",
+                  "asserter": "field:fixed_by"
+                }
+              ],
+              "changed": [],
+              "removed": [],
+              "unchanged": 0
+            }
+          ],
+          "totals": { "items_changed": 1, "added": 1, "changed": 0, "removed": 0, "unchanged": 0 },
+          "rules": {
+            "links": { "added": ["fixed_by", "parent"] },
+            "trust": { "added": ["own_fields"] }
+          }
+        }
       }
     }
   }
