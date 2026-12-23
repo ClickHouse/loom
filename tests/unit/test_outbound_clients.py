@@ -65,6 +65,24 @@ _LIVE_PINNED = {
 # Each live vetter, (module, function), and the test that refuses its pin: the pin's
 # `refusal`, or the pin compared with None.
 _LIVE_VETTERS = {("registrations", "pin"): "refusal", ("checklist", "reach"): None}
+# The package each live vetter's module is imported from.
+_LIVE_VETTER_PACKAGE = "server.live.app"
+# The special methods that make an object, or change a frozen one, outside its class's call.
+_SPECIAL_MAKERS = frozenset(
+    {
+        "__call__",
+        "__class__",
+        "__copy__",
+        "__deepcopy__",
+        "__init__",
+        "__new__",
+        "__reduce__",
+        "__reduce_ex__",
+        "__replace__",
+        "__set__",
+        "__setattr__",
+    }
+)
 # A client's sending methods, and those that take the method before the URL.
 _CLIENT_SENDS = _HELPERS | {"build_request"}
 _METHOD_FIRST = {"stream", "request", "build_request"}
@@ -214,10 +232,28 @@ def _params(fn: _Fn, cls: str) -> list[str]:
     ]
 
 
+def _starts_with(e: ast.expr, name: str, attr: str) -> bool:
+    """Whether `e` begins with `<name>.<attr>`: that attribute itself, a `+` whose leftmost
+    operand begins with it, or an f-string whose first part is it."""
+    if isinstance(e, ast.Attribute):
+        return e.attr == attr and _is_name(e.value, name)
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        return _starts_with(e.left, name, attr)
+    if isinstance(e, ast.JoinedStr) and e.values:
+        first = e.values[0]
+        return (
+            isinstance(first, ast.FormattedValue)
+            and first.conversion == -1
+            and first.format_spec is None
+            and _starts_with(first.value, name, attr)
+        )
+    return False
+
+
 def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """Each place in a live engine that sets `sni_hostname` other than as
     `extensions={"sni_hostname": X.pin.host}` on a client call (`client.stream(..)` and the
-    other httpx senders, or `build_request`) whose URL argument reads `X.base`, in a function
+    other httpx senders, or `build_request`) whose URL argument begins with `X.base`, in a function
     that takes `X` as a parameter annotated with the target class and binds it nowhere else:
     a pinned send goes to the pinned address of a target it was passed."""
     target_class = rule.target_class
@@ -240,7 +276,7 @@ def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
                     continue
                 for k, v in zip(kw.value.keys, kw.value.values, strict=True):
                     target = _pin_host_of(v) if _is_sni(k) else None
-                    if target in targets and url is not None and _reads_attr(url, target, "base"):
+                    if target in targets and url is not None and _starts_with(url, target, "base"):
                         sound.add(id(v))
     return [
         f"line {v.lineno} pins a send other than to the pinned address of a {target_class} "
@@ -342,15 +378,54 @@ def _refused_before(fn: _Fn, call: ast.Call, name: str, attr: str | None, after:
     return False
 
 
+def _binding_sites(node: ast.AST, name: str) -> list[ast.AST]:
+    """Each node under `node`, nested scopes included, that binds `name`: an assignment or
+    loop target, a parameter, an exception's name, an import, a match capture, a `def` or
+    `class`, or a `global` or `nonlocal` declaration, which lets other code rebind it."""
+    out: list[ast.AST] = []
+    for sub in ast.walk(node):
+        bound: str | None = None
+        if isinstance(sub, ast.alias):
+            bound = sub.asname or sub.name.split(".")[0]
+        elif isinstance(sub, ast.Global | ast.Nonlocal):
+            bound = name if name in sub.names else None
+        elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+            bound = sub.id
+        elif isinstance(sub, ast.MatchMapping):
+            bound = sub.rest
+        elif isinstance(sub, ast.arg):
+            bound = sub.arg
+        elif isinstance(
+            sub,
+            ast.ExceptHandler
+            | ast.MatchAs
+            | ast.MatchStar
+            | ast.FunctionDef
+            | ast.AsyncFunctionDef
+            | ast.ClassDef,
+        ):
+            bound = sub.name
+        if bound == name:
+            out.append(sub)
+    return out
+
+
 def _bindings(fn: _Fn, name: str) -> int:
-    """How many times `fn`, nested scopes included, binds `name`: an assignment or loop
-    target, a parameter, or an exception's name."""
-    return sum(
-        (isinstance(sub, ast.Name) and sub.id == name and isinstance(sub.ctx, ast.Store))
-        or (isinstance(sub, ast.arg) and sub.arg == name)
-        or (isinstance(sub, ast.ExceptHandler) and sub.name == name)
-        for sub in ast.walk(fn)
-    )
+    """How many times `fn`, nested scopes included, binds `name` (`_binding_sites`), the
+    function's own name aside."""
+    return sum(site is not fn for site in _binding_sites(fn, name))
+
+
+def _special_attributes(tree: ast.Module) -> list[ast.Attribute]:
+    """Each use of a special method in `_SPECIAL_MAKERS`, other than on `super()`, where a
+    class's own `__init__` hands on to its base."""
+    return [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute)
+        and n.attr in _SPECIAL_MAKERS
+        and not (isinstance(n.value, ast.Call) and _call_name(n.value) == "super")
+    ]
 
 
 def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
@@ -358,9 +433,11 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     a live vetter, takes it again, or builds before refusing it; a target made outside the
     target maker; a builder call outside any function; a pin made, or a pin's host or
     address or a target's pin or base replaced; a class that extends the target class or
-    `Pinned`; and a builder, the target class, `Pinned` or `replace` passed as a value, by
-    name or as an attribute, or imported under another name, which the checks above would
-    not follow."""
+    `Pinned`; a call of a call's result (`type(x)(..)`), a type held other than to read an
+    attribute of it, or a special method that makes or changes an object
+    (`_SPECIAL_MAKERS`); and a builder, the target class, `Pinned` or
+    `replace` passed as a value, by name or as an attribute, or imported under another name,
+    which the checks above would not follow."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
     in_functions = set()
@@ -389,6 +466,8 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         if isinstance(c, ast.Call)
     }
     calls = sorted((c for c in ast.walk(tree) if isinstance(c, ast.Call)), key=lambda c: c.lineno)
+    attribute_of = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    call_funcs = {id(c.func) for c in calls}
     for call in calls:
         called = _call_name(call)
         if called == target_class and id(call) not in in_maker:
@@ -400,6 +479,18 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             and any(k.arg in (None, "pin", "base", "host", "address") for k in call.keywords)
         ):
             faults.append(f"line {call.lineno} makes a pin or address no live vetter returned")
+        elif isinstance(call.func, ast.Call):
+            faults.append(f"line {call.lineno} calls a call's result")
+        elif (
+            called == "type"
+            and isinstance(call.func, ast.Name)
+            and id(call) not in attribute_of | call_funcs
+        ):
+            faults.append(f"line {call.lineno} holds an object's type")
+    for special in sorted(_special_attributes(tree), key=lambda n: n.lineno):
+        faults.append(
+            f"line {special.lineno} uses {special.attr}, which can make or change a target"
+        )
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
             continue
@@ -409,7 +500,6 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             )
             if base in (target_class, "Pinned"):
                 faults.append(f"line {node.lineno} extends {base}")
-    call_funcs = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
     typed = _annotation_nodes(tree)
     only_called = {target_class, "Pinned", "replace", *builders}
     for node in sorted(
@@ -480,7 +570,8 @@ def _value_of(fn: _Fn, e: ast.expr) -> ast.expr:
 
 
 def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
-    """In a live engine: a target class without a base and a pin; each target builder that
+    """In a live engine: a target class without a base and a pin, or with more than its
+    fields (a method could make or change a target); each target builder that
     is missing, takes no one `Pinned` pin, binds it again or passes another pin on; and the
     maker making no target, or one with another pin or on a base that does not read its
     pin's address."""
@@ -488,6 +579,16 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     fields = _fields(tree, target_class)
     shaped = {"base", "pin"} <= set(fields)
     faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == target_class:
+            faults += [
+                f"line {stmt.lineno}: class {target_class} holds more than its fields"
+                for i, stmt in enumerate(node.body)
+                if not isinstance(stmt, ast.AnnAssign)
+                and not (
+                    i == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+                )
+            ]
     found = set()
     for _cls, fn in _functions(tree):
         fname = fn.name
@@ -523,12 +624,39 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     return faults + [f"no function {b}" for b in sorted(builders - found)]
 
 
+def _live_vetter_faults(tree: ast.Module) -> list[str]:
+    """In a live engine: each live vetter's module name (`registrations`, `checklist`) not
+    imported from `_LIVE_VETTER_PACKAGE` at module level, or bound anywhere else (a
+    parameter, a local, another import), where a vetter call would reach another object."""
+    faults = []
+    for local in dict.fromkeys(m for m, _fn in _LIVE_VETTERS):
+        imported = {
+            id(a)
+            for stmt in tree.body
+            if isinstance(stmt, ast.ImportFrom)
+            and not stmt.level
+            and stmt.module == _LIVE_VETTER_PACKAGE
+            for a in stmt.names
+            if a.name == local and a.asname is None
+        }
+        if not imported:
+            faults.append(f"{local} is not imported from {_LIVE_VETTER_PACKAGE}")
+        sites = sorted(_binding_sites(tree, local), key=lambda n: getattr(n, "lineno", 0))
+        faults += [
+            f"line {getattr(site, 'lineno', 0)} binds {local} other than by its import"
+            for site in sites
+            if id(site) not in imported
+        ]
+    return faults
+
+
 def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> None:
     modules = dict(_modules())
     for name, rule in _LIVE_PINNED.items():
         tree = modules[name]
         assert _live_target_faults(tree, rule) == [], name
         assert _live_builder_faults(tree, rule) == [], name
+        assert _live_vetter_faults(tree) == [], name
         assert any(
             _call_name(c) in rule.builders
             for _cls, fn in _functions(tree)
@@ -812,13 +940,16 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
 
 # Each fault the live rule must find: a send pinned to another host, sent to the name
 # instead of the pinned address, through a class other than the target's, through a target
-# parameter bound again, or through a call whose URL argument is not the target's base (a
-# wrapper that also takes the base, or the base in a header); a target built from an
-# unvetted pin, behind a test that refuses nothing, before its refusal, behind a refusal
-# that goes on, from a pin taken again or shadowed, made outside its maker, or at module
-# level; a pin made, or a target's pin and base swapped, named or forwarded; a class
-# extending the target's or `Pinned`; and a builder, the target class and `replace` passed
-# as a value, by name or as an attribute, or `replace` imported under another name.
+# parameter bound again, or through a call whose URL argument does not begin with the
+# target's base (a wrapper that also takes the base, the base in a header, in a query or
+# after an `or`); a target built from an unvetted pin, behind a test that refuses nothing,
+# before its refusal, behind a refusal that goes on, from a pin taken again, shadowed,
+# captured by a match or declared global, made outside its maker, or at module level; a pin
+# made, or a target's pin and base swapped, named or forwarded; a call of a call's result,
+# a type held, or a special method that makes or changes a target, though `super()` and a
+# type's name pass; a class extending the target's or `Pinned`; and a builder, the target
+# class and `replace` passed as a value, by name or as an attribute, or `replace` imported
+# under another name.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -914,6 +1045,32 @@ async def rebinds(client, target: _Target, other):
 async def wrapped(client, target: _Target, row):
     await _post(client, target.base, f"https://{row.host}", extensions={"sni_hostname": target.pin.host})
     await client.stream("POST", f"https://{row.host}", headers={"X": target.base}, extensions={"sni_hostname": target.pin.host})
+    await client.stream("POST", f"https://{row.host}/?u={target.base}", extensions={"sni_hostname": target.pin.host})
+    await client.get(opts.url or target.base, extensions={"sni_hostname": target.pin.host})
+
+async def matched(row, opts, data):
+    pin = await registrations.pin(row)
+    if pin.refusal:
+        return None
+    match data:
+        case {"pin": pin}:
+            pass
+    return _row_target(row, opts, pin, "")
+
+async def declared(row, opts):
+    global pin
+    pin = await registrations.pin(row)
+    if pin.refusal:
+        return None
+    return _row_target(row, opts, pin, "")
+
+def remade(target: _Target, other):
+    return type(target)(other, target.headers, target.pin)
+
+def retyped(target: _Target, other):
+    cls = type(target)
+    object.__setattr__(target, "pin", other)
+    return cls, target.__class__, type(other).__name__, super().__init__()
 """
 
 
@@ -922,7 +1079,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
     assert _live_sni_faults(planted, rule) == [
         f"line {n} pins a send other than to the pinned address of a _Target parameter"
-        for n in (3, 6, 56, 91, 94, 95)
+        for n in (3, 6, 56, 91, 94, 95, 96, 97)
     ]
     assert _live_target_faults(planted, rule) == [
         "unvetted builds a pinned target from a pin it did not vet",
@@ -931,11 +1088,19 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "rebound binds its vetted pin's name again",
         "shadowed binds its vetted pin's name again",
         "logged builds a pinned target before refusing a refused pin",
+        "matched binds its vetted pin's name again",
+        "declared binds its vetted pin's name again",
         "line 40 makes a target outside _target",
         "line 46 makes a pin or address no live vetter returned",
         "line 49 builds a target outside a function",
         "line 49 makes a pin or address no live vetter returned",
         "line 59 makes a pin or address no live vetter returned",
+        "line 70 calls a call's result",
+        "line 76 calls a call's result",
+        "line 116 calls a call's result",
+        "line 119 holds an object's type",
+        "line 120 uses __setattr__, which can make or change a target",
+        "line 121 uses __class__, which can make or change a target",
         "line 61 extends _Target",
         "line 61 extends Pinned",
         "line 66 passes _row_target as a value",
@@ -948,7 +1113,8 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
 
 # Each fault the builder rule must find: a target made with another pin, or on a base built
 # on the pin's host; a pin replaced on its way to the maker; a renamed target class; a pin
-# taken again; and a builder that takes no pin, or is missing.
+# taken again; a target class holding more than its docstring and fields; and a builder
+# that takes no pin, or is missing.
 _PLANTED_BUILDERS = """
 class _Target:
     base: str
@@ -978,6 +1144,26 @@ def _target(opts, pin: Pinned):
 def _row_target(row, pin):
     return _target(row.opts, pin)
 """
+_PLANTED_METHOD = """
+class _Target:
+    \"\"\"A target.\"\"\"
+
+    base: str
+    pin: Pinned
+    retries = 3
+
+    def moved(self, other):
+        return type(self)(other, self.pin)
+"""
+# Each fault the vetter rule must find: a vetter's module bound again as a parameter, and
+# one imported from another package.
+_PLANTED_VETTERS = """
+from server.live.app import registrations
+from server.live import checklist
+
+def run(row, registrations):
+    return registrations.pin(row)
+"""
 
 
 def test_the_builder_rule_finds_planted_builders_faults() -> None:
@@ -1001,6 +1187,22 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         "no class _Target holds a base and a pin",
         "no function _row_target",
         "no function _target",
+    ]
+    method = ast.parse(_PLANTED_METHOD)
+    assert _live_builder_faults(method, rule) == [
+        "line 7: class _Target holds more than its fields",
+        "line 9: class _Target holds more than its fields",
+        "no function _row_target",
+        "no function _target",
+    ]
+    assert _live_target_faults(method, rule) == ["line 10 calls a call's result"]
+
+
+def test_the_vetter_rule_finds_planted_vetter_faults() -> None:
+    assert _live_vetter_faults(ast.parse(_PLANTED_VETTERS)) == [
+        "line 5 binds registrations other than by its import",
+        "checklist is not imported from server.live.app",
+        "line 3 binds checklist other than by its import",
     ]
 
 
