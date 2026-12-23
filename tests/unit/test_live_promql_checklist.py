@@ -8,6 +8,7 @@ namespace admin alone."""
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
@@ -16,6 +17,7 @@ import pydantic
 import pytest
 
 from server.auth import authz
+from server.core.caller_regex import compile_caller_regex
 from server.core.errors import LoomServerError
 from server.live.api.models_sources import (
     LiveSourceAddInput,
@@ -26,7 +28,7 @@ from server.live.api.models_sources import (
 from server.live.app import checklist, engines, registrations
 from server.live.app import sources as handlers
 from server.live.app.engines import promql as engine
-from server.live.domain import checks
+from server.live.domain import checks, promql
 from server.live.domain.model import Limits
 from tests.fixtures.live.promql_api import FakePromql, series
 from tests.unit.test_live_sources import Store
@@ -193,6 +195,32 @@ def test_a_tenant_header_needs_a_value_and_a_matcher_a_valid_label() -> None:
         Matcher(label="env", op="=~", value="(unclosed")
 
 
+def test_a_matcher_whose_pattern_passes_the_memory_bound_is_refused_with_re2s_reason() -> None:
+    """Only a regular expression is compiled: under `=` the same text is a plain value."""
+    over = r"\pL{400}"
+    for op in ("=~", "!~"):
+        with pytest.raises(pydantic.ValidationError, match="pattern too large - compile failed"):
+            PromqlOptions.model_validate(
+                {"enforced_matchers": [{"label": "env", "op": op, "value": over}]}
+            )
+    assert Matcher(label="env", value=over).value == over
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "api|web|worker-.*",
+        ".{0,200}",
+        "(?i)prod.*",
+        "|".join(f"checkout-service-eu-{i:04d}" for i in range(41)),
+    ],
+)
+def test_a_matcher_of_ordinary_shape_is_accepted(pattern: str) -> None:
+    matchers = [{"label": "service", "op": op, "value": pattern} for op in ("=~", "!~")]
+    stored = PromqlOptions.model_validate({"enforced_matchers": matchers})
+    assert [m.value for m in stored.enforced_matchers] == [pattern, pattern]
+
+
 # ---- the add, through the PromQL adapter
 
 
@@ -313,3 +341,29 @@ async def test_the_options_reach_an_admin_row_alone(
     monkeypatch.setattr(authz, "row_reach", viewer)
     [row] = (await handlers.handle_list(listed)).sources
     assert row.promql is None
+
+
+@pytest.mark.usefixtures("fake")
+async def test_a_stored_rows_options_are_validated_once_for_every_read_of_them(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validating a row's options compiles each `=~` matcher. Once the add stored them, an
+    admin's list and a re-add that leaves the options out read the validated ones."""
+    pattern = f"a|tenant-{uuid.uuid4().hex}"
+    options = {"enforced_matchers": [{"label": "tenant", "op": "=~", "value": pattern}]}
+    await handlers.handle_add(_first(promql=options))
+    compiled: list[str] = []
+
+    def counted(text: str, **flags: Any) -> Any:
+        compiled.append(text)
+        return compile_caller_regex(text, **flags)
+
+    monkeypatch.setattr(promql, "compile_caller_regex", counted)
+    listed = LiveSourceListInput(org="acme", namespace="team")
+    for _ in range(2):
+        [admin] = (await handlers.handle_list(listed)).sources
+        assert admin.promql is not None
+        assert admin.promql.model_dump_json() == store.rows[-1]["engine_json"]
+    kept = await handlers.handle_add(_add())
+    assert kept.promql is not None and kept.promql.enforced_matchers[0].value == pattern
+    assert compiled == []

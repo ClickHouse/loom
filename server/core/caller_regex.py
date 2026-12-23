@@ -52,7 +52,9 @@ def compile_caller_regex(
         options.max_mem = max_mem
     options.log_errors = False
     try:
-        return re2.compile(pattern, options)
+        # Built outside `re2.compile`'s cache of its last 128 patterns: a caller's pattern
+        # is kept only where a caller of this function keeps it.
+        return re2._Regexp(pattern, options)
     except re2.error as e:
         reason = e.args[0] if e.args else ""
         if isinstance(reason, bytes):

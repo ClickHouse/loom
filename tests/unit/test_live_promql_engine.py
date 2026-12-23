@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -18,14 +19,17 @@ from email.utils import format_datetime
 from typing import Any, cast
 
 import httpx
+import pydantic
 import pytest
+import re2
 
 from server.clients import upstream_draw
 from server.core import gcra, read_envelope
+from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
 from server.core.read_envelope import ReplyBudget
 from server.core.upstream_budget import BudgetKey
 from server.live.api.models import LiveCallIn, LiveQueryInput
-from server.live.api.models_sources import Matcher
+from server.live.api.models_sources import Matcher, PromqlOptions
 from server.live.app import broker, query, registrations
 from server.live.app.engines import promql as engine
 from server.live.app.registrations import Pinned
@@ -89,6 +93,10 @@ MIB = jsonrows.RESERVE_CHUNK
 # A reply budget that holds the first of five 1 KB series, and then a page of them at a
 # time.
 SERIES_PAGE_CHARS = 4_000
+# A repeat whose program RE2's default memory bound holds and a matcher's does not.
+OVER_BOUND = r"\pL{400}"
+# One alternation of 41 service names, as long as a matcher's value may be.
+SERVICE_NAMES = "|".join(f"checkout-service-eu-{i:04d}" for i in range(41))
 
 
 def _row(ad_hoc_sql: int = 0, **limits: Any) -> SourceRow:
@@ -133,6 +141,13 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakePromql]:
 
 def _limits(fake: FakePromql, **limits: Any) -> None:
     fake.row["row"] = _row(**limits)  # type: ignore[attr-defined]
+
+
+def _store_matcher_past_the_bound(fake: FakePromql, **limits: Any) -> None:
+    """The stored row holds a matcher whose pattern passes the bound, which no add stores."""
+    matcher = {"label": "tenant", "op": "=~", "value": OVER_BOUND}
+    options = json.dumps(OPTIONS | {"enforced_matchers": [matcher]})
+    fake.row["row"] = replace(_row(**limits), engine_json=options)  # type: ignore[attr-defined]
 
 
 def _leg(op: Operation | None = OP, params: dict[str, Any] | None = None, **kw: Any) -> Leg:
@@ -460,6 +475,131 @@ def test_a_regex_matcher_reads_a_newline_as_the_api_does() -> None:
     assert "missing )" in (promql.regex_error("(unclosed") or "")
 
 
+def test_a_pattern_past_the_memory_bound_is_refused_as_one_re2_cannot_read() -> None:
+    refused = promql.regex_error(OVER_BOUND)
+    assert refused is not None and "pattern too large - compile failed" in refused
+
+
+@pytest.mark.parametrize(
+    ("pattern", "value"),
+    [
+        ("api|web|worker-.*", "worker-7"),
+        (".{0,200}", "x" * 200),
+        ("(?i)prod.*", "PROD-eu"),
+        (SERVICE_NAMES, "checkout-service-eu-0040"),
+    ],
+)
+def test_a_matcher_of_ordinary_shape_compiles_within_the_bound(pattern: str, value: str) -> None:
+    assert len(SERVICE_NAMES) == 1024  # the longest value a matcher takes
+    assert promql.regex_error(pattern) is None
+    assert promql.matches({"service": value}, Matcher(label="service", op="=~", value=pattern))
+
+
+def _compiles(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every pattern a matcher compiles from here on, in order."""
+    compiled: list[str] = []
+
+    def counted(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_caller_regex(pattern, **options)
+
+    monkeypatch.setattr(promql, "compile_caller_regex", counted)
+    return compiled
+
+
+def test_the_memo_keeps_a_matched_pattern_and_not_a_validated_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A body is validated before its caller's role is checked, so validating a pattern
+    adds nothing to the memo: the first series compiles it again, and the memo answers
+    the next."""
+    compiled = _compiles(monkeypatch)
+    # A pattern the process-wide memo cannot hold from another test.
+    pattern = f"tenant-{uuid.uuid4().hex}-.*"
+    assert promql.regex_error(pattern) is None
+    matcher = Matcher(label="tenant", op="=~", value=pattern)
+    assert compiled == [pattern, pattern]  # `regex_error`, then the model's own check
+    series_labels = {"tenant": pattern.removesuffix(".*") + "a"}
+    assert promql.matches(series_labels, matcher)
+    assert compiled == [pattern, pattern, pattern]
+    assert promql.matches(series_labels, matcher)
+    assert promql.matches({"tenant": "b"}, matcher) is False
+    assert compiled == [pattern, pattern, pattern]
+
+
+def test_a_body_validated_through_the_model_keeps_no_pattern(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A body's options are validated before its caller's role is checked. Their patterns
+    reach neither the matcher memo, nor the options kept for a stored text, nor the regex
+    module's cache: the same body compiles them again, and so does the first series."""
+    compiled = _compiles(monkeypatch)
+    pattern = f"tenant-{uuid.uuid4().hex}-.*"
+    body = {"enforced_matchers": [{"label": "tenant", "op": "=~", "value": pattern}]}
+    re2.purge()
+    [matcher] = PromqlOptions.model_validate(body).enforced_matchers
+    PromqlOptions.model_validate(body)
+    assert compiled == [pattern, pattern]
+    assert re2._Regexp._make.cache_info().currsize == 0
+    assert promql.matches({"tenant": pattern.removesuffix(".*") + "a"}, matcher)
+    assert compiled == [pattern, pattern, pattern]
+
+
+async def test_legs_on_one_stored_text_validate_its_matchers_once(
+    fake: FakePromql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leg reads its row's options, and validating them compiles each `=~` matcher. The
+    options are validated once for a stored text, so the next leg compiles nothing; a row
+    that stores another text is validated when it is first read."""
+    compiled = _compiles(monkeypatch)
+    # A pattern no other test's stored text or matcher holds.
+    pattern = f"a|tenant-{uuid.uuid4().hex}"
+    options = OPTIONS | {"enforced_matchers": [{"label": "tenant", "op": "=~", "value": pattern}]}
+    fake.row["row"] = replace(_row(), engine_json=json.dumps(options))  # type: ignore[attr-defined]
+    [first] = await _run(_leg())
+    assert (first.state, first.rows, len(fake.requests)) == ("searched", 3, 1)
+    assert compiled == [pattern, pattern]  # the options' validation, then the first series
+    [second] = await _run(_leg(leg_id="p1"))
+    assert (second.state, second.rows, len(fake.requests)) == ("searched", 3, 2)
+    assert compiled == [pattern, pattern]
+    # The same options as another text: validated again, with the matcher memo answering.
+    respelled = json.dumps(options, separators=(",", ":"))
+    fake.row["row"] = replace(_row(), engine_json=respelled)  # type: ignore[attr-defined]
+    [third] = await _run(_leg(leg_id="p2"))
+    assert (third.state, third.rows, len(fake.requests)) == ("searched", 3, 3)
+    assert compiled == [pattern, pattern, pattern]
+
+
+def test_each_reader_of_a_stored_text_gets_its_own_options() -> None:
+    """The validated options answer every reader of a stored text, and the model is not
+    frozen: what one reader changes, the next does not see."""
+    text = json.dumps(OPTIONS | {"tenant_value": f"tenant-{uuid.uuid4().hex}"})
+    first = engine.options_of(text)
+    first.enforced_matchers.clear()
+    first.auth = "none"
+    second = engine.options_of(text)
+    assert second == PromqlOptions.model_validate_json(text)
+    assert second is not first
+    assert second.enforced_matchers[0] is not engine.options_of(text).enforced_matchers[0]
+
+
+async def test_a_stored_matcher_past_the_bound_lets_no_series_through(fake: FakePromql) -> None:
+    """A stored row may hold a pattern past the bound. Nothing reads it as a matcher that
+    passes: the row's options do not load, so its leg fails with nothing sent, and a
+    matcher held against a series raises, where None would keep the series."""
+    stored = Matcher.model_construct(label="tenant", op="=~", value=OVER_BOUND)
+    with pytest.raises(PatternTooLargeError):
+        promql.matches({"tenant": "a"}, stored)
+    result = [{"metric": {"tenant": "a"}, "value": [1, "1"]}]
+    body = json.dumps({"status": "success", "data": {"resultType": "vector", "result": result}})
+    with pytest.raises(PatternTooLargeError):
+        engine.read_answer(body.encode(), (stored,), 10)
+    _store_matcher_past_the_bound(fake)
+    [leg] = await _run(_leg())
+    assert (leg.state, leg.reason, leg.table) == ("unavailable", "upstream_error", None)
+    assert fake.requests == []
+
+
 async def test_the_pages_of_a_series_cut_count_only_the_series_held(
     fake: FakePromql, adhoc: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,6 +700,17 @@ async def _ask(text: str, **params: Any) -> Any:
     out = await query.handle_live_query(LiveQueryInput(org="acme", calls=[call]))
     [answer] = out.calls
     return answer
+
+
+async def test_an_ad_hoc_query_on_a_stored_matcher_past_the_bound_sends_nothing(
+    fake: FakePromql, adhoc: list[str]
+) -> None:
+    """The row's options do not load as the call resolves, so the request fails with
+    nothing sent."""
+    _store_matcher_past_the_bound(fake, ad_hoc_sql=30)
+    with pytest.raises(pydantic.ValidationError, match="pattern too large - compile failed"):
+        await _ask("up")
+    assert fake.requests == []
 
 
 async def test_an_ad_hoc_query_takes_the_matchers_once_as_its_call_resolves(
