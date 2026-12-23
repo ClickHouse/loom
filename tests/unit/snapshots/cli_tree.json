@@ -67050,6 +67050,7 @@
             "redirect_uri",
             "reads_as",
             "audience_groups",
+            "dry_run",
             "replace",
             "clear_flags"
            ]
@@ -67418,6 +67419,21 @@
            "required": false,
            "help": "Group audience: a group whose membership this bot may check with identity.members_in; repeatable",
            "metavar": "GROUP"
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Save nothing: print, for each --reads-as label, each source that maps it, the principals it maps to there and how many of the source's copies each list names",
+           "metavar": null
           },
           {
            "option_strings": [

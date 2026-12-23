@@ -3161,6 +3161,57 @@ read of a cited copy checks the list it reads now for the bot the same way. Only
 mirrored source holds a mapping: an assignment that switches a source to namespace
 access drops it, and a retired row keeps none.
 
+A mapping never names a person: a bot reads as a person only through that person's
+consented delegation. `knowledge.source.update` refuses a `user:` target the mapping adds
+that is an account's verified email or login handle, or a verified alias of one, with
+422 `reads_as_person`, reading the directory as a decision read, a few addresses at a
+time; an address it cannot resolve to one account counts as a person, and a directory it
+cannot read refuses the call. A target the source already maps is not read again, so a
+change that only removes targets reads no directory. A target that becomes a person
+after it was mapped admits nothing: the read path drops each mapped email
+`reader_identity.persons_among` answers, on a fresh read of a copy only for the mapped
+emails its list names. Its `check_persons` keeps each answer per process for
+`LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a link, an unlink
+or an alias change bumps; the write path's `refused_persons` reads uncached. A failed
+lookup admits nothing and is not cached, but is not taken for a person: `check_persons`
+answers it apart. `knowledge.source.inspect` lists the targets Loom knows as persons in
+`reads_as_person` and those it could not look up in `reads_as_unchecked`, and the
+source's details in the dashboard mark both.
+
+Each mapping that adds a target is a confirmed widening. A dry run (`dry_run`) writes
+nothing and answers, for each label, each target with the number of the source's copies
+in the namespace's live mirror whose list names it, counted in one statement over the
+mirror's rows of `loom.documents`, and a `preview_sha256` that hashes the source's
+identity (org, namespace, name and source id) with the mapping. A target the source
+already maps that admits nothing counts no copy and is marked `refused`:
+`reads_as_person`, or `unchecked` when its lookup failed. A group target counts every
+copy whose list names it, whether or not the source's members row of the group is current
+now: the source's next read of the group can make it current, so the count shows what the
+mapping opens and hides no copy that read admits. A copy's source id is a suffix of its
+URI, so the statement reads the mirror whole, about 260 bytes a row; it reads at most
+`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ` (5,000,000) rows, and past them
+ClickHouse refuses it from the parts' index before reading, and each count of that mirror
+is `null`. The hash does not depend on the counts, so it confirms the mapping all the
+same. The call that stores a mapping adding a target must carry that hash: without it it
+answers 409 `preview_required`, and with a hash of another mapping, or of a source
+removed and added again since, 409 `preview_changed`. A change that only removes targets
+needs no dry run, though a hash sent with it is still checked. The governance journal
+records each `<label>:<target>` pair added as widening and each removed as restrictive.
+`bots.create` with `dry_run` (`loom bot create --dry-run`) answers the same counts for
+each source that maps the bot's labels within the caller's org-wide view, at most
+`READS_AS_SOURCES_MAX` (1,000) of them, one statement per mirror under the same bound and
+a few mirrors at a time, so a mirror past the bound answers `null` for its own sources
+only. It counts the first 8 mirrors by namespace that hold a target to count, and answers
+`null` for the rest, so one dry run reads at most 8 times the bound however many
+namespaces map the labels. It marks the targets that admit nothing the same way, and
+saves nothing; Users → Bots counts them for a platform admin who asks.
+
+A replica of a build that stores `reads_as` but does not know `dry_run` stores a mapping
+sent with `dry_run`, unchecked, and names `dry_run` in `ignored_args`. The SDKs raise
+their not-applied error on that answer (`APPLIED_FIELDS`), so a dry run that reaches such
+a replica during a rolling upgrade is reported as a stored mapping, never as a preview;
+remove the mapping again if it was not meant to be stored.
+
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong
 to someone else), a grant to one view of the file only (`view`), and a permission type

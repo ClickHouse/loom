@@ -1854,6 +1854,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source, a rolling Drive source and one assigned to a worker subject, which are never mined. |
 | `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `reads_as` | `dict[str, list[str]] \| None` | The bot identity labels the source maps to principals its lists name (`reads_as`), answered to a namespace administrator alone; None for a source that maps none, and to anyone else. |
+| `reads_as_person` | `list[str] \| None` | The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot: a person is read as only through their own consented delegation. |
+| `reads_as_unchecked` | `list[str] \| None` | The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup answers; none of them is known as a person. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
@@ -2283,6 +2285,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `exclude_authors` | `list[str] \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but the secret policy fields: the member and bot ids whose messages the source leaves out of its copies, and `answer_app` for posts marked `loom_answer` (the default). []… |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
 | `reads_as` | `dict[str, list[str]] \| None` | `None` | Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name (user:&lt;email> or group:&lt;name>), so a bot that declares a label reads, on its… |
+| `dry_run` | `bool` | `False` | With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping, and write nothing. |
+| `preview_sha256` | `str` | `''` | With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2312,8 +2316,10 @@ Add items to a registered document source or remove them, change a gdrive source
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field. |
-| `reads_as` | `dict[str, list[str]] \| None` | The source's reads_as mapping as stored after a call that sent it; null for any other call. |
+| `reads_as` | `dict[str, list[str]] \| None` | The source's reads_as mapping as stored after a call that sent it, or as a dry run would store it; null for any other call. |
 | `labels_without_bot` | `list[str] \| None` | The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. |
+| `reads_as_preview` | `list[ReadsAsLabel] \| None` | A reads_as dry run: each label's targets with the source's copies whose access list names each (null when its mirror is too large to count); a user target that admits nothing has items 0 and refused reads_as_person (Loom knows it as a… |
+| `preview_sha256` | `str` | A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. |
 
 ## `knowledge.source.worker.claim`
 

@@ -158,6 +158,9 @@ class HealthState:
     # here, or linking is off.
     memory_links_behind: int | None = None
     document_anchors_behind: int | None = None
+    # Repositories whose operator entry differs from their stored audience grants at the
+    # same configuration generation (`audience_config.drift`). None = not read here.
+    code_audience_drift: int | None = None
     # `<setting> (<formats>)` of each extractor route that takes a checked format and does
     # not detect hidden text (`extractors.hidden_text_missing`). None = not read here.
     extractor_hidden_text_missing: tuple[str, ...] | None = None
@@ -1424,6 +1427,27 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _code_audience_problems(st: HealthState) -> list[Problem]:
+    """One `code_audience_config_unversioned` warning when an operator entry's audience
+    grants changed without a new configuration generation: only the narrowing applies.
+    A count, since `/v1/health` answers anyone."""
+    count = st.code_audience_drift
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "code_audience_config_unversioned",
+            "warn",
+            f"configuration changed without a new generation: the audience grants of {count} "
+            f"{noun} differ from the stored ones at the same generation, and only what both "
+            "allow is served.",
+            "raise configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out",
+            source="runtime",
+        )
+    ]
+
+
 def _document_anchor_problems(st: HealthState) -> list[Problem]:
     """One `document_anchors_behind` warning for the repositories whose document anchors
     trail their indexed head: a count, since `/v1/health` answers anyone."""
@@ -1778,6 +1802,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _code_audience_problems(st)
         + _document_anchor_problems(st)
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)

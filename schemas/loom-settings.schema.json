@@ -3045,6 +3045,12 @@
           "type": "string",
           "description": "JSON {label: {\"table\": \"loom.x\", \"dim\": 256}}: where a label's chunk rows live (the coded vector column is fixed-width). Absent label = loom.code_chunks. Inserts and the vector leg route by it."
         },
+        "config_generation": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The generation of this deployment's configuration (Helm: configGeneration, or the release revision with configGenerationFromRevision), ordered across replicas: a replica applies an operator entry's audience_grants only when its generation is newer than the one stored, and an equal one only as a narrowing. 0 = unversioned."
+        },
         "conflict_resolver_model": {
           "default": "gpt-6.1-sol",
           "type": "string",
@@ -4786,6 +4792,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds allowed to stop one superseded or unpublished Drive channel."
+        },
+        "knowledge_source_reads_as_count_max_rows_to_read": {
+          "default": 5000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms."
         },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,

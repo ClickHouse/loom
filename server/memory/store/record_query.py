@@ -366,6 +366,19 @@ async def active_record_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
+async def shared_record_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """How many active records the namespace holds written for no one user (`user_id` is
+    '-')."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.memory_records FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND {_live_record()} AND user_id = '-'",
+        {"org": org, "ns": namespace},
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def record_field_states(
     org: str,
     namespace: str,

@@ -2141,7 +2141,9 @@ last sync, the opt-out line of a Slack source and the documents it wrote) and **
 archive, and the four clocks and the quality tier from one catalogue read of the source,
 the details' only clocks; a failed read says "Clocks could not be read" with its request
 id. The place's administrator also sees **Contract**, **Access** (who reads
-its copies, its legal holds, its retention and the **Excluded** list), **Content** (the
+its copies, the principals its bot mapping reads them as under **Bots read as**, with a
+person target, and one Loom could not check, marked as admitting nothing, its legal
+holds, its retention and the **Excluded** list), **Content** (the
 files a required regression suite holds) and **Jobs**, and in **Coverage** a Slack
 source's channels with **Read again…** and **Remove from this source**. **Access** also
 shows to a reader who may change an assigned source's **Excluded** list: the subject that
@@ -3164,9 +3166,15 @@ namespaces you can read, went to people it could not match to a Loom account car
 **Answers unmapped people**, with a link to what that means
 ([chat app identity](../architecture/security.md#chat-app-identity)).
 **Details** opens what the bot acts as, its audience groups, its key or issuer, its quota
-as set, the sources that map its identity labels, and its delegations, read when the
-detail first opens: **Find** filters them by a person, **Show more** reads the next page,
-and **Revoke** ends one after a confirmation.
+as set, **Reads as**, and its delegations, read when the detail first opens: **Find**
+filters them by a person, **Show more** reads the next page, and **Revoke** ends one after
+a confirmation. **Reads as** lists each identity label the bot declares with the sources
+that map it. A platform admin also has **Count items** there, which runs the dry run of
+`loom bot create --reads-as … --dry-run`: each source then shows each principal its
+mapping names, with how many of the source's copies hold a list naming it. A person
+target, and one Loom could not check, is marked as admitting nothing, and a source whose
+mirror is past what one dry run reads shows its targets as not counted. If the
+count fails, the list stays, with the error under it, and **Count items** runs it again.
 
 Every per-namespace field keeps to the reader's view. An org admin who cannot read a
 restricted namespace sees none of the bot's role there, of the sources there that map its

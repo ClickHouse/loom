@@ -991,18 +991,18 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `atomic`, `standard`                           |    11 |  22,724 |  22.7 |  5,681 |
 | `tasks`, `standard`                            |    16 |  19,429 |  19.4 |  4,857 |
 | `tracker`, `standard`                          |    16 |  24,138 |  24.1 |  6,034 |
-| `readonly`, `standard`                         |    47 |  54,388 |  54.4 | 13,597 |
-| `assistant`, `standard`                        |    36 |  57,130 |  57.1 | 14,282 |
-| `all`, `standard`                              |    80 | 114,562 | 114.6 | 28,640 |
+| `readonly`, `standard`                         |    47 |  54,477 |  54.5 | 13,619 |
+| `assistant`, `standard`                        |    36 |  57,308 |  57.3 | 14,327 |
+| `all`, `standard`                              |    80 | 114,651 | 114.7 | 28,662 |
 | `context`, `standard`                          |     4 |  11,945 |  11.9 |  2,986 |
 | `core+context`, `standard`                     |    11 |  28,314 |  28.3 |  7,078 |
 | `coding+context`, `standard`                   |    26 |  50,248 |  50.2 | 12,562 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
-`tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 10,095,
-`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 486,896 bytes
-(121,724 tokens).
+`tracker` 14,275, `readonly` 42,007, `assistant` 45,706, `all` 84,691, `context` 10,095,
+`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 487,082 bytes
+(121,770 tokens).
 
 What selects the array:
 
@@ -1021,12 +1021,12 @@ What selects the array:
 - `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
-  137,326 bytes, 34,331 tokens, `readonly` 64 tools, 77,152 bytes, 19,288 tokens, and
+  137,415 bytes, 34,353 tokens, `readonly` 64 tools, 77,241 bytes, 19,310 tokens, and
   `core+context` 19 tools, 42,179 bytes, 10,544 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
-  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 138,361
-  bytes, 34,590 tokens). No curated roster lists them.
+  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 138,450
+  bytes, 34,612 tokens). No curated roster lists them.
 - `X-Loom-Tool-Loading: on-demand` and `LOOM_MCP_ALWAYS_LOAD_TOOLS` change which
   schemas a client is asked to load up front. The listed tools stay the same. On the 21-tool
   `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,301 bytes,

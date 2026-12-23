@@ -17,10 +17,12 @@ import asyncio
 import hmac
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+import math
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from server.auth import authz, machines, namespace_rows
@@ -52,8 +54,10 @@ from server.code.api.models_repos import (
     CodeRepoSetPrDecisionsOutput,
     CodeRepoSetSourceOutput,
     InheritancePreview,
+    RepoAudienceCounts,
+    RepoAudiencePreview,
 )
-from server.code.app import pr_decisions_state
+from server.code.app import pr_decisions_state, repo_audience
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
@@ -1819,21 +1823,30 @@ async def _write_directory_access(
 
 def _requested(input: Any) -> tuple[str | None, str | None]:
     """The classification and join policy `input` sets, lower-cased (None keeps the
-    current one), after the checks that need no read."""
+    current one), after the checks that need no read. Inheritance and the audience grants
+    are each changed in a call of their own, so one call answers at most one dry run."""
     sets_access = input.classification is not None or input.join_policy is not None
-    if input.inherits_trunk_access is None and not sets_access:
+    sets_audience = input.audience_grants is not None
+    if input.inherits_trunk_access is None and not sets_access and not sets_audience:
         raise ValidationError(
-            "send classification, join_policy or inherits_trunk_access",
+            "send classification, join_policy, inherits_trunk_access or audience_grants",
             reason="nothing_to_change",
         )
-    if input.inherits_trunk_access is not None and sets_access:
+    if input.inherits_trunk_access is not None and (sets_access or sets_audience):
         raise ValidationError(
-            "change inherits_trunk_access in its own call, apart from the access change",
+            "change inherits_trunk_access in its own call, apart from the access change "
+            "and the audience grants",
             reason="inherit_alone",
         )
-    if input.dry_run and input.inherits_trunk_access is not True:
+    if sets_audience and sets_access:
         raise ValidationError(
-            "dry_run previews turning inherits_trunk_access on, and nothing else",
+            "change audience_grants in their own call, apart from the access change",
+            reason="audience_alone",
+        )
+    if input.dry_run and input.inherits_trunk_access is not True and not sets_audience:
+        raise ValidationError(
+            "dry_run previews turning inherits_trunk_access on, or an audience grants "
+            "change, and nothing else",
             reason="nothing_to_preview",
         )
     cls = None if input.classification is None else input.classification.strip().lower()
@@ -1899,7 +1912,8 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     finished by the ingest pass, a widening's by the next sync of the repository. A call
     on a trunk applies the same access to every branch that takes its readers
     (`_set_trunk_access`); one on a branch that sets it apart from its trunk stops it
-    taking them."""
+    taking them. `audience_grants` is set in a call of its own (`_set_audience`), which
+    changes nothing else of the access."""
     require_code_intel()
     from server.code.domain.index.repos import repo_for_namespace
     from server.identity.app.directory import branch_trunk
@@ -1913,6 +1927,8 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     trunk = branch_trunk(cfg.org, cfg.namespace)
     if input.inherits_trunk_access is not None:
         return await _set_inheritance(input, cfg, trunk)
+    if input.audience_grants is not None:
+        return await _set_audience(input, cfg)
     if trunk is None:
         return await _set_trunk_access(input, cfg, cls, pol)
     out = await _write_access(input, cfg, cls, pol, opened=False, trunk=trunk)
@@ -2103,6 +2119,13 @@ async def _write_access(
         )
         if trunk is not None and _held_inheritance(cfg, current) == inheritance.YES:
             turned_off = await _sets_apart(cfg, trunk, cls, pol)
+        if was_class == "restricted" or cls == "restricted":
+            # A restricted repository is never served to public. A call that leaves the
+            # repository restricted, or opens it, drops `public` from its stored audience
+            # grants before anything else, whoever restricted it (a previous build, an
+            # operator entry, a call cut short): an opening through this op serves
+            # `public` again only after a new confirmed dry run.
+            await repo_audience.drop_public(cfg.org, cfg.namespace)
         # The directory row first, which every replica reads now: a restriction cut short
         # after it still stops copies, and the registrar widens no row newer than the
         # access row.
@@ -2388,20 +2411,11 @@ async def _inheritance_preview(cfg: Any, trunk: Any, access: tuple[str, str]) ->
     confirm sends back, over the change (the branch's `access` among it) and every live
     grant on the trunk, never a count: ingestion leaves it alone, and any grant change on
     the trunk moves it."""
-    from server.identity.app.direct_roles import namespace_grants
     from server.identity.domain import widening
 
-    bound = _PREVIEW_MAX_GRANTS + 1
     held, own = await asyncio.gather(
-        namespace_grants(cfg.org, trunk.namespace, limit=bound),
-        namespace_grants(cfg.org, cfg.namespace, limit=bound),
+        _live_grants(cfg.org, trunk.namespace), _live_grants(cfg.org, cfg.namespace)
     )
-    if max(len(held), len(own)) > _PREVIEW_MAX_GRANTS:
-        raise ValidationError(
-            f"the trunk or the branch has more than {_PREVIEW_MAX_GRANTS} live grants, more "
-            "than a preview counts; ask a platform admin",
-            reason="preview_too_large",
-        )
     on_branch = {subject.lower() for subject, _ in own}
     holders = {
         subject for subject, _ in held if not subject.startswith(GROUP) and subject != EVERYONE
@@ -2420,6 +2434,118 @@ async def _inheritance_preview(cfg: Any, trunk: Any, access: tuple[str, str]) ->
         direct_grant_holders=len({s.lower() for s in holders} - on_branch),
         preview_sha256=widening.decision_hash(change, grants=held),
     )
+
+
+async def _live_grants(org: str, namespace: str) -> list[tuple[str, str]]:
+    """(subject, role) of every live grant on `namespace`, which a preview's hash covers;
+    refused past `_PREVIEW_MAX_GRANTS` rather than read whole."""
+    from server.identity.app.direct_roles import namespace_grants
+
+    held = await namespace_grants(org, namespace, limit=_PREVIEW_MAX_GRANTS + 1)
+    if len(held) > _PREVIEW_MAX_GRANTS:
+        raise ValidationError(
+            f"{quoted_name(namespace)} has more than {_PREVIEW_MAX_GRANTS} live grants, more "
+            "than a preview counts; ask a platform admin",
+            reason="preview_too_large",
+        )
+    return held
+
+
+async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
+    """The repository's audience grants (`repo_audience`), under the account claim of
+    the namespace every writer of its access holds, read with its classification as it
+    stands. Adding `public` answers the dry run unless the call confirms its
+    `preview_sha256`; a `dry_run` answers it for any change. Nothing else of the access
+    changes, and the answer carries it as the call read it. The branches that take the
+    trunk's readers read its grants; the others keep their own."""
+    from server.code.app.index import maintainers
+    from server.core.ch import get_client
+    from server.identity.app.directory import trunk_branches
+
+    ch = get_client()
+    async with account_change(cfg.org, cfg.namespace):
+        access = _standing(cfg, await _directory_row(ch, cfg.org, cfg.namespace))
+        change = await repo_audience.validate_change(
+            cfg,
+            input.audience_grants,
+            access[0],
+            auth=current_auth(),
+            holds_own_admin=partial(maintainers.holds_own_admin, ch, cfg.org, cfg.namespace),
+        )
+        try:
+            branches = await trunk_branches(cfg.org, cfg.namespace)
+        except ClassificationUnavailable as e:
+            raise _classification_unread() from e
+        counted = None
+        if input.dry_run or change.widens_to_public:
+            grants = await _live_grants(cfg.org, cfg.namespace)
+            digest = repo_audience.preview_hash(cfg.org, cfg.namespace, change, grants)
+            previews = input.dry_run or not input.preview_sha256
+            if not previews:
+                # a stale hash is refused before anything is counted
+                repo_audience.require_confirmed(input.preview_sha256, digest)
+            counted = await repo_audience.counts(cfg.org, cfg.namespace, branches[0])
+            if previews:
+                shown = RepoAudiencePreview(**counted.model_dump(), preview_sha256=digest)
+                return await _audience_answer(
+                    cfg, access, change, branches, preview=shown, stored=False
+                )
+        await repo_audience.apply(cfg, change)
+    if change.new != change.old:
+        request_work.note_audit(applied_to=list(branches[0]))
+    return await _audience_answer(cfg, access, change, branches, applied=counted, stored=True)
+
+
+async def _audience_answer(
+    cfg: Any,
+    access: tuple[str, str],
+    change: repo_audience.Change,
+    branches: tuple[Sequence[str], Sequence[str]],
+    *,
+    stored: bool,
+    preview: RepoAudiencePreview | None = None,
+    applied: RepoAudienceCounts | None = None,
+) -> CodeRepoSetAccessOutput:
+    """An audience grants call's answer: the access as the call read it, which it leaves
+    as it stands, and the grants after the call (`stored`) or as they stay (a dry run).
+    Of the trunk's `branches` (those that take its readers, those that keep their own)
+    `code.repos` lists to the caller, a change names the first in `applied_to`, and every
+    answer the others in `left_unchanged`. The counts name the trunk and those of the
+    first, and their totals cover every branch that takes its readers."""
+    from server.code.app.repos import listed
+
+    classification, join_policy = access
+    changed = stored and change.new != change.old
+    taking, keeping = branches
+    shown = await listed(current_auth(), cfg.org, [*taking, *keeping]) | {cfg.namespace}
+    if preview is not None:
+        preview = preview.model_copy(update={"namespaces": _named(preview.namespaces, shown)})
+    if applied is not None:
+        applied = applied.model_copy(update={"namespaces": _named(applied.namespaces, shown)})
+    return CodeRepoSetAccessOutput(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        repo=str(cfg.repo),
+        classification=classification,
+        join_policy=join_policy,
+        previous_classification=classification,
+        previous_join_policy=join_policy,
+        directory_updated=False,
+        # every process drops the org's audience grants within the watermark poll
+        effective_within_s=math.ceil(settings.acl_watermark_poll_seconds),
+        audience_grants=list(change.new if stored else change.old),
+        previous_audience_grants=list(change.old),
+        audience_grants_source="op" if changed else change.source,
+        audience_preview=preview,
+        audience_applied=applied,
+        applied_to=_named(taking, shown) if changed else [],
+        left_unchanged=_named(keeping, shown),
+    )
+
+
+def _named(namespaces: Sequence[str], shown: Collection[str]) -> list[str]:
+    """Those of `namespaces` an answer names: the ones `code.repos` lists to the caller."""
+    return [ns for ns in namespaces if ns in shown]
 
 
 def _inheritance_answer(
@@ -2461,6 +2587,18 @@ def repo_set_access_audit_subject(input: CodeRepoSetAccessInput, response: Any) 
     preview = response.get("preview")
     if preview:
         subject["direct_grant_holders"] = preview["direct_grant_holders"]
+    if input.audience_grants is not None:
+        # `to` is the list stored after the call; `requested` the one sent, which a dry
+        # run or an unconfirmed `public` addition previews without storing it.
+        subject["audience_grants"] = {
+            "requested": subject["audience_grants"],
+            "from": response["previous_audience_grants"],
+            "to": response["audience_grants"],
+            "source": response["audience_grants_source"],
+        }
+        counts = response.get("audience_applied") or response.get("audience_preview")
+        if counts:
+            subject["counts"] = {k: counts[k] for k in ("chunks", "files", "rows")}
     return subject
 
 

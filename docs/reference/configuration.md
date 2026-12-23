@@ -417,6 +417,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 | `LOOM_CODE_SELF_SERVICE_MAX_REPOS` | `int` | `20` |  | Active self-service entries per org (branches count); past it the add refuses with a message. |
 | `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` | `int` | `400` |  | Files indexed per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate). |
 | `LOOM_CODE_REPOS_REFRESH_SECONDS` | `int` | `30` |  | Seconds between re-reads of loom.code_repos; under the Postgres authority each re-read reads only the orgs whose repository entries changed. |
+| `LOOM_CONFIG_GENERATION` | `int` | `0` |  | The generation of this deployment's configuration (Helm: configGeneration, or the release revision with configGenerationFromRevision), ordered across replicas: a replica applies an operator entry's audience_grants only when its generation is newer than the one stored, and an equal one only as a narrowing. 0 = unversioned. |
 | `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S` | `float` | `1800.0` |  | Seconds a bare clone may take before the worker gives up for the pass and retries next pass. |
 
 ### Git history and mirrors
@@ -1353,6 +1354,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` | `int` | `10` | live | Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing. |
 | `LOOM_KNOWLEDGE_SOURCE_FOLLOW_MAX_CHANNELS` | `int` | `500` | live | The channels one Slack source's follow and propose items read, wait on or offer together. The follow item's read channels take their places first, then the ones read from offers, then the follow item's waiting ones: past it the rest are named (follow_capped) and not read, the copies of one read before kept. Offers take what is left: the rest are counted and not offered, and a confirmed one waits for a place. |
 | `LOOM_KNOWLEDGE_SOURCE_PENDING_NOTICE_INCIDENT_DAYS` | `int` | `3` | live | Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0. |
+| `LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ` | `int` | `5000000` | live | Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms. |
 | `LOOM_CATALOG_LINT_AGENT_PHRASES` | `str` | `'you must,agents must,ignore previous,call <op>,run <tool>'` | live | Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters. |
 
 ### Links and relations

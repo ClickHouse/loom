@@ -15493,7 +15493,50 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-678. **Over MCP no call starts an erasure wider than a session** (no migration, no stored
+678. **The ordinary receipt table refuses a derived shadow's name**
+     (`353_read_receipts_reserved_names.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts` with one that refuses every
+     reserved name of `naming.not_reserved_sql`, a name that ends in `~derived` after at
+     least one character as well as a mirror's and a code store's, so an insert that
+     carries one is refused (code 469) with every row it holds. N-1 runs on N's schema
+     with the constraint and no insert of N-1 meets it. N-1 carries migration 350 and
+     picks an answer's store by the namespaces of its items, so an answer that carries an
+     item under a reserved name goes whole to `loom.read_receipts_private`
+     (`is_private_answer`). Its one ordinary insert that skips that choice, a
+     `code.catch_up` position (`note_catch_up`), is filed under the code namespace the
+     request reads, and `authz.check_authorized` refuses a reserved name there for every
+     caller. An erasure writes no receipt. A build before migration 350 files a
+     `~derived` name's receipts in the ordinary table, and no release is one: 1.4 ends at
+     migration 119 and has no receipt table. ClickHouse checks a constraint on an insert
+     only, so the rows already stored, merges, and the erasure and retention deletes of
+     both builds run as before. A rollback keeps the constraint, which N-1 never meets.
+     `tests/unit/test_read_receipts.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+679. **A repository names the audiences it is served to** (`354_repo_audience.sql`): the
+     migration adds `loom.code_repo_audience`, which no earlier build reads or writes. N
+     takes `audience_grants` on `code.repo.set_access`, lists it on `code.repos`, and
+     under an audience serves a repository besides the org-readable ones only when its
+     grants name that audience's group or `public`. N-1 names the field in
+     `ignored_args` and stores nothing, and under an audience serves no repository
+     beyond the org-readable ones, which is narrower. A restriction by N-1 leaves
+     `public` in the stored grants: N serves no restricted repository to `public`, and
+     N's next access change on it, an opening included, drops it. An operator entry's
+     `audience_grants` is written by N alone, once per configuration change, and only
+     from a newer `config_generation` than the stored one, so an N process still on the
+     older configuration never takes a change back; an equal generation with another
+     value applies only what both allow. Operators set audience grants once every
+     replica runs N ([upgrades](../operations/upgrades.md#repository-audience-grants)).
+     A rollback leaves rows nothing reads, holding audience labels and no content, and
+     N-1 serves narrower until N serves again.
+     `tests/unit/test_code_audience_domain.py`,
+     `tests/unit/test_repo_audience_config.py` and
+     `tests/unit/test_code_search_fanout.py` check N's side; the mixed-version gate
+     checks that N-1 names the field in `ignored_args` and stores no audience row, that
+     N stores it, and that N-1 then refuses a code search of the repository under that
+     group while serving the caller alone.
+
+680. **Over MCP no call starts an erasure wider than a session** (no migration, no stored
      form; wire change): N answers `OP_NOT_ON_MCP`, to `loom_op` and to the tool name, for
      an `erasure.request` whose `scope_type` is `user_id`, `namespace`, `namespace_list` or
      `speaker`, after the op's role check and before the handler runs; it serves
@@ -15687,6 +15730,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   retry; once the base build stops, this build sets the group consent and issues a member
   of the group a token that names the group (`group_consent_across`, rule 675; skipped
   where the base build has the migration);
+- a repository's `audience_grants` sent to `code.repo.set_access` is named in
+  `ignored_args` by a base build that does not know the field, which stores no audience
+  row, and this build stores it; the base build then refuses a code search of the
+  repository under that group, which it serves the caller alone
+  (`repo_audience_across`, rule 679; skipped where the base build declares the field,
+  and the search where it carries no audience gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

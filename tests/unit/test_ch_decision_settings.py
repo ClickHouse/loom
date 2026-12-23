@@ -31,6 +31,7 @@ from server.auth import (
     ceiling_access,
     consent,
     namespace_labels,
+    reader_identity,
     revocation,
     scim,
     scim_people,
@@ -44,6 +45,7 @@ from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
+from server.code.store.index import code_repo_audience
 from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -75,6 +77,7 @@ from server.knowledge.app import (
     source_access,
     source_search,
 )
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -872,6 +875,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
+    # Whether an address a bot mapping names is a person's, which drops it from what the bot
+    # reads, and the uncached check that refuses a mapping adding one.
+    "mapped person check": lambda c: reader_identity.check_persons("acme", ["desk@example.com"]),
+    "mapping person refusal": lambda c: source_ops._refuse_persons(
+        "acme", {"desk": ("user:desk@example.com", "group:support")}
+    ),
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
@@ -1215,6 +1224,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The gate's label step decides every request on the first; a label check on the second.
     "namespace label settings": lambda c: load_label_settings("acme"),
     "namespace incarnations": lambda c: namespace_labels._incarnations("acme", ["team"]),
+    # Which repositories an audience reads, the rows a writer of them compares and
+    # replaces, and whether a configuration change is audited already.
+    "repository audience grants": lambda c: code_repo_audience.load_org("acme"),
+    "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
+    "repository audience change audited": lambda c: code_repo_audience.change_audited(
+        "acme", "code-app", "code.repo.audience_grants", "c" * 64
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

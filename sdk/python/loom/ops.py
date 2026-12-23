@@ -8504,6 +8504,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "dry_run": "",
         "audience": "audience",
     },
     "knowledge.source.list_org": {"kinds": "", "states": ""},
@@ -13338,6 +13339,7 @@ class CodeRepoSetAccessInput(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13351,6 +13353,7 @@ class CodeRepoSetAccessBody(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13370,6 +13373,11 @@ class CodeRepoSetAccessOutput(TypedDict, total=False):
     applied_to: NotRequired[list[str]]
     left_unchanged: NotRequired[list[str]]
     preview: NotRequired[Optional["InheritancePreview"]]
+    audience_grants: NotRequired[list[str]]
+    previous_audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
+    audience_preview: NotRequired[Optional["RepoAudiencePreview"]]
+    audience_applied: NotRequired[Optional["RepoAudienceCounts"]]
 
 
 class InheritancePreview(TypedDict, total=False):
@@ -13378,6 +13386,25 @@ class InheritancePreview(TypedDict, total=False):
     trunk: Required[str]
     direct_grant_holders: Required[int]
     preview_sha256: Required[str]
+
+
+class RepoAudiencePreview(TypedDict, total=False):
+    "An audience grants change's dry run: its counts, and the hash that confirms it."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
+    preview_sha256: Required[str]
+
+
+class RepoAudienceCounts(TypedDict, total=False):
+    "What a repository's audience grants reach: its namespaces, code and shared rows."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
 
 
 class CodeRepoSetDocumentsInput(TypedDict, total=False):
@@ -13754,6 +13781,8 @@ class CodeRepoSummary(TypedDict, total=False):
         ]
     ]
     may_turn_on_inheritance: NotRequired[bool]
+    audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
     trunk_namespace: NotRequired[str]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
@@ -14130,6 +14159,7 @@ class CodeSearchOutput(TypedDict, total=False):
     top_similarity: NotRequired[float]
     tracked: NotRequired[dict[str, Any]]
     fanout: NotRequired[dict[str, Any]]
+    coverage: NotRequired[Optional["Coverage"]]
     note: NotRequired[str]
     legs_timed_out: NotRequired[list[str]]
     epistemic: NotRequired[Literal["", "partial"]]
@@ -25599,6 +25629,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     mine_decisions: NotRequired[bool]
     discover_org_wide: NotRequired[bool]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    reads_as_person: NotRequired[Optional[list[str]]]
+    reads_as_unchecked: NotRequired[Optional[list[str]]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -26626,6 +26658,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26700,6 +26734,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26731,6 +26767,19 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     labels_without_bot: NotRequired[Optional[list[str]]]
+    reads_as_preview: NotRequired[Optional[list["ReadsAsLabel"]]]
+    preview_sha256: NotRequired[str]
+
+
+class ReadsAsLabel(TypedDict, total=False):
+    label: Required[str]
+    targets: Required[list["ReadsAsTarget"]]
+
+
+class ReadsAsTarget(TypedDict, total=False):
+    target: Required[str]
+    items: Required[Optional[int]]
+    refused: NotRequired[Optional[Literal["reads_as_person", "unchecked"]]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
