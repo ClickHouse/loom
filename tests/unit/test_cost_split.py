@@ -161,6 +161,16 @@ def test_a_bill_of_many_parts_names_the_heaviest(
     assert [r.embedding_tokens for r in rows] == [1, 40, 2, 50, 7]
 
 
+def test_a_bill_with_no_parts_books_the_whole(emitter: _Emitter) -> None:
+    (row,) = _book(emitter, [], lambda: cost_accumulator.report_embed("fake-ngram-1024", 100))
+    assert (row.org, row.namespace, row.session_id, row.embedding_tokens) == (
+        "acme",
+        "ns",
+        "-",
+        100,
+    )
+
+
 def test_a_failed_weighing_books_the_whole(emitter: _Emitter) -> None:
     def parts() -> list[SpendPart]:
         raise RuntimeError("a row without its text")

@@ -334,8 +334,8 @@ def emit_split_cost_events(
     """Drain the active cost accumulator, when it holds any spend, into one worker event for
     each part of the work it paid for (`parts_of`), marked `split` when there are several:
     `estimated`, or `estimated_unpriced` when a call had no price, since that call is
-    counted on one part alone. Parts that cannot be worked out leave the bill to `whole`,
-    and so do the lightest past `_MAX_PARTS`.
+    counted on one part alone. No parts, or parts that cannot be worked out, leave the
+    bill to `whole`, and so do the lightest past `_MAX_PARTS`.
     Fail-quiet, as `emit_worker_cost_event_for`."""
     try:
         from server.observability import cost_accumulator
@@ -345,7 +345,7 @@ def emit_split_cost_events(
         if snap is None or not spent(snap):
             return
         try:
-            shares = split_by_tokens(snap, _heaviest(parts_of(), whole))
+            shares = split_by_tokens(snap, _heaviest(parts_of() or [whole], whole))
             args = {}
         except Exception:
             log.warning("cost split failed for %s", operation, exc_info=True)
