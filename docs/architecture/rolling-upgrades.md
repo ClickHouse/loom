@@ -16548,8 +16548,27 @@ in ClickHouse as before.
      that the stored entities are at N's version while both builds answer
      `insights.query`.
 
-718. **A person erasure reads an included mirror by every stored version**
-     (`369_speaker_mirror_versions_gate.sql`, no statement;
+718. **Registration facts** (`loom.code_registrations`, `369_code_registrations.sql`): N-1
+     neither reads nor writes the table (rule 1). A file N-1 indexes keeps the facts of
+     its earlier content, and one it deletes or renames keeps them at a path that is gone.
+     The `file` row of a path names the blob its facts were read from, so a reader takes a
+     path's rows only when that blob is the one in `code_files`. N's ingest pass looks
+     once in 24 hours for files whose `file` row names another blob and reads them again,
+     and tombstones the rows of paths without a live `code_files` row that are older than
+     an hour. So a rollback needs no step, and after the next upgrade the rows are right
+     within a day. `facts_version` states the rules a file was read under, 0 when its
+     facts could not be read: a build takes its own version or a higher one as read, and
+     reads a lower one again. When N and N-1 both write the table and N raised the
+     version, N-1 leaves N's rows alone, a file N-1 indexes gets N-1's version, and
+     N's next look reads it again. An erasure or a repository retire that N-1 runs purges
+     the table too: `code_index.purge` reads the code tables from `system.columns` at run
+     time. `tests/unit/test_registrations_ingest.py` checks the version rule,
+     `tests/unit/test_code_tombstone_file.py` the delete step and
+     `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
+     gate does not check this rule.
+
+719. **A person erasure reads an included mirror by every stored version**
+     (`370_speaker_mirror_versions_gate.sql`, no statement;
      `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
      N's saga reads every document any stored version of which names the person by email,
      Slack id or upstream id, not only those whose head does. It records `erased` one
@@ -16560,7 +16579,7 @@ in ClickHouse as before.
      below a head edited or deleted since the preview, and its census counts none of
      them. So N's confirmation that includes a mirror line answers 503 `OVERLOADED`,
      reason `rollout_incomplete`, until `machines.fleet_at` says every live replica runs
-     migration 369, which implies 327 (rule 607), erasing nothing; and N stores such a
+     migration 370, which implies 327 (rule 607), erasing nothing; and N stores such a
      scope with `mirror_versions: true`, a top-level key N-1's parser refuses, as it
      refuses any key it does not know (rule 695). An N-1 replica that resumes a saga N
      started fails it before any step, having erased nothing more, and N-1's
@@ -16574,7 +16593,7 @@ in ClickHouse as before.
      such a saga, it purges the documents N recorded `erased` there but leaves them out
      of the mirror line's count, which a platform admin alone reads. The fence form of a
      speaker saga is unchanged, so N-1's fences hold N's sagas as before. A saga a build
-     before 369 completed with a mirror included may have left such versions: once N
+     before 370 completed with a mirror included may have left such versions: once N
      serves alone, `loom erasure-re-verify --completed-since <time> --resume` counts them
      and runs the steps that own them again.
      `tests/unit/test_speaker_prepare_refusals.py`, `tests/unit/test_speaker_scope.py`

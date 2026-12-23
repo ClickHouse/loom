@@ -631,6 +631,120 @@ export async function liveRevision(
   return d.found ? liveOf(d) : null;
 }
 
+// ===== A document's links =====
+
+export type LinkDirection = "both" | "out" | "in";
+
+/** `knowledge.get`'s `links`: which of the document's links its `graph` holds. A field left
+ *  out takes the server's default, so `{}` reads what a fetch naming no option reads. */
+export interface LinksRequest {
+  /** Relation names to follow; unset follows every relation. */
+  relations?: string[];
+  /** Unset: both. */
+  direction?: LinkDirection;
+  /** Unset: strong links only; `all` adds the leads. */
+  authority?: "strong" | "all";
+  /** Hops to walk; unset: 1. */
+  depth?: number;
+}
+
+/** A linked item, listed once however many links reach it. */
+export interface LinkNode {
+  /** Its address: `knowledge.get` with `namespace` and this source URI reads it. */
+  address: string;
+  /** "" for an entity. */
+  title: string;
+  kind: string;
+  /** The namespace to read it in; "" for an entity. */
+  namespace: string;
+  /** `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
+   *  entity no item stands for. */
+  state: "live" | "revised" | "gone" | "unresolved";
+  /** Hops from the document read: 0 for the document itself. */
+  hop: number;
+  /** The address a link named, when the item has moved from it since. */
+  moved_from?: string;
+  /** More links than a walk expands: listed, not walked through. */
+  hub?: boolean;
+  /** Its links the reader may read, counted up to a bound (`degree_bounded`). */
+  degree?: number;
+  degree_bounded?: boolean;
+  truncated?: boolean;
+  /** Why its links were not all served. The server counts the links a cut leaves only
+   *  for a read that sends `limit`, which the dashboard never sends. */
+  cut?: { reason: "limit" | "hub"; next: NextCall };
+}
+
+/** One logical link, read from the node nearer the document: `relation` and `direction`
+ *  are as that node reads them. */
+export interface LinkEdge {
+  from: string;
+  to: string;
+  relation: string;
+  direction: "out" | "in";
+  /** `lead`: worth following, though no trusted rule stated it. */
+  authority: "strong" | "lead";
+  basis: string;
+  asserters: string[];
+  attributes: Record<string, string>;
+  validity: { from?: string; to?: string };
+  hop: number;
+}
+
+export interface LinkGraph {
+  nodes: LinkNode[];
+  edges: LinkEdge[];
+  truncated: boolean;
+  /** `nodes`: past the server's node cap; `reply_budget`: past the reply's size. */
+  cut?: { reason: "nodes" | "reply_budget"; next: NextCall };
+}
+
+/** A request option the server served otherwise than sent, and the setting that bounded it. */
+export interface AppliedOption {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+}
+
+/** A links read: `graph` is null when the answer carried none (a missing document, or a
+ *  server that names `links` in `ignored`). */
+export interface DocumentLinks {
+  found: boolean;
+  graph: LinkGraph | null;
+  ignored: string[];
+  applied: AppliedOption[];
+}
+
+type LinksAnswer = Pick<KnowledgeDocument, "found" | "ignored_args"> & {
+  graph?: LinkGraph | null;
+  applied?: AppliedOption[];
+};
+
+/** One `knowledge.get` of a document's links, its first line alone of text. */
+async function readLinks(body: Record<string, unknown>, signal?: AbortSignal): Promise<DocumentLinks> {
+  const a = await post<LinksAnswer>("/v1/knowledge.get", { ...body, lines: { start: 1, end: 1 } }, signal);
+  return { found: a.found, graph: a.graph ?? null, ignored: a.ignored_args ?? [], applied: a.applied ?? [] };
+}
+
+/** The links of the document at `sourceUri`, as `links` asks. */
+export function documentLinks(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  links: LinksRequest,
+  signal?: AbortSignal,
+): Promise<DocumentLinks> {
+  return readLinks({ org: id.org, namespace: id.namespace, source_uri: sourceUri, links }, signal);
+}
+
+/** The page a cut's `next` serves, called with its arguments as given: they name the item
+ *  and the links fields its cursor is bound to. Every cut of a graph reads on with
+ *  `knowledge.get`. */
+export function moreLinks(org: string, next: NextCall, signal?: AbortSignal): Promise<DocumentLinks> {
+  return readLinks({ ...next.arguments, org }, signal);
+}
+
 /** Edit doc-level metadata (title / description / tags) without
  *  re-chunking or re-embedding the body unless `reindex` is set. Without
  *  it, cheap (single doc-row insert). Returns the post-update state so the

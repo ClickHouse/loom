@@ -583,8 +583,9 @@ def test_a_nested_objects_unknown_keys_are_listed_whole_or_left_out(
 @pytest.mark.parametrize("names", ["empty", "lone-surrogate", "long", "many"])
 def test_every_op_refuses_names_that_cannot_be_listed(names: str) -> None:
     """Fails, naming the op, when an op's input keeps or forbids extra keys, so its
-    unread names are not the ones this bound reads: decide then how that op's names are
-    bounded."""
+    unread names are not the ones this bound reads. An op's input does neither: every
+    client adds `consumer` or identity fields to an op's body, which an input that
+    forbids extra keys refuses. A route's body or a nested model may be a `ClosedModel`."""
     served = [
         op.name
         for op in ALL_OPERATIONS
