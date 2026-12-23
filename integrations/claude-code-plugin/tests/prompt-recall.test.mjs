@@ -14,6 +14,7 @@ import {
   cutRecord,
   DEFAULT_MAX_CHARS,
   heldCommits,
+  leadFor,
   leftToFileHook,
   loadRecallKey,
   MEMORY_SECTIONS,
@@ -968,6 +969,18 @@ test("a marked record given whole is whole, and its part of the legend stays onl
   assert.deepEqual(recalled(text), [legend(REPLACED_PART), ...marked, own]);
   assert.deepEqual(whole, ["memory:ns/env", "memory:ns/label"]);
   assert.deepEqual(recalled(renderRecall(pack, ["memory:ns/env", "memory:ns/label"]).text), [own]);
+});
+
+test("the words of the replaced-decision sentence in a record's own text keep no part of the legend", () => {
+  const lead = [legend(REPLACED_PART)];
+  const kept = (text) => leadFor(lead, [`- [memory:ns/env by=dana] ${text}`], new Set());
+  const own = "We met; a decision about Redis is still open.";
+  // Whatever the server says before it, the sentence counts only where the record's text would start.
+  for (const before of ["", "(undecided) ", "(its code changed since it was written: check before relying on it) "]) {
+    assert.deepEqual(kept(`${before}${REPLACED}${JSON.stringify(own)}`), lead, before);
+    for (const text of [own, JSON.stringify(own), JSON.stringify(`${REPLACED}${own}`)])
+      assert.deepEqual(kept(`${before}${text}`), [], `${before}${text}`);
+  }
 });
 
 test("a marked record cut to 300 characters keeps the lead and text of the note", () => {

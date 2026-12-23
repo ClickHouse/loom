@@ -528,8 +528,9 @@ const EXPLAINED = {
   "offset=": / offset=/,
   // A kept decision whose document was removed: a bracket label.
   "source_gone=": / source_gone=true\b/,
-  // The sentence that names a replaced decision before the text (REPLACED_LEAD).
-  "a decision about": /; a decision about /,
+  // The sentence that names a replaced decision before the text: words that a record's own
+  // text can hold too, so it is read only where the server prints it.
+  "a decision about": { test: namesReplaced },
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
 const WHOLE_LINE_WORDS = new Set([
@@ -725,6 +726,13 @@ export function textAt(line) {
   for (const lead of [CODE_NOTE, LABEL_LEAD, REPLACED_LEAD, CODE_NOTE])
     at += lead.exec(line.slice(at))?.[0].length ?? 0;
   return at;
+}
+
+/** Whether the server says before the text of the record in `line` that it names something a
+ *  replaced decision was about (REPLACED_LEAD). */
+function namesReplaced(line) {
+  const said = line.replace(LABELS, "").trimStart().replace(CODE_NOTE, "").replace(LABEL_LEAD, "");
+  return REPLACED_LEAD.test(said);
 }
 
 // What the server ends a record's line with after its text and the mark serverRest reads: a
