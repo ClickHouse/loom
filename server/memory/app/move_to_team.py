@@ -113,7 +113,7 @@ async def _first_served(
 
 async def _moved_before(to: PrivateReach, memory_key: str) -> MemoryMoveToTeamOutput:
     """The answer of a move sent again: the memory a retired note names, while the team is
-    served it or, for one stored as a duplicate, the memory it restates."""
+    served it or it is live as a duplicate of another."""
     dead = await private_notes.heads(to.org, to.home, [memory_key], team=to.team, dead=True)
     ids = [str(r["duplicate_of"]) for r in dead if r["expire_reason"] == MOVED]
     held = await _first_served(to.org, to.team, ids, LIVE_STATUSES)
@@ -263,25 +263,23 @@ async def _move(
     org, team = row["org"], row["namespace"]
     if head is not None:
         row["version"] = version_over(head, row["version"])
-        if head.tombstoned_at is None:  # the new row holds no lock
+        if head.tombstoned_at is None:  # another memory takes its place, without its lock
             hidden = await label_scope.hides(org, team, head)
-            lock.assert_unlocked(head, "value", op=OP, hidden=hidden)
+            lock.assert_unlocked(head, "delete", op=OP, hidden=hidden)
     policy = await refuse_blacklisted(org, team, row["value"])
     config = start_write_config(org, team, row["memory_type"], row["memory_key"])
     verdict, document, held = await _judged(row, note, config)
     if held is not None:
         return await _retire(note, held)
-    documents = [document] if document else []
     tombstone = _tombstone(note, row["memory_id"])
 
     async def then() -> None:
-        steps: list[Awaitable[Any]] = [
-            _clear_note(note, tombstone, row),
-            _publish_row(row, verdict, documents, (await config).policy),
-        ]
-        if documents and row["status"] != "duplicate":  # its canonical answers for it
-            value = SimpleNamespace(**{**row, "value": note.value})
-            steps.append(set_chunks.write_set_chunks_fail_open(value, head=row))
+        steps: list[Awaitable[Any]] = [_clear_note(note, tombstone, row)]
+        if document:  # no search returns a row without one, so it retires no other of its key
+            steps.append(_publish_row(row, verdict, document, (await config).policy))
+            if row["status"] != "duplicate":  # its canonical answers for it
+                value = SimpleNamespace(**{**row, "value": note.value})
+                steps.append(set_chunks.write_set_chunks_fail_open(value, head=row))
         try:
             await after_write.await_followups(steps)
         finally:
@@ -299,20 +297,20 @@ async def _move(
         [head, note],
         then,
         policy=policy,
-        documented=[bool(documents), False],
-        documents=documents,
+        documented=[bool(document), False],
+        documents=[document] if document else [],
     )
     return MemoryMoveToTeamOutput(moved=True, version=row["version"], memory_key=row["memory_key"])
 
 
 async def _publish_row(
-    row: dict[str, Any], verdict: Any, documents: list[dict[str, Any]], policy: str | None
+    row: dict[str, Any], verdict: Any, document: dict[str, Any], policy: str | None
 ) -> None:
     """The team's memory made findable, the peers its verdict names marked, and under
     `newest_wins` the team's older rows of its key retired, as after a memory.set."""
     ch = get_client()
     org, team, agent = row["org"], row["namespace"], row["agent"]
-    await _index(row, documents, ch=ch)
+    await _index(row, document, ch=ch)
     follows: list[Follow] = []
     try:
         await land_verdict(row, verdict, ch, follows)
@@ -373,14 +371,14 @@ async def _announce(note: MemoryRow, tombstone: dict[str, Any], *written: dict[s
         note_webhook_shape()
 
 
-async def _index(row: dict[str, Any], documents: list[dict[str, Any]], *, ch: Any) -> None:
+async def _index(row: dict[str, Any], document: dict[str, Any], *, ch: Any) -> None:
     """The search document of the team's memory, which under the Postgres authority its
     commit holds. A failed write leaves it to the embedding worker."""
-    if pg.enabled() or not documents:
+    if pg.enabled():
         return
     try:
-        await memory_repo.insert_embedding_rows(documents, ch=ch)
-        after_write.index_late_rows(documents, ch=ch)
+        await memory_repo.insert_embedding_rows([document], ch=ch)
+        after_write.index_late_rows([document], ch=ch)
     except Exception as e:  # noqa: BLE001 — the note has moved; the worker embeds the row
         log.warning("search document of a moved note not written: %s", error_summary(e))
         await queue_written([row], ch=ch)

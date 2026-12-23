@@ -732,15 +732,16 @@ async def test_a_refused_move_changes_nothing(team: _Team) -> None:
     assert named[0]["n"] == 0
 
 
-async def test_a_lock_on_a_rejected_memory_refuses_the_move(team: _Team) -> None:
+@pytest.mark.parametrize("mode", ["read_only", "no_delete"])
+async def test_a_lock_on_a_rejected_memory_refuses_the_move(team: _Team, mode: str) -> None:
     """The move would write over the memory and drop a lock that only an admin lifts."""
     at = {"agent": "helper", "memory_key": KEY}
     await team.ok("bob", "memory.set", **_note(private=False, value="Tabs"))
     await team.turn(TEAM, KEY, agent="helper", status="rejected")
-    assert (await team.ok("bob", "memory.lock", **at, reason="settled"))["locked"]
+    assert (await team.ok("bob", "memory.lock", **at, mode=mode, reason="settled"))["locked"]
     await team.note()
     await team.refused("ann", "memory.move_to_team", 423, "LOCKED", memory_key=KEY)
-    assert (await team.head(TEAM)).lock_mode == "read_only"
+    assert (await team.head(TEAM)).lock_mode == mode
     assert (await team.head(HOME)).tombstoned_at is None
 
 
@@ -753,6 +754,17 @@ async def test_a_move_retires_the_older_rows_of_its_key_under_newest_wins(team: 
     row, older = await team.head(TEAM), await team.head(TEAM, agent="b", session="s1")
     assert (row.status, older.status) == ("active", "superseded")
     assert older.superseded_by == row.memory_id
+
+
+async def test_a_note_no_search_returns_retires_no_row_of_its_key(team: _Team) -> None:
+    """Behind a `high` note the team's search would lose the fact."""
+    await team.newest_wins()
+    theirs = _note(private=False, agent="b", value="Tabs", session_id="s1")
+    await team.ok("bob", "memory.set", **theirs)
+    await team.note(sensitivity="high")
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    row, older = await team.head(TEAM), await team.head(TEAM, agent="b", session="s1")
+    assert (row.sensitivity, row.status, older.status) == ("high", "active", "active")
 
 
 async def test_a_note_older_than_the_teams_fact_does_not_retire_it(team: _Team) -> None:
