@@ -631,6 +631,10 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
+`expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
+as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
+with a `coding` or `tasks` part does not list it; a call that sends it is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,

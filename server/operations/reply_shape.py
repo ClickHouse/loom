@@ -42,6 +42,12 @@ ResumeHook = Callable[[Mapping[str, Any], Any, int], NextCall | None]
 # The call replayed with the `ReplyResume` fields: the transport serves the answer from
 # the position they name and names the next position in `cut.next`.
 OFFSET: Final = "offset"
+# (the call's arguments, an item as sent, a continuation rendered for the connection or
+# None when it cannot reach it) -> the item with less of what it carries beside its own
+# fields, or None when it carries none: called again on what it returned, it sheds more.
+ShedHook = Callable[
+    [Mapping[str, Any], Any, Callable[[NextCall], dict[str, Any] | None]], Any | None
+]
 # The fields of an item a cut may clip: its text, never an address, a key or a reference,
 # which a clipped item must still carry whole.
 TEXT_FIELDS: Final = ("content", "content_excerpt", "value", "text", "body", "description")
@@ -103,6 +109,10 @@ class ReplyShape:
     # `cut.next_live`, never in `cut.next`. Last in `paths`, so a cut that leaves out a
     # stored item has left out every live one.
     live_paths: tuple[str, ...] = ()
+    # items: what an item carries beside its own fields (a search hit's linked items),
+    # which a reply over its budget leaves out a step at a time, each step from the last
+    # item first, before it drops or clips any item; a reply that then fits is not cut.
+    shed: ShedHook | None = None
 
     def lead_of(self, payload: Mapping[str, Any]) -> str | None:
         """The field of `payload` that leads: the first of `lead` that holds text there;

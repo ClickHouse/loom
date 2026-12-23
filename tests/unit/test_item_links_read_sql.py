@@ -178,9 +178,9 @@ async def test_an_item_is_linked_by_the_aliases_it_asserts_for_itself(tmp_path: 
         ],
     )
 
-    got = await store.owned_alias_addresses(ORG, "pub", SEED, [SEED], ch=ch)
+    got = await store.owned_alias_addresses(ORG, {("pub", SEED): [SEED]}, ch=ch)
 
-    assert got == ["kb://old/seed.md"]
+    assert got == {("pub", SEED): ["kb://old/seed.md"]}
 
 
 async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:
@@ -251,7 +251,7 @@ async def test_each_read_prunes_by_its_key_and_a_page_starts_at_its_position(
 
     for statement in (
         lambda c: store.alias_rows(ORG, [key(ORG, "kb://old/seed.md")], ["pub"], ch=c),
-        lambda c: store.owned_alias_addresses(ORG, "pub", SEED, [SEED], ch=c),
+        lambda c: store.owned_alias_addresses(ORG, {("pub", SEED): [SEED]}, ch=c),
     ):
         rec = RecordingCH(strict=False)
         await statement(rec)
@@ -265,3 +265,41 @@ async def test_each_read_prunes_by_its_key_and_a_page_starts_at_its_position(
             else ("loom.address_alias_owners", ("org", "namespace", "owner_uri"))
         )
         assert_key_read(reads, table, prefix)
+
+
+async def test_owned_alias_addresses_reads_every_item_in_one_statement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    await insert(
+        ch,
+        "loom.address_aliases",
+        [
+            item_link_rows.alias(SEED, "kb/seed", SEED),
+            item_link_rows.alias(SEED, "kb/seed-2", SEED),
+            item_link_rows.alias(SEED, "kb/old-seed", SEED, version=1),
+            item_link_rows.alias(SEED, "kb/old-seed", SEED, version=2, removed=True),
+            item_link_rows.alias(SEED, "kb/for-b", "kb://docs/b.md"),  # names another item
+            item_link_rows.alias(SEED, "kb/team-seed", SEED, ns="team"),
+            item_link_rows.alias("kb://docs/b.md", "kb/b", "kb://docs/b.md"),
+            item_link_rows.alias("kb://docs/c.md", "kb/c", "kb://docs/c.md"),  # not asked
+        ],
+    )
+    owners = {
+        ("pub", SEED): [SEED],
+        ("team", SEED): [SEED],
+        ("pub", "kb://docs/b.md"): ["kb://docs/b.md"],
+    }
+
+    got = await store.owned_alias_addresses(ORG, owners, ch=ch)
+
+    assert {k: sorted(v) for k, v in got.items()} == {
+        ("pub", SEED): ["kb/seed", "kb/seed-2"],
+        ("team", SEED): ["kb/team-seed"],
+        ("pub", "kb://docs/b.md"): ["kb/b"],
+    }
+    # The bound is each item's, not the statement's, and takes its first in key order.
+    monkeypatch.setattr(store, "ALIASES_READ_MAX", 1)
+    bounded = await store.owned_alias_addresses(ORG, owners, ch=ch)
+    assert bounded == {k: [min(v, key=lambda a: key(ORG, a))] for k, v in got.items()}
+    assert await store.owned_alias_addresses(ORG, {}, ch=ch) == {}

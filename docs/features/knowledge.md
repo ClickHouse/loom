@@ -6170,6 +6170,57 @@ links and name `links` in `ignored_args`; a call with `items` still serves its i
 `links` in `ignored_args`, and the SDKs raise their not-applied error. A deleted document
 answers no `graph`.
 
+### Expanding hits with links
+
+`knowledge.search` and `search.query` take `expand.links`: once the answer's hits are
+ranked, trimmed and cut, each knowledge hit carries under `linked` the links of its
+document you may read, each with the item at its other end.
+
+```bash
+loom call search.query query="rotate the signing key" expand.links.authority=all
+loom call knowledge.search query="rotate the signing key" expand.links.relations=fixes
+```
+
+`expand.links` takes `relations` and `authority` as `links` does, and `limit`, the
+linked items per hit, 1 to 100. `knowledge_links_expand_max` (10 by default) serves an
+unset `limit` and caps a larger one, which `applied` names; the setting at 0 turns
+expansion off. Each hit reads as `knowledge.get` on it does, in the namespace the hit
+is shown in: that namespace's relations resolve `relations`, and a hit whose namespace
+does not register one of them carries no linked item. A name that neither the
+addressed namespace nor any namespace of your fan-out registers is refused before the
+search runs (422, `relation_unknown`), whichever hits rank; when those registries
+cannot be read, nothing is refused, the search runs and the leg below is
+`unavailable`. Each entry of `linked` holds an `edge` and a `node`, in the order
+`knowledge.get` with the same `relations` and `authority` serves them: strong first,
+then newest first. For a document with at most `knowledge_links_hub_degree` links,
+each is exactly as that fetch serves it.
+
+A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
+yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of
+the document. A document with more links than one read page
+(`knowledge_links_hub_degree`) is cut without `remaining`. A hit with no link you may
+read carries neither field.
+
+The expansion changes no hit: it moves, adds and drops none, and leaves every score,
+cut and count as the search ranked them. A link you cannot read is left out before
+anything is counted, as in `knowledge.get`. The answer's coverage has a leg of its own,
+`links_expand`, whose `hits` counts the hits the expansion gave linked items. The
+expansion runs within what is left of the search's latency budget; past it the leg is
+`cut_off` (`deadline`) and no hit is expanded. When the expansion fails, the hits come
+as ranked, unexpanded, and the leg is `unavailable`. A search with `known_as_of`
+(`search.query`: with `as_of` or `known_as_of`) refuses `expand`: links are read as
+they stand now. A server a release behind names `expand` in `ignored_args`.
+
+Under a reply budget (`reply_chars`, or `mcp_reply_max_chars` over MCP), the linked
+items are the first thing a cut gives up: before any hit is dropped or clipped, hits
+lose their `linked`, the last hit first. Such a hit carries `linked_cut` with reason
+`reply_budget`, the links it held counted in `remaining`, and the `knowledge.get` that
+reads them in `next`; when the reply still does not fit, the hits lose that
+`linked_cut` too. A reply that then fits is not cut. The `links_expand` leg counts the
+hits as the expansion served them, before the budget: a hit that lost its `linked_cut`
+carries no trace of its links and is still counted there, and `knowledge.get` with
+`links` on it reads them.
+
 ### Hidden text
 
 A file can hold text its reader never sees: a Word run set hidden, white text on a white

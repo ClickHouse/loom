@@ -833,6 +833,63 @@ field that selects links. A rank 0 or 1 position re-reads the block, sorts it an
 what follows; a rank 2 position reads by key range past its link. A position always
 names a whole link, so a page never splits one link's asserters.
 
+### Expanding search hits
+
+`search.query` and `knowledge.search` with `expand.links` add each knowledge hit's links
+under `linked` once the answer is ranked, trimmed and cut
+([expanding hits with links](../features/knowledge.md#expanding-hits-with-links)).
+`server/knowledge/app/links_expand.py` runs it last in each handler and builds the
+coverage leg `links_expand`; `item_links_read.expand` reads the links.
+
+- **Where each hit is stored.** A `knowledge.search` hit of a mirrored copy knows the
+  copy's mirror and suffixed address. Any other hit shows only its namespace and
+  address, and its item is the first of the namespace's own document, its readable
+  shadow's and each admitted source's copy that has a live head the reader may read,
+  the order `knowledge.get` of that address reads them in. A known copy is checked as
+  well, so every seed is an item the reader may read, whatever the search served at
+  its address. A hit stored nowhere carries nothing.
+- **Each hit as its own fetch.** A hit reads as `knowledge.get` on it does, in the
+  namespace it is shown in: that namespace's relation registry resolves `relations` and
+  renders each edge (`following`). A hit whose namespace lacks one of the names carries
+  nothing, as the fetch there refuses it. A name that neither the addressed namespace
+  nor any namespace of the caller's fan-out registers is refused before the search
+  reads anything (`prepare`, the registries read at once), so the refusal does not turn
+  on which hits ranked. When a registry read fails, `prepare` refuses nothing and keeps
+  the error, the search runs, and the leg is `unavailable` with no hit expanded. A
+  node's state is read over every link the read gathered to it, as the fetch's page
+  holds them.
+- **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
+  namespace added. `seed_keys` reads the owned aliases of every hit in one statement,
+  and `node_links` reads the ends of every hit in one paged end read, a hit's own rows
+  trusted because its item passed the reader's check. Two items of one address share
+  their keys, and the read gives each row to one seed, so items that share a key, or
+  whose namespaces read other relation pairs, read in separate batches (`_disjoint`).
+  `want` is `max(limit, knowledge_links_hub_degree)`: an item with at most that many
+  links reads all of them and serves the first `limit` in the order `knowledge.get`
+  serves, and a busier item is cut without `remaining`.
+- **Bounded work.** The reads run within what is left of the op's latency budget; past
+  it the leg is `cut_off` with `deadline` and no hit is expanded, so the outcome names
+  no hit. As in `knowledge.get`, no cap bounds the pages a read makes. Rows the reader
+  may not read fill no seed, so only an item whose rows are mostly out of reach reads
+  past its first page, and a cap on pages would answer differently for just those
+  items, telling the reader that rows it cannot read exist. A deadline cut follows the
+  load as much as the rows read, as the fetch's own time does.
+- **Private work.** The scope's source plan may be the first read to mark the request
+  mirrored, so the reads after it, and the note of a failure, run as private work
+  once the request is marked (logs reduced to codes, no instrumentation).
+- **Nothing else moves.** The expansion sets `linked` and `linked_cut` on the hits the
+  answer already holds and reads nothing else of them. It runs outside the answer's
+  coverage tally, so a copy its reads leave out counts nowhere. It fails alone: the
+  error is caught, the hits stay as ranked, and the leg is `unavailable` with the
+  error's code. Under a reply budget both ops' `ReplyShape.shed` (`shed_linked`) gives
+  the linked items up before the transport drops or clips any hit, a step at a time
+  from the last hit: first `linked`, the hit keeping a `linked_cut` with reason
+  `reply_budget` and the fetch that reads them, then that cut, which leaves the hit as a
+  search without `expand` serves it. The fit does not rewrite the leg, whose `hits`
+  counts the hits as expanded: a budgeted reply with `expand` keeps the hits,
+  `truncated` and `cut` of the same reply without it, and a hit left with neither field
+  is still counted.
+
 ## Erasure
 
 The census lists all eight tables, so the residue check reads each one
@@ -941,8 +998,11 @@ the set its writer owns, and a privacy purge of the address removes every row it
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`, `seed_keys`,
-  `resolve`, `visible`, `node_links`, `neighbours`, `read_links`.
-- `server/knowledge/api/models_links.py`: `LinksRequest` and the `graph` models.
+  `resolve`, `visible`, `node_links`, `neighbours`, `read_links`, `expand`.
+- `server/knowledge/app/links_expand.py`: `prepare`, `following`, `decorate` and
+  `shed_linked`, a search's `expand.links`.
+- `server/knowledge/api/models_links.py`: `LinksRequest`, `ExpandRequest`, the `graph`
+  models and `LinkedItem`.
 - `server/erasure/store/steps_item_links.py`: the namespace and user erasure steps.
 - `schemas/migrations/317_item_links.sql`: the tables and their views.
 - `schemas/migrations/324_item_link_writers.sql`: the link writers' marker.

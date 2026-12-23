@@ -23,7 +23,9 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   overflows is cut in it, and one where it leaves no room for the first item, clipped or
   whole, serves it alone, each with every item left out. A list the shape pairs with an
   item list (`ReplyShape.paired`) keeps one entry per item: it is cut to the kept prefix,
-  and a continuation skips past its entries with the items they ride beside.
+  and a continuation skips past its entries with the items they ride beside. Before it
+  cuts, it leaves out what its items carry beside their own fields (`ReplyShape.shed`),
+  a step at a time from the last item, and sends a reply that then fits uncut.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -716,6 +718,11 @@ async def fit_reply(
     )
     if shape.kind == "whole":
         raise fit.refuse(size)
+    if shape.shed is not None:
+        shed = _shed_fit(fit, size)
+        if isinstance(shed, Fitted):
+            return shed
+        fit = shed
     try:
         return await _cut(fit)
     except ReplyBudgetTooSmallError as refused:
@@ -729,6 +736,47 @@ async def fit_reply(
             return await _cut(dataclasses.replace(fit, plain=True))
         except ReplyBudgetTooSmallError:
             raise refused from None
+
+
+def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
+    """`fit`'s reply, `size` characters as measured whole, with what its items carry beside
+    their own fields left out (`ReplyShape.shed`): as much as its items measure it over by,
+    then, when the whole reply still measures over, all of it. A reply that then fits is
+    served uncut; else the fit of the reply as shed, under the arguments already dumped.
+    A reply whose items carry nothing to shed is left to the cut after one pass."""
+    shed: dict[str, Any] | None = None
+    for over in (size - fit.chars, None):
+        shed = _shed(fit, over)
+        if shed is None:
+            return fit
+        if fit.measure.whole(shed) <= fit.chars:
+            return _served(shed, fit.shape, fit.offset)
+    return dataclasses.replace(fit, payload=shed, arguments=fit.args)
+
+
+def _shed(fit: _Fit, over: int | None) -> dict[str, Any] | None:
+    """The reply with what its items carry beside their own fields left out
+    (`ReplyShape.shed`) while it is `over` its budget by that many characters as its
+    items measure, or wholly when `over` is None: each pass over the items, the last in
+    serve order first, sheds one step of each, until a pass sheds nothing. None when no
+    item sheds anything."""
+    shed = fit.shape.shed
+    assert shed is not None
+    lists = {path: list(items) for path, items in lists_at(fit.payload, fit.shape.paths)}
+    shedding, shed_any = True, False
+    while shedding and (over is None or over > 0):
+        shedding = False
+        for path, items in reversed(lists.items()):
+            for i in reversed(range(len(items))):
+                if over is not None and over <= 0:
+                    break
+                lean = shed(fit.args, items[i], fit.render)
+                if lean is None:
+                    continue
+                if over is not None:
+                    over -= fit.measure.entry(path, items[i]) - fit.measure.entry(path, lean)
+                items[i], shedding, shed_any = lean, True, True
+    return with_values(fit.payload, lists) if shed_any else None
 
 
 def _with_arguments(args: Arguments, pinned: Mapping[str, Any]) -> Arguments:

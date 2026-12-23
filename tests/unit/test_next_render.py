@@ -101,14 +101,15 @@ def test_an_unknown_op_renders_nothing() -> None:
 
 def test_continuations_sit_where_the_output_models_declare_them() -> None:
     """Fails when an op whose output model types a field as a `NextCall` (a document hit's
-    `next`, a cut's `next` and `next_live`, a document page's cut, a catalogue page's
-    `next`, the memory section's cut, a live call's cut, a source page's `next`, each
-    item's cut of a read of several documents) is not
-    rendered there, when `loom_search`'s knowledge section, whose answer is a
-    `knowledge.search` answer, is not, when its memory hits' typed dict is not walked to a
-    decision quote's `next`, when a catalogue hit's `next` is not, or when an answer that
+    `next` and its linked items' cuts, a cut's `next` and `next_live`, a document page's
+    cut, a catalogue page's `next`, the memory section's cut, a live call's cut, a source
+    page's `next`, each item's cut of a read of several documents) is not rendered there,
+    when `loom_search`'s knowledge section, whose answer is a `knowledge.search` answer, is
+    not, when its memory hits' typed dict is not walked to a decision quote's `next` and a
+    linked item's cut, when a catalogue hit's `next` is not, or when an answer that
     declares none (a task's, a write's) is walked at all."""
-    hit = {"results": {"next": {}}}
+    linked = {"linked": {"node": {"cut": {"next": {}}}}, "linked_cut": {"next": {}}}
+    hit = {"results": {"next": {}, **linked}}
     cut = {"cut": {"next": {}, "next_live": {}}}
     assert continuation_places("knowledge.search") == hit
     assert continuation_places("knowledge.get") == {**cut, "items": cut}
@@ -116,7 +117,10 @@ def test_continuations_sit_where_the_output_models_declare_them() -> None:
     assert continuation_places("live.query") == {**cut, "calls": cut}
     assert continuation_places("knowledge.source.list_org") == {**cut, "next": {}}
     assert continuation_places("search.query") == {
-        "memory": {"results": {"quote": {"next": {}}}, "cut": {"next": {}, "next_live": {}}},
+        "memory": {
+            "results": {"quote": {"next": {}}, **linked},
+            "cut": {"next": {}, "next_live": {}},
+        },
         "knowledge": hit,
         "catalog": hit,
     }

@@ -138,6 +138,7 @@ that answered, and their matches stay.
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
+| `expand`           | `{"links": {}}` adds each knowledge hit's readable links under `linked`, `relations` and `limit` choosing which; the ranking is unchanged ([linked items](#linked-items)). |
 
 ### Live connected sources
 
@@ -744,8 +745,9 @@ sections that read then: per kind the level of the one that answered it, their g
 and what is today's (the ranking, the vectors and the access check). The text of the
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
-"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions` and
-a `sections` list that names no section answering then are refused beside a time field with
+"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions`,
+`expand` and a `sections` list that names no section answering then are refused beside a
+time field with
 `PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
@@ -781,6 +783,22 @@ knowledge section answered them:
     ]
   }
 }
+```
+
+### Linked items
+
+`expand.links` makes each knowledge hit of `search.query` carry, under `linked`, the
+links of its document you may read and the item at each one's other end, once the
+answer is ranked: no hit moves, and no score, cut or count changes. A hit with more
+links than the limit carries `linked_cut` with the `knowledge.get` that reads the rest,
+and `coverage` holds a `links_expand` leg
+([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
+takes the linked items out before it leaves out any hit of any section. `loom_search`
+lists `expand` on every toolset but those with a `coding` or `tasks` part, whose
+listings sit at their token ceilings; a call that sends it is served there too.
+
+```bash
+loom call search.query query="rotate the signing key" expand.links.limit:=5
 ```
 
 ### A date window

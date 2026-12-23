@@ -937,6 +937,10 @@ def test_listing_budget_chars_over_four():
     # listing and 110 on the atomic one): an agent asks for less of each hit, so more hits
     # fit its reply budget. The coding listing, at its end-state ceiling, and the tasks
     # listing, at its own, leave them out.
+    # `loom_search`'s `expand` with its bounds (78 tokens, 77 on the atomic one), on every
+    # listing here and the atomic one: an agent reads each document hit's links in the
+    # search instead of one fetch per hit.
+    # The coding and tasks listings, at their ceilings, leave it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -968,7 +972,7 @@ def test_listing_budget_chars_over_four():
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_693
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_770
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

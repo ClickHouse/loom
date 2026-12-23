@@ -3,7 +3,7 @@ server/memory/api/models_loom_search.py; the legs and assembly in memory/app/loo
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
@@ -16,10 +16,13 @@ from server.core.read_envelope import (
     UNREAD_REASONS,
     Coverage,
     CoverageView,
+    NextCall,
+    coverage_add_leg,
     finish_coverage,
 )
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
+from server.knowledge.app import links_expand
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS, SearchInput, SearchOutput
@@ -68,7 +71,8 @@ def _page_expired(input: SearchInput) -> SearchOutput:
 async def handle_search(input: SearchInput) -> SearchOutput:
     """The sections for `input.query`, addressed to the namespace the transport
     authorized (`build_plan`), run under one deadline taken from the op's latency budget
-    (`BudgetDeadline`), with the coverage of every section's leg. At another time the
+    (`BudgetDeadline`), with the coverage of every section's leg; with `expand`, each
+    knowledge hit served carries its linked items (`links_expand`). At another time the
     sections that read then answer, and the coverage adds their merged past-time block
     (`_at_a_time`)."""
     _refuse_unsearchable(input)
@@ -113,6 +117,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
         )
         memory_page = found
+    expanding = await links_expand.prepare(input.org, input.namespace, input.expand)
     listed_at = datetime.now(UTC)
     plan = await build_plan(input, parked=memory_page, served=served)
     payload, cov = await search_sections(plan, BudgetDeadline())
@@ -122,6 +127,13 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
+        # Last of all, so no linked item moves, adds or drops a hit.
+        hits = (payload.get("knowledge") or {}).get("results") or []
+        expanded = await links_expand.decorate(
+            input.org, input.namespace, expanding, hits, op="search.query"
+        )
+        if expanded is not None:
+            coverage_add_leg(cov, expanded)
         coverage = _answer_coverage(plan, cov, pasts)
         metrics.record_coverage("search.query", coverage)
         applied = [
@@ -130,6 +142,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             if a is not None
         ]
         applied += payload.pop(SERVED_APPLIED, [])
+        applied += expanding.applied if expanding is not None else ()
         out = SearchOutput.model_validate(
             {
                 **payload,
@@ -235,6 +248,17 @@ async def _listing(
     if cursor is not None:
         await parked.continue_listing(input, knowledge, note)
     return note
+
+
+def shed_hit_links(
+    args: Mapping[str, Any],
+    hit: Any,
+    render: Callable[[NextCall], dict[str, Any] | None],
+) -> Any | None:
+    """search.query's reply budget (`ReplyShape.shed`): a knowledge hit gives up its
+    linked items as `knowledge.search` does (`links_expand.shed_linked`); no other
+    section's hit carries any."""
+    return links_expand.shed_linked(args, hit, render)
 
 
 # The held-back reasons that mean an answer led and the rest was set aside.
