@@ -504,6 +504,48 @@ async def uncovered(
     return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
 
 
+async def deps_unchecked(
+    org: str, code_namespace: str, *, after: str, limit: int, ch: _CHClient | None = None
+) -> list[LinkRow]:
+    """The live links at a definition whose changed callees were never computed, or were
+    dropped by a build without their columns: `limit` of them in path order after the path
+    `after`, and the rest of those on the last path, so that a path resumes the read."""
+    return _links(
+        await (ch or _default_client()).query_all(
+            f"SELECT * {_LIVE} AND org = {{org:String}} AND code_namespace = {{cns:String}} "
+            "AND path > {after:String} AND qualified_name != '' "
+            "AND state IN {located:Array(String)} AND deps_checked_commit = '' "
+            "ORDER BY path LIMIT {lim:UInt32} WITH TIES",
+            params={
+                "org": org,
+                "cns": code_namespace,
+                "after": after,
+                "located": list(code_change.LOCATED),
+                "lim": int(limit),
+            },
+        )
+    )
+
+
+async def write_deps(
+    links: Sequence[tuple[LinkRow, list[ChangedCallee], int]], commit: str
+) -> None:
+    """Each link with its changed callees and how many more there are, computed at `commit`,
+    right above the version read: a write made since wins."""
+    await insert(
+        [
+            link_row(
+                a,
+                follows=a["version"],
+                deps_changed=callees,
+                deps_more=more,
+                deps_checked_commit=commit,
+            )
+            for a, callees, more in links
+        ]
+    )
+
+
 async def stale_fingerprints(
     org: str,
     code_namespace: str,

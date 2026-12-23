@@ -196,6 +196,11 @@ holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgra
 below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
+A read of a Python constant by its bare name and a read of a C or C++ constant have no
+`reads` edge. So a memory about code that reads such a constant does not record that the
+constant changed, as it does for a function the code calls
+([called code that changed](../../architecture/memory-architecture.md#called-code-that-changed)).
+
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
 declares it, and each holds only the members its own file declares. A Swift extension is

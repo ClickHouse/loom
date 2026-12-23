@@ -6,7 +6,7 @@ hash of a symbol.
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from itertools import zip_longest
+from itertools import product, zip_longest
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -1353,6 +1353,38 @@ class SymbolsMixin(CodeRepoBase):
                 {"org": org, "ns": ns, "ids": batch},
             )
             out |= {str(r["path"]) for r in rows if r.get("path")}
+        return out
+
+    async def ids_at_paths(
+        self, org: str, ns: str, paths: list[str], names: list[str], *, members: bool = False
+    ) -> dict[tuple[str, str], list[str]]:
+        """(path, qualified name) -> every symbol id either tier ever stored of the
+        definitions `names` in `paths`; with `members`, of those declared inside them too. No
+        liveness filter: an id holds the signature, and an unchanged caller's edge names the
+        id its callee had before a change of signature."""
+        inside = (
+            """OR arrayExists(n -> startsWith(qualified_name, concat(n, '::'))
+                                OR startsWith(qualified_name, concat(n, '.')),
+                           {names:Array(String)})"""
+            if members
+            else ""
+        )
+        out: dict[tuple[str, str], list[str]] = {}
+        for some, named in product(_batched(paths, 100), _batched(names, 100)):
+            rows = await self._ch.query_all(
+                f"""
+                SELECT DISTINCT path, qualified_name, symbol_id FROM loom.code_symbols
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND path IN {{paths:Array(String)}}
+                  AND (qualified_name IN {{names:Array(String)}} {inside})
+                ORDER BY path, qualified_name, symbol_id
+                LIMIT 5000
+                """,
+                {"org": org, "ns": ns, "paths": some, "names": named},
+            )
+            for r in rows:
+                key = (str(r["path"]), str(r["qualified_name"]))
+                out.setdefault(key, []).append(str(r["symbol_id"]))
         return out
 
     async def symbols_by_signatures(

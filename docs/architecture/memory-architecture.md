@@ -1992,7 +1992,8 @@ went between two commits. Memories' links are one subject of that engine
 (`code_link_recheck.MEMORY_LINKS`): the subject reads and writes `loom.memory_code_links`
 and keeps the engine's cursors under `memory_code_links` and the checked head under
 `memory_links_checked` in `loom.code_index_state`. The pass itself settles pending
-names, re-hashes links after a rules change and runs the policies
+names, re-hashes links after a rules change, records the [called code that
+changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
@@ -2044,6 +2045,46 @@ left due for the revised claim. Under the Postgres authority a revision whose
 publication is pending is linked all the same. The policy step drops the links of a due
 memory that were made from another text than the head ClickHouse holds, and leaves those
 made from the head the authority holds until ClickHouse holds it.
+
+### Called code that changed
+
+Code can stand as it was while a function it calls no longer does what the memory says.
+After the links are at the indexed head, the pass records on each link the functions,
+methods and constants its code calls or reads that changed since the memory was written
+(`server/memory/app/code_link_deps.py`): the five newest in `deps_changed`, each with its
+path, its name, the first commit that changed it and the time of the pass that found it,
+and the number of the others in `deps_more`. `deps_checked_commit` is the head they were
+last written at, `''` on a link they were never computed for.
+
+- **What counts.** One hop, over the calls and `reads` edges the index resolved
+  (confidence 0.8 and over), from and to product code: test paths are left out on both
+  sides. A class calls what its methods call, less its own members. A link to a file calls
+  nothing. A class or another type is not a callee, because its text holds its methods. An
+  edit of comments, whitespace or a docstring's text is no change, and every overload of a
+  name counts as one function. A callee that was deleted or renamed is not recorded: its
+  caller had to change too, and the caller's own state says so. A function called from more
+  than `code_symbol_uses_hub_fan_in` places is not recorded on its callers' memories.
+- **A range.** The pass compares the two ends of each file changed since the head in
+  `memory_deps_checked`, finds the callers of what differs through the edges, and compares
+  each callee with its text at the commit the link was written against
+  (`anchored_commit`). The same text there means a revert, which takes the mark away. A
+  callee marked already keeps its commit and time through further changes. A mark made
+  before somebody said the memory is still true is replaced when the callee changes again;
+  until then it stays stored below the later ones, while the five have room, and shows
+  again when what they said is revoked.
+- **A link never computed** (a new memory's, or one a build without the columns rewrote)
+  is computed whole at the next head: every callee's text at `anchored_commit` against its
+  text at the head, up to 100 links a pass. A change no newer than the last time somebody
+  said the memory is still true is left out. A link whose `anchored_commit` the git mirror
+  does not hold stays uncomputed, which is not the same as unchanged.
+- **Bounds.** The step reads file versions out of the 256 a pass may read of one
+  repository to date changes, after the links' own. A pass that may read no more, or found
+  200 changed callees, writes where it stopped in the cursor `deps/{org}/{code namespace}`
+  (a place in the code, never a memory's), leaves `memory_deps_checked` as it is, and the
+  next pass goes on. A head already computed costs the read of that mark. A range no
+  longer in the history after a force-push is named in the pass outcome under `skipped`,
+  and the next range starts at the new head. A failure of the step is an error of the pass,
+  and the policies still run.
 
 ### Memories made stale by an event
 

@@ -2335,7 +2335,8 @@ class CodeSettings(BaseModel):
     code_graph_stats_unit_risk_budget_s: int = 2400
     # Fan-in at or above which the `uses` block says `skipped: hub` instead of
     # listing sites, and a review brief marks a touched function `hub` and reads its
-    # history after the others'. 0 = never.
+    # history after the others'. A changed function called from more places than this is
+    # not named on the memories linked to its callers. 0 = never.
     code_symbol_uses_hub_fan_in: int = 200
     # --- summary cards --------------------------------------------------------
     # Weekly LLM file/module summary cards (inputs_hash-gated).

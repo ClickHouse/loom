@@ -25,6 +25,7 @@ _AFTER_STANDING = {
 # Those that read the state as stored: the link pass, what plans a rename or lists the
 # links still to make, and a filter of the links made at all.
 _STORED = {
+    "code_link_deps": {"_Dependencies"},
     "code_link_policy": {"_followed", "_revise", "apply_policies"},
     "code_link_recheck": {"_edited", "_write_covered"},
     "code_link_rehash": {"_file_rehashed", "_owes", "_rehashed"},

@@ -16205,7 +16205,9 @@ in ClickHouse as before.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
-       as not computed.
+       as not computed: its link worker computes the changed callees of such a link when
+       the repository's indexed head next moves. N-1's worker computes none, so a
+       repository it rechecks waits for N's.
      - `plugin_version`, `recall_mode` and `recall_arm` of `cost.record_turns`: N-1
        ignores them (rule 12), so a turn it records, one N recorded before included, reads
        `''`. N-1 also drops them, `recall_gate` and `subagents` when it cuts a run's

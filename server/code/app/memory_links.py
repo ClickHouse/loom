@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import batched
@@ -41,6 +42,7 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.state import StateEntry
 from server.code.store.index import CodeRepo
+from server.code.store.index.edges import CALLER_COUNT_IDS_MAX
 from server.code.store.index.files import GLOB_PREFIXES_MAX
 from server.core import governance_journal
 from server.settings import settings
@@ -359,6 +361,59 @@ async def candidates(
         org, namespace, names=names, qualified_names=qualified_names
     )
     return _definitions(rows)
+
+
+async def symbol_ids_at(
+    org: str, namespace: str, paths: list[str], names: list[str], *, members: bool = False
+) -> dict[tuple[str, str], list[str]]:
+    """`SymbolsMixin.ids_at_paths`: (path, qualified name) -> the ids its edges name."""
+    return await CodeRepo().ids_at_paths(org, namespace, paths, names, members=members)
+
+
+# not settings: the call sites read of one symbol, and the symbols one statement reads so
+# that none takes another's room
+SITES_PER_SYMBOL = 200
+_SYMBOLS_PER_READ = 10
+# a name-only match is graded below it (`edges_for_symbols`)
+_RESOLVED = 0.8
+
+
+async def one_hop(
+    org: str, namespace: str, symbol_ids: Iterable[str], *, direction: str
+) -> tuple[list[dict[str, Any]], int]:
+    """The resolved calls and reads that product code makes of `symbol_ids` (`callers`) or
+    that they make (`callees`), at most `SITES_PER_SYMBOL` a symbol, and how many symbols
+    filled that room."""
+    repo, edges, full = CodeRepo(), list[dict[str, Any]](), 0
+    of = "to_symbol_id" if direction == "callers" else "from_symbol_id"
+    for some in batched(symbol_ids, _SYMBOLS_PER_READ):
+        rows = await repo.edges_for_symbols(
+            org,
+            namespace,
+            list(some),
+            direction=direction,
+            edge_kinds=["calls", "reads"],
+            min_confidence=_RESOLVED,
+            production_only=True,
+            per_match=SITES_PER_SYMBOL,
+            limit=SITES_PER_SYMBOL * _SYMBOLS_PER_READ,
+        )
+        edges += rows
+        full += sum(n >= SITES_PER_SYMBOL for n in Counter(str(r[of]) for r in rows).values())
+    return edges, full
+
+
+async def utilities(org: str, namespace: str, symbol_ids: Iterable[str]) -> set[str]:
+    """Those of `symbol_ids` called from more than `code_symbol_uses_hub_fan_in` places (0:
+    none is). Counted on the edges: the weekly statistics are off by default."""
+    most = settings.code_symbol_uses_hub_fan_in
+    if not most:
+        return set()
+    repo, found = CodeRepo(), set[str]()
+    for some in batched(symbol_ids, CALLER_COUNT_IDS_MAX):
+        counts = await repo.caller_counts(org, namespace, {i: i for i in some})
+        found |= {i for i, n in counts.items() if n["call_sites"] > most}
+    return found
 
 
 async def symbol_definitions(

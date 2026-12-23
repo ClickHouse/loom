@@ -40,6 +40,14 @@ class PassResult:
     # and those given their newest commit: more versions than a walk or the pass may read
     since_walks: int = 0
     since_capped: int = 0
+    # callees of linked code (`code_link_deps`): the marks made and those a revert took away,
+    # the changed ones called from too many places to be marked, the symbols with more call
+    # sites than are read, and the versions that did not parse
+    deps_marked: int = 0
+    deps_cleared: int = 0
+    deps_hubs: int = 0
+    deps_cut: int = 0
+    deps_unparsed: int = 0
     # PR and issue refs written from memories' text (`server.memory.app.event_refs`)
     event_refs: int = 0
     # memories whose refs took the head's `updated_at` as when their text was written: no
@@ -48,7 +56,8 @@ class PassResult:
     # memories gone or tombstoned whose refs the ref sweep deleted
     event_refs_dropped: int = 0
     errors: list[str] = field(default_factory=list)
-    # legs left alone because this host has no mirror of their repository, each with why
+    # legs left alone because this host has no mirror of their repository, and ranges no
+    # callee was followed over, each with why
     skipped: list[str] = field(default_factory=list)
     # under Postgres, the reads by seq (`code_link_cursors`): revisions read, namespaces
     # left behind and since when, rescan entries pending
@@ -66,6 +75,11 @@ class PassResult:
             "wide_ranges": self.wide_ranges,
             "since_walks": self.since_walks,
             "since_capped": self.since_capped,
+            "deps_marked": self.deps_marked,
+            "deps_cleared": self.deps_cleared,
+            "deps_hubs": self.deps_hubs,
+            "deps_cut": self.deps_cut,
+            "deps_unparsed": self.deps_unparsed,
             "event_refs": self.event_refs,
             "event_written_fallback": self.event_written_fallback,
             "event_refs_dropped": self.event_refs_dropped,
@@ -75,9 +89,9 @@ class PassResult:
 
     def skip(self, leg: str, why: str) -> None:
         """A leg (one repository's link or recheck) not run because this host has no
-        mirror to read (`why`, `code.mirror_gap`): named once in the pass's outcome and
-        the log, and no failure of the pass. Its links stay as they are for a pass on a
-        host that has the mirror."""
+        mirror to read (`why`, `code.mirror_gap`), or a range whose callees could not be
+        followed: named once in the pass's outcome and the log, and no failure of the pass.
+        Its links stay as they are; without a mirror, for a pass on a host that has it."""
         entry = f"{leg}: {why}"
         if entry not in self.skipped:
             self.skipped.append(entry)
