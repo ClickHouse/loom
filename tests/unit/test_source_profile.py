@@ -24,6 +24,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -33,6 +34,7 @@ from server.knowledge.api.models_sources import (
     ProfilePreview,
 )
 from server.knowledge.app import item_links_read, item_links_write, source_profile, sources
+from server.knowledge.app.item_links_read import LinkScope
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import (
     PROFILE_RULE_KINDS,
@@ -561,6 +563,10 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     assert noted[1:] == [("knowledge.source.inspect", "profile_unread")]
 
 
+# A removal a head row carries that the preview caller's label scope leaves out.
+_LAPSED = "finance#0:default_label"
+
+
 def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:
     """A stored item of the `tickets` source in `eng`."""
     row = links_doc(uri, tags=("source:tickets",), content=content)
@@ -568,32 +574,46 @@ def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:
 
 
 def _sampling(
-    monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow], hidden: frozenset[str] = frozenset()
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[DocumentRow],
+    hidden: frozenset[str] = frozenset(),
+    unread: frozenset[str] = frozenset(),
 ) -> None:
-    """The preview's sample is `rows` in order, `hidden` among them unreadable to the
-    caller; a read of a hidden row's text fails the test."""
+    """The preview's sample is `rows` in order, `hidden` among them carrying a removal
+    the caller's label scope leaves out; a read of the text of a hidden row, or of one in
+    `unread`, fails the test. The head read answers what `documents.head_columns`
+    selects, the columns asked and no other, and the visibility check of a links read
+    runs over those rows."""
+    stored = {
+        r.source_uri: r.model_copy(update={"reach_removed": [_LAPSED]})
+        if r.source_uri in hidden
+        else r
+        for r in rows
+    }
 
     async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
         assert (namespace, tag, n) == ("eng", "source:tickets", 400)
         return [r.source_uri for r in rows]
 
-    async def scope(org: str, namespace: str, **_: Any) -> Any:
-        return object()
+    async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
+        labels = LabelScope(targets=("eng",), unheld={"eng": (_LAPSED,)})
+        return LinkScope(org, ("eng",), 0, None, (), labels)  # type: ignore[arg-type]
 
     async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
-        return {u: {"namespace": "eng", "source_uri": u, "superseded_at": None} for u in uris}
+        selected = ("source_uri", "version", "superseded_at", *columns)
+        return {u: {c: getattr(stored[u], c) for c in selected} for u in uris}
 
-    async def visible(org: str, scope: Any, owners: Any, ends: Any = ()) -> set[tuple[str, str]]:
-        return {(r["namespace"], r["source_uri"]) for r in owners if r["source_uri"] not in hidden}
+    async def reach(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
+        return set(targets)
 
     async def got(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
-        assert not hidden & set(uris)
+        assert not (hidden | unread) & set(uris)
         return [r for r in rows if r.source_uri in uris]
 
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
     monkeypatch.setattr(item_links_read, "scope_for", scope)
     monkeypatch.setattr(source_profile.documents_store, "head_columns", heads)
-    monkeypatch.setattr(item_links_read, "visible", visible)
+    monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", got)
     monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
 
@@ -618,6 +638,20 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
     assert got.rules["links"].added == ["parent"]
     assert links.calls == [] and profile_world.rows == [] and profile_world.audits == []
     assert hidden not in got.model_dump_json()
+
+
+async def test_preview_leaves_out_an_item_deleted_since_the_sample(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sampled item whose head is deleted by the time the heads are read is not listed,
+    and its text is not read."""
+    kept, gone = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    live = _ticket(kept, "no URL", parent="40")
+    deleted = _ticket(gone, "no URL", parent="40")
+    deleted = deleted.model_copy(update={"superseded_at": deleted.ingested_at})
+    _sampling(monkeypatch, [live, deleted], unread=frozenset({gone}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
 
 
 async def test_preview_plans_each_chunk_before_reading_the_next(

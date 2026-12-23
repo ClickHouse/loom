@@ -407,8 +407,9 @@ async def _readable(src: KnowledgeSource, namespace: str) -> AsyncIterator[list[
     time, so a preview plans each chunk before it reads the next text: those a read of the
     namespace serves (`copy_freshness.served`), by the one visibility check of a links
     read (`item_links_read.visible`), an ordinary item by the caller's reach and labels, a
-    mirrored copy by its access list. The heads and visibility of the whole sample take
-    one read each; only the texts are read a chunk at a time."""
+    mirrored copy by its access list. The heads of the whole sample are read as a links
+    read reads them (`item_links_read.head_rows`), with the columns that check reads,
+    and checked at once; only the texts are read a chunk at a time."""
     # Imported here: the links read reaches the source access module, whose write path
     # imports this one.
     from server.knowledge.app import item_links_read
@@ -423,7 +424,7 @@ async def _readable(src: KnowledgeSource, namespace: str) -> AsyncIterator[list[
     if not uris:
         return
     scope = await item_links_read.scope_for(src.org, src.namespace)
-    heads = await documents_store.head_columns(src.org, namespace, uris, (), deleted=False)
+    heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
     seen = await item_links_read.visible(src.org, scope, heads.values())
     kept = 0
     for chunk in batched([u for u in uris if (namespace, u) in seen], _PREVIEW_CHUNK):
