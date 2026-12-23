@@ -1155,13 +1155,8 @@ async def _admin_namespaces(org: str, names: list[str]) -> list[str]:
     return out
 
 
-# The speaker sagas a cut view shows: none but those whose stored scope the parser refuses
-# (no `SPEAKER_SCOPE_NAMESPACES`) and whose namespaces can be read (`SPEAKER_SCOPE_HELD`),
-# which the view's terms then decide.
-_CUT_SPEAKER_SAGAS = (
-    f" AND NOT (scope_type = 'speaker' AND (notEmpty({SPEAKER_SCOPE_NAMESPACES})"
-    f" OR empty({SPEAKER_SCOPE_HELD})))"
-)
+# No speaker saga: a view a failed read cut shows none, as `visible_scopes` serves none.
+_NO_SPEAKER_SAGA = " AND scope_type != 'speaker'"
 
 
 async def _speaker_view(
@@ -1175,23 +1170,21 @@ async def _speaker_view(
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test, over the namespaces each
     speaker scope holds (`SPEAKER_SCOPE_HELD`), a refused one's included: no speaker saga
-    naming a namespace `hidden` from the caller, or a collection it may not read. While a
-    read the view needs failed (`cut`, or the read of the collections the caller reads),
-    which marks the answer the server's, none but a refused scope whose namespaces the cut
-    view reaches (`_CUT_SPEAKER_SAGAS`). `shares` are those collections when the list
-    already read them."""
-    readable = None  # a platform admin reads every collection
-    if not authz.is_platform_admin(auth):
-        if shares is None:
-            shares, shares_cut = await noting_failures(sharing.readable(auth, org))
-            cut = cut or shares_cut
-        readable = shares
-    where = ""
+    naming a namespace `hidden` from the caller, or a collection it may not read, and none
+    whose namespaces cannot be read unless the view hides nothing. No speaker saga
+    (`_NO_SPEAKER_SAGA`) while a read the view needs failed: `cut`, marking the answer the
+    server's, or the read of the collections the caller reads (`_collections_read`).
+    `shares` are those collections when the list already read them."""
     if cut:
         note_answered_unverified()
-        where = _CUT_SPEAKER_SAGAS
+        return _NO_SPEAKER_SAGA
+    readable = None  # a platform admin reads every collection
+    if not authz.is_platform_admin(auth):
+        readable = await _collections_read(auth, org) if shares is None else shares
+        if readable is None:
+            return _NO_SPEAKER_SAGA
     named, bound = has_one_of(SPEAKER_SCOPE_HELD, hidden, "sp_hidden")
-    where += f" AND NOT (scope_type = 'speaker' AND {named})"
+    where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if readable is not None:
         where += (
@@ -1201,14 +1194,17 @@ async def _speaker_view(
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
         params["sp_col_readable"] = readable
+    if hidden or readable is not None:
+        # A refused scope whose namespaces cannot be read is checked against no view.
+        where += f" AND NOT (scope_type = 'speaker' AND empty({SPEAKER_SCOPE_HELD}))"
     return where
 
 
 async def _collections_read(auth: AuthInfo, org: str) -> list[str] | None:
-    """The collections a `*` claim that is no org admin's may read, which filter its
-    namespace sagas; None, marking the answer the server's, when a read they need failed
-    without an outage, which leaves only the caller's own collection (`sharing.readable`):
-    what it leaves out may be a collection the caller reads."""
+    """The collections the caller may read, for `erasure.list`'s view; None, marking the
+    answer the server's, when a read they need failed without an outage, which leaves
+    only the caller's own collection (`sharing.readable`): what it leaves out may be a
+    collection the caller reads."""
     readable, cut = await noting_failures(sharing.readable(auth, org))
     if cut:
         note_answered_unverified()
@@ -1233,15 +1229,16 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     namespaces, whose view reaches all of them. One whose stored scope the parser refuses
     for the parts the list reads (its shape, version, keys, namespaces or identifier kinds:
     `SPEAKER_SCOPE_NAMESPACES`) is listed to an org-wide admin alone, whose view reaches
-    every namespace the scope holds (`SPEAKER_SCOPE_HELD`), a cut view included; when
-    those cannot be read, only through a whole view. While a read the view needs failed,
-    the hidden namespaces' or the collections', no other speaker saga is listed and the
-    answer is the server's; a `*` claim that is no org admin's, whose namespace sagas the
-    collections filter, lists no saga of any type while they cannot be told
-    (`_collections_read`), and an org-wide reader none while its hidden namespaces cannot
-    be told at all (`["*"]`), as status serves it no speaker saga then. A flat member's
-    namespaces and its speaker view take one read of the collections it reads; a scoped
-    or delegated token's namespaces read none."""
+    every namespace the scope holds (`SPEAKER_SCOPE_HELD`); when those cannot be read,
+    only through a view that hides nothing. While a read the view needs failed, the hidden
+    namespaces' or the collections' (`_collections_read`), no speaker saga is listed and
+    the answer is the server's; a `*` claim that is no org admin's, whose namespace sagas
+    the collections filter, lists no saga of any type while they cannot be told, and an
+    org-wide reader none while its hidden namespaces cannot be told at all (`["*"]`), as
+    status serves it no speaker saga then. A flat member's namespaces and its speaker view
+    take one read of the collections it reads. A scoped or delegated token's namespaces are
+    its grants, to which the resolver adds no shared collection, so its list reads the
+    collections only for its speaker view."""
     auth = auth_context.current_auth()
     if auth is None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
@@ -1297,8 +1294,9 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     # A flat token's namespaces hold the collections it reads: one read of them, for its
     # namespaces and its speaker view alike. A failed one leaves only its own collection:
     # what that leaves out may be one it reads, so the answer is the server's (marked by
-    # the speaker view, or below). A scoped or delegated token's namespaces hold none, and
-    # its speaker view reads them itself.
+    # the speaker view, or below). A scoped or delegated token's namespaces are its grants,
+    # to which the resolver adds no shared collection: they take no read of the
+    # collections, and its speaker view reads them itself.
     shares, shares_cut = (
         (None, False)
         if auth.creator or auth.has_ns_roles()

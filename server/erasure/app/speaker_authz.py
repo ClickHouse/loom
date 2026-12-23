@@ -58,13 +58,13 @@ async def visible_scopes(auth: AuthInfo, org: str, scopes: Collection[SagaScope]
     """The scopes of `scopes` whose sagas the caller may read by `saga_visible`'s rule,
     decided together for a page of sagas: at most one `row_in_scope` per namespace, each
     scope stopping at the first namespace it administers, and one view read, none when no
-    scope passed the admin test. A view that cannot be told shows no scope. A view a
-    failed read cut (`org_view.org_wide_view_read`) marks the answer the server's, since
-    what it leaves out may be a namespace the caller reads, and shows no scope the parser
-    reads. A scope the parser refuses goes to an org-wide admin alone, whose view reaches
-    every namespace the scope holds, a cut view included, since a namespace a cut view
-    admits is admitted; when those cannot be read, only through a whole view.
-    `erasure.list` lists a speaker saga exactly where this serves it."""
+    scope passed the admin test. A view a failed read cut (`org_view.org_wide_view_read`)
+    shows no scope, as a view that cannot be told does, and marks the answer the server's:
+    what it leaves out may be a namespace the caller reads. A scope the parser refuses goes
+    to an org-wide admin alone, whose view reaches every namespace the scope holds; when
+    those cannot be read, there is nothing to check against the view, so only a view that
+    hides nothing shows it. `erasure.list` lists a speaker saga exactly where this serves
+    it."""
     org_wide = authz.org_wide_admin(auth, org)
     admin_of: dict[str, bool] = {}
 
@@ -84,16 +84,16 @@ async def visible_scopes(auth: AuthInfo, org: str, scopes: Collection[SagaScope]
     view, cut = await org_wide_view_read(auth, org)
     if cut:
         note_answered_unverified()
-    if view is None:
+    if view is None or cut:
         return set()
-    return {s for s in admitted if _shown(s, view, cut)}
+    return {s for s in admitted if _shown(s, view)}
 
 
-def _shown(scope: SagaScope, view: OrgWideView, cut: bool) -> bool:
-    """Whether the view shows an admitted scope: a cut one only a refused scope that holds
-    namespaces, each of which the view must reach."""
-    if cut and not (scope.refused and scope.namespaces):
-        return False
+def _shown(scope: SagaScope, view: OrgWideView) -> bool:
+    """Whether a whole view shows an admitted scope: it reaches each of its namespaces, or,
+    for a refused scope whose namespaces cannot be read, it hides nothing."""
+    if scope.refused and not scope.namespaces:
+        return not view.hidden and view.readable is None
     return all(admits_org_wide(ns, view) for ns in scope.namespaces)
 
 

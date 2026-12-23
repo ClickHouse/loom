@@ -764,11 +764,12 @@ _COL_OTHER = "col-board"  # one none of them may
 # not know, as a later build may write one in a rolling upgrade: the parser refuses it.
 _UNKNOWN_KEY = "unknown key"
 _UNKNOWN_VERSION = "unknown version"
-_UNREADABLE = "namespaces as a string"  # refused, and its namespaces cannot be read
+_UNREADABLE = "namespaces as given"  # refused, and its namespaces cannot be read
 # A speaker saga's stored scope per namespace set; R is restricted and hidden from every
-# caller below, and the repositories are the `classified` fixture's. Then a scope that is
-# not JSON, scopes the parser refuses though they name namespaces, R and a collection
-# none of the callers may read among them, and one whose namespaces are a string.
+# caller below but one, and the repositories are the `classified` fixture's. Then a scope
+# that is not JSON, scopes the parser refuses though they name namespaces, R and a
+# collection none of the callers may read among them, and scopes whose `namespaces` is no
+# array of strings none empty or `*`: a bare name, or R beside `*`, '' or a number.
 _SPEAKER_SCOPES: list[Any] = [
     ["A"],
     ["B"],
@@ -783,11 +784,19 @@ _SPEAKER_SCOPES: list[Any] = [
     (_UNKNOWN_KEY, ["A", "R"]),
     (_UNKNOWN_VERSION, ["A"]),
     (_UNKNOWN_KEY, ["A", _COL_OTHER]),
-    (_UNREADABLE, ["A"]),
+    (_UNREADABLE, "A"),
+    (_UNREADABLE, "R"),
+    (_UNREADABLE, ["R", "*"]),
+    (_UNREADABLE, ["R", ""]),
+    (_UNREADABLE, ["R", 1]),
 ]
 _SPEAKER_CALLERS = {
     "org_admin": (_auth("ops", ("*",), (Role.ORG_ADMIN,)), set(), []),
     "platform_admin": (_auth("root", ("*",), (Role.PLATFORM_ADMIN,)), set(), []),
+    # R is hidden from neither: the platform admin's view hides nothing, as it reads every
+    # collection, while the org admin's still leaves out a collection it may not read.
+    "platform_admin_hides_nothing": (_auth("root", ("*",), (Role.PLATFORM_ADMIN,)), set(), []),
+    "org_admin_hides_no_namespace": (_auth("ops", ("*",), (Role.ORG_ADMIN,)), set(), []),
     "wildcard_admin": (_auth("svc", ("*",), (Role.ADMIN,)), {"A", "B", _COL_READ}, []),
     "admin_of_a": (_auth("ana", ("A",), (Role.ADMIN,)), {"A"}, ["A"]),
     "admin_of_a_and_b": (
@@ -825,14 +834,11 @@ def _speaker_value(scope: Any) -> str:
         return '{"v": 2, "namespaces": '
     if isinstance(scope, tuple):
         kind, namespaces = scope
+        if kind == _UNREADABLE:
+            value = json.loads(sw.stored(sw.request(namespaces=["A"])))
+            return json.dumps(value | {"namespaces": namespaces})
         value = json.loads(sw.stored(sw.request(namespaces=namespaces)))
-        value.update(
-            {
-                _UNKNOWN_KEY: {"added_later": True},
-                _UNKNOWN_VERSION: {"v": "speaker:v9"},
-                _UNREADABLE: {"namespaces": namespaces[0]},
-            }[kind]
-        )
+        value.update({"added_later": True} if kind == _UNKNOWN_KEY else {"v": "speaker:v9"})
         return json.dumps(value)
     return sw.stored(sw.request(namespaces=scope))
 
@@ -850,7 +856,9 @@ def _speaker_world(monkeypatch, who: str) -> None:
     async def _hidden(org):
         if failed == "grant":
             fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
-        return ["R"]
+        return (
+            [] if who in ("platform_admin_hides_nothing", "org_admin_hides_no_namespace") else ["R"]
+        )
 
     async def _member(org, **_k):
         return list(member)
@@ -889,26 +897,32 @@ async def _served(scope: Any) -> bool:
 # by its view alone (R hidden, the unreadable collection refused, a platform admin reads
 # every collection), an admin of a scope namespace when its view reaches all of them. A
 # view leaves out a repository the gate does not admit the caller to; only a `*` claim that
-# is not delegated reads `code-private` unasked. A scope the parser refuses, the last six,
+# is not delegated reads `code-private` unasked. A scope the parser refuses, the last ten,
 # goes to an org-wide admin alone: through a view that reaches every namespace it holds,
-# or, for the two whose namespaces cannot be read (not JSON, a string), a whole view.
-_REFUSED_ORG = [True, True, False, True, False, True]
-_REFUSED_PLATFORM = [True, True, False, True, True, True]
-_REFUSED_ELSE = [False] * 6
+# or, for the six whose namespaces cannot be read, a view that hides nothing. A cut view
+# shows no speaker saga.
+_PARSED_PLATFORM = [True, True, False, True, True, True, True, True]
+# Not JSON; refused naming A, A and R, A at an unknown version, A and the collection; then
+# the five shapes whose namespaces cannot be read, which no view that hides R shows.
+_REFUSED_ORG = [False, True, False, True, False] + [False] * 5
+_REFUSED_PLATFORM = [False, True, False, True, True] + [False] * 5
+_REFUSED_ELSE = [False] * 10
 _SERVED = {
     "org_admin": [True, True, False, True, True, False, True, True, *_REFUSED_ORG],
-    "platform_admin": [True, True, False, True, True, True, True, True, *_REFUSED_PLATFORM],
+    "platform_admin": [*_PARSED_PLATFORM, *_REFUSED_PLATFORM],
+    "platform_admin_hides_nothing": [True] * 18,
+    "org_admin_hides_no_namespace": [True, True, True, True, True, False, True, True]
+    + [False, True, True, True, False]
+    + [False] * 5,
     "wildcard_admin": [True, True, False, True, True, False, True, True, *_REFUSED_ELSE],
     "admin_of_a": [True, False, False, True, True, False, False, True, *_REFUSED_ELSE],
     "admin_of_a_and_b": [True, True, False, True, True, False, False, True, *_REFUSED_ELSE],
     "viewer_of_a": [False] * 8 + _REFUSED_ELSE,
     "delegated_star": [True, False, False, True, True, False, False, True, *_REFUSED_ELSE],
-    # A cut view shows no parsable scope. An org admin is served a refused scope the cut
-    # view reaches, A alone, and not one whose namespaces cannot be read.
-    "org_admin_grant_unread": [False] * 8 + [False, True, False, True, False, False],
-    "wildcard_admin_grant_unread": [False] * 8 + _REFUSED_ELSE,
-    "admin_of_a_grant_unread": [False] * 8 + _REFUSED_ELSE,
-    "bot_registry_unread": [False] * 8 + _REFUSED_ELSE,
+    "org_admin_grant_unread": [False] * 18,
+    "wildcard_admin_grant_unread": [False] * 18,
+    "admin_of_a_grant_unread": [False] * 18,
+    "bot_registry_unread": [False] * 18,
 }
 
 
@@ -969,10 +983,9 @@ async def test_a_failed_sharing_read_lists_no_saga_it_would_cut_and_says_so(
     """Fails when a sharing read that fails with no outage, which keeps only the caller's
     own collection, is bound as the collections the caller reads: a speaker saga naming
     one it reads, and for a `*` claim a collection's namespace saga, would drop out
-    unmarked. While the view is cut the list shows no speaker saga but a refused one the
-    cut view reaches (`_CUT_SPEAKER_SAGAS`, the read's answer bound as the collections); a
-    `*` claim whose namespace sagas the collections filter is listed no saga of any type;
-    each answer is the server's, marked once, after one read."""
+    unmarked. The list leaves out every speaker saga (`_NO_SPEAKER_SAGA`) while the view is
+    cut; a `*` claim whose namespace sagas the collections filter is listed no saga of any
+    type; each answer is the server's, marked once, after one read."""
     from server.auth import fail_closed, sharing
     from server.erasure.app import handlers as h
 
@@ -989,7 +1002,7 @@ async def test_a_failed_sharing_read_lists_no_saga_it_would_cut_and_says_so(
         monkeypatch.setattr(sharing, "readable", own_only)
         monkeypatch.setattr(h, "note_answered_unverified", lambda: marks.append(None))
         where, params = await h._list_scope("dev")
-        assert h._CUT_SPEAKER_SAGAS in where and params["sp_col_readable"] == [], who
+        assert where.endswith(h._NO_SPEAKER_SAGA) and "sp_col_readable" not in params, who
         assert (len(marks), len(reads)) == (1, 1), who
         marks.clear()
         reads.clear()
@@ -1140,15 +1153,14 @@ async def test_a_member_who_administers_nothing_binds_no_speaker_term_on_its_one
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", sorted(_CUT_BY))
-async def test_a_hidden_set_a_failed_read_cut_lists_only_refused_speaker_sagas_it_reaches(
+async def test_a_hidden_set_a_failed_read_cut_lists_no_speaker_saga(
     monkeypatch, classified, who
 ) -> None:
     """Fails when the list binds a hidden set a failed read cut as whole (a restricted
-    namespace's grant read, the bot's registry read): erasure.status serves no parsable
-    speaker saga by the cut view, but the list would list those naming no hidden namespace,
-    unmarked. Neither shows a parsable scope, or a refused one whose namespaces cannot be
-    read, while the view is cut (`_CUT_SPEAKER_SAGAS`); the cut view's terms decide a
-    refused one that holds namespaces; each answer is the server's (the SQL agreement:
+    namespace's grant read, the bot's registry read): erasure.status serves no speaker saga
+    by the cut view, but the list would list those naming no hidden namespace, unmarked.
+    Neither shows a speaker saga while the view is cut (`_NO_SPEAKER_SAGA`), and each
+    answer is the server's (the SQL agreement:
     `test_a_speaker_saga_is_listed_exactly_when_its_status_is_served`)."""
     from server.erasure.app import handlers as h
     from server.erasure.app import speaker_authz
@@ -1158,7 +1170,7 @@ async def test_a_hidden_set_a_failed_read_cut_lists_only_refused_speaker_sagas_i
     monkeypatch.setattr(h, "note_answered_unverified", lambda: marks.append("list"))
     monkeypatch.setattr(speaker_authz, "note_answered_unverified", lambda: marks.append("status"))
     where, params = await h._list_scope("dev")
-    assert h._CUT_SPEAKER_SAGAS in where and "{sp_hidden:Array(String)}" in where
+    assert where.endswith(h._NO_SPEAKER_SAGA) and "sp_hidden" not in params
     assert marks == ["list"]
     marks.clear()
     assert [await _served(scope) for scope in _SPEAKER_SCOPES] == _SERVED[who]

@@ -15609,6 +15609,7 @@ in ClickHouse as before.
      before, and its next rewrite of the row drops the age.
      `tests/unit/test_source_recheck.py` checks the gate; the mixed-version gate does
      not check this rule.
+
 683. **A consent binds its delegation tokens to the audiences it names once every process
      enforces the binding** (`357_consent_audiences.sql`, a new column;
      `consent.CONSENT_AUDIENCES_MIGRATION`). N's `delegation.consent_link` takes
@@ -15664,17 +15665,17 @@ in ClickHouse as before.
      keys, namespaces and identifier kinds. A scope that fails them is listed, and its
      status and requester served, to an org-wide admin alone: one whose view reaches
      every namespace its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD`), or, when
-     that key cannot be read, one whose view is whole. N-1 read the namespaces whatever
-     else the scope held, so it lists a scope with a key it does not know to an admin of
-     a namespace the scope names, and serves that admin the requester; its status serves
-     the scope to an org-wide admin by role, whatever the view. No build writes such a
-     scope, so both serve the same rows. A later build may add a top-level key or an
-     identifier kind as it is: N refuses the scope whole, as its parser does. A later
-     build that changes what a scope holds below those parts, a `decisions_reach` value,
-     a mirror choice, the form of `preview_id`, of an identifier or of a selection,
-     writes a new `v`, which every earlier build refuses whole: the list's SQL reads
-     none of those parts, and status would refuse the scope where the list still names
-     its namespaces. `tests/unit/test_speaker_scope.py`,
+     that key cannot be read, one whose view hides nothing. N-1 read the namespaces
+     whatever else the scope held, so it lists a scope with a key it does not know to an
+     admin of a namespace the scope names, and serves that admin the requester; its
+     status serves the scope to an org-wide admin by role, whatever the view. No build
+     writes such a scope, so both serve the same rows. A later build may add a top-level
+     key or an identifier kind as it is: N refuses the scope whole, as its parser does.
+     A later build that changes what a scope holds below those parts, a
+     `decisions_reach` value, a mirror choice, the form of `preview_id`, of an
+     identifier or of a selection, writes a new `v`, which every earlier build refuses
+     whole: the list's SQL reads none of those parts, and status would refuse the scope
+     where the list still names its namespaces. `tests/unit/test_speaker_scope.py`,
      `tests/unit/test_erasure_list_authz.py` and
      `tests/unit/test_erasure_suppressions.py` check N's side; the mixed-version gate
      does not check this rule.
