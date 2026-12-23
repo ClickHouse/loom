@@ -206,7 +206,7 @@ async def test_a_member_edited_after_the_preview_skips_the_cluster_as_changed(
     )
     after = await _live(call, namespace)
     assert _as_read(after, after) == _as_read(edited, edited) and len(after) == 6
-    assert (await _ok(call, "consolidations.list", namespace, {}))["rows"] == []
+    assert (await _ok(call, "consolidations.list", namespace, {"agent": "*"}))["rows"] == []
 
 
 @pytest.mark.parametrize("held", ["pinned", "locked"])
@@ -233,7 +233,7 @@ async def test_a_member_pinned_after_the_preview_skips_the_cluster_and_writes_no
     )
     after = await _live(call, namespace)
     assert _as_read(after, after) == _as_read(held_rows, held_rows) and len(after) == 6
-    assert (await _ok(call, "consolidations.list", namespace, {}))["rows"] == []
+    assert (await _ok(call, "consolidations.list", namespace, {"agent": "*"}))["rows"] == []
 
 
 async def test_a_hash_from_another_namespace_or_agent_applies_nothing(
@@ -281,7 +281,7 @@ async def test_a_replay_of_an_applied_request_writes_nothing_and_says_already_ap
     assert [(a["status"], a["retired_keys"]) for a in again] == [("already_applied", [])]
     after = await _live(call, namespace)
     assert _as_read(after, after) == _as_read(applied, applied)
-    assert len((await _ok(call, "consolidations.list", namespace, {}))["rows"]) == 1
+    assert len((await _ok(call, "consolidations.list", namespace, {"agent": "*"}))["rows"]) == 1
 
 
 async def test_two_applies_of_one_cluster_at_once_write_one_canonical_row(

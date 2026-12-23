@@ -476,7 +476,7 @@ async def candidates(
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
     or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
     is naive UTC."""
-    named = sorted(set(keys))
+    asked_keys = sorted(set(keys))
     rows = await ch.query_all(
         _CONSOLIDATION_CANDIDATES_SQL,
         params={
@@ -488,7 +488,7 @@ async def candidates(
             "ids": list(ids),
             # The keys only narrow the read; `ids` selects the rows. Past one form field,
             # read by id.
-            "keys": named if fits(named) else [],
+            "keys": asked_keys if fits(asked_keys) else [],
             "limit": int(limit),
             "model": model,
             "unmerged": sorted(JUDGED_ALONE_TYPES),

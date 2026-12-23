@@ -18,8 +18,8 @@ from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
-# A run's agent and user are those of the `memory.consolidate` call that made it; '' for
-# either reads every one.
+# A run's agent and user are those of the call that recorded it (`memory.consolidate` or
+# `memory.consolidate_apply`); '' for either reads every one.
 _RUNS_SQL = """
         SELECT
             toString(run_id)             AS run_id,

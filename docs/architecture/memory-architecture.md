@@ -1938,7 +1938,8 @@ a source; a member the run left live, or one deleted before the run reached it, 
 source; a run that wrote no summary records no id. Every row of one call carries the
 call's one time. The row's insert is not waited for and never fails the merge.
 
-Each row carries the agent and the user of the `memory.consolidate` call that made it.
+Each row carries the agent and the user of the call that recorded it (`memory.consolidate`
+or `memory.consolidate_apply`).
 `consolidations.list` answers a namespace's rows, newest first, of every agent and user;
 its `agent` and `user_id` keep the list to one of each, and `*` or `-` in either names
 none (`server/memory/store/consolidation_runs.py`). A call that names neither lists every
