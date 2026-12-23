@@ -78,8 +78,9 @@ ERASURE: Final = "erasure.request"
 REDACTION: Final = "memory.redact"
 CLEAR: Final = "memory.clear"
 LEGAL_HOLDS: Final = "legal_holds"
-# Restored outbox rows one read returns, and record ids one `holds` call checks.
+# not a setting: the restored outbox rows one read of this command returns
 OUTBOX_PAGE: Final = 5_000
+# not a setting: the record ids one `holds` call of this command checks
 HOLDS_BATCH: Final = 1_000
 CHECKLIST_DOC: Final = "docs/operations/backup-and-recovery.md#the-re-issue-checklist"
 NO_STORE: Final = "recovery target not met: no governance journal store"
