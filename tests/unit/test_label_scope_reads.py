@@ -117,11 +117,6 @@ _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
     "condition; its own read of the writer's live row only sets `proposed`"
 )
-_PREVIEW_SAMPLE = (
-    "draws the addresses a profile preview may show; `source_profile._readable` keeps "
-    "only those `item_links_read.visible` admits by the caller's reach and labels, so the "
-    "preview neither lists nor counts an item hidden from the caller"
-)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -700,7 +695,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
-    "server.knowledge.store.sources:sample_source_uris": _PREVIEW_SAMPLE,
     **dict.fromkeys(
         ("server.memory.store.graph_support:support_sql",),
         _GUARD,
