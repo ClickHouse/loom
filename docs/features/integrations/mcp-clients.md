@@ -74,7 +74,7 @@ session has with the server alone and with the plugin:
 | Memories added to a prompt or before an edit                       | no                                                    | yes, by hooks                                                    |
 | Code pointers added to a prompt                                    | no                                                    | by a hook, where this Loom indexes the checkout's own repository |
 | A local read redirected to the code index                          | no                                                    | yes, by a hook                                                   |
-| The checkout's repository bound to the connection                  | only with an `X-Loom-Code-Scope` header you set       | yes, by the plugin's header helper                               |
+| The checkout's repository bound to the connection                  | by [a header you set](#bind-a-client-to-a-repository) | yes, by the plugin's header helper                               |
 
 - **Which clients.** A client must declare the MCP skills extension when it connects.
   The MCP Inspector command line (checked with 2.13.0) lists, reads and verifies
@@ -183,9 +183,9 @@ or `enabled`. When the file cannot be merged, the command leaves it unchanged an
 entry to add by hand.
 
 Cursor's CLI (`agent`) reads the same `mcp.json` as the editor, so the `cursor` entry
-serves both. To bind code tools to one repository, use the
-[checkout configuration](cursor.md#connect-an-indexed-checkout), including its code-scope
-header and the CLI approval step.
+serves both. To bind code tools to one repository, give the project its
+[own entry](#bind-a-client-to-a-repository); the CLI's approval step is under
+[Connect an indexed checkout](cursor.md#connect-an-indexed-checkout).
 
 The two entry shapes, the first as the Cursor command above writes it:
 
@@ -230,19 +230,8 @@ claude mcp add --transport http loom "https://loom.example.com/mcp?toolset=codin
 The header names the variable, not the token; Claude Code expands `${LOOM_API_KEY}` at
 launch. `loom install` writes `LOOM_BASE_URL` and `LOOM_API_KEY` into the `env` block of
 `~/.claude/settings.json` (the plugin's hooks read them there too) and prints the plugin
-install commands. For one repository, put the entry in `<repo>/.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "loom": {
-      "type": "http",
-      "url": "https://loom.example.com/mcp?toolset=coding",
-      "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" }
-    }
-  }
-}
-```
+install commands. For one repository, put the entry in `<repo>/.mcp.json`, with the
+header that [binds it to that repository](#bind-a-client-to-a-repository).
 
 Without the plugin's skills, add the [agent instructions](agent-instructions.md) block to
 the repository's `CLAUDE.md`, or to its `AGENTS.md` with `@AGENTS.md` in `CLAUDE.md`. The
@@ -284,6 +273,123 @@ With the plugin installed, read [codex.md](codex.md#the-server) first: an entry 
 same name replaces the plugin's. Without the plugin, add the
 [agent instructions](agent-instructions.md) block to `AGENTS.md`; the memory, code and
 status skills install on their own as [standalone bundles](standalone-skills.md).
+To bind Codex to one repository, see the next section.
+
+## Bind a client to a repository
+
+A plain MCP connection does not say which repository its client works in. Until you bind
+it:
+
+- **Code reads** that name no `namespace` run on the server's default repository, else on
+  the only repository the token reads, and each answer starts by saying so. A token that
+  reads several repositories, on a server with no default, is refused
+  ([the order](../../reference/mcp.md#sessions-and-identity)).
+- **`loom_search`** leaves out the repository's documents and decisions.
+- **`memory.set`** adds no `repo:` tag, the one that ties a memory to the repository.
+
+The header `X-Loom-Code-Scope: <org>/<code namespace>` binds the connection. It grants
+nothing: the token still needs to read that namespace. The [Claude Code](claude-code.md)
+and [Codex](codex.md) plugins send it for the checkout a session starts in and need
+nothing from this section.
+
+1. **Find the two names.** Ask the agent to run `loom_op` with `{"op": "code.repos"}`:
+   each row has the `org` and the `namespace` of one indexed branch, and says whether the
+   token reads it (`readable`). Take the row of the branch you start work from, usually
+   `main`. The dashboard shows the namespace at the top of a repository you open on the
+   **Repositories** page.
+2. **Write the entry in the project's own file**, from the snippets below. In a user-wide
+   file such as `~/.cursor/mcp.json`, the header would send the code questions of every
+   other checkout to this repository. An entry named `loom` in the project's file is used
+   in place of a user-wide `loom`. Where `loom install` wrote the user-wide one, copy its
+   `X-Loom-Client` header too.
+3. **Export `LOOM_API_KEY`** where the client starts. A project file is usually committed,
+   so each snippet names the variable and holds no token. A single-user server on the same
+   machine takes calls without a token: leave out the line that names the variable.
+4. **Trust the project in the client.** Claude Code asks you to approve the entry; Codex,
+   Gemini CLI and Copilot CLI use the file only in a folder you trust; in Cursor you
+   [enable the server](cursor.md#connect-an-indexed-checkout).
+
+A committed entry reaches everyone who opens the repository, plugin users included. In
+Codex an entry named `loom` replaces the plugin's, and in Claude Code it lists every tool
+twice. Where somebody uses a plugin, list the file in `.git/info/exclude` instead of
+committing it.
+
+**Cursor**, in `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "url": "https://loom.example.com/mcp?toolset=coding",
+      "headers": {
+        "Authorization": "Bearer ${env:LOOM_API_KEY}",
+        "X-Loom-Code-Scope": "acme/code-myrepo"
+      }
+    }
+  }
+}
+```
+
+**VS Code with Copilot, Copilot CLI, and Claude Code without the plugin**, in `.mcp.json`
+at the repository root:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "type": "http",
+      "url": "https://loom.example.com/mcp?toolset=coding",
+      "headers": {
+        "Authorization": "Bearer ${LOOM_API_KEY}",
+        "X-Loom-Code-Scope": "acme/code-myrepo"
+      }
+    }
+  }
+}
+```
+
+Leave out the `tools` key of the [Copilot user file](vscode.md#remote-or-authenticated-server):
+Copilot offers every tool without it, and Claude Code skips an entry that has it.
+`.vscode/mcp.json` belongs to VS Code's deprecated Local harness, and the Copilot harness
+[does not read it directly](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+
+**Gemini CLI**, in `.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "httpUrl": "https://loom.example.com/mcp?toolset=coding",
+      "headers": {
+        "Authorization": "Bearer ${LOOM_API_KEY}",
+        "X-Loom-Code-Scope": "acme/code-myrepo"
+      }
+    }
+  }
+}
+```
+
+**Codex without the plugin**, in `.codex/config.toml`:
+
+```toml
+[mcp_servers.loom]
+url = "https://loom.example.com/mcp?toolset=coding"
+bearer_token_env_var = "LOOM_API_KEY"
+http_headers = { "X-Loom-Code-Scope" = "acme/code-myrepo" }
+```
+
+Codex merges this table into the one in your own `config.toml`, so the
+[`output_token_limit` tables](#codex-without-the-plugin) there still apply.
+
+**Any other client**: add the header to its project file if it has one that takes headers
+([the table below](#other-editors-and-agents) names the files). Otherwise tell the agent,
+in the prompt or the project's rules file, which `namespace` to pass to code tools; the
+[agent instructions](agent-instructions.md) block has a line for it.
+
+To check the binding, ask the agent to call `loom_code_search` for a function you know,
+without a `namespace`. A bound connection answers with `source_basis: "scope"`. An answer
+that the repository is not indexed means that the header names no repository this token may
+be told of.
 
 ## Choosing a toolset
 

@@ -528,10 +528,11 @@ Clients:
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.
 - Any other MCP client is bound to a repository by `X-Loom-Code-Scope: <org>/<namespace>`
-  in the project's own MCP config. Without it a code read that names no namespace runs
-  on the deployment's default repository, else on the only one the token reads, and the
-  answer starts by saying so; with several it is refused
-  ([the order](../../reference/mcp.md#sessions-and-identity)).
+  in the project's own MCP config
+  ([per client](../integrations/mcp-clients.md#bind-a-client-to-a-repository)). Without it
+  a code read that names no namespace runs on the deployment's default repository, else on
+  the only one the token reads, and the answer starts by saying so; with several it is
+  refused ([the order](../../reference/mcp.md#sessions-and-identity)).
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each

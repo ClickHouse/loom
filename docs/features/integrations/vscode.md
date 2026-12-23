@@ -118,6 +118,10 @@ for other destinations and authentication options. The GitHub Copilot cloud agen
 configured in the repository's settings instead: see
 [hosted builders](mcp-clients.md#hosted-builders-and-chat-apps).
 
+For a session that uses the code index, give the repository its own entry in `.mcp.json`
+at its root, with the header that
+[binds the client to that repository](mcp-clients.md#bind-a-client-to-a-repository).
+
 ### Editor profile entry
 
 `loom install` writes the literal bearer token into the editor's `mcp.json`:
