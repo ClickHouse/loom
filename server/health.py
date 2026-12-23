@@ -196,6 +196,8 @@ def _health_provider_fields(
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
             sql_surface_closed=sql_surface_pg.closed(),
+            # The reason can name the Postgres host, database and role: deployment detail.
+            sql_surface_cause_shown=platform_admin,
             oauth_signin_state_full=signin_claims.full(),
             # The device starts' bound is sign-in state's: reported above.
             auth_attempts_full=tuple(
