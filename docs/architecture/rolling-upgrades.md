@@ -16008,7 +16008,7 @@ in ClickHouse as before.
      `tests/unit/test_vector_ivf_build.py` checks N's gate, and the mixed-version gate
      does not check this rule.
 
-699. **A native source's pause** (`364_source_pause_gate.sql`, no statement;
+700. **A native source's pause** (`364_source_pause_gate.sql`, no statement;
      `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for
      a native source from a namespace admin and keeps it as `paused: true` in the row's
      `options_json`, beside the crawl selectors for a crawl source. While it holds, N
