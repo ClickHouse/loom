@@ -3243,8 +3243,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("change_note", ""),
             ("decisions", ""),
             ("derived_from", ""),
+            ("derived_from_complete", "label_checked"),
+            ("derived_from_run", "label_checked"),
             ("expected_draft_sha256", ""),
             ("expected_revision", "outcome"),
+            ("labels", "label_checked"),
             ("replaces", ""),
             ("audience", "audience"),
         ],
@@ -3288,7 +3291,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.list", &[("audience", "audience")]),
     ("memory.move", &[("audience", "audience")]),
     ("memory.outline", &[("audience", "audience")]),
-    ("memory.pin", &[("audience", "audience")]),
+    (
+        "memory.pin",
+        &[
+            ("derived_from", "label_checked"),
+            ("derived_from_complete", "label_checked"),
+            ("derived_from_run", "label_checked"),
+            ("labels", "label_checked"),
+            ("audience", "audience"),
+        ],
+    ),
     ("memory.proposals", &[("audience", "audience")]),
     ("memory.provenance", &[("audience", "audience")]),
     ("memory.recall", &[("audience", "audience")]),
@@ -3316,7 +3328,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("memory.search_trace_log", &[("audience", "audience")]),
-    ("memory.set", &[("audience", "audience")]),
+    (
+        "memory.set",
+        &[
+            ("derived_from", "label_checked"),
+            ("derived_from_complete", "label_checked"),
+            ("derived_from_run", "label_checked"),
+            ("labels", "label_checked"),
+            ("audience", "audience"),
+        ],
+    ),
     ("memory.set_aside", &[("audience", "audience")]),
     (
         "memory.set_from_messages",
@@ -11264,6 +11285,10 @@ pub struct MemorySetPeer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetOutput {
+    #[serde(default = "default_memory_set_output_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_memory_set_output_label_unchecked_reason")]
+    pub label_unchecked_reason: String,
     #[serde(default = "default_memory_set_output_audience")]
     pub audience: Option<String>,
     pub version: u64,
@@ -11425,6 +11450,24 @@ impl Citation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -11607,10 +11650,19 @@ pub struct MemorySetInput {
         deserialize_with = "present_value"
     )]
     pub citations: Option<Vec<Citation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived_from: Option<Option<Vec<String>>>,
 }
 impl MemorySetInput {
     pub fn new(memory_key: impl Into<String>, value: impl Into<Value>) -> Self {
         Self {
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             audience: None,
             org: None,
             namespace: None,
@@ -11643,7 +11695,24 @@ impl MemorySetInput {
             dry_run: None,
             proposed: None,
             citations: None,
+            derived_from: None,
         }
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -11791,6 +11860,17 @@ impl MemorySetInput {
     }
     pub fn citations(mut self, citations: Vec<Citation>) -> Self {
         self.citations = Some(citations);
+        self
+    }
+    pub fn derived_from(
+        mut self,
+        derived_from: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.derived_from = Some(Some(derived_from.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
     pub async fn send(
@@ -63680,6 +63760,10 @@ pub enum KnowledgeUpsertOutputOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeUpsertOutput {
+    #[serde(default = "default_knowledge_upsert_output_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_knowledge_upsert_output_label_unchecked_reason")]
+    pub label_unchecked_reason: String,
     #[serde(default = "default_knowledge_upsert_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_knowledge_upsert_output_outcome")]
@@ -63730,6 +63814,24 @@ pub struct KnowledgeUpsertOutput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeUpsertInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -63862,6 +63964,9 @@ pub struct KnowledgeUpsertInput {
 impl KnowledgeUpsertInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             audience: None,
             org: None,
             namespace: None,
@@ -63886,6 +63991,22 @@ impl KnowledgeUpsertInput {
             change_note: None,
             expected_draft_sha256: None,
         }
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -80774,6 +80895,24 @@ pub struct MemoryPinInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub audience: Option<Option<String>>,
@@ -80953,10 +81092,19 @@ pub struct MemoryPinInput {
         deserialize_with = "present_value"
     )]
     pub citations: Option<Vec<Citation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived_from: Option<Option<Vec<String>>>,
 }
 impl MemoryPinInput {
     pub fn new(memory_key: impl Into<String>, value: impl Into<Value>) -> Self {
         Self {
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             audience: None,
             org: None,
             namespace: None,
@@ -80989,7 +81137,24 @@ impl MemoryPinInput {
             dry_run: None,
             proposed: None,
             citations: None,
+            derived_from: None,
         }
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -81137,6 +81302,17 @@ impl MemoryPinInput {
     }
     pub fn citations(mut self, citations: Vec<Citation>) -> Self {
         self.citations = Some(citations);
+        self
+    }
+    pub fn derived_from(
+        mut self,
+        derived_from: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.derived_from = Some(Some(derived_from.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
     pub async fn send(
@@ -119951,6 +120127,12 @@ fn default_memory_search_output_derived_aggregate(
 ) -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_set_output_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_set_output_label_unchecked_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_set_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -129378,6 +129560,12 @@ fn default_knowledge_update_metadata_output_note() -> String {
 }
 fn default_knowledge_update_metadata_output_hidden_visible() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_label_unchecked_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_upsert_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

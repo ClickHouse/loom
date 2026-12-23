@@ -21,7 +21,8 @@ from typing import Any
 
 def refusal_body(e: BaseException) -> dict[str, Any] | None:
     """The structured refusal for a handler's 4xx, or None when `e` is not
-    one (a bug, a 5xx, a 401)."""
+    one (a bug, a 5xx, a 401). An error that carries an `mcp_message` answers it in
+    place of its message: the sentence that names only the fields MCP lists."""
     from server.core.errors import NOT_REFUSALS, default_code, status_and_detail
 
     got = status_and_detail(e)
@@ -36,6 +37,8 @@ def refusal_body(e: BaseException) -> dict[str, Any] | None:
         body = {"message": str(detail or "")}
     body.setdefault("code", default_code(status))
     body.setdefault("message", "")
+    if said := getattr(e, "mcp_message", ""):
+        body["message"] = said
     body["status"] = status
     return _with_retry_after(body, headers)
 

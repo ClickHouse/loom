@@ -2017,6 +2017,9 @@ WHAT: Save a standing fact and protect it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
@@ -2049,9 +2052,12 @@ WHAT: Save a standing fact and protect it.
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
+| `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
@@ -2765,6 +2771,9 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to write to; MCP fills your default one. |
@@ -2797,9 +2806,12 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `dry_run` | `bool` | `False` | Run the conflict check and return its verdict, peers and `next` WITHOUT writing — no loom.memory row, no embedding row, no audit hash, no usage event, no supersession. |
 | `proposed` | `bool` | `False` | Store as a proposal, searchable once an admin of the namespace accepts it; default false. |
 | `citations` | `list[Citation]` | *(computed)* | With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. |
+| `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |

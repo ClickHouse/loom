@@ -60,7 +60,7 @@ from server.memory.app.handlers import (
     handle_memory_delete_version,
     handle_memory_get,
     handle_memory_get_by_id,
-    handle_memory_pin,
+    handle_memory_pin_op,
     handle_memory_touch,
     handle_memory_unpin,
 )
@@ -73,7 +73,7 @@ from server.memory.app.read_receipts import memory_list_items, records_receipts
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
 from server.memory.app.verify import handle_memory_verify
-from server.memory.app.write import handle_memory_set
+from server.memory.app.write import handle_memory_set_op
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 # ============================================================
@@ -95,9 +95,10 @@ memory_set = Operation(
     session_content=True,
     input_model=MemorySetInput,
     output_model=MemorySetOutput,
-    handler=handle_memory_set,
+    handler=handle_memory_set_op,
     idempotent=True,  # idempotent on (identity tuple, memory_key)
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
 )
 
@@ -106,9 +107,10 @@ memory_pin = Operation(
     maturity="experimental",
     input_model=MemorySetInput,  # reuses set's input shape
     output_model=MemorySetOutput,
-    handler=handle_memory_pin,
+    handler=handle_memory_pin_op,
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
 )
 

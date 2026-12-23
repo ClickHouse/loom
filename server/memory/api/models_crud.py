@@ -39,6 +39,12 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_labels import (
+    DERIVED_FROM_REFS_MAX,
+    DerivedRef,
+    LabelFields,
+    LabelReply,
+)
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
     QuoteOut,
@@ -59,6 +65,7 @@ from server.memory.domain.graph_quality import (
     canonical_relation,
     fits_entity,
 )
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
@@ -491,7 +498,7 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
-class MemorySetInput(_Identity, AudienceInput):
+class MemorySetInput(_Identity, AudienceInput, LabelFields):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
@@ -612,11 +619,24 @@ class MemorySetInput(_Identity, AudienceInput):
     # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
+    derived_from: list[DerivedRef] | None = Field(
+        default=None,
+        max_length=DERIVED_FROM_REFS_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Items this write was derived from, as memory:<namespace>/<key> or "
+            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
+            "Default none."
+        ),
+    )
     # Not on the wire: the row's `source_trace` when the server writes one of the
     # prefixes `source_trace` refuses, as the accept of a correction plan does, or the
     # move marker, as memory.move does. The field's validator runs for a model the server
     # builds too, so the server's trace is no field.
     _trace: str = PrivateAttr(default="")
+    # Not on the wire: the label `memory.set` computed for the write before it ran, which
+    # its audit row records; None for an in-process caller that computes none.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -629,7 +649,7 @@ class MemorySetInput(_Identity, AudienceInput):
         return caller_trace(v)
 
 
-class MemorySetOutput(AudienceEcho):
+class MemorySetOutput(AudienceEcho, LabelReply):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
     # of a pinned row.

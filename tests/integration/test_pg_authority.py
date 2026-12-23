@@ -1114,7 +1114,8 @@ async def test_a_write_held_at_its_commit_keeps_no_other_replica_from_the_key(
     write = handle_memory_set(
         _in(org, ns, "release trains leave hourly", if_match_sha256=first.content_sha256)
     )
-    pin = call("memory.pin", _set(ns, "k", "the deploy window is monday"))
+    # `labels: []`: the bot's pin declares content from outside Loom.
+    pin = call("memory.pin", _set(ns, "k", "the deploy window is monday", labels=[]))
     wrote, pinned = await _race(_pause_commit(monkeypatch, _live_unpinned), write, pin)
     assert pinned.status_code == 200, pinned.text
     assert wrote == "PINNED_CONFLICT", wrote
@@ -2025,7 +2026,8 @@ async def test_a_pinned_peer_holds_against_a_close_write(call: Any, pg_conn: Any
     """The same fact written under another key merges into the pinned peer instead of
     landing beside it, and the pinned head is unchanged."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    pinned = await call("memory.pin", _set(ns, "rule", "the on-call rotation is weekly"))
+    rule = _set(ns, "rule", "the on-call rotation is weekly", labels=[])
+    pinned = await call("memory.pin", rule)  # `labels: []`: content from outside Loom
     assert pinned.status_code == 200, pinned.text
     r = await call(
         "memory.set", {**_set(ns, "other", "the on-call rotation is weekly"), "agent": "b"}

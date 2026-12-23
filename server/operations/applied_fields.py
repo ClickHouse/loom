@@ -13,6 +13,15 @@ must name a proof. A row of an op that echoes the audience it read for names
 `"audience": "audience"`: an SDK then counts an `X-Loom-Audience` request header as an
 audience sent, and an answer without the echo as not applied."""
 
+# The fields a labelled write declares its derivation with, and the answer field a server
+# that applies them sends.
+_LABEL_FIELDS: dict[str, str] = {
+    "derived_from": "label_checked",
+    "derived_from_complete": "label_checked",
+    "derived_from_run": "label_checked",
+    "labels": "label_checked",
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
@@ -225,13 +234,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "protected": "protected",
     },
     # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
-    # every answer: `ignored_args` alone tells.
+    # every answer: `ignored_args` alone tells. A server that labels writes answers
+    # `label_checked` for the label fields; one a release behind names them in
+    # `ignored_args` and stores the write unlabelled.
     "knowledge.upsert": {
         "change_note": "",
         "decisions": "",
         "derived_from": "",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
+        "labels": "label_checked",
         "replaces": "",
     },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
@@ -246,6 +260,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    # A server that labels writes answers `label_checked` (true, or false with the reason);
+    # one a release behind names these fields in `ignored_args` and stores the write
+    # unlabelled. memory.pin takes memory.set's fields.
+    "memory.pin": _LABEL_FIELDS,
+    "memory.set": _LABEL_FIELDS,
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

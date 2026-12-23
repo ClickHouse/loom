@@ -84,6 +84,13 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
+# What starts a person entry of a label, as against a namespace entry.
+PERSON_ENTRY_PREFIX: Final = "user:"
+
+
+def is_person_entry(entry: str) -> bool:
+    """Whether a label entry names a person ('user:<subject>') rather than a namespace."""
+    return entry.startswith(PERSON_ENTRY_PREFIX)
 
 
 # The label columns of a group's newest version, each under its column's name: a read that
@@ -160,9 +167,9 @@ class Removal:
 @dataclass(frozen=True, slots=True)
 class GrantFacts:
     """What holds now for one target's removals: its default label, whether the public
-    reaches it, each removed namespace's incarnation (absent: 0) and the removed
-    namespaces granted to the public and to everyone in the org (org-readable code
-    included)."""
+    reaches it, each removed namespace's incarnation (absent: 0), the removed namespaces
+    granted to the public and to everyone in the org (org-readable code included), and
+    which of the latter are org-readable code."""
 
     target: str
     default_label: frozenset[str] = frozenset()
@@ -170,6 +177,7 @@ class GrantFacts:
     incarnations: Mapping[str, int] = field(default_factory=dict)
     granted_public: frozenset[str] = frozenset()
     granted_everyone: frozenset[str] = frozenset()
+    org_readable: frozenset[str] = frozenset()
 
 
 def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:

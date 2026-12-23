@@ -204,6 +204,18 @@ _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
     "tasks": frozenset({"tags_every", "exclude_tags", "sections", "coverage", "live_deadline_ms"}),
 }
 
+# The op fields a listing with a coding part leaves out, since it sits at its end-state
+# ceiling; a call that sends one is still served. A bot's memory.set that declares no
+# derivation is stored unchecked, never refused, so the coding tier loses no write.
+_CODING_UNLISTED_FIELDS: dict[str, frozenset[str]] = {"memory.set": frozenset({"labels"})}
+
+
+def _coding_unlisted(op_name: str, toolset: str) -> set[str]:
+    """The fields of `op_name` a listing on `toolset` leaves out for its coding part."""
+    if "coding" not in toolset_parts(toolset):
+        return set()
+    return set(_CODING_UNLISTED_FIELDS.get(op_name, ()))
+
 
 # loom_search's section options, with search.query's own values so listing and
 # validation agree.
@@ -916,6 +928,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        input_schema = _without(input_schema, _coding_unlisted(op.name, toolset))
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":

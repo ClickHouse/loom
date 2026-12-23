@@ -3,10 +3,12 @@
 A row written from reads of other namespaces is a row a reader of its own namespace may
 not be entitled to. A label says what a reader must hold to read such a row: the
 namespaces it was derived from, each under the incarnation it was read in, and the people
-whose own reads it holds. This page describes the storage, the names and the read-side
-guards that exist so far. No op writes a label yet, so every stored row carries the
-unlabelled defaults, and a namespace whose settings name a default label reads as one
-that does not exist (`server/core/label_scope.py`, `server/auth/namespace_labels.py`).
+whose own reads it holds. This page describes the storage, the names, the read-side
+guards and how a write's label is computed. No op stores a label yet: a write whose label
+names a namespace is refused ([computing a write's label](#computing-a-writes-label)), so
+every stored row carries the unlabelled defaults, and a namespace whose settings name a
+default label reads as one that does not exist (`server/core/label_scope.py`,
+`server/auth/namespace_labels.py`).
 
 ## Derived namespaces
 
@@ -266,6 +268,63 @@ reason, for a converted read that keeps a namespace term of its own, and for a f
 that takes `label_scope.plain` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
 by hand.
 
+## Computing a write's label
+
+`memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label once, in the
+op's wire handler, before any lock or retry (`server/memory/app/labels.py`, with the pure
+rules in `server/memory/domain/labels.py`). Internal callers of the same write paths
+compute none. The label is gathered from:
+
+- for a bot, the reads of the request's run and the runs it continues, when the run is in
+  the bot's family; when that record holds no read, the reads of the bot's token run for
+  the write's delegator and audience. A person's runs are not read: the person's own
+  reach stands in for them;
+- the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
+  own family, or of a bot that names the writer its companion writer, begun within
+  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run is refused 422 `derivation_unknown`, with
+  one body for every case;
+- each `derived_from` item the writer reads (`memory:<namespace>/<key>` on the memory
+  writes, a source document on `knowledge.upsert`): its namespace, the namespaces that
+  namespace's default label names, and the entries and removals of the item's own label.
+  An item the writer may not read adds what a missing one does: nothing. A shadow name in
+  `labels` or `derived_from` is refused 422 `label_shadow` before any of it is read;
+- the namespaces `labels` names, with those their default labels name. `labels: []`
+  declares content from outside Loom.
+
+The removals then drop what every reader of the target reaches anyway, each kept as a
+removal entry (`<entry>:<rule>`): the target itself, a person's own personal collection,
+the target's default label (`default_label`), what the public reaches (`public`), and,
+when the public does not reach the target, what everyone in the org reaches (`everyone`,
+or `org_readable` for org-readable code).
+
+The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
+`namespaces` it names:
+
+| Reason                | When                                                                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                            |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), or a run's record holds more reads than one label reads (`reads`) |
+| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names                               |
+
+A stable op (`memory.set`) stores a bot's write that declares nothing and read nothing
+without a label instead: it answers `label_checked: false` with `label_unchecked_reason:
+"derivation_required"` and counts the write (`loom.write.derivation_missing`). A record or
+label state that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
+`derivation_pending`, retryable after 5 seconds.
+
+No labelled row is stored yet: a write whose label still names a namespace is refused 422
+`label_too_wide` with `cause: unstored` and `limit: 0`, not retryable, after every other
+refusal. A write whose label is empty is stored as before and answers `label_checked:
+true`. The audit row of a stored write (`memory.set`'s receipt, and one `knowledge.upsert`
+row per stored upsert) carries the writer rule and kind, `label_checked`, the declaration
+(`external` for content from outside Loom) and the cited run, with the `derived_from`
+references the write sent, never content.
+
+MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
+`derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
+call that sends it is still served. Over MCP the `derivation_required` refusal names only
+`labels`.
+
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
@@ -286,6 +345,11 @@ them. No build writes a label yet, so those rows lose nothing. Before any build 
 label or a default label, every live build carries the columns and reads the settings
 (`label_scope.LABEL_READER_MIGRATION`), so an older build answers a namespace with a
 default label as missing instead of serving it.
+
+A build that does not compute write labels names the label fields in `ignored_args`
+(`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
+writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs report the fields as not applied
+(`server/operations/applied_fields.py`).
 
 `ops.capabilities` and `GET /v1/auth/whoami` answer `write_labels: "pending"`: this
 deployment labels no write yet.

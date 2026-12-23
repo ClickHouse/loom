@@ -8485,8 +8485,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "change_note": "",
         "decisions": "",
         "derived_from": "",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
+        "labels": "label_checked",
         "replaces": "",
         "audience": "audience",
     },
@@ -8526,7 +8529,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.list": {"audience": "audience"},
     "memory.move": {"audience": "audience"},
     "memory.outline": {"audience": "audience"},
-    "memory.pin": {"audience": "audience"},
+    "memory.pin": {
+        "derived_from": "label_checked",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "audience": "audience",
+    },
     "memory.proposals": {"audience": "audience"},
     "memory.provenance": {"audience": "audience"},
     "memory.recall": {"audience": "audience"},
@@ -8544,7 +8553,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "memory.search_trace": {"exclude_tags": "", "tags_every": "", "audience": "audience"},
     "memory.search_trace_log": {"audience": "audience"},
-    "memory.set": {"audience": "audience"},
+    "memory.set": {
+        "derived_from": "label_checked",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "audience": "audience",
+    },
     "memory.set_aside": {"audience": "audience"},
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "memory.stack": {"audience": "audience"},
@@ -25440,8 +25455,11 @@ class ConfirmResultOut(TypedDict, total=False):
 
 
 class KnowledgeUpsertInput(TypedDict, total=False):
-    "Same fields as knowledge.add. Behavior: replaces existing chunks for"
+    "The fields of knowledge.add, and what the write declares it came from beside what its"
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -25468,8 +25486,11 @@ class KnowledgeUpsertInput(TypedDict, total=False):
 
 
 class KnowledgeUpsertBody(TypedDict, total=False):
-    "Same fields as knowledge.add. Behavior: replaces existing chunks for"
+    "The fields of knowledge.add, and what the write declares it came from beside what its"
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -25496,6 +25517,8 @@ class KnowledgeUpsertBody(TypedDict, total=False):
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
     audience: NotRequired[Optional[str]]
     outcome: NotRequired[
         Optional[Literal["published", "unchanged", "conflict", "deleted", "updated", "draft"]]
@@ -30374,6 +30397,9 @@ class OwnerUsageRow(TypedDict, total=False):
 
 
 class MemorySetInput(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -30406,9 +30432,13 @@ class MemorySetInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemorySetBody(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -30441,9 +30471,12 @@ class MemorySetBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemorySetOutput(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
     audience: NotRequired[Optional[str]]
     version: Required[int]
     pinned: NotRequired[bool]

@@ -1545,6 +1545,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.tasks.api.models_run:QuestionRef.inbox": "id",
     "server.tasks.api.models_run:RunActiveOutput.namespaces_read": "id",
     "server.tasks.api.models_run:RunActiveOutput.presence_scope": "config",
+    "server.tasks.api.models_run:RunBeginOutput.parent_run": "id",
     "server.tasks.api.models_run:RunCommit.source": "enum",
     "server.tasks.api.models_run:RunCompleteOutput.memories_written": "id",
     "server.tasks.api.models_run:RunCompleteOutput.retain": "count",

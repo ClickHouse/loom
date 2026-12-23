@@ -503,6 +503,24 @@ follow for a bot:
   with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
   `Retry-After`; `loom doctor` names the cause.
 
+### Declaring what a write came from
+
+A bot's write carries what its run read. When the run read nothing, or the content came
+from elsewhere, the write says so:
+
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
+  `memory.pin` or `knowledge.upsert` that declares nothing after reading nothing is
+  refused 422 `derivation_required`; a `memory.set` is stored with `label_checked: false`.
+- `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
+- `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
+  read-only companion bot's.
+- `derived_from: ["memory:<namespace>/<key>", ...]` for the memories a write was built
+  from.
+
+A write whose label names a namespace that not every reader of the target reads is
+refused 422 `label_too_wide` with `cause: unstored` and the namespaces it names: write
+from content every reader of the target may read. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
+
 ## 5. When the bot is quiet
 
 Run `loom doctor --client` on the bot's machine. It reports each of the usual causes on its

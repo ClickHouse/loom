@@ -769,13 +769,17 @@ def test_listing_budget_chars_over_four():
     # knowledge.get of its `source_uri` and `namespace` (28 tokens), on every listing here
     # and the coding and atomic ones: the default whole-document read is left out of
     # each hit.
-    assert _tok({"tools": _listing("core", True)}) <= 8_649
+    # memory.set's `labels` field (51 tokens), on every listing here and the atomic one: a
+    # bot whose run recorded no read names where its content came from, or `[]` for
+    # content from outside Loom. The coding listing, at its end-state ceiling, leaves it
+    # out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_700
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_181
+    assert _tok({"tools": _listing("core", False)}) <= 5_232
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -797,7 +801,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_578
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_628
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

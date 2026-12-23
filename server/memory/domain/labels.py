@@ -10,13 +10,22 @@ authorization, with the person behind the credential, so this module stays pure.
 A run's reads are recorded under its run key (`run_key`), and a bot's also under the key
 of the token it read with (`token_run_key`): a write of the bot outside any run is
 labelled from what that token read for the same delegator and audience.
+
+A write's label is computed from what the app layer gathered (`Evidence`) and what holds
+for its target (`TargetFacts`) by `compute`: the entries a reader of the row must hold,
+the namespaces the removal rules dropped, or the refusal when no label can be computed.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Final, Literal
 
+from server.core import set_ids
+from server.core.label_scope import RemovalRule
+from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.principals import SERVICE_ACCOUNT
 
 WriterRule = Literal["bot", "person"]
@@ -137,3 +146,156 @@ def token_run_key(p: Principal, audience: str) -> str:
     """The run key a bot's reads are recorded under for its token, per delegator and
     audience ('' for none)."""
     return f"tok:{p.token_id}:{p.delegator}:{audience}"
+
+
+# --- Computing a write's label ------------------------------------------------------------
+
+Declaration = Literal["", "external"]
+RefusalReason = Literal["derived_from_mirror", "label_too_wide", "derivation_required"]
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """What a write's label is computed from, each as label entries ('<ns>#<inc>'): the
+    request run and its parent chain (`run`, only when the run is in the writer's family);
+    a bot's token run for the write's delegator and audience (`token_run`); a cited run
+    (`cited_run`, accepted when `cited`); the entries the readable `derived_from` items
+    contribute; and the declared `labels` (`declared`, sent when `labels_given`, `[]`
+    included)."""
+
+    run: tuple[str, ...] = ()
+    run_recorded: bool = False
+    token_run: tuple[str, ...] = ()
+    token_recorded: bool = False
+    cited_run: tuple[str, ...] = ()
+    cited: bool = False
+    derived_from: tuple[str, ...] = ()
+    derived_from_given: bool = False
+    declared: tuple[str, ...] = ()
+    labels_given: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TargetFacts:
+    """What holds now for the target of a write: its default label, whether the public
+    reaches it, the input namespaces granted to the public, those granted to everyone in
+    the org with the removal rule each takes (`everyone` or `org_readable`), the input
+    namespaces that are access mirrors, and the person writer's own personal collection
+    ('' for any other writer)."""
+
+    namespace: str
+    default_label: frozenset[str] = frozenset()
+    public_reachable: bool = False
+    granted_public: frozenset[str] = frozenset()
+    granted_everyone: Mapping[str, RemovalRule] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    mirrors: frozenset[str] = frozenset()
+    personal_collection: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """Why a write's label cannot be computed or stored: the wire reason, the namespaces
+    the writer read or declared that it names, and for `label_too_wide` its cause."""
+
+    reason: RefusalReason
+    namespaces: tuple[str, ...] = ()
+    cause: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class LabelSet:
+    """A write's label: the entries a reader must hold, the removal entries
+    ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind, the
+    declaration it rests on (`external` for content from outside Loom), whether it was
+    computed (`checked`; false with `unchecked_reason` when the write is stored without
+    one), and the run it cites."""
+
+    entries: tuple[str, ...]
+    reach_removed: tuple[str, ...]
+    writer_rule: WriterRule
+    writer_kind: WriterKind
+    declaration: Declaration = ""
+    checked: bool = True
+    unchecked_reason: str = ""
+    derived_from_run: str = ""
+
+    @property
+    def label_set_id(self) -> int:
+        """The id of the entries (`set_ids.set_id`); 0 when there is none."""
+        return set_ids.set_id(self.entries)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The entries' namespaces, as a row's `input_namespaces` names them."""
+        return tuple(sorted({ns_of(e) for e in self.entries}))
+
+
+def ns_of(entry: str) -> str:
+    """The namespace of a label entry ('<ns>' of '<ns>#<inc>'); a person entry whole."""
+    if is_person_entry(entry):
+        return entry
+    head, sep, _ = entry.rpartition("#")
+    return head if sep else entry
+
+
+def compute(
+    ev: Evidence,
+    t: TargetFacts,
+    rule: WriterRule,
+    kind: WriterKind,
+    *,
+    max_namespaces: int,
+) -> LabelSet | Refusal:
+    """A write's label, or the first refusal that applies: a mirror in what it read, a
+    label wider than `max_namespaces` after the removals, or a bot's write that declares
+    no derivation (or declares content from outside Loom after reading some)."""
+    # A bot's token run counts only when its run and chain recorded nothing. A person's
+    # run is not read: the person's own reach stands in for it.
+    base = (ev.run if ev.run_recorded else ev.token_run) if rule == "bot" else ()
+    gathered = {*base, *ev.derived_from, *ev.cited_run, *ev.declared}
+    # A mirror's items each have their own readers: never removed, never stored.
+    mirrors = sorted({ns_of(e) for e in gathered if ns_of(e) in t.mirrors})
+    if mirrors:
+        return Refusal("derived_from_mirror", tuple(mirrors))
+    entries, removed = _removals(gathered, t, rule)
+    if len(entries) > max_namespaces:
+        names = tuple(sorted(ns_of(e) for e in entries))
+        return Refusal("label_too_wide", names, cause="width")
+    declaration: Declaration = ""
+    if rule == "bot":
+        if ev.labels_given and not ev.declared:
+            # `labels: []` declares content from outside Loom: what the run read refuses it.
+            outside = sorted({ns_of(e) for e in (*ev.run, *ev.token_run)} - {t.namespace})
+            if outside:
+                return Refusal("derivation_required", tuple(outside))
+            declaration = "external"
+        elif not ev.run_recorded and not ev.token_recorded:
+            if not (ev.labels_given or ev.derived_from_given or ev.cited):
+                return Refusal("derivation_required")
+            if not entries:
+                declaration = "external"
+    return LabelSet(tuple(entries), tuple(sorted(removed)), rule, kind, declaration=declaration)
+
+
+def _removals(gathered: set[str], t: TargetFacts, rule: WriterRule) -> tuple[list[str], list[str]]:
+    """The entries a reader must hold, and the removal entries of those every reader of the
+    target reaches anyway: the target itself, a person's own personal collection, the
+    target's default label, what the public reaches, and what everyone in the org reaches
+    when the public does not reach the target."""
+    entries: list[str] = []
+    removed: list[str] = []
+    for e in sorted(gathered):
+        n = ns_of(e)
+        if n == t.namespace or (rule == "person" and n == t.personal_collection):
+            continue
+        if n in t.default_label:
+            removed.append(f"{e}:default_label")
+        elif n in t.granted_public:
+            removed.append(f"{e}:public")
+        elif not t.public_reachable and n in t.granted_everyone:
+            removed.append(f"{e}:{t.granted_everyone[n]}")
+        else:
+            entries.append(e)
+    return entries, removed

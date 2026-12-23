@@ -115,6 +115,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
@@ -313,14 +314,15 @@ class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class KnowledgeUpsertInput(KnowledgeAddInput):
-    """Same fields as knowledge.add. Behavior: replaces existing chunks for
-    the same (org, namespace, source_uri); old chunks are superseded by listing
-    their ingestion in loom.chunk_supersessions, so searches return the latest
-    content while the rows stay for audit and time-travel."""
+class KnowledgeUpsertInput(KnowledgeAddInput, LabelFields):
+    """The fields of knowledge.add, and what the write declares it came from beside what its
+    run recorded. Behavior: replaces existing chunks for the same (org, namespace,
+    source_uri); old chunks are superseded by listing their ingestion in
+    loom.chunk_supersessions, so searches return the latest content while the rows stay
+    for audit and time-travel."""
 
 
-class KnowledgeUpsertOutput(_TextWriteAnswer, AudienceEcho):
+class KnowledgeUpsertOutput(_TextWriteAnswer, AudienceEcho, LabelReply):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str

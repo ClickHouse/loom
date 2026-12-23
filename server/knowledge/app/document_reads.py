@@ -1387,28 +1387,53 @@ async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
+    """The namespace's own document at the address (`_own_row`)."""
+    return await _own_row(
+        input.org, input.namespace, input.source_uri, include_superseded=input.include_superseded
+    )
+
+
+async def _own_row(
+    org: str, namespace: str, source_uri: str, *, include_superseded: bool = False
+) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound,
     which is not read."""
     # served: hidden_text.served
     from server.knowledge.store import documents as documents_repo
 
-    if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+    if await copy_freshness.hidden(org, namespace, source_uri):
         return None
     # A get right after an add must see it. The keyed read is the one writes share, so
     # the label condition is applied to the row it returns.
     row = await documents_repo.get_one(
-        input.org,
-        input.namespace,
-        input.source_uri,
-        include_superseded=input.include_superseded,
-        own_write=True,
+        org, namespace, source_uri, include_superseded=include_superseded, own_write=True
     )
-    if row is None or not label_scope.admits(
-        row, await label_scope.scope(input.org, [input.namespace])
-    ):
+    if row is None or not label_scope.admits(row, await label_scope.scope(org, [namespace])):
         return None
     return row
+
+
+async def readable_head(org: str, namespace: str, source_uri: str) -> DocumentRow | None:
+    """The live document `knowledge.get` serves the caller at the address, read without
+    noting it as served (a write's label reads it, `server.memory.app.labels`): the
+    namespace's own, else the admitted copy of a mirror the namespace marks; None for
+    neither. Raises `LabelStateUnavailable` when a mirror's check could not be read, so a
+    copy the caller may read is never answered as missing."""
+    # not served: the label reads the row's namespace and label columns
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.knowledge.app import source_access, source_documents
+
+    row = await _own_row(org, namespace, source_uri)
+    if row is not None:
+        return row
+    plan = await source_access.prepare(org, [namespace])
+    if not plan.marked:
+        return None
+    checked = await source_documents.get(plan, namespace, source_uri)
+    if checked is None and (plan.failed or plan.unread):
+        raise LabelStateUnavailable("A mirrored copy's access check could not be read.")
+    return None if checked is None else checked.row
 
 
 def _get_output(

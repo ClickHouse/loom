@@ -551,7 +551,9 @@ async def _audit_set_receipt(
     verdict: str,
     actor: str,
 ) -> None:
-    """A committed point write's hash-only receipt, never its value."""
+    """A committed point write's hash-only receipt, never its value: with the write's label
+    fields when its wire handler computed one, and the references it cited."""
+    from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
     # Native commits already own a durable revision receipt and its delivery debt.
@@ -571,6 +573,7 @@ async def _audit_set_receipt(
                 "source_class": source_class,
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
+                **labels.audit_fields(input._label, input.derived_from or ()),
             },
             **destination,
         )

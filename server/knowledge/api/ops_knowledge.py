@@ -80,7 +80,7 @@ from server.knowledge.app.writes import (
     handle_knowledge_bulk_delete,
     handle_knowledge_delete,
     handle_knowledge_update_metadata,
-    handle_knowledge_upsert,
+    handle_knowledge_upsert_op,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 from server.operations.reply_shape import ReplyShape
@@ -100,9 +100,10 @@ knowledge_upsert = Operation(
     maturity="experimental",
     input_model=KnowledgeUpsertInput,
     output_model=KnowledgeUpsertOutput,
-    handler=handle_knowledge_upsert,
+    handler=handle_knowledge_upsert_op,
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
 )
 
