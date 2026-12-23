@@ -102,18 +102,18 @@ async def find_unentitied_keys(
 async def read_unentitied_rows(
     keys: list[dict[str, Any]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Phase two: type, value and writer (`actor`, whom the extraction's model
-    call is for) for the keys phase one found, under FINAL
-    with the sort key in PREWHERE, the emptiness and liveness re-checked
-    after the merge so a row entitied
-    or tombstoned since the keys were read is not extracted again."""
+    """Phase two: type, value, writer (`actor`, whom the extraction's model
+    call is for) and run (which the call's spend books to) for the keys phase one
+    found, under FINAL with the sort key in PREWHERE, the emptiness and liveness
+    re-checked after the merge so a row entitied or tombstoned since the keys were
+    read is not extracted again."""
     if not keys:
         return []
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
-               memory_type, value, actor, version,
+               memory_type, value, actor, run_id, version,
                toStringCutToZero(content_sha256) AS content_sha256,
                redacted_at, created_at
         FROM loom.memory FINAL

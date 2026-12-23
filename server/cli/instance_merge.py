@@ -362,7 +362,7 @@ def fetch(src: Source, out: Path, token_file: Path | None) -> None:
     argv += [f"--org={o}" for o in src.orgs] + [f"--namespace={n}" for n in src.namespaces]
     print(f"→ export from {src.where}", file=sys.stderr)
     done = subprocess.run(
-        [sys.executable, "-m", "server.cli", *argv], env=source_env(src), check=False
+        [sys.executable, "-P", "-m", "server.cli", *argv], env=source_env(src), check=False
     )
     if done.returncode:
         shutil.rmtree(out, ignore_errors=True)

@@ -454,14 +454,15 @@ def test_a_pass_ends_inside_the_lease_of_the_jobs_it_claimed() -> None:
 
 
 def test_cost_event_per_job(wired: dict[str, Any]) -> None:
-    """Fails when a job run emits no cost event, or one not named for its writer."""
+    """Fails when a job run emits no cost event, or one not named for its writer and run."""
+    wired["q"].versions[0]["run_id"] = "run-1"
     run_pass()
     assert len(wired["costs"]) == 3
     assert {c["operation"] for c in wired["costs"]} == {"worker.link_suggestions"}
-    assert {(c["org"], c["namespace"], c["session_id"]) for c in wired["costs"]} == {
-        ("acme", "team", "sess-1"),
-        ("acme", "other", "sess-1"),
-        ("gone", "team", "sess-1"),
+    assert {(c["org"], c["namespace"], c["session_id"], c["run_id"]) for c in wired["costs"]} == {
+        ("acme", "team", "sess-1", "run-1"),
+        ("acme", "other", "sess-1", "-"),
+        ("gone", "team", "sess-1", "-"),
     }
 
 

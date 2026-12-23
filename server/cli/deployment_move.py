@@ -391,7 +391,8 @@ def _target_env(target: Side, authority: str, steps: Steps) -> dict[str, str]:
 
 def _run(step: list[str], env: Mapping[str, str], what: str) -> None:
     print(f"→ {what}: loom {' '.join(step)}", flush=True)
-    done = subprocess.run([sys.executable, "-m", "server.cli", *step], env=dict(env), check=False)
+    command = [sys.executable, "-P", "-m", "server.cli", *step]
+    done = subprocess.run(command, env=dict(env), check=False)
     if done.returncode:
         raise MoveRefused(f"{what} failed (loom {' '.join(step)} exited {done.returncode})")
 

@@ -137,7 +137,7 @@ def test_a_service_refuses_the_flags_of_a_run_that_serves_nothing(
     assert capsys.readouterr().err.strip() == f"Run service without {named}"
 
 
-@pytest.mark.parametrize("entry", ["clickhouse-loom-lite", "loom"])
+@pytest.mark.parametrize("entry", ["clickhouse-loom-lite", "loom", "__main__.py"])
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_definition_keeps_arguments_and_no_secrets(
     home: Path, monkeypatch: pytest.MonkeyPatch, platform: str, entry: str
@@ -147,14 +147,14 @@ def test_definition_keeps_arguments_and_no_secrets(
     monkeypatch.setenv("LOOM_JWT_SECRET", "never-in-the-unit")
     monkeypatch.setattr(sys, "platform", platform)
     target = service._Config(home / '文\u2028A\u2029B\u0085C & "quotes" \\ $HOME %h %% s', 9123)
-    argv = [
-        str(binary),
-        *([] if entry == "clickhouse-loom-lite" else ["lite"]),
-        "--path",
-        str(target.data),
-        "--port",
-        "9123",
-    ]
+    # `python -m server.cli` names its `__main__.py`: the unit starts that interpreter,
+    # with the directory the service manager starts it in off its module path.
+    start = {
+        "clickhouse-loom-lite": [str(binary)],
+        "loom": [str(binary), "lite"],
+        "__main__.py": [sys.executable, "-P", "-m", "server.cli", "lite"],
+    }[entry]
+    argv = [*start, "--path", str(target.data), "--port", "9123"]
     manager = service._manager()
     definition = manager.definition(target)
     assert "never-in-the-unit" not in definition and "Environment" not in definition
@@ -176,6 +176,9 @@ def test_definition_keeps_arguments_and_no_secrets(
             "KillMode=mixed",
         } <= set(lines)
     assert manager.arguments(definition) == argv
+    manager.path.parent.mkdir(parents=True)
+    manager.path.write_text(definition, encoding="utf-8")
+    assert service._installed(manager) == target
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])

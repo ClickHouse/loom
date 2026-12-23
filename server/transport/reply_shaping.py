@@ -7,12 +7,13 @@ the fit measures the shaped reply and each fitted list as it is sent (`list_form
 budget bounds what is sent.
 
 A projection keeps the named fields of each hit, the ones that address it, per section,
-and the class the prompt fence reads (`PROJECTION_ALWAYS`). A table puts, beside each
-list of hits, `columns` (the hits' fields in first-seen order, an object of scalars split
-into one `<field>.<key>` column per key unless its writer chose its keys), `rows` (one
-array per hit, null where the hit lacks the field) and `constants` (the columns present
-and equal on every hit of a list of several, left out of `rows`), and drops the list
-itself, so no empty list beside `rows` reads as no hits. An empty list stays `[]`.
+the class the prompt fence reads, and the linked items `expand` adds
+(`PROJECTION_ALWAYS`). A table puts, beside each list of hits, `columns` (the hits'
+fields in first-seen order, an object of scalars split into one `<field>.<key>` column
+per key unless its writer chose its keys), `rows` (one array per hit, null where the hit
+lacks the field) and `constants` (the columns present and equal on every hit of a list
+of several, left out of `rows`), and drops the list itself, so no empty list beside
+`rows` reads as no hits. An empty list stays `[]`.
 Every other field of the reply, coverage and the cut among them, stays as it is. It is
 `live.query`'s table form (`server.live.domain.formats`), with a value equal only to
 another of its own type, so `1`, `1.0` and `true` stay apart; its `columns` are names
@@ -33,12 +34,15 @@ from server.operations.read_projection import project
 from server.transport.reply_budget import Measure, without
 
 # The fields every hit of a section keeps under `fields`: its address, the namespace that
-# holds it, its ref and the read that opens it, each where the hit has it; and its
+# holds it, its ref and the read that opens it, each where the hit has it; its
 # `source_class`, by which the prompt fence tells the text of a hit copied from outside
-# Loom or read live (`prompt_fence.fence_untrusted`).
+# Loom or read live (`prompt_fence.fence_untrusted`); and a knowledge hit's linked items
+# and their cut, which only `expand` adds, as `knowledge.get` keeps its `graph`.
 PROJECTION_ALWAYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
-        "knowledge": frozenset({"source_uri", "namespace", "ref", "next", "source_class"}),
+        "knowledge": frozenset(
+            {"source_uri", "namespace", "ref", "next", "source_class", "linked", "linked_cut"}
+        ),
         "catalog": frozenset(
             {"source_uri", "namespace", "ref", "next", "type", "name", "source_class"}
         ),

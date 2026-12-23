@@ -40,8 +40,10 @@ from server.identity.app import conversation_logging, deployment_status, instanc
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
+from server.insights.api.models_audit import AuditListInput
 from server.insights.api.models_usage import UsageMonthInput
 from server.insights.app import admin_routes, usage
+from server.insights.app import audit as audit_app
 from server.knowledge.app import catalog_admin, conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
@@ -695,6 +697,11 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "usage month": lambda a: _auth_on(
         lambda: usage.handle_usage_month(UsageMonthInput(month="2026-03"))
     ),
+    "mirror purges in the audit log": lambda a: _auth_on(
+        lambda: audit_app._check_mirror_purges(
+            AuditListInput(org=HOME, namespace="team", mirror_purges=True)
+        )
+    ),
     "memory copy, the source": lambda a: _copy("team", "personal"),
     "copy rule save": lambda a: copy_rules.handle_copy_rule_set(
         MemoryCopyRuleSetInput(
@@ -938,6 +945,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "org administration",
         "deployment status",
         "usage month",
+        "mirror purges in the audit log",
     ),
     "server/auth/authz.py:scope_refusal": ("coverage watch", "memory copy, the target"),
     "server/auth/authz.py:wielding_admits_read": ("memory verify", "owner report"),
@@ -972,6 +980,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/insights/app/usage.py:handle_usage_month": ("usage month",),
+    "server/insights/app/audit.py:_check_mirror_purges": ("mirror purges in the audit log",),
     "server/identity/app/namespace.py:admit_restrict": ("namespace restriction",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",

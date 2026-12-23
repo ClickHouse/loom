@@ -157,8 +157,8 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `address_alias_owners` | `ReplacingMergeTree(version)` | `(org, namespace, owner_uri, alias_key, canonical_address)` |  |  | 1 skip index (bloom_filter) |
 | `address_aliases` | `ReplacingMergeTree(version)` | `(org, alias_key, namespace, canonical_address, owner_uri)` |  |  | 2 skip index (bloom_filter) |
 | `agent_cost_rollup_daily` | `AggregatingMergeTree` | `(org, namespace, agent, day, operation)` | `toYYYYMM(day)` |  |  |
-| `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 4 skip index (bloom_filter, minmax) |
-| `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 4 skip index (bloom_filter, minmax) |
+| `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 5 skip index (bloom_filter, minmax) |
+| `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 5 skip index (bloom_filter, minmax) |
 | `agent_run_claims` | `KeeperMap('/loom/agent_run_claims')` |  |  |  |  |
 | `agent_runs` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  |  | 2 skip index (bloom_filter) |
 | `agent_spend_hourly` | `AggregatingMergeTree` | `(org, namespace, scope, user_id, operation, hour)` | `toYYYYMMDD(ingested_hwm)` | `toDateTime(ingested_hwm) + toIntervalDay(2)` |  |
@@ -419,8 +419,8 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `qa_test_daily` | `ReplacingMergeTree(version)` | `(org, qa_namespace, test_name, day)` |  |  |  |
 | `query_history_sources` | `ReplacingMergeTree(version)` | `(org, namespace, name)` |  |  |  |
 | `query_nodes` | `AggregatingMergeTree` | `(org, namespace, query_hash)` |  |  |  |
-| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` |  | 9 skip index (bloom_filter, minmax) |
-| `read_receipts_private` | `MergeTree` | `(org, namespace, ts, item_key)` | `toYYYYMM(ts)` |  | 9 skip index (bloom_filter) |
+| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` |  | 10 skip index (bloom_filter, minmax) |
+| `read_receipts_private` | `MergeTree` | `(org, namespace, ts, item_key)` | `toYYYYMM(ts)` |  | 10 skip index (bloom_filter) |
 | `retention_backfills` | `ReplacingMergeTree(updated_at)` | `(table_name, stamp)` |  |  |  |
 | `retention_restamps` | `ReplacingMergeTree(updated_at)` | `(org, namespace, table_name)` |  |  |  |
 | `retention_tables` | `ReplacingMergeTree(updated_at)` | `table_name` |  |  |  |

@@ -113,6 +113,9 @@ class MemoryRow(BaseModel):
     confidence: float
     version: int
     pinned: bool
+    # Who pinned it: `agent`, or '' for a person and for a pin of a build that did not
+    # record it.
+    pinned_by: str = ""
     created_at: datetime
     # Last write to this memory_key; preserved-across-updates created_at is
     # distinct. Falls back to created_at for a row without the column
@@ -180,6 +183,10 @@ class MemoryRow(BaseModel):
     # against the current hash — see server/memory/domain/trust.py.
     verified_by: str = ""
     verified_at: datetime | None = None
+    # Who `verified_by` was speaking for: `agent`, or '' as `pinned_by`.
+    verified_via: str = ""
+    # When somebody last said the text the row holds is still true; None: nobody did.
+    confirmed_at: datetime | None = None
     # Sensitivity tier: '' | low | medium | high.
     sensitivity: str = ""
     verified_sha256: str = ""
@@ -292,8 +299,11 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             # without the column hashes the same state.
             "client_op_id",
             # Added after the hashes a delete stores for its recovery: a build without
-            # the column hashes the same state.
+            # the columns hashes the same state.
             "evidence_class",
+            "pinned_by",
+            "verified_via",
+            "confirmed_at",
             # The row's label, which a build without the columns hashes as the same state.
             *HEAD_COLUMNS,
         }
@@ -347,6 +357,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "created_at",
     "expires_at",
     "pinned",
+    "pinned_by",
     "run_id",
     "entities",
     "memory_id",
@@ -381,6 +392,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "verified_by",
     "verified_at",
     "verified_sha256",
+    "verified_via",
+    "confirmed_at",
     "grounding",
     "evidence",
     # Sensitivity tier: '' | low | medium | high.
@@ -411,8 +424,10 @@ _NON_NULLABLE_STRING_COLS = frozenset(
     {
         "grounding",
         "evidence",
+        "pinned_by",
         "verified_by",
         "verified_sha256",
+        "verified_via",
         "source_trace",
         "sensitivity",
         "redaction_reason",
@@ -566,6 +581,13 @@ def build_memory_version_row(
             # would fail the whole tombstone / restore / touch.
             val = ""
         row[col] = val
+    # A mark goes with the hold it describes, and a confirmation with the text it was of.
+    if not row["pinned"]:
+        row["pinned_by"] = ""
+    if not row["verified_by"]:
+        row["verified_via"] = ""
+    if "confirmed_at" not in overrides and row["content_sha256"] != existing.content_sha256:
+        row["confirmed_at"] = None
     for k in overrides:
         if k not in MEMORY_PERSISTED_COLS:
             row[k] = overrides[k]
@@ -610,6 +632,8 @@ _ATTESTATION_RESETS: dict[str, Any] = {
     "verified_by": "",
     "verified_at": None,
     "verified_sha256": "",
+    "verified_via": "",
+    "confirmed_at": None,
 }
 
 
@@ -662,6 +686,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "tombstoned_at": None,
     "expires_at": None,
     "pinned": 0,
+    "pinned_by": "",
     "requires_review": 0,
     "run_id": "-",
     "entities": [],
@@ -1108,6 +1133,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         confidence=float(row["confidence"]),
         version=int(row["version"]),
         pinned=bool(row["pinned"]),
+        pinned_by=row.get("pinned_by", "") or "",
         created_at=row["created_at"],
         # memory_embeddings rows and narrow projections carry no updated_at.
         updated_at=row.get("updated_at") or row["created_at"],
@@ -1151,6 +1177,8 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         verified_by=row.get("verified_by", "") or "",
         verified_at=row.get("verified_at"),
         verified_sha256=row.get("verified_sha256", "") or "",
+        verified_via=row.get("verified_via", "") or "",
+        confirmed_at=row.get("confirmed_at"),
         grounding=row.get("grounding", "") or "",
         actor=row.get("actor", "") or "",
         source_class=row.get("source_class", "") or "",

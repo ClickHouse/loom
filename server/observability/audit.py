@@ -384,9 +384,12 @@ def keyed(label: bytes, value: str) -> str:
     neither reverse it nor confirm a guess of it, as a list of addresses would an unkeyed
     hash, provided they cannot make the server hash a value they choose under the same
     label and scope and read the result back; a caller who can confirms their guesses.
-    So each use has its own label, and a use whose rows a reader of one scope sees binds
-    the scope into `value`. A rotated secret gives every value another digest, so rows
-    written before and after the rotation no longer match."""
+    So each use has its own label, and a use that hashes a value its caller chooses binds
+    into `value` the scope its rows are read in (`grants.resolve`: the org and the
+    namespace), so a guess hashed in one scope matches no row of another. SCIM hashes the
+    subjects the server resolves, which no reader of its rows chooses, so it binds none. A
+    rotated secret gives every value another digest, so rows written before and after the
+    rotation no longer match."""
     key = hmac.new(settings.jwt_secret.encode(), label, hashlib.sha256).digest()
     return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
 

@@ -213,7 +213,7 @@ async def _passes_failing(
     monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
     monkeypatch.setattr(w, "_extract", extract)
     monkeypatch.setattr(w, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(w, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(w, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(w, "_heal_due", lambda: False)
     monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     supervised = Passes("entity_extractor")

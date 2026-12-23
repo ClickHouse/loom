@@ -43,9 +43,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Final, Literal, get_args
 
+from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.memory.domain.lock import effective_mode
 from server.memory.domain.search_types import TIER_COMPONENTS
 from server.memory.domain.trust import verification_state
@@ -55,6 +57,10 @@ CodeState = Literal["fresh", "moved", "changed", "unresolved", "missing"]
 STATE_RANK: dict[str, int] = {s: i for i, s in enumerate(get_args(CodeState))}
 # the states of a link that is at a definition or file: its path, name and lines are current
 LOCATED: tuple[str, ...] = ("fresh", "moved", "changed")
+# the states of a link whose code is not what its memory was written against
+STALE: tuple[str, ...] = ("changed", "unresolved", "missing")
+# `changed_at` of a link that carries no stale mark, or whose mark's time is not stored
+NO_MARK: Final[datetime] = to_naive_utc(UNIX_EPOCH)
 # what a read shows for a memory that names a file and shows no link: no link state
 UNLINKED: Literal["unlinked"] = "unlinked"
 # what a code answer's lesson shows, on a branch the links were not checked against, for a
@@ -71,6 +77,23 @@ RETIRE_REMOVED, FLAG, REVISE = POLICIES
 
 def policy_of(raw: str) -> CodeChangePolicy:
     return next((p for p in POLICIES if p == raw), RETIRE_REMOVED)
+
+
+def marked_at(link: Mapping[str, Any]) -> datetime:
+    """When Loom made the stale mark `link` (a link row) carries. A build without the
+    column stores no time: the mark reads as made at the link's last check."""
+    made: datetime = link["changed_at"]
+    checked: datetime = link["checked_at"]
+    return made if made > NO_MARK else checked
+
+
+def mark_time(was: Mapping[str, Any], link: Mapping[str, Any], now: datetime) -> datetime:
+    """The `changed_at` of `link`, a new version of the link row `was`: when the stale
+    mark it carries was made, kept while its state and commit stay."""
+    if link["state"] not in STALE:
+        return NO_MARK
+    same = (was["state"], was["changed_since"]) == (link["state"], link["changed_since"])
+    return marked_at(was) if same else now
 
 
 def shown(state: str) -> str:

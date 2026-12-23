@@ -790,8 +790,8 @@ CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_500
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_300
-CORE_CODE_CEILING = 8_769
+CORE_CEILING = 5_378
+CORE_CODE_CEILING = 8_847
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -801,7 +801,7 @@ CORE_CODE_CEILING = 8_769
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
 # context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
-# `context` and 1,544 on `core+context`, `loom_fetch` at 774 (139 of them its `links`
+# `context` and 1,622 on `core+context`, `loom_fetch` at 774 (139 of them its `links`
 # option: 9 for its description, the rest the names and bounds of its five fields),
 # `loom_query` at 872 and `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_650
@@ -817,8 +817,8 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
 CONTEXT_CEILING = 3_140
-CORE_CONTEXT_CEILING = 7_240
-CORE_CODE_CONTEXT_CEILING = 10_710
+CORE_CONTEXT_CEILING = 7_318
+CORE_CODE_CONTEXT_CEILING = 10_788
 CODING_CONTEXT_CEILING = 12_730
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
@@ -937,6 +937,10 @@ def test_listing_budget_chars_over_four():
     # listing and 110 on the atomic one): an agent asks for less of each hit, so more hits
     # fit its reply budget. The coding listing, at its end-state ceiling, and the tasks
     # listing, at its own, leave them out.
+    # `loom_search`'s `expand` with its bounds (78 tokens), on every
+    # listing here and the atomic one: an agent reads each document hit's links in the
+    # search instead of one fetch per hit.
+    # The coding and tasks listings, at their ceilings, leave it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -968,7 +972,7 @@ def test_listing_budget_chars_over_four():
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_693
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_771
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

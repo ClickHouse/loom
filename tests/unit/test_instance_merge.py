@@ -169,8 +169,8 @@ def test_a_local_source_is_exported_by_a_child_under_its_own_settings(
     out = tmp_path / "bundle"
     merge.fetch(src, out, None)
     [(cmd, env)] = ran
-    assert cmd[1:3] == ["-m", "server.cli"]
-    assert cmd[3:] == [a.replace("{out}", str(out)) for a in argv]
+    assert cmd[1:4] == ["-P", "-m", "server.cli"]
+    assert cmd[4:] == [a.replace("{out}", str(out)) for a in argv]
     assert env == merge.source_env(src)
 
 

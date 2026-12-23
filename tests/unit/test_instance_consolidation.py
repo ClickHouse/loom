@@ -2667,6 +2667,8 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "released_aliases": [f"{name}-old"],
             "budget_alert_inbox": "ops",
             "reminder_inbox": "reviews",
+            "memory_protection": "people",
+            "clean_up_auto": "misleading",
         }
         d = NsDecision("acme", name, "acme", name, "create", account=account, approval=approval)
         await imp._land(run, d, row)
@@ -2679,6 +2681,9 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "released_aliases": [],
             "budget_alert_inbox": "",
             "reminder_inbox": "",
+            # Its rules, carried.
+            "memory_protection": "people",
+            "clean_up_auto": "misleading",
             "org": "acme",
             "namespace": name,
             "owner_email": owner,

@@ -2143,9 +2143,13 @@ namespace list names what the gate admits, and `grants.list`, its member count a
 - Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
   proof, a removal, in the write's own transaction under Postgres), and so does a user
   erasure's deletion of a person's aliases. A deactivation or registration of an account
-  and a link or unlink of an email, which can end an alias's admission, move it as every
-  such registry and link write does. So no cached grant map outlives one of these changes
-  past `acl_watermark_poll_seconds`, as none outlives a revoked grant.
+  and a link or unlink of an email, which can end an alias's admission, move it too. So
+  no cached grant map outlives one of these changes past `acl_watermark_poll_seconds`, as
+  none outlives a revoked grant. A registry row whose write moves no grants watermark (a
+  first write's registration, `loom namespaces-adopt`, a new collection's directory row,
+  `collections._write_new`) still ends the alias's admission when its owner is the
+  address, as another account's login name does: a cached map outlives that row by up to
+  `grant_cache_ttl_seconds`, the bound of a change whose watermark row was never written.
 - A grant read that fails, the aliases' part included, refuses as any failed grant read
   does: a cached map stands in only while it is younger than
   `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the
@@ -2162,13 +2166,23 @@ keyed by the root secret (`server.observability.audit.keyed`, which the SCIM aud
 too), never a spelling and nothing of the answer
 (`server.identity.app.grants.resolve_spelling_hmac`). A viewer reads the row, and no count
 of spellings answered tells them whether one is a member's. Without the secret a reader
-confirms a guessed address only by making the server hash it under the same scope: an
-admin of the namespace can, by calling `grants.resolve` there and reading their own row,
-but that admin can already ask the question. An admin of another namespace gets other
-values from their own calls, so the same address asked on two namespaces gives two values.
-A rotated root secret parts rows written before it from rows written after. `grants.list`,
-open to a viewer, shows a member's alias address in `also` when a grant row is stored
-under it.
+of the row confirms a guessed address only by making the server hash it under the same
+scope, which takes a `grants.resolve` call there and so the admin role on the namespace.
+Such an admin, calling it with guesses and matching the values in their own row against
+the namespace's other rows, tells which of the addresses they guess were asked about
+there, by whom and when; each call that tests guesses writes a row of its own, which
+names that admin as its actor and counts the guesses in `asked`. An admin of another
+namespace gets other values from their own calls, so the same address asked on two
+namespaces gives two values. A rotated root secret parts rows written before it from rows
+written after. The ledger row of the same call (`loom.agent_events`) is not keyed: it
+keeps an unkeyed digest of the call's arguments (`args._sha256`), which leaves out the org
+and the namespace, so one call gives one digest on every namespace and in every org.
+`erasure.export` returns those ledger rows with their `args`, the digest included, to an
+admin of the namespace (scope `namespace`) and to an org admin (scopes `user_id` and
+`namespace_list`), as a ClickHouse grant on the table does. Such a reader can test a
+guessed call against it offline, such as a call of one guessed address, with no
+`grants.resolve` call and no audit row but the export's own. `grants.list`, open to a
+viewer, shows a member's alias address in `also` when a grant row is stored under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
@@ -4628,7 +4642,22 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   client for the source: a process that holds none answers its namespaces as unavailable,
   and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  `tracker.source.rotate` enters the credential again. Every op that writes a source's row
+  holds the source's claim and writes two versions or more past the newest stored; a
+  change of a registered source carries the row as read under the claim: a row holds the
+  credential of the newest rotation, and a change that began before a removal ended writes
+  nothing, whether the name is then free (`NOT_A_SOURCE`) or registered again (503
+  `GRANT_BUSY`). A registration is told from the next by its `created_at`, in whole
+  seconds: a name removed and registered again within the second it was first registered
+  reads as the same registration, and a change in flight is refused there only when the
+  namespaces differ or, for a mapping change or a rotation, the endpoint, credential or
+  mapping. `loom secrets reseal` takes no claim: it writes its copy of a row one version
+  past the one it read, so a change written meanwhile stays the newer row. A mapping
+  change or a rotation whose probe ran before another change replaced the source's
+  endpoint, credential or mapping answers 503 `GRANT_BUSY` and stores nothing, so no
+  credential and mapping are stored together that no probe read through
+  ([adding a tracker source](../features/tracker/record-contract.md#adding-a-tracker-source)).
+  A sign-in session's refresh
   token from the identity provider is sealed the same way. When it does not open, the
   session is refused at its next refresh and its owner signs in again, whether single
   sign-on is on or off, and a sign-in in flight starts again.

@@ -147,10 +147,17 @@ def test_a_move_reads_every_store_of_the_deployment_and_refuses_one_behind(
 def test_a_dry_run_of_a_move_refuses_a_deployment_behind_this_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The plan says it before anything is copied, and no step migrates the source."""
+    """The plan says it before anything is copied, and no step migrates the source. The
+    source's build is older than the moves table and the authority record, so the
+    moved-away check finds neither and lets it on to the version check."""
+
+    class Unmigrated:
+        def query(self, sql: str, parameters: object = None) -> object:
+            raise RuntimeError("Code: 60. DB::Exception: Unknown table expression identifier")
+
     ran: list[list[str]] = []
     monkeypatch.setattr(dm, "source_side", lambda: _side())
-    monkeypatch.setattr(dm.move_ch, "connect", lambda endpoint: object())
+    monkeypatch.setattr(dm.move_ch, "connect", lambda endpoint: Unmigrated())
     monkeypatch.setattr(dv, "standings", lambda *a, **k: [BEHIND])
     monkeypatch.setattr(dm, "_run", lambda step, env, what: ran.append(step))
     args = argparse.Namespace(

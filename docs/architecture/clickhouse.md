@@ -407,7 +407,8 @@ for:
   `memory.get`, `memory.get_by_id` and `memory.set` responses.
 - **Attestation binding.** `verified_sha256` records the bytes someone attested. A
   revision keeps `verified_by` and `verified_at`, but the hashes no longer match, so
-  readers derive "stale" from the pair.
+  readers derive "stale" from the pair. `confirmed_at`, when somebody last said that the
+  bytes are still true, goes with the bytes: a revision that changes them clears it.
 - **Audit.** Every write that creates or changes memory leaves one hash-only
   `audit_log` row (key, id, hash, actor, source class, verdict; never the value).
 
