@@ -822,14 +822,14 @@ def _ledger_withheld(model: type[BaseModel]) -> tuple[tuple[str, LedgerWithheld]
     )
 
 
-def _withholds(mark: LedgerWithheld, value: Any, text: str, call: dict[Any, Any]) -> bool:
+def _withholds(mark: LedgerWithheld, value: Any, text: str) -> bool:
     """Whether `mark` withholds `value`, `text` being its canonical form: unread past
     `WITHHELD_READ_CHARS`, and whenever its check fails, so an odd value never keeps a
     digest the check would have withheld."""
     if len(text) > WITHHELD_READ_CHARS:
         return True
     try:
-        return bool(mark.when(value, call))
+        return bool(mark.when(value))
     except Exception:  # noqa: BLE001 — a check that cannot read the value withholds it
         return True
 
@@ -843,7 +843,7 @@ def _withheld(sent: dict[Any, Any], model: type[BaseModel]) -> dict[Any, int]:
         if sent.get(key) is None or key in out:
             continue
         text = _canonical(sent[key])
-        if _withholds(mark, sent[key], text, sent):
+        if _withholds(mark, sent[key], text):
             out[key] = len(text)
     return out
 

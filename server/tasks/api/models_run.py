@@ -681,11 +681,15 @@ class RunProgressInput(BaseModel):
     # the namespace's writers reports them (a CI job included), one for each check id. A
     # call that holds only checks, from the run's own person, counts as the run's
     # activity.
-    checks: list[CheckIn] = Field(default_factory=list, max_length=CHECKS_PER_CALL)
+    checks: Annotated[list[CheckIn], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=CHECKS_PER_CALL
+    )
     # The commits the run made, at most 50: stored whatever the run's status and whoever
     # of the namespace's writers reports them, once a sha, while the run has a
     # repository. Each stays pending until the PR history resolves it to a pull request.
-    commits: list[CommitIn] = Field(default_factory=list, max_length=COMMITS_PER_CALL)
+    commits: Annotated[list[CommitIn], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=COMMITS_PER_CALL
+    )
     # The pull request the run opened in its repository; null for none. Links to it the
     # run's pending commits on its branch made before it merged.
     pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
@@ -994,7 +998,7 @@ class RunGradeInput(BaseModel):
     # Who graded: `maintainer`, `ci`, `reviewer`, `judge`… (free text, short).
     source: str = Field(default="caller", min_length=1, max_length=64)
     # Why the grade was given; stored on the run as `grade_reason`.
-    reason: str = Field(default="", max_length=2000)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # What the grade rests on: a URL, a finding key, a check run id.
     ref: str = Field(default="", max_length=512)
 

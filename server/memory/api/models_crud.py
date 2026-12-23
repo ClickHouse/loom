@@ -1096,7 +1096,7 @@ class MemoryTouchInput(_Identity):
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`);
     # '' keeps the row's reason.
-    expire_reason: str = Field(default="", max_length=512)
+    expire_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
     @field_validator("expire_reason")
     @classmethod

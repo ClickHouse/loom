@@ -16959,15 +16959,20 @@ in ClickHouse as before.
      withholds every text where the call cannot tell what the store keeps from a reader: a
      document's text, title, description and bytes (`knowledge.add`, `knowledge.upsert`,
      `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`), the texts of a
-     call whose handler writes a memory value or a decision record (reaches
-     `handle_memory_set` or `handle_decision_record`: `memory.set`, `memory.pin`,
-     `memory.move`, `memory.import_curated`, the record, profile and procedure ops,
-     `learnings.review`, `question.answer`, `run.complete` and the correction ops among
-     them) but a correction's reason, and a revision's, a batch's, a merge's or a restore's
-     value and `relations` (`memory.update`, `memory.update_by_id`, `memory.amend`,
-     `memory.bulk_set`, `memory.append_batch`, `memory.import`, `memory.consolidate_apply`,
-     `namespace.restore`), whose tier can carry over from a stored row or reads a statement
-     the server composes; and a question's texts, which the store keeps masked
+     call whose handler writes a memory row or a decision record (reaches
+     `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, or
+     the Postgres commit of a revision: `memory.set`, `memory.pin`, `memory.move`,
+     `memory.import_curated`, `memory.lock`, `memory.touch`, `memory.apply`, `memory.link`,
+     `observe.record`, the record, profile, procedure and promotion ops,
+     `learnings.review`, `question.answer`, `run.complete`, `run.grade` and the correction
+     ops among them) but a correction's reason and an update's or an amend's reason, which
+     the audit row keeps and the memory does not, and a revision's, a batch's, a merge's or
+     a restore's value and `relations` (`memory.update`, `memory.update_by_id`,
+     `memory.amend`, `memory.bulk_set`, `memory.append_batch`, `memory.import`,
+     `memory.consolidate_apply`, `namespace.restore`), whose tier can carry over from a
+     stored row or reads a statement the server composes; a run's checks and commits sent
+     with its progress, as with its report (`run.progress`); and a question's texts, which
+     the store keeps masked
      (`question.ask`). It withholds a text that reads as high elsewhere: a conversation's
      text, a capture's messages, a correction's reason and sources and a set-aside note;
      and, unread, any such text over 4 KiB. N also leaves an argument named for a SHA-256
@@ -16978,10 +16983,12 @@ in ClickHouse as before.
      from an op's input keeps a marked field, and an argument named for a SHA-256 at any
      depth, as lengths alone; its `memory.set`, `memory.update`, `memory.update_by_id`,
      `memory.bulk_set`, `memory.append_batch` and `memory.revision` receipts of a `high`
-     row leave `content_sha256` out (`''` in a bulk row's list); and its `memory.amend`,
-     `decision.review` and `knowledge.suites.submit_results` rows keep no content hash. N-1
-     keeps all of these. So the two builds store another map and `_sha256` for a call that
-     sends a field N withholds, every `memory.set` and `memory.pin` among them, an argument
+     row leave `content_sha256` out (`''` in a bulk row's list); its `memory.amend`,
+     `decision.review` and `knowledge.suites.submit_results` rows keep no content hash; and
+     its `memory.user_corrections.undecline` row keeps a subject's length alone, not its
+     digest. N-1 keeps all of these. So the two builds store another map and `_sha256` for
+     a call that sends a field N withholds, every `memory.set`, `memory.pin`, `memory.lock`
+     and `memory.apply` among them, an argument
      named for a SHA-256, a record's text or a free-text `outcome`, a conditional text over
      4 KiB included, and for an answer that holds a `content_sha256` but on `skill.get`;
      they store the same map only for a call with none of these. Each build writes its own
@@ -17007,8 +17014,8 @@ in ClickHouse as before.
      its own row keeps on both builds. Rolled back, N-1 reads the rows N wrote for such a
      call as rows of another call, and digests the text again in the rows it writes.
      `tests/unit/test_ledger_withheld_text.py` checks N's side, and holds each field of an
-     op that reaches either handler to a mark or to a reason it holds no such text; the
-     mixed-version gate does not check this rule.
+     op that reaches one of those writers to a mark or to a reason it holds no such text;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

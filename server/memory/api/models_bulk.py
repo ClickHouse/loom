@@ -261,7 +261,7 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     # the values they wrote, the queries they asked, the results they got
     # (the plugin reads them from the transcript at SessionEnd). A fact that
     # restates one is an echo of what the tool already persisted or served.
-    session_values: list[str] = Field(
+    session_values: Annotated[list[str], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=100, json_schema_extra=MCP_HIDDEN
     )
     # The files of the checkout that differ from their state when the session began,
@@ -309,9 +309,9 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     # Prior turns from the SAME session not being extracted this call — lets the
     # extractor resolve pronouns/follow-ups/cross-turn references without
     # re-extracting earlier facts. Capped at 20 to bound prompt cost.
-    last_messages: list[_Message] = Field(default_factory=list, max_length=20)
+    last_messages: Annotated[list[_Message], HIGH_TEXT] = Field(default_factory=list, max_length=20)
     # Per-request extraction-prompt suffix for workload-specific tuning.
-    extraction_instructions: str = Field(default="", max_length=4096)
+    extraction_instructions: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=4096)
     # The coverage sweep (turn- and sentence-level
     # second reading) per call — None = the namespace, then the density gates. A
     # statement-dense ingest (a fact list, a long update) asks for it; a chat

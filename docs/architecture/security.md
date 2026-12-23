@@ -4817,17 +4817,24 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   sent there, the map and the digest leave the field out and keep only its length, under
   `_withheld`, and the row keeps no `out_extract_prompt_keys`, the hashes of prompts that
   hold the text. A document's text, title, description and bytes; every text of a call
-  whose handler writes a memory value or a decision record, but a correction's reason (a
-  point write's value and `relations`, a profile section, a procedure, a run's report, a
-  curated import, a reviewer's rewrite, an answer to a question, the text of a decision,
-  hypothesis, requirement or experiment record, and a review's reason and note); a
-  revision's, a batch's, a merge's or a restore's value; and a question's texts, which its
-  inbox stores masked, are withheld always: the screen reads the source's settings, a write
-  that restates a held row (a refused one included) and a revision keep the stored row's
-  tier, and a record's tier reads a statement the server composes, none of which the call
-  tells. `tests/unit/test_ledger_withheld_text.py` holds each field of an op whose handler
-  reaches `handle_memory_set` or `handle_decision_record` to a mark, or to a reason it
-  holds no such text (a key, an id, a tag, a path). A conversation's text, a capture's
+  whose handler writes a memory row or a decision record, but a correction's reason and the
+  reason of an update or an amend, which the audit row keeps and the memory does not (a
+  point write's value and `relations`, a lock's, an expiry's or an apply's reason, a link's
+  label, explanation and evidence, a promotion's rationale, an observation's tool input and
+  output, a profile section, a procedure, a run's report and grade, a curated import, a
+  reviewer's rewrite, an answer to a question, the text of a decision, hypothesis,
+  requirement or experiment record, and a review's reason and note); a revision's, a
+  batch's, a merge's or a restore's value; the checks and commits of a run's progress, as
+  of its report; and a question's texts, which its inbox stores masked, are withheld
+  always: the screen reads the source's settings, a write that restates a held row (a
+  refused one included) and a revision keep the stored row's tier, and a record's tier
+  reads a statement the server composes, none of which the call tells.
+  `tests/unit/test_ledger_withheld_text.py` holds each field of an op whose handler reaches
+  `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, or the
+  Postgres commit of a revision to a mark, or to a reason, under the op, that it holds no
+  such text (a key, an id, a tag, a path); it does not follow a read that waits for the
+  publication pump or scores a document in memory, which writes nothing the call sent. A
+  conversation's text, a capture's
   messages, a correction's reason and external sources, and a set-aside note are withheld
   when they read as high, a label in one message and its value in the next included. The
   mark decides from the call alone, so the policy gate, a `policy.check` dry run and the

@@ -36,10 +36,15 @@ from server.core.hashing import sha256_value
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, namespace_classification, policy_gate
 from server.knowledge.domain import screen
-from server.memory.api import models_common
+from server.memory.api.models_apply import ApplyTarget
 from server.memory.app.decision import handle_decision_record
 from server.memory.app.write import handle_memory_set
+from server.memory.domain import record_kinds, sensitivity
 from server.memory.domain.sensitivity import holds_high_text, receipt_hash, resolve_sensitivity
+from server.memory.store.inserts import insert_memory_versions
+from server.memory.store.lifecycle import insert_versions_over_heads
+from server.memory.store.pg_memory import commit_versions
+from server.memory.store.rows import build_embedding_row, build_memory_version_row
 from server.observability import events, ledger
 from server.observability.audit import input_subject, names_a_hash
 from server.observability.event_args import IDENTITY_KEYS, WITHHELD_KEY, project_args
@@ -328,6 +333,33 @@ def _snapshot(text: str) -> dict[str, Any]:
     }
 
 
+def test_a_set_aside_note_that_reads_high_as_the_row_keeps_it_is_withheld(
+    stored: Stored,
+) -> None:
+    """Fails when the row of a set-aside whose note reads as high only as the row keeps it
+    (`record_kinds.clean_note` drops the control character between the label and the PIN)
+    differs with the PIN, keeps a digest of the note or of the call, or keeps the note
+    other than by its length."""
+
+    def note(pin: str) -> str:
+        return f"Door PIN:\x00{pin}"
+
+    def body(pin: str) -> dict[str, Any]:
+        return {**_SCOPE, "agent": "a", "memory_key": "door", "note": note(pin)}
+
+    assert not holds_high_text(note("4471"))
+    assert holds_high_text(record_kinds.clean_note(note("4471")))
+    row = stored("memory.set_aside", body("4471"))
+    assert row == stored("memory.set_aside", body("9052"))
+    assert "note" not in row and _withheld_lengths(row) == {"note": len(note("4471"))}
+    values = set(row.values())
+    guesses = {
+        pin: {_outsider_text_digest(note(pin)), _outsider_digest(_without_identity(body(pin)))}
+        for pin in _PINS
+    }
+    assert [pin for pin, digests in guesses.items() if digests & values] == []
+
+
 # `text` in the shape a field takes, by its name: a field not named holds the text itself.
 _SHAPES: dict[str, Callable[[str], Any]] = {
     "entries": lambda text: [{"memory_key": "door", "value": text}],
@@ -361,6 +393,11 @@ _SHAPES: dict[str, Callable[[str], Any]] = {
     "summary": lambda text: {"done": text},
     "checks": lambda text: [{"name": "pytest", "result": "pass", "command": text}],
     "commits": lambda text: [{"sha": "c" * 40, "subject": text}],
+    "chunks": lambda text: [{"session_id": "s", "content": text}],
+    "digests": lambda text: [{"session_id": "s", "summary_text": text}],
+    "evidence": lambda text: [text],
+    "session_values": lambda text: [text],
+    "last_messages": lambda text: [{"role": "user", "content": text}],
 }
 # Where an entry of a field holds the text another way than `_SHAPES` gives it.
 _OP_SHAPES: dict[tuple[str, str], Callable[[str], Any]] = {
@@ -381,6 +418,9 @@ def _shaped(op_name: str, field: str, text: str) -> Any:
 # `always` every one (`LEDGER_WITHHELD`: the call cannot tell what the store withholds),
 # and `high` one that reads as high.
 _WITHHELD: list[tuple[str, str, str]] = [
+    ("blacklist.add", "pattern", "always"),
+    ("blacklist.add", "reason", "always"),
+    ("conflicts.resolve", "reason", "always"),
     ("conversation.append", "content", "high"),
     ("conversation.create", "title", "high"),
     ("conversation.import", "content", "high"),
@@ -426,26 +466,49 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("learnings.review", "value", "always"),
     ("memory.amend", "value", "always"),
     ("memory.append_batch", "entries", "always"),
+    ("memory.apply", "reason", "always"),
     ("memory.bulk_set", "entries", "always"),
     ("memory.consolidate_apply", "clusters", "always"),
+    ("memory.copy_to", "rationale", "always"),
+    ("memory.cross_promote", "rationale", "always"),
+    ("memory.demote", "rationale", "always"),
     ("memory.import", "entries", "always"),
     ("memory.import_curated", "content", "always"),
+    ("memory.import_evidence", "chunks", "always"),
+    ("memory.import_evidence", "digests", "always"),
+    ("memory.link", "evidence", "always"),
+    ("memory.link", "explanation", "always"),
+    ("memory.link", "label", "always"),
+    ("memory.lock", "reason", "always"),
     ("memory.move", "value", "always"),
     ("memory.pin", "citations", "always"),
     ("memory.pin", "expire_reason", "always"),
     ("memory.pin", "relations", "always"),
     ("memory.pin", "value", "always"),
+    ("memory.promote", "rationale", "always"),
+    ("memory.proposal_decide", "reason", "always"),
+    ("memory.reject", "rejection_reason", "always"),
     ("memory.set", "citations", "always"),
     ("memory.set", "expire_reason", "always"),
     ("memory.set", "relations", "always"),
     ("memory.set", "value", "always"),
     ("memory.set_aside", "note", "high"),
+    ("memory.set_from_messages", "extraction_instructions", "always"),
+    ("memory.set_from_messages", "last_messages", "high"),
     ("memory.set_from_messages", "messages", "high"),
+    ("memory.set_from_messages", "session_values", "always"),
+    ("memory.suggestion_decide", "note", "always"),
+    ("memory.touch", "expire_reason", "always"),
     ("memory.update", "relations", "always"),
     ("memory.update", "value", "always"),
     ("memory.update_by_id", "relations", "always"),
     ("memory.update_by_id", "value", "always"),
+    ("memory.user_corrections.undecline", "subject", "always"),
     ("namespace.restore", "payload", "always"),
+    ("observe.record", "error", "always"),
+    ("observe.record", "metadata", "always"),
+    ("observe.record", "tool_input", "always"),
+    ("observe.record", "tool_output", "always"),
     ("procedure.add", "graph", "always"),
     ("procedure.add", "metadata", "always"),
     ("procedure.add", "situation", "always"),
@@ -476,6 +539,9 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("run.complete", "metadata", "always"),
     ("run.complete", "reflection", "always"),
     ("run.complete", "summary", "always"),
+    ("run.grade", "reason", "always"),
+    ("run.progress", "checks", "always"),
+    ("run.progress", "commits", "always"),
 ]
 _WITHHELD_IDS = [f"{op}:{field}" for op, field, _ in _WITHHELD]
 
@@ -500,57 +566,227 @@ def test_every_field_an_input_marks_ledger_withheld_is_listed() -> None:
         assert (marks == [LEDGER_WITHHELD]) is (kind == "always"), (op_name, field)
 
 
-# What an op whose handler writes a memory value or a decision record takes besides its
-# texts, by field name, with why the ledger row may keep it: no field named here holds
-# text a secret's screen or the `high` tier keeps from a reader of the row. The identity
-# keys, which are columns of the row, and a field named for a SHA-256, which the ledger
-# leaves out, need no entry.
-_KEYS = "a key or an id of a row, a candidate, an offer, a correction or a question"
-_NOT_A_TEXT: dict[str, str] = {
-    **dict.fromkeys(
-        (
-            "memory_key",
-            "from_key",
-            "to_key",
-            "memory_id",
-            "caused_by",
-            "influenced_by",
-            "depends_on",
-            "supersedes",
-            "derived_from",
-            "memories_used",
-            "memories_misled",
-            "memories_likely_used",
-            "memories_delivered",
-            "recalled_keys",
-            "candidate_id",
-            "offer_id",
-            "correction_id",
-            "question_id",
-        ),
-        _KEYS,
-    ),
-    "used_versions": "the version of each used row",
-    "tests": "the key of each hypothesis tested, with an outcome word",
-    "name": "a procedure's name, which its memory key is made of",
-    "new_name": "a procedure's new name, which its memory key is made of",
-    "label": "a profile section's name, which is its memory key",
-    "audience": "who reads the answer: a group, a person, `everyone` or `public`",
-    "from_org": "the org a procedure is forked from",
-    "from_namespace": "the namespace a procedure is forked from",
-    "tags": "a label the row carries beside its value",
-    "extra_tags": "a label each imported row carries beside its value",
-    "entities": "a name the row is found by beside its value",
-    "memory_type": "the row's type",
-    "files": "a repository path the row governs",
-    "source_resource_id": "the path, document id or URL the row was taken from",
-    "source_trace": "the write's provenance tag (`conversation:<id>`)",
-    "source_uri": "the URI of the imported document",
-    "source_class": "a source class a call may declare (`external`, `imported`)",
-    "decision_maker": "who decided, a person or an agent",
-    "approver": "the label a promotion records as its approver",
-    "choice": "an option id, `recommended` or `other`",
-    "answered_via": "how the person answered (`in_session`)",
+# Why the ledger row may keep a field of an op in the census below that can hold text: no
+# field named here holds text a secret's screen or the `high` tier keeps from a reader.
+# The identity keys, which are columns of the row, and a field named for a SHA-256, which
+# the ledger leaves out, need no entry.
+_A_KEY = "a key, an id, a version or a cursor of a row, a candidate, an offer or a rule"
+_A_SCOPE = "a scope: an org, a namespace, an identity or who reads the answer"
+_A_NAME = "a name the memory key is made of"
+_A_LABEL = "a label the row carries beside its value: a tag, an entity, a type or a relation"
+_A_ADDRESS = "an address: a path, a URI, a commit, a provenance tag or a check's id"
+_A_WHO = "who acted or graded: a person's, an agent's, a tool's or an integration's name"
+_A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
+_A_TIME = "a date or a time"
+_AN_AUDIT_REASON = "the caller's reason for the change, which the audit row keeps, not the memory"
+_NOT_A_TEXT: dict[str, dict[str, str]] = {
+    "blacklist.add": {"created_by": _A_WHO},
+    "blacklist.sweep": {"pattern_id": _A_KEY},
+    "code.refresh": {"consumer": _A_WHO, "expected_head": _A_ADDRESS},
+    "conflicts.bulk_accept": {"items": "the ids of the rows, with the hashes the server served"},
+    "conflicts.resolve": {"memory_id": _A_KEY, "peer_id": _A_KEY, "resolved_by": _A_WHO},
+    "decision.outcome": {"audience": _A_SCOPE, "memory_key": _A_KEY},
+    "decision.record": {
+        "answered_via": _A_WORD,
+        "audience": _A_SCOPE,
+        "caused_by": _A_KEY,
+        "decision_maker": _A_WHO,
+        "depends_on": _A_KEY,
+        "files": _A_ADDRESS,
+        "influenced_by": _A_KEY,
+        "source_resource_id": _A_ADDRESS,
+        "supersedes": _A_KEY,
+        "tags": _A_LABEL,
+    },
+    "decision.review": {"memory_id": _A_KEY},
+    "experiment.record": {
+        "audience": _A_SCOPE,
+        "depends_on": _A_KEY,
+        "memory_key": _A_KEY,
+        "tags": _A_LABEL,
+        "tests": "the key of each hypothesis tested, with an outcome word",
+    },
+    "hypothesis.record": {
+        "audience": _A_SCOPE,
+        "depends_on": _A_KEY,
+        "memory_key": _A_KEY,
+        "tags": _A_LABEL,
+    },
+    "knowledge.corrections.apply": {"audience": _A_SCOPE, "correction_id": _A_KEY},
+    "knowledge.corrections.close": {"audience": _A_SCOPE, "correction_id": _A_KEY},
+    "knowledge.restore": {"source_uri": _A_ADDRESS},
+    "learnings.review": {"approver": _A_WHO, "candidate_id": _A_KEY},
+    "memory.amend": {"memory_key": _A_KEY, "reason": _AN_AUDIT_REASON, "source_trace": _A_ADDRESS},
+    "memory.append_batch": {"audience": _A_SCOPE},
+    "memory.apply": {
+        "label": _A_LABEL,
+        "target": "which rows: keys, predicates, a search query or previewed rows",
+    },
+    "memory.apply_everywhere": {"memory_id": _A_KEY, "memory_key": _A_KEY},
+    "memory.bulk_set": {"audience": _A_SCOPE},
+    "memory.clear": {"confirm_subject": _A_SCOPE},
+    "memory.consolidate": {"audience": _A_SCOPE},
+    "memory.copy_rule.run": {"rule_id": _A_KEY},
+    "memory.copy_to": {
+        "from_agent": _A_SCOPE,
+        "from_namespace": _A_SCOPE,
+        "from_org": _A_SCOPE,
+        "from_session_id": _A_SCOPE,
+        "from_user_id": _A_SCOPE,
+        "memory_key": _A_KEY,
+        "target_agent": _A_SCOPE,
+        "target_key": _A_KEY,
+        "to_namespace": _A_SCOPE,
+    },
+    "memory.cross_promote": {
+        "from_memory_id": _A_KEY,
+        "from_namespace": _A_SCOPE,
+        "from_org": _A_SCOPE,
+        "target_agent": _A_SCOPE,
+        "target_key": _A_KEY,
+        "to_namespace": _A_SCOPE,
+    },
+    "memory.dedup_collapse": {"prefix": _A_KEY},
+    "memory.dedup_resolve": {
+        "canonical_id": _A_KEY,
+        "canonical_key": _A_KEY,
+        "confirm_canonical_key": _A_KEY,
+        "duplicate_id": _A_KEY,
+        "duplicate_key": _A_KEY,
+    },
+    "memory.delete": {"memory_key": _A_KEY},
+    "memory.delete_version": {"memory_key": _A_KEY, "version": _A_KEY},
+    "memory.demote": {"memory_key": _A_KEY},
+    "memory.import_curated": {
+        "audience": _A_SCOPE,
+        "extra_tags": _A_LABEL,
+        "source_uri": _A_ADDRESS,
+    },
+    "memory.import_evidence": {"source_trace": _A_ADDRESS},
+    "memory.link": {
+        "from_key": _A_KEY,
+        "relation": _A_LABEL,
+        "successor_key": _A_KEY,
+        "to_key": _A_KEY,
+    },
+    "memory.lock": {"locked_by": _A_WHO, "memory_key": _A_KEY},
+    "memory.move": {
+        "audience": _A_SCOPE,
+        "entities": _A_LABEL,
+        "from_key": _A_KEY,
+        "memory_type": _A_LABEL,
+        "source_resource_id": _A_ADDRESS,
+        "tags": _A_LABEL,
+        "to_key": _A_KEY,
+    },
+    "memory.outcome": {"memory_id": _A_KEY, "memory_key": _A_KEY, "source": _A_WHO},
+    "memory.pin": {
+        "audience": _A_SCOPE,
+        "entities": _A_LABEL,
+        "files": _A_ADDRESS,
+        "memory_key": _A_KEY,
+        "memory_type": _A_LABEL,
+        "source_class": _A_WORD,
+        "source_resource_id": _A_ADDRESS,
+        "source_trace": _A_ADDRESS,
+        "tags": _A_LABEL,
+    },
+    "memory.promote": {
+        "approver": _A_WHO,
+        "memory_key": _A_KEY,
+        "promoted_from_candidate_id": _A_KEY,
+        "target_key": _A_KEY,
+    },
+    "memory.proposal_decide": {"memory_keys": _A_KEY},
+    "memory.reindex": {"cursor": _A_KEY},
+    "memory.reject": {"memory_key": _A_KEY},
+    "memory.restore": {"if_superseded_by": _A_KEY, "memory_key": _A_KEY},
+    "memory.set": {
+        "audience": _A_SCOPE,
+        "entities": _A_LABEL,
+        "files": _A_ADDRESS,
+        "memory_key": _A_KEY,
+        "memory_type": _A_LABEL,
+        "source_class": _A_WORD,
+        "source_resource_id": _A_ADDRESS,
+        "source_trace": _A_ADDRESS,
+        "tags": _A_LABEL,
+    },
+    "memory.set_aside": {"audience": _A_SCOPE, "memory_key": _A_KEY},
+    "memory.set_from_messages": {
+        "audience": _A_SCOPE,
+        "changed_files": _A_ADDRESS,
+        "extra_tags": _A_LABEL,
+        "memory_key": _A_KEY,
+        "observation_date": _A_TIME,
+        "pipeline_steps": "the ids and options of the extraction steps",
+        "record_schema": "the field names and types of a record to extract",
+        "served_keys": _A_KEY,
+    },
+    "memory.suggestion_decide": {"ids": _A_KEY},
+    "memory.touch": {"memory_key": _A_KEY, "memory_keys": _A_KEY},
+    "memory.unlock": {"memory_key": _A_KEY, "unlocked_by": _A_WHO},
+    "memory.unpin": {"memory_key": _A_KEY},
+    "memory.update": {
+        "concepts": _A_LABEL,
+        "entities": _A_LABEL,
+        "memory_key": _A_KEY,
+        "reason": _AN_AUDIT_REASON,
+        "tags": _A_LABEL,
+    },
+    "memory.update_by_id": {
+        "concepts": _A_LABEL,
+        "entities": _A_LABEL,
+        "memory_id": _A_KEY,
+        "tags": _A_LABEL,
+    },
+    "memory.user_corrections.accept": {"offer_id": _A_KEY},
+    "memory.user_corrections.decline": {"offer_id": _A_KEY},
+    "memory.user_corrections.dismiss": {"event_id": _A_KEY, "memory_key": _A_KEY},
+    "memory.verify": {"actor": _A_WHO, "memory_id": _A_KEY, "memory_key": _A_KEY},
+    "namespace.restore": {"rebind_agent": _A_SCOPE, "target_namespace": _A_SCOPE},
+    "namespace.rollback": {"memory_keys": _A_KEY},
+    "observe.record": {
+        "action_type": _A_LABEL,
+        "audience": _A_SCOPE,
+        "file_paths": _A_ADDRESS,
+        "observation_date": _A_TIME,
+        "observed_at": _A_TIME,
+        "tags": _A_LABEL,
+        "tool_name": _A_WHO,
+    },
+    "ops.projection_failures.retry": {"projection": _A_WORD},
+    "procedure.add": {"name": _A_NAME, "tags": _A_LABEL},
+    "procedure.evolve": {"audience": _A_SCOPE, "memory_key": _A_KEY},
+    "procedure.fork": {
+        "audience": _A_SCOPE,
+        "from_namespace": _A_SCOPE,
+        "from_org": _A_SCOPE,
+        "memory_key": _A_KEY,
+        "new_name": _A_NAME,
+    },
+    "procedure.revise": {"audience": _A_SCOPE, "memory_key": _A_KEY},
+    "profile.append": {"label": _A_NAME},
+    "profile.replace": {"label": _A_NAME},
+    "profile.set": {"label": _A_NAME, "source_trace": _A_ADDRESS},
+    "question.answer": {"audience": _A_SCOPE, "choice": _A_WORD, "question_id": _A_KEY},
+    "requirement.record": {
+        "audience": _A_SCOPE,
+        "depends_on": _A_KEY,
+        "derived_from": _A_KEY,
+        "memory_key": _A_KEY,
+        "tags": _A_LABEL,
+    },
+    "run.complete": {
+        "memories_delivered": _A_KEY,
+        "memories_likely_used": _A_KEY,
+        "memories_misled": _A_KEY,
+        "memories_used": _A_KEY,
+        "recalled_keys": _A_KEY,
+        "used_versions": _A_KEY,
+    },
+    "run.grade": {"ref": _A_ADDRESS, "source": _A_WHO},
+    "stewardship.review": {"audience": _A_SCOPE, "target_key": _A_KEY},
 }
 
 
@@ -574,32 +810,61 @@ def _holds_text(annotation: Any, seen: frozenset[type] = frozenset()) -> bool:
     return any(_holds_text(arg, seen) for arg in get_args(annotation) if arg is not Ellipsis)
 
 
-def _memory_writers() -> dict[str, tuple[str, ...]]:
-    """Each op whose handler reaches `handle_memory_set` or `handle_decision_record`, read
-    from the source however many calls down, with a shortest chain of calls to one."""
-    found = paths_to(
-        [op.handler for op in ALL_OPERATIONS], {handle_memory_set, handle_decision_record}
-    )
+# What writes a memory row or a decision record: the point write, the record, the
+# Postgres commit, the row builders and the row inserts.
+_ROW_WRITERS = frozenset(
+    {
+        handle_memory_set,
+        handle_decision_record,
+        commit_versions,
+        build_memory_version_row,
+        build_embedding_row,
+        insert_memory_versions,
+        insert_versions_over_heads,
+    }
+)
+# The calls the census does not follow, each of which writes nothing the caller sent: a
+# read that waits for the publication pump to deliver revisions other calls committed,
+# and a search that scores the document a revision's row would make, in memory.
+_WRITES_NOTHING_SENT = frozenset(
+    {
+        (
+            "server.memory.app.pg_admission.wait_searchable",
+            "server.memory.app.pg_delivery.deliver_namespace",
+        ),
+        (
+            "server.memory.app.search.overlay.overlay_of",
+            "server.memory.app.pg_delivery.search_document",
+        ),
+    }
+)
+
+
+def _row_writers() -> dict[str, tuple[str, ...]]:
+    """Each op whose handler reaches one of `_ROW_WRITERS`, read from the source however
+    many calls down, with a shortest chain of calls to one."""
+    found = paths_to([op.handler for op in ALL_OPERATIONS], _ROW_WRITERS, skip=_WRITES_NOTHING_SENT)
     return {op.name: found[op.handler] for op in ALL_OPERATIONS if op.handler in found}
 
 
 def test_every_text_a_memory_or_decision_write_takes_is_withheld() -> None:
-    """Fails when an op whose handler writes a memory value or a decision record takes a
-    field that can hold text, which its handler can write into the value or the record,
-    and neither marks it `LedgerWithheld` nor names it in `_NOT_A_TEXT`; or when
-    `_NOT_A_TEXT` names a field no such op takes unmarked."""
-    writers = _memory_writers()
-    assert {"memory.set", "decision.record", "question.answer", "run.complete"} <= set(writers)
-    unmarked: dict[str, list[str]] = {}
-    for op_name in sorted(writers):
+    """Fails when an op whose handler writes a memory row or a decision record takes a
+    field that can hold text, which its handler can write into the row or the record,
+    and neither marks it `LedgerWithheld` nor names it, under the op, in `_NOT_A_TEXT`;
+    or when `_NOT_A_TEXT` names a field no such op takes unmarked."""
+    writers = _row_writers()
+    assert {"memory.set", "decision.record", "memory.lock", "memory.touch"} <= set(writers)
+    unmarked: set[tuple[str, str]] = set()
+    for op_name in writers:
         fields = OPERATIONS_BY_NAME[op_name].input_model.model_fields
         for field, info in fields.items():
             if field in IDENTITY_KEYS or names_a_hash(field) or not _holds_text(info.annotation):
                 continue
             if not any(isinstance(m, LedgerWithheld) for m in info.metadata):
-                unmarked.setdefault(field, []).append(op_name)
-    assert {f: ops for f, ops in unmarked.items() if f not in _NOT_A_TEXT} == {}
-    assert sorted(set(_NOT_A_TEXT) - set(unmarked)) == []
+                unmarked.add((op_name, field))
+    allowed = {(op_name, field) for op_name, fields in _NOT_A_TEXT.items() for field in fields}
+    assert sorted(unmarked - allowed) == []
+    assert sorted(allowed - unmarked) == []
 
 
 @pytest.mark.parametrize(("op_name", "field", "kind"), _WITHHELD, ids=_WITHHELD_IDS)
@@ -668,10 +933,10 @@ def test_a_check_that_fails_withholds_the_text(
     """Fails when a mark whose check raises keeps the digest of the text it could not
     read."""
 
-    def broken(value: Any) -> bool:
+    def broken(text: str) -> bool:
         raise RuntimeError("unreadable")
 
-    monkeypatch.setattr(models_common, "holds_high_text", broken)
+    monkeypatch.setattr(sensitivity, "reads_high", broken)
     row = stored("conversation.append", {**_SCOPE, "agent": "a", "content": _PLAIN[0]})
     assert row[WITHHELD_KEY] == f"content={len(_PLAIN[0])}"
 
@@ -911,8 +1176,11 @@ _AUDITED: list[tuple[str, str, dict[str, Any]]] = [
     ("decision.record", "scenario", {"category": "c", "reasoning": "r", "outcome": "o"}),
     ("decision.review", "fields", {"memory_id": "m1", "action": "correct"}),
     ("knowledge.update_metadata", "title", {"source_uri": "notes/door.md"}),
+    ("memory.apply", "reason", {"target": ApplyTarget(keys=["door"]), "action": "lock"}),
     ("memory.import_curated", "content", {}),
+    ("memory.lock", "reason", {"memory_key": "door"}),
     ("memory.move", "value", {"from_key": "a", "to_key": "b"}),
+    ("memory.user_corrections.undecline", "subject", {}),
     ("namespace.restore", "payload", {"target_namespace": "dst"}),
 ]
 
@@ -933,7 +1201,9 @@ def test_an_audit_row_keeps_nothing_of_a_marked_field_but_its_length(
     subject = _audit_subject_of(op_name, {**rest, field: sent}, sha256_value(text))
     assert subject and text not in json.dumps(subject, default=str)
     assert not _holds(subject, sha256_value(text))
-    if OPERATIONS_BY_NAME[op_name].audit_subject is None and isinstance(sent, str):
+    if isinstance(sent, str) and (
+        OPERATIONS_BY_NAME[op_name].audit_subject is None or field in subject
+    ):
         assert subject[field] == {"chars": len(text)}
 
 

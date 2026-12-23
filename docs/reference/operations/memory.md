@@ -110,7 +110,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entries` | `list[_AppendBatchEntry]` | required |  |
+| `entries` | `list[_AppendBatchEntry]` | required | The ledger row keeps only their length: a refused batch can name a key that holds a row and restate its value, whose tier the call cannot tell. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

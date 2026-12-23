@@ -13,7 +13,7 @@ hypothesis's assessment as `memory.chain` serves it (`KindAssessment`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -275,7 +275,7 @@ class ExperimentRecordOutput(KindRecordOutput, AudienceEcho):
     tests_missing: list[str] = Field(default_factory=list)
 
 
-def _note_reads_high(value: Any, call: Mapping[Any, Any]) -> bool:
+def _note_reads_high(value: Any) -> bool:
     """Whether a set-aside note reads as high as sent or as the row keeps it
     (`record_kinds.clean_note`), which is the text the handler refuses."""
     if isinstance(value, str) and holds_high_text(record_kinds.clean_note(value)):

@@ -7,7 +7,6 @@ than duplicating.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -28,15 +27,11 @@ from server.operations.base import LedgerWithheld
 MemoryType = str
 
 
-def _holds_high_text(value: Any, call: Mapping[Any, Any]) -> bool:
-    return holds_high_text(value)
-
-
 # Text a write keeps out of its listings or refuses when it reads as high (`reads_high`):
 # a conversation turn, a transcript, a correction's reason. A text written into a memory
 # value is `LEDGER_WITHHELD` instead: a held row's tier carries over to a write that
 # restates it, and a refused write restates it too.
-HIGH_TEXT = LedgerWithheld(_holds_high_text)
+HIGH_TEXT = LedgerWithheld(holds_high_text)
 
 
 def version_number(v: int | str) -> int:

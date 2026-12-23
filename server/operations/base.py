@@ -6,7 +6,7 @@ Adding an operation = creating one declaration; both transports auto-generate.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Literal, get_args
@@ -123,21 +123,21 @@ class LedgerWithheld:
     value, a conversation turn. An unkeyed digest of the text as sent lets every reader of
     the ledger row test guesses of the text offline, and a viewer's `policy.check`, which
     compares the digest of any text it is sent with the stored rows, online: ten thousand
-    PINs is a loop. When `when(value, call)` holds for the field's value and the call's
-    arguments, the row's `args` and their digest (`_sha256`) are built without the field,
-    and the row keeps only its length (`server.observability.event_args.read_args`). An
-    audit row built from the input keeps no hash of the field, only lengths, whatever was
-    sent (`server.observability.audit.input_subject`). `when` is a pure function of the call,
+    PINs is a loop. When `when(value)` holds for the field's value, the row's `args` and
+    their digest (`_sha256`) are built without the field, and the row keeps only its length
+    (`server.observability.event_args.read_args`). An audit row built from the input keeps
+    no hash of the field, only lengths, whatever was sent
+    (`server.observability.audit.input_subject`). `when` is a pure function of the value,
     so the policy gate, a `policy.check` dry run and the stored row agree; where the call
     cannot tell what the store withholds (a document's screen, which reads the source's
     settings; a write or a revision, whose tier can carry over from the stored row; a
     record, whose tier reads a statement the server composes), it always holds. Written
     `Annotated[T, mark]` on a field of the input model itself, as `LEDGER_HIDDEN` is."""
 
-    when: Callable[[Any, Mapping[Any, Any]], bool]
+    when: Callable[[Any], bool]
 
 
-def _always(value: Any, call: Mapping[Any, Any]) -> bool:
+def _always(value: Any) -> bool:
     return True
 
 
