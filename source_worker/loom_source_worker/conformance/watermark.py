@@ -6,6 +6,7 @@ which the readers reach, imports no engine, so the engine's side hands it this s
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -39,15 +40,15 @@ class _Replayed:
 
 
 async def _watermark(bench: Bench) -> str:
-    """With `boundary_edited`: sync turns against a Loom held in memory. When a walk of
-    `e0` has a second page, a turn over `e0` whose puts of that page's last document
-    fail stores the first page's checkpoint and no later one, so a fresh reader resumed
-    from what it stored lists the rest of the walk, and a second turn, the puts
-    restored, goes on from there. The turns over `e0` hold every recorded id
-    (`watermark`). A changed-since turn over `e1` then puts `boundary_edited`, edited at
-    the newest second the first turns read (`skew`)."""
+    """With `watermark`: sync turns against a Loom held in memory. When a walk of `e0`
+    has a second page, a turn over `e0` whose puts of that page's last document fail
+    stores the first page's checkpoint and no later one, so a fresh reader resumed from
+    what it stored lists the rest of the walk, and a second turn, the puts restored,
+    goes on from there. The turns over `e0` hold every recorded id (`watermark`). A
+    changed-since turn over `e1` then puts `boundary_edited`, edited at the newest
+    second the first turns read (`skew`)."""
     expect = bench.expect
-    if expect.boundary_edited is None:
+    if not expect.watermark:
         return ""
     pages = await walk(bench, await bench.reader(0))
     boundary = len(pages) > 1 and bool(pages[1].items)
@@ -56,8 +57,10 @@ async def _watermark(bench: Bench) -> str:
     loop = asyncio.get_running_loop()
 
     async def turn(epoch: int) -> None:
-        # The engine stops reading COMMIT_RESERVE_S before the claim ends: at the deadline.
-        remaining = max(0, int(bench.deadline - loop.time()))
+        # The engine stops reading COMMIT_RESERVE_S before the claim ends: at the deadline
+        # or within the second after it, so the step's own deadline ends a turn that
+        # runs out of time, never the engine's.
+        remaining = max(0, math.ceil(bench.deadline - loop.time()))
         loom.turn_ends_in_s = remaining + sync.COMMIT_RESERVE_S
         backend = _Replayed(bench, epoch)
         digests = [bench.subject.spec_digest]

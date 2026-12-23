@@ -3,6 +3,7 @@ upstream and how, what it answers itself, and where it listens."""
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 from typing import Any
@@ -48,7 +49,7 @@ async def test_the_handshake_and_tool_list_reach_the_upstream_with_the_token() -
     upstream = NotifyingUpstream(TOKEN)
     seen = _Seen(upstream)
     async with relay(ENDPOINT, TOKEN, transport=seen, resolve=_public) as url:
-        assert url.startswith("http://127.0.0.1:") and url.endswith("/mcp")
+        assert url.startswith("http://127.0.0.1:")
         async with httpx.AsyncClient(trust_env=False) as client:
             # The suite's own credential and cookies never reach the upstream.
             sent = {**ACCEPT, "authorization": "Bearer the-suites", "cookie": "a=b"}
@@ -139,6 +140,20 @@ async def test_a_request_named_for_another_host_or_from_an_origin_is_refused() -
     assert upstream.methods == ["tools/list"] and upstream.http == []
 
 
+async def test_the_relay_answers_at_the_random_path_it_yields_alone() -> None:
+    upstream = NotifyingUpstream(TOKEN)
+    async with relay(ENDPOINT, TOKEN, transport=upstream, resolve=_public) as url:
+        async with relay(ENDPOINT, TOKEN, transport=upstream, resolve=_public) as other:
+            assert httpx.URL(url).path != httpx.URL(other).path
+        async with httpx.AsyncClient(trust_env=False) as client:
+            for path in ("/mcp", "/mcp/guessed", "/"):
+                guessed = httpx.URL(url).copy_with(path=path)
+                listing = await client.post(guessed, json=_call("tools/list"), headers=ACCEPT)
+                assert listing.status_code == 404
+                assert (await client.get(guessed, headers=ACCEPT)).status_code == 404
+    assert upstream.methods == [] and upstream.http == []
+
+
 @pytest.mark.parametrize(
     ("content", "status"),
     [
@@ -170,6 +185,20 @@ async def test_an_open_event_stream_is_passed_on_as_it_arrives() -> None:
                 assert b"notifications/resources/updated" in first
             assert (await client.delete(url, headers=session)).status_code == 200
     assert upstream.http == ["GET", "DELETE"]
+
+
+async def test_a_caller_cancelled_while_the_relay_stops_stays_cancelled() -> None:
+    upstream = NotifyingUpstream(TOKEN)
+    session = {"accept": "text/event-stream", "mcp-session-id": "scripted-session"}
+    async with httpx.AsyncClient(trust_env=False) as client:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(None) as bound:
+                async with relay(ENDPOINT, TOKEN, transport=upstream, resolve=_public) as url:
+                    opened = client.build_request("GET", url, headers=session)
+                    stream = await client.send(opened, stream=True)
+                    # The open stream holds the relay's shutdown past the time left.
+                    bound.reschedule(asyncio.get_running_loop().time() + 0.2)
+        await stream.aclose()
 
 
 async def test_a_redirect_or_an_unresolved_upstream_is_answered_502() -> None:

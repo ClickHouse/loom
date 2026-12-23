@@ -2,16 +2,9 @@
   "version": 1,
   "transport": "mcp",
   "expect": {
-    "ids": [
-      "doc-0001",
-      "doc-0002",
-      "doc-0003"
-    ],
+    "ids": ["doc-0001", "doc-0002", "doc-0003"],
     "edited": "doc-0002",
-    "relations": [
-      "parent",
-      "references"
-    ],
+    "relations": ["parent", "references"],
     "links": {
       "doc-0001": [
         {

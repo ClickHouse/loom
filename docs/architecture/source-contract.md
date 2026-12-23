@@ -121,21 +121,24 @@ the recorded answers ends before the deadline.
 **Cursor steps.** Once its walk holds, `listing` checks how a reader resumes, and
 `list_changes`, once the changed-since listing holds, how the cursor moves:
 
-| Step              | Holds when                                                                                                                                                                                                                                                                                                                                             | Fails with                                                              |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| checkpoint replay | a fresh reader resumed from the checkpoint of the first, the middle and the last page with pages after it lists exactly those pages, in order                                                                                                                                                                                                          | `checkpoint_replay`                                                     |
-| expired cursor    | over the epoch the manifest names `expired_epoch`, whose first call answers that the cursor expired, a reader resumed from the first page's checkpoint starts its listing over: it ends no page complete before it listed the recorded set, and reports nothing gone                                                                                   | `expired_cursor`                                                        |
-| future cursor     | with `future_item` modified a day past the recording's `clock`, the changed-since listing still names the edit: the checkpoint stays at or before the clock                                                                                                                                                                                            | `future_cursor`                                                         |
-| concurrent writes | the first page listed from one epoch and the rest, resumed at its checkpoint, from one that holds inserts, edits and deletes made in between: each document both epochs hold is listed once, each insert and edit by the rest or the changes after it, and nothing still held is reported gone, nor anything unless the spec claims `removal_evidence` | `resume_skipped`, `resume_repeated`, `concurrent_missed`, `resume_gone` |
-| watermark         | sync turns over the recording against a Loom held in memory: when every put of the second page's last document fails for a turn, the cursor stored resumes at the second page and the next turn holds every recorded document; a changed-since turn over `e1` then puts the document edited at the newest second                                       | `watermark`, `skew`                                                     |
+| Step              | Holds when                                                                                                                                                                                                                                                                                                                                                                                         | Fails with                                                              |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| checkpoint replay | a fresh reader resumed from the checkpoint of the first, the middle and the last page with pages after it lists exactly those pages, in order                                                                                                                                                                                                                                                      | `checkpoint_replay`                                                     |
+| expired cursor    | over the epoch the manifest names `expired_epoch`, whose first call answers that the cursor expired, a reader resumed from the first page's checkpoint starts its listing over rather than raise: it ends no page complete before it listed the recorded set, and reports nothing gone                                                                                                             | `expired_cursor`                                                        |
+| future cursor     | with `future_item` modified a day past the recording's `clock`, the changed-since listing still names the edit: the checkpoint stays at or before the clock                                                                                                                                                                                                                                        | `future_cursor`                                                         |
+| concurrent writes | the first page listed from one epoch and the rest, resumed at its checkpoint, from one that holds inserts, edits and deletes made in between: each document both epochs hold is listed once, each insert and edit by the rest or the changes after it, and nothing still held is reported gone, nor anything unless the spec claims `removal_evidence`                                             | `resume_skipped`, `resume_repeated`, `concurrent_missed`, `resume_gone` |
+| watermark         | with `watermark` set, sync turns over the recording against a Loom held in memory: when every put of the second page's last document fails for a turn, the stored cursor stays at the first page's checkpoint, so the next turn resumes at the second page and holds every recorded document; a changed-since turn over `e1` then puts `boundary_edited`, the document edited at the newest second | `watermark`, `skew`                                                     |
 
 The expired-cursor step runs on fixtures that name the epoch, which a spec records once
 its reader declares how its upstream says a cursor expired. The concurrent-writes step
 needs the manifest's `ids` and a first page with more after it, and fails `no_fixtures`
-without them. The watermark step runs when the manifest names `boundary_edited`; on a
-recording of one page it runs its turns with no failed put. It reads through the sync
-engine, which the harness does not import, so the turn's qualification and the
-`qualify` command hand it to the harness (`watermark.STEPS`).
+without them. The watermark step runs when the manifest sets `watermark`, which needs
+`boundary_edited`. Its turns fetch each document they list, so its fixtures hold a fetch
+of every document of `e0` and of each change in `e1`, more than the one fetch an epoch
+that `record_mapped.py` records. On a recording of one page it runs its turns with no
+failed put. It reads through the sync engine, which the harness does not import, so the
+turn's qualification and the `qualify` command hand it to the harness
+(`watermark.STEPS`).
 
 **Fuzzing.** The worker's tests drive each reference reader (`mapped`, `sitemap`,
 `table`) through a model upstream with Hypothesis
@@ -153,19 +156,22 @@ URL` runs the published MCP conformance suite against an MCP server before a map
 reads it: the read-only scenarios `server-initialize` and `tools-list`, judged at the
 protocol revision the worker's MCP client asks for, `2025-11-25`. The suite is pinned
 with its lockfile in `source_worker/conformance-suite/` and runs on node 22. It never
-holds the credential: it talks to a relay on a loopback address (`mcp_relay.py`), which
-adds the bearer token `--credential-file` holds and sends on only `initialize`,
-`notifications/initialized`, `ping`, `tools/list` and the session's GET and DELETE, by
-the outbound rules of the worker's MCP client: a public address resolved at each
-request, no redirect followed and no proxy setting read. Every other request is
+holds the credential: it talks to a relay on a loopback address (`mcp_relay.py`), at a
+random path that only the suite is given, which adds the bearer token
+`--credential-file` holds and sends on only `initialize`, `notifications/initialized`,
+`ping`, `tools/list` and the session's GET and DELETE, by the outbound rules of the
+worker's MCP client: a public address resolved at each request, only the protocol's own
+headers, no redirect followed and no proxy setting read. Every other request is
 answered `-32601`, so no scenario calls a tool that could write, and a message is sent
 on as the relay parsed it. The relay refuses a request whose `Host` is not its own
-address or that carries an `Origin`, so a browser page cannot reach it. The command
-prints the check `mcp_conformance`: `passed`, `failed` with `exit_<code>` or `timeout`,
-or `not_run` with `node_missing`, `suite_missing` or `not_started`. With `--json` it
-keeps what the suite printed, which names the scenario that failed, in a file only its
-owner may read and names its path as `output`; it never logs it. It proves no word. CI runs the whole suite against the model upstream
-the worker's tests use, with a baseline of the scenarios the model does not serve
+address or that carries an `Origin`, so a browser page cannot reach it, and answers 404
+on any other path, so another local process cannot use the token. The command prints
+the check `mcp_conformance`: `passed`, `failed` with `exit_<code>` or `timeout`, or
+`not_run` with `node_missing`, `suite_missing` or `not_started`. With `--json` it keeps
+what the suite printed, which names the scenario that failed, in a file only its owner
+may read and names its path as `output`; it never logs it. It proves no word. CI runs
+the whole suite against the model upstream the worker's tests use, with a baseline of
+the scenarios the model does not serve
 (`source_worker/tests/fixtures/mcp_suite_baseline.yml`): a scenario that fails and is
 not listed fails the job, and so does a listed one that passes.
 

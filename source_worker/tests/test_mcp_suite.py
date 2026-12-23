@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from conftest import SUITE_DIR
 from loom_source_worker.conformance import mcp_suite
 from loom_source_worker.conformance.harness import CheckResult
 from loom_source_worker.conformance.mcp_relay import relay
@@ -29,7 +30,7 @@ from loom_source_worker.conformance.mcp_suite import (
     run_suite,
 )
 from mcp.types import LATEST_PROTOCOL_VERSION
-from model_upstream import SUITE_DIR, ModelUpstream, mcp_app
+from model_upstream import ModelUpstream, mcp_app
 from starlette.applications import Starlette
 
 BASELINE = Path(__file__).parent / "fixtures" / "mcp_suite_baseline.yml"

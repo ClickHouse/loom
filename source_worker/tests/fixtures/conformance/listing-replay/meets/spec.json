@@ -1,9 +1,7 @@
 {
   "mapping": {
     "version": 1,
-    "link_origins": [
-      "https://docs.example.test"
-    ],
+    "link_origins": ["https://docs.example.test"],
     "limits": {
       "max_result_bytes": 200000,
       "max_text_bytes": 100000,
@@ -44,27 +42,13 @@
         }
       },
       "result": "json_text",
-      "items_path": [
-        "results"
-      ],
-      "id_path": [
-        "id"
-      ],
-      "revision_path": [
-        "last_edited_time"
-      ],
-      "modified_path": [
-        "last_edited_time"
-      ],
-      "title_path": [
-        "title"
-      ],
-      "link_path": [
-        "url"
-      ],
-      "next_cursor_path": [
-        "next_cursor"
-      ],
+      "items_path": ["results"],
+      "id_path": ["id"],
+      "revision_path": ["last_edited_time"],
+      "modified_path": ["last_edited_time"],
+      "title_path": ["title"],
+      "link_path": ["url"],
+      "next_cursor_path": ["next_cursor"],
       "complete": true,
       "changed_since": true
     },
@@ -81,7 +65,5 @@
     }
   },
   "scope": "scope-0001",
-  "words": [
-    "listing"
-  ]
+  "words": ["listing"]
 }

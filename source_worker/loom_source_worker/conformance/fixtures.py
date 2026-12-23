@@ -98,6 +98,9 @@ class Expect(_Model):
     pages_min: int = Field(2, ge=2, le=1000)
     edited: _Id | None = None  # its revision differs in the second epoch
     boundary_edited: _Id | None = None  # edited at the newest second of the first epoch
+    # The epochs hold a fetch of every document of the first and of each change in the
+    # second, which the watermark step's sync turns read.
+    watermark: bool = False
     deleted: _Id | None = None  # gone in the second epoch
     unchanged: tuple[_Id, ...] = Field((), max_length=1000)
     # Document id -> who may read it: `e:<email>`, `g:<group>`, `d:<domain>` or `anyone`.
@@ -133,6 +136,8 @@ class Manifest(_Model):
     def _coherent(self) -> Manifest:
         if self.expect.future_item is not None and self.clock is None:
             raise ValueError("a future item is a day past the recording's clock")
+        if self.expect.watermark and self.expect.boundary_edited is None:
+            raise ValueError("the watermark step's changed-since turn puts the boundary edit")
         return self
 
 

@@ -213,14 +213,19 @@ def _replayed(resumable: int) -> list[int]:
 async def _expired_cursor(bench: Bench, first: Page) -> str:
     """With `expired_epoch`, whose first call answers a resumed listing that its cursor
     expired: a reader resumed there from the first page's checkpoint starts its listing
-    over. It ends no page complete unless what it listed holds every recorded id, and
-    reports nothing gone; a fresh walk of that epoch lists the recorded ids. Only a spec
-    that declares how its upstream says a cursor expired has fixtures with the epoch."""
+    over rather than raise. It ends no page complete unless what it listed holds every
+    recorded id, and reports nothing gone; a fresh walk of that epoch lists the recorded
+    ids. Only a spec that declares how its upstream says a cursor expired has fixtures
+    with the epoch."""
     epoch = bench.expect.expired_epoch
     if epoch is None:
         return ""
     wanted = set(bench.expect.ids)
-    resumed = await walk(bench, await bench.reader(epoch), first.checkpoint)
+    reader = await bench.reader(epoch)
+    try:
+        resumed = await walk(bench, reader, first.checkpoint)
+    except ReaderError:
+        return "expired_cursor"
     cut_short = not set(ids_of(resumed)) >= wanted
     if any(page.gone for page in resumed) or (cut_short and any(p.complete for p in resumed)):
         return "expired_cursor"

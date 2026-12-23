@@ -1,7 +1,7 @@
 """The cursor steps of the `listing` and `list_changes` criteria, each on its recorded
 pair under `fixtures/conformance/<word>-<step>/`: checkpoint replay and an expired
 cursor; a future cursor, writes made while a listing is resumed, and the watermark the
-sync engine keeps across a failed put. Around them: variants of a pair's manifest and
+sync engine keeps across a failed put. Around them: variants of a pair's recording, and
 an engine that moves its cursor past a failed put."""
 
 from __future__ import annotations
@@ -66,6 +66,17 @@ async def test_a_concurrent_write_the_resumed_listing_misses_fails_it(
     assert outcome(result, "list_changes") == ("failed", reason)
 
 
+async def test_a_reader_that_raises_on_an_expired_cursor_fails_the_step(tmp_path: Path) -> None:
+    pair = PAIRS / "listing-expired" / "meets"
+    copied = tmp_path / "fixtures"
+    shutil.copytree(pair / "fixtures", copied)
+    # An answer the reader does not read as an expired cursor: it raises, not starts over.
+    answer = copied / "ex" / "list-1.json"
+    answer.write_text(answer.read_text().replace("Cursor expired", "Cursor unknown"))
+    result = await qualified(subject(pair, fixtures=copied))
+    assert outcome(result, "listing") == ("failed", "expired_cursor")
+
+
 @pytest.fixture
 def looms(monkeypatch: pytest.MonkeyPatch) -> list[MemoryLoom]:
     """Each memory Loom a criterion makes, kept for the test."""
@@ -93,6 +104,24 @@ async def test_the_watermark_step_stops_the_cursor_before_a_failed_put(
     assert "doc-0004" in loom.held
     # The changed-since turn puts the document edited at the newest second read.
     assert "doc-0003" in {one for commit in last_turn for one in commit.put}
+
+
+async def test_a_recording_that_does_not_set_watermark_skips_the_step(
+    tmp_path: Path, looms: list[MemoryLoom]
+) -> None:
+    # One fetch an epoch, as the mapped recorder records, is too few for the sync turns.
+    copied = _variant(tmp_path, "list_changes", {"watermark": False})
+    for fetched in copied.glob("e*/fetch-*.json"):
+        fetched.unlink()
+    result = await qualified(subject(PAIRS / "list_changes" / "meets", fixtures=copied))
+    assert outcome(result, "list_changes") == ("proven", "")
+    assert looms == []
+
+
+async def test_a_watermark_without_its_boundary_edit_refuses_the_manifest(tmp_path: Path) -> None:
+    copied = _variant(tmp_path, "list_changes", {"boundary_edited": None})
+    result = await qualified(subject(PAIRS / "list_changes" / "meets", fixtures=copied))
+    assert outcome(result, "list_changes") == ("failed", "fixtures_manifest")
 
 
 async def test_an_engine_that_moves_its_cursor_past_a_failed_put_fails_the_watermark(

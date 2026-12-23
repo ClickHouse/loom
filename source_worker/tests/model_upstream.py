@@ -62,8 +62,6 @@ from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example"
-# Where `npm ci` installs the pinned MCP conformance suite in a checkout.
-SUITE_DIR = Path(__file__).resolve().parents[1] / "conformance-suite"
 START = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
 SCOPE = "scope-0001"  # the collection the example mapping lists
 PAGE_SIZE = 2  # the example mapping's `page_size`

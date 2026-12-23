@@ -40,9 +40,7 @@
               "description": "The next_cursor of the page before."
             }
           },
-          "required": [
-            "collection_id"
-          ],
+          "required": ["collection_id"],
           "type": "object"
         }
       },
@@ -52,9 +50,7 @@
           "$ref": "#/$defs/Query"
         }
       },
-      "required": [
-        "data"
-      ],
+      "required": ["data"],
       "type": "object"
     },
     "annotations": {
@@ -72,9 +68,7 @@
           "type": "string"
         }
       },
-      "required": [
-        "id"
-      ],
+      "required": ["id"],
       "type": "object"
     },
     "annotations": {

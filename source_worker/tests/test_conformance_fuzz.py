@@ -10,9 +10,9 @@ turn:
 - an absence check runs only after a listing that named every document the upstream
   holds.
 
-Once the upstream is quiet, its clock the readers' and no fault set, a few full turns
-and a changed-since turn hold exactly the upstream's documents, each at the revision its
-reader reads."""
+A step quiets the upstream, its clock the readers' and no fault set; then a few full
+turns and a changed-since turn hold exactly the upstream's documents, each at the
+revision its reader reads."""
 
 from __future__ import annotations
 
@@ -85,11 +85,8 @@ class ListingAndFetch(RuleBasedStateMachine):
         self.loop = asyncio.new_event_loop()
 
     def teardown(self) -> None:
-        try:
-            self._settle()
-        finally:
-            self.loop.close()
-            self._scratch.cleanup()
+        self.loop.close()
+        self._scratch.cleanup()
 
     def _id(self, model_id: str) -> str:
         return self.adapter.prefix + model_id
@@ -136,11 +133,8 @@ class ListingAndFetch(RuleBasedStateMachine):
             assert reader is not None
             assert live <= {item.id for page in reader.pages for item in page.items}
 
-    def _turn(self, *, full: bool) -> None:
-        self.loom.full = full
-        self.loop.run_until_complete(turn(self.loom, self.backend))
-
-    def _settle(self) -> None:
+    @rule()
+    def quiet_converges(self) -> None:
         self.backend.faults, self.model.skew = NO_FAULTS, timedelta(0)
         for _ in range(SETTLE_TURNS):
             commits = len(self.loom.commits)
@@ -153,6 +147,10 @@ class ListingAndFetch(RuleBasedStateMachine):
             self._id(one): self.adapter.revision(self.model, one) for one in self.model.order
         }
         assert self.loom.held == revisions
+
+    def _turn(self, *, full: bool) -> None:
+        self.loom.full = full
+        self.loop.run_until_complete(turn(self.loom, self.backend))
 
 
 _SETTINGS = settings(

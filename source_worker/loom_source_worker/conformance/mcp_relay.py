@@ -2,13 +2,15 @@
 runs its read-only scenarios through: the suite never holds the credential, and no
 request that could write reaches the upstream.
 
-The relay listens on a loopback address alone, at `/mcp`, for the run's life. It answers
-403 to a request whose `Host` is not its own address and port, as one from a browser page
-that rebinds its name to the loopback address is, and to one that carries an `Origin`,
-which a browser adds and the suite does not. Each POST body is read as one JSON-RPC
-message. A request whose method is outside RELAYED is answered `-32601` and never sent,
-and a notification or a response outside it is dropped: the suite's tool scenarios call
-tools by test names, and a real upstream may hold a tool of such a name that writes.
+The relay listens on a loopback address alone, for the run's life, at a random path that
+only the URL it yields names, and answers 404 on any other, so another process on the
+host cannot send a request the credential is added to. It answers 403 to a request whose
+`Host` is not its own address and port, as one from a browser page that rebinds its name
+to the loopback address is, and to one that carries an `Origin`, which a browser adds
+and the suite does not. Each POST body is read as one JSON-RPC message. A request whose
+method is outside RELAYED is answered `-32601` and never sent, and a notification or a
+response outside it is dropped: the suite's tool scenarios call tools by test names, and
+a real upstream may hold a tool of such a name that writes.
 What is sent on is the message the relay read, written again, so an upstream that parses
 a body another way (one with a repeated key, say) reads the method the relay checked.
 Requests go to the upstream, the session's GET and DELETE included, by the rules of the
@@ -25,6 +27,7 @@ import asyncio
 import contextlib
 import ipaddress
 import json
+import secrets
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any, Final
@@ -37,16 +40,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from .._mcp_transport import AddressResolutionError, resolve_public_address
+from .._mcp_transport import PROTOCOL_HEADERS, AddressResolutionError, resolve_public_address
 
 # The methods sent on to the upstream: the handshake, a liveness probe and the tool list.
 RELAYED: Final = frozenset({"initialize", "notifications/initialized", "ping", "tools/list"})
 NOT_RELAYED: Final = -32601  # JSON-RPC's "method not found"
 MAX_BODY_BYTES: Final = 32_768  # not a setting: the worker's MCP client's bound on a request
 REQUEST_TIMEOUT_S: Final = 30.0  # not a setting: a connection, a write, a pool wait
-_SENT_HEADERS: Final = frozenset(
-    {"accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"}
-)
 _ANSWERED_HEADERS: Final = frozenset({"content-type", "mcp-session-id", "mcp-protocol-version"})
 _STARTUP_S: Final = 10.0
 
@@ -58,28 +58,13 @@ class _Unreachable(Exception):
 
 
 class _Upstream:
-    """The relay's outbound leg to one endpoint."""
+    """The relay's outbound leg to one endpoint, over `client`."""
 
-    def __init__(
-        self,
-        url: str,
-        token: str,
-        transport: httpx.AsyncBaseTransport | None,
-        resolve: Resolver,
-    ) -> None:
+    def __init__(self, url: str, token: str, client: httpx.AsyncClient, resolve: Resolver) -> None:
         self._url = httpx.URL(url)
         self._token = token
+        self._client = client
         self._resolve = resolve
-        self._client = httpx.AsyncClient(
-            transport=transport or httpx.AsyncHTTPTransport(retries=0, trust_env=False),
-            trust_env=False,
-            follow_redirects=False,
-            # An event stream may stay idle as long as the run lasts.
-            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, read=None),
-        )
-
-    async def aclose(self) -> None:
-        await self._client.aclose()
 
     async def send(self, method: str, headers: dict[str, str], body: bytes) -> httpx.Response:
         """The upstream's answer, streaming, from the address its name resolves to now."""
@@ -87,7 +72,7 @@ class _Upstream:
         address = await self._resolve(host)
         if address is None:
             raise _Unreachable
-        sent = {name: value for name, value in headers.items() if name in _SENT_HEADERS}
+        sent = {name: value for name, value in headers.items() if name in PROTOCOL_HEADERS}
         sent.update({"host": self._url.netloc.decode("ascii"), "accept-encoding": "identity"})
         if self._token:
             sent["authorization"] = f"Bearer {self._token}"
@@ -114,8 +99,9 @@ def _refused(message: Any) -> Response | None:
     return Response(status_code=202)
 
 
-def _app(upstream: _Upstream, netloc: str) -> Starlette:
-    """The relay's app, served at `netloc`, its address and port as a `Host` names them."""
+def _app(upstream: _Upstream, netloc: str, path: str) -> Starlette:
+    """The relay's app at `path`, served at `netloc`, its address and port as a `Host`
+    names them."""
 
     async def mcp(request: Request) -> Response:
         if request.headers.get("host", "").lower() != netloc or "origin" in request.headers:
@@ -152,7 +138,7 @@ def _app(upstream: _Upstream, netloc: str) -> Starlette:
             background=BackgroundTask(answer.aclose),
         )
 
-    return Starlette(routes=[Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])])
+    return Starlette(routes=[Route(path, mcp, methods=["GET", "POST", "DELETE"])])
 
 
 class _Server(uvicorn.Server):
@@ -174,10 +160,10 @@ async def relay(
     resolve: Resolver = resolve_public_address,
 ) -> AsyncIterator[str]:
     """Serve the relay to the MCP endpoint at `url` at `http://<host>:<ephemeral
-    port>/mcp` while the context is open, and yield that URL. `token` is the bearer
-    token the relay adds, '' for none. `host` is a loopback address, or ValueError;
-    `transport` and `resolve` are what the upstream's requests are sent with and its
-    name resolved with, the worker's own unless a test passes others."""
+    port>/mcp/<random>` while the context is open, and yield that URL. `token` is the
+    bearer token the relay adds, '' for none. `host` is a loopback address, or
+    ValueError; `transport` and `resolve` are what the upstream's requests are sent with
+    and its name resolved with, the worker's own unless a test passes others."""
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -185,33 +171,39 @@ async def relay(
     if not address.is_loopback:
         raise ValueError("the relay binds a loopback address")
     family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
-    upstream = _Upstream(url, token, transport, resolve)
     with socket.socket(family, socket.SOCK_STREAM) as listener:
         listener.bind((host, 0))
         port = listener.getsockname()[1]
         netloc = f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
-        config = uvicorn.Config(
-            _app(upstream, netloc),
-            lifespan="off",
-            log_config=None,
-            access_log=False,
-            proxy_headers=False,
-            server_header=False,
-            http="h11",
-            timeout_graceful_shutdown=1,
+        path = f"/mcp/{secrets.token_urlsafe(16)}"
+        client = httpx.AsyncClient(
+            transport=transport or httpx.AsyncHTTPTransport(retries=0, trust_env=False),
+            trust_env=False,
+            follow_redirects=False,
+            # An event stream may stay idle as long as the run lasts.
+            timeout=httpx.Timeout(REQUEST_TIMEOUT_S, read=None),
         )
-        server = _Server(config)
-        serving = asyncio.create_task(server.serve(sockets=[listener]))
-        try:
-            async with asyncio.timeout(_STARTUP_S):
-                while not server.started:
-                    if serving.done():
-                        serving.result()
-                        raise OSError("the relay stopped before it listened")
-                    await asyncio.sleep(0.01)
-            yield f"http://{netloc}/mcp"
-        finally:
-            server.should_exit = True
-            with contextlib.suppress(asyncio.CancelledError):
+        async with client:
+            config = uvicorn.Config(
+                _app(_Upstream(url, token, client, resolve), netloc, path),
+                lifespan="off",
+                log_config=None,
+                access_log=False,
+                proxy_headers=False,
+                server_header=False,
+                http="h11",
+                timeout_graceful_shutdown=1,
+            )
+            server = _Server(config)
+            serving = asyncio.create_task(server.serve(sockets=[listener]))
+            try:
+                async with asyncio.timeout(_STARTUP_S):
+                    while not server.started:
+                        if serving.done():
+                            serving.result()
+                            raise OSError("the relay stopped before it listened")
+                        await asyncio.sleep(0.01)
+                yield f"http://{netloc}{path}"
+            finally:
+                server.should_exit = True
                 await serving
-            await upstream.aclose()

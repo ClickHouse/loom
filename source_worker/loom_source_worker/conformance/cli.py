@@ -266,11 +266,11 @@ def _mcp_conformance(args: argparse.Namespace) -> int:
         return _usage("--mcp-conformance runs against --url URL alone")
     # Both load an HTTP server's modules: imported for this mode alone, so the sync
     # worker that registers `qualify` loads no listener.
-    from ..mcp_client import MCPSourceError, _endpoint_url
+    from ..mcp_client import MCPSourceError, endpoint_url
     from .mcp_relay import relay
 
     try:
-        _endpoint_url(args.url)
+        endpoint_url(args.url)
     except MCPSourceError:
         return _usage("--url is not an https URL the worker's MCP client sends to")
     try:

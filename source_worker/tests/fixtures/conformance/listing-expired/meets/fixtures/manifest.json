@@ -1,17 +1,9 @@
 {
   "version": 1,
   "transport": "mcp",
-  "epochs": [
-    "e0",
-    "ex"
-  ],
+  "epochs": ["e0", "ex"],
   "expect": {
-    "ids": [
-      "doc-0001",
-      "doc-0002",
-      "doc-0003",
-      "doc-0004"
-    ],
+    "ids": ["doc-0001", "doc-0002", "doc-0003", "doc-0004"],
     "expired_epoch": "ex"
   }
 }
