@@ -395,7 +395,8 @@ flowchart LR
    the pass takes one commit per entry per round, so a long backlog never holds another
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
-   heals and extractor re-chunks (below).
+   heals, extractor re-chunks (below), then the [registration facts](#registration-facts)
+   of the files that have none yet.
 4. **Brings the Markdown files over as documents** for a repository whose maintainer
    turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
    same budget; an entry that never set the option is not in the step, so a pass the
@@ -704,6 +705,55 @@ are the rows of files that a build that does not maintain the table deleted or r
 row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
 lease, and a file being ingested writes its contract rows before its file row. A failed
 read or batch is counted in the run's `errors` and the index phase still closes.
+
+### Registration facts
+
+`loom.code_registrations` holds where a C or C++ file puts a function in a table and where
+it calls through one: a command table, a struct of callbacks, an array of handlers, a
+macro that registers. A function reached only that way has no caller in `code_edges`. The
+rows are kept apart from the edges because an edge counts in callers, impact, test
+selection and risk, and which function such a call reaches is not in the text: two rows
+that share a key say only that it can be that one. Nothing reads the rows yet.
+
+| `role`       | The file states                          | `key`                                                                         |
+| ------------ | ---------------------------------------- | ----------------------------------------------------------------------------- |
+| `field`      | a member of a struct holds a function    | `T#i`, its position from 0, and `*.member`                                    |
+| `table`      | a function is an entry of a table        | `T.member` (designated), `T#i` (by position), `name[]` (array) or `MACRO()`   |
+| `field_call` | a call through a member                  | `T.member`, or `*.member` when the file does not say the type of the receiver |
+| `list_call`  | a call through an element of an array    | `name[]`                                                                      |
+| `file`       | nothing: the marker that says it is read | empty                                                                         |
+
+`symbol` is the function (for a call, the one that makes it), by its qualified name when
+the file defines it and by its bare name otherwise. `container` is the table's variable, or
+the struct of a member. `receiver` is the path for an array that is `static` or local to a
+function, so an array of the same name in another file is another table. On a `file` row
+`symbol` is the blob the facts were read from and `facts_version` the rules they were read
+under; its empty key puts the markers of a namespace in one key range.
+
+The extraction (`registrations.py`, `registrations_c.py` in `code/domain/extract/`) is one
+tree-sitter query over the parse the ingest already has. It leaves out what may be no
+function: an ALL-CAPS name, an enumerator or an initialised variable of the file, and, in a
+table a function builds on each call, a name that is not a function of the file. An element
+after a designator or a macro has no position, nor has a member in or after an `#if`. In a
+C++ file `x.f()` is mostly a method, so it is a call through a member only when the file
+declares `f` as one or the call is written `(*x.f)()`. A file over 512 KiB states nothing,
+and one file states at most 2,000 facts.
+
+The per-file ingest key-diffs a file's facts against its live rows, and writes nothing for
+a blob whose marker it finds. A deleted file's rows are tombstoned before its file row. The
+modules are outside the [extractor stamp](#the-extractor-stamp): the fill step
+(`code/app/index/registration_fill.py`), the last of the walk, reads the files whose marker
+is missing, names another blob or has a lower `facts_version`, from the mirror by blob id,
+100 at a time and at most 2,000 a pass, and re-indexes nothing else of them. Once none is
+left it tombstones the rows of paths the index no longer holds and does not look again for
+24 hours (`registrations_filled` in `code_index_state`). Raising `FACTS_VERSION` reads every
+file again. A larger version than a build's own counts as read, so two builds that serve
+side by side do not rewrite each other's rows
+([rolling upgrades](rolling-upgrades.md), rule 715).
+
+An entry another Loom instance indexes has no registration facts: a shipped index does not
+carry them, and this deployment has no mirror to read them from.
+`LOOM_CODE_REGISTRATION_FACTS=false` stops the writes, the reads and the fill step.
 
 ### Embeddings and vector tables
 
@@ -1245,6 +1295,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
 | `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
+| `code_registrations`                                           | RMT(`version`), `(org, namespace, key, role, path, line, ordinal)`                            | [Registration facts](#registration-facts) per file; bloom filters on `symbol` and `path`.             |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |
@@ -2767,6 +2818,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                                   | Languages.                                                                                    |
 | `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
 | `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
+| `server/code/domain/extract/registrations.py`, `registrations_c.py`; `server/code/app/index/registration_fill.py`                            | Registration facts and their fill step.                                                       |
 | `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
 | `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |

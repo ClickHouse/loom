@@ -1,0 +1,221 @@
+"""The rows of loom.code_registrations: the per-file ingest key-diffs a path's facts and
+writes nothing for bytes it has read, and the fill step reads the files whose facts are
+missing, once each, then retires the rows of paths the index no longer holds."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from server.code.app.index import ingest, ingest_reconcile, registration_fill
+from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
+from server.code.app.index.round_reads import RoundReads
+from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES
+from server.code.domain.git_blob import blob_sha
+from server.code.store.index import CodeRepo
+from server.settings import settings
+from tests.unit.clock_fake import ManualClock
+from tests.unit.code_fixtures import repo_config
+from tests.unit.code_paths_kit import MemoryStore
+
+ORG, NS, PATH, TABLE = "o", "n", "src/a.c", "code_registrations"
+A, B = "a" * 40, "b" * 40
+TWO = b"struct ops { int (*run)(void); };\nstruct ops t[] = { { run_a }, { run_b } };\n"
+ONE = b"struct ops { int (*run)(void); };\nstruct ops t[] = { { run_a } };\n"
+
+
+class _Store(MemoryStore):
+    """`MemoryStore` with the reads an ingest and the fill step make besides."""
+
+    tombstone_of = staticmethod(CodeRepo.tombstone_of)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unread: list[dict[str, Any]] = []  # the files the index holds, for the fill step
+        self.orphans: list[str] = []
+        self.looks: list[str] = []
+
+    async def name_candidates(self, *_: Any) -> dict[str, Any]:
+        return {}
+
+    async def files_without_registrations(
+        self, org: str, ns: str, langs: Any, version: int, after: str, limit: int
+    ) -> list[dict[str, Any]]:
+        self.looks.append(after)
+        read = {r["path"]: r["symbol"] for r in self.live(TABLE, org, ns, role="file")}
+        owed = [f for f in self.unread if f["path"] > after and read.get(f["path"]) != f["blob"]]
+        return owed[:limit]
+
+    async def orphan_registration_paths(self, *_: Any) -> list[str]:
+        return self.orphans
+
+    def facts(self, path: str = PATH) -> list[tuple[str, str]]:
+        return sorted((r["key"], r["symbol"]) for r in self.live(TABLE, ORG, NS, path=path))
+
+
+def _ingest(repo: Any, source: bytes, commit: str = A) -> None:
+    stats = asyncio.run(
+        ingest.ingest_file(
+            repo, ORG, NS, path=PATH, source=source, commit_sha=commit, embedding_model="m"
+        )
+    )
+    assert not stats.error
+
+
+def _fill(repo: Any, budget: PassBudget | None = None) -> CodeIngestResult:
+    result = CodeIngestResult()
+    cfg = repo_config(org=ORG, namespace=NS)
+    asyncio.run(registration_fill.fill_registrations(repo, cfg, result, budget=budget))
+    return result
+
+
+def _file(path: str, blob: str, size: int = 10) -> dict[str, Any]:
+    return {"path": path, "lang": "cpp", "blob": blob, "size": size, "commit": A}
+
+
+def test_an_ingest_writes_the_facts_once_and_tombstones_what_an_edit_removed() -> None:
+    store = _Store()
+    _ingest(store, TWO)
+    assert store.facts() == [
+        ("", blob_sha(TWO)),
+        ("*.run", "run"),
+        ("ops#0", "run"),
+        ("ops#0", "run_a"),
+        ("ops#0", "run_b"),
+    ]
+    first = store.written(TABLE)
+    assert {(r["lang"], r["facts_version"], r["indexed_commit"]) for r in first} == {
+        ("cpp", FACTS_VERSION, A)
+    }
+
+    _ingest(store, TWO, commit=B)
+    assert store.written(TABLE) == first, "the same bytes: no row is written again"
+
+    _ingest(store, ONE, commit=B)
+    changed = store.written(TABLE)[len(first) :]
+    # `run_b` was the second fact of its line and key; the facts that stay are not rewritten
+    assert [(r["role"], r["symbol"]) for r in changed] == [
+        ("file", blob_sha(ONE)),
+        ("table", "run_b"),
+    ]
+    assert [r["tombstoned_at"] is None for r in changed] == [True, False]
+
+
+def test_a_file_a_later_build_read_is_left_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _Store()
+    monkeypatch.setattr(ingest_reconcile, "FACTS_VERSION", FACTS_VERSION + 1)
+    _ingest(store, TWO)
+    first = store.written(TABLE)
+    monkeypatch.undo()
+    _ingest(store, TWO)
+    assert store.written(TABLE) == first
+    # and one an earlier build read is read again under this build's rules
+    monkeypatch.setattr(ingest_reconcile, "FACTS_VERSION", FACTS_VERSION + 2)
+    _ingest(store, TWO)
+    assert [r["role"] for r in store.written(TABLE)[len(first) :]] == ["file"]
+
+
+def test_a_round_reads_the_rows_of_its_c_files_in_one_statement() -> None:
+    class _Rounds(_Store):
+        def __init__(self) -> None:
+            super().__init__()
+            self.asked: list[list[str]] = []
+
+        async def live_registrations_for_path(self, *_: Any) -> Any:
+            raise AssertionError("read per file")
+
+        async def live_registrations_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+            self.asked.append(sorted(paths))
+            return await super().live_registrations_for_paths(org, ns, paths)
+
+        async def name_candidate_views(self, *_: Any) -> Any:
+            return {}, {}
+
+    store = _Rounds()
+
+    async def go() -> None:
+        async with RoundReads(store, ORG, NS) as reads:
+            await reads.prefetch({PATH: TWO, "src/b.py": b"X = 1\n"})
+            await ingest.ingest_file(
+                reads, ORG, NS, path=PATH, source=TWO, commit_sha=A, embedding_model="m",
+                parsed=reads.parsed.get(PATH),
+            )  # fmt: skip
+
+    asyncio.run(go())
+    assert store.asked == [[PATH]], "a Python file states no fact"
+    assert len(store.facts()) == 5
+
+
+def test_with_the_setting_off_nothing_is_written_or_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_registration_facts", False)
+    store = _Store()
+    store.unread = [_file(PATH, blob_sha(TWO))]
+    _ingest(store, TWO)
+    result = _fill(store)
+    assert store.written(TABLE) == [] and TABLE not in store.reads
+    assert store.looks == [] and store.state == {} and result.errors == []
+
+
+def test_the_fill_step_reads_each_file_once_then_waits_a_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock(t=1_000_000.0)
+    monkeypatch.setattr(registration_fill.time, "time", clock.time)
+    store = _Store()
+    asked: list[list[str]] = []
+    big = _file("src/big.c", "f" * 40, size=MAX_SOURCE_BYTES + 1)
+    store.unread = [_file(PATH, blob_sha(TWO)), big, _file("src/gone.c", "e" * 40)]
+    store.orphans = ["src/old.c"]
+    row = {"role": "table", "key": "ops.run", "line": 3, "ordinal": 0, "symbol": "run_old"}
+    old = {"org": ORG, "namespace": NS, "path": "src/old.c", "version": 1, "tombstoned_at": None}
+    asyncio.run(store.insert_rows(TABLE, [{**old, **row}]))
+
+    async def read_blobs(_git_dir: str, blobs: list[str], **_: Any) -> dict[str, bytes | None]:
+        asked.append(blobs)
+        return {b: TWO if b == blob_sha(TWO) else None for b in blobs}
+
+    monkeypatch.setattr(registration_fill, "read_blobs", read_blobs)
+    result = _fill(store)
+    assert result.errors == [] and not result.partial
+    assert asked == [[blob_sha(TWO), "e" * 40]], "a file over the size is not asked for"
+    # the file the mirror lacks and the one over the size have their `file` row, so the
+    # step ends
+    assert (result.registration_files, result.registration_rows) == (3, 5 + 1 + 1)
+    assert store.facts() == sorted(
+        [("", blob_sha(TWO)), ("*.run", "run"), ("ops#0", "run")]
+        + [("ops#0", "run_a"), ("ops#0", "run_b")]
+    )
+    assert store.facts("src/gone.c") == [("", "e" * 40)]
+    assert store.looks == ["", "src/gone.c"]
+    assert store.facts("src/old.c") == [], "a path the index does not hold keeps no row"
+
+    clock.advance(24 * 3600 - 1)
+    _fill(store)
+    assert len(store.looks) == 2, "no second look in the same day"
+    clock.advance(1)
+    _fill(store)
+    assert len(store.looks) == 3
+    # rules of a higher version are a reason to look at once
+    monkeypatch.setattr(registration_fill, "FACTS_VERSION", FACTS_VERSION + 1)
+    _fill(store)
+    assert len(store.looks) == 4
+
+
+def test_a_spent_budget_or_a_failure_leaves_the_rest_to_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.unread = [_file(PATH, blob_sha(TWO))]
+    result = _fill(store, PassBudget(started=0.0, stop_after=0.0))
+    assert store.looks == [] and store.state == {}
+    assert not result.partial, "nothing the pass owes waits for the step"
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("no mirror")
+
+    monkeypatch.setattr(registration_fill, "read_blobs", broken)
+    result = _fill(store)
+    assert len(result.errors) == 1 and "registrations: RuntimeError" in result.errors[0]
+    assert store.state == {} and store.written(TABLE) == []

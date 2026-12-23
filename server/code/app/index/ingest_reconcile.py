@@ -14,6 +14,12 @@ from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.domain.extract.lang_sql_model import SQL_LANG
+from server.code.domain.extract.registrations import (
+    FACTS_VERSION,
+    FILE_ROLE,
+    Registration,
+    registrations,
+)
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, build_row
@@ -254,6 +260,69 @@ def _folder_inherited(key: tuple[str, str, int], row: dict[str, Any], parse_deci
         and not parse_decided
         and abs(float(row["confidence"]) - CONF_FOLDER) < 1e-6
     )
+
+
+async def _reconcile_registrations(
+    repo: CodeRepo, org: str, ns: str, pf: ParsedFile, path: str, blob: str, commit_sha: str
+) -> None:
+    """Key-diff the registration facts of `path`, whose bytes are `blob`, against its live
+    rows. The facts follow from the bytes and the rules, so a path read at this blob is
+    neither parsed for them nor written again."""
+    live = await repo.live_registrations_for_path(org, ns, path)
+    if _facts_read(live, blob):
+        return
+    facts = await off_loop(registrations, pf, path)
+    rows = registration_rows(org, ns, path, pf.lang, facts, live, blob, commit_sha)
+    await repo.insert_rows("code_registrations", rows)
+
+
+def _facts_read(live: Sequence[dict[str, Any]], blob: str) -> bool:
+    """Whether the path's `file` row says its facts were read from `blob` under these rules
+    or a later build's: two builds that serve side by side then never write each other's
+    rows again."""
+    return any(
+        r["role"] == FILE_ROLE and r["symbol"] == blob and int(r["facts_version"]) >= FACTS_VERSION
+        for r in live
+    )
+
+
+def registration_rows(
+    org: str,
+    ns: str,
+    path: str,
+    lang: str,
+    facts: Sequence[Registration],
+    live: Sequence[dict[str, Any]],
+    blob: str,
+    commit_sha: str,
+) -> list[dict[str, Any]]:
+    """The rows that make `facts`, read from `blob`, the live rows of `path`: the new and
+    the changed ones, a tombstone for each that vanished and the path's `file` row, which
+    share one insert so the `file` row never stands for facts that were not written."""
+    held = {(r["key"], r["role"], int(r["line"]), int(r["ordinal"])): r for r in live}
+    rows: list[dict[str, Any]] = []
+    for f in (*facts, Registration(FILE_ROLE, "", 0, symbol=blob)):
+        row = held.pop((f.key, f.role, f.line, f.ordinal), None)
+        values = {"symbol": f.symbol, "container": f.container, "receiver": f.receiver}
+        if row is None or f.role == FILE_ROLE or any(row[k] != v for k, v in values.items()):
+            rows.append(
+                build_row(
+                    "code_registrations",
+                    org=org,
+                    namespace=ns,
+                    key=f.key,
+                    role=f.role,
+                    path=path,
+                    line=f.line,
+                    ordinal=f.ordinal,
+                    lang=lang,
+                    facts_version=FACTS_VERSION,
+                    indexed_commit=commit_sha,
+                    **values,
+                )
+            )
+    rows.extend(CodeRepo.tombstone_of("code_registrations", row) for row in held.values())
+    return rows
 
 
 async def _reconcile_edges_and_misses(

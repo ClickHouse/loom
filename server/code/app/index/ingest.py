@@ -41,6 +41,7 @@ from server.code.app.index.ingest_reconcile import (
     _maybe_write_call_guards,
     _reconcile_edges_and_misses,
     _reconcile_facets,
+    _reconcile_registrations,
     _reconcile_symbols,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
@@ -62,10 +63,12 @@ from server.code.domain.extract.lang_reference import (
     reference_head,
 )
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
+from server.code.domain.extract.registrations import FACT_LANGS
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo, build_row
 from server.llm import customer
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.app.index.gitrepo import BlobTooLarge
@@ -316,6 +319,8 @@ async def ingest_file(
         wrote_symbols |= await _facet_stage(
             repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
         )
+        if settings.code_registration_facts and pf.lang in FACT_LANGS:
+            await _reconcile_registrations(repo, org, ns, pf, path, blob_sha(source), commit_sha)
 
     # ---- file row ----------------------------------------------------------
     # A scoped call that changed nothing leaves the file row alone too: its
@@ -861,8 +866,8 @@ async def tombstone_file(
     file_tombstones: list[dict[str, Any]] | None = None,
 ) -> FileIngestStats:
     """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites, contract facts and the file row. Returns the names and ids it retired, so the
-    commit's dependents set can re-resolve the files that called into this one.
+    sites, contract facts, registration facts and the file row. Returns the names and ids it
+    retired, so the commit's dependents set can re-resolve the files that called into this one.
 
     `file_tombstones`: a caller that passes a list gets the file row's tombstones
     appended to it in place of the write, and writes them itself once the path's other
@@ -905,7 +910,7 @@ async def tombstone_file(
         stats.misses_tombstoned = len(misses)
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
-    # Contract rows go with the file: one left live names a cross-repository caller at a
+    # Contract and registration rows go with the file: one left live names a caller at a
     # path that no longer exists. Not best effort like the two steps above: a failed read
     # or insert fails the delete before the file row goes, so the next pass deletes again.
     contracts = await repo.live_contracts_for_path(org, ns, path)
@@ -915,6 +920,13 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_contract_facets", r) for r in contracts],
         )
     stats.contracts_tombstoned = len(contracts)
+    if settings.code_registration_facts:
+        facts = await repo.live_registrations_for_path(org, ns, path)
+        if facts:
+            await repo.insert_rows(
+                "code_registrations",
+                [CodeRepo.tombstone_of("code_registrations", r) for r in facts],
+            )
     files = await repo.live_files_for_path(org, ns, path)
     gone = [CodeRepo.tombstone_of("code_files", r) for r in files]
     if file_tombstones is None:

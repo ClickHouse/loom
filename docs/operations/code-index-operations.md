@@ -2860,6 +2860,16 @@ and the run still records its pass; run it again to retire the rest. The run
 leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit` and
 `--languages` (exit 2). After a rollback, run it again once the newer build serves.
 
+**Registration facts.** The [registration facts](../architecture/code-index-architecture.md#registration-facts)
+of C and C++ files, which say where a function is put in a table and where code calls
+through one, need no command. Each file gets them when it is indexed, and `code_ingest`
+reads those of the files indexed before, at most 2,000 a pass, with the budget its
+reconciliation and re-extraction leave. The pass reports the files read as
+`registration_files` and the rows written as `registration_rows`.
+`LOOM_CODE_REGISTRATION_FACTS=false` stops the writes and the reads and keeps the rows as
+they are; turned on again, the pass reads what changed meanwhile within a day. An entry
+another Loom instance indexes has none.
+
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:
 

@@ -1356,6 +1356,31 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, path, pr_number, comment_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.code_registrations
+CREATE TABLE IF NOT EXISTS loom.code_registrations
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `key` String,
+    `role` LowCardinality(String),
+    `path` String,
+    `line` UInt32 DEFAULT 0,
+    `ordinal` UInt16 DEFAULT 0,
+    `symbol` String DEFAULT '',
+    `container` String DEFAULT '',
+    `receiver` String DEFAULT '',
+    `lang` LowCardinality(String) DEFAULT '',
+    `facts_version` UInt16 DEFAULT 0,
+    `indexed_commit` FixedString(40) DEFAULT '',
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX by_symbol symbol TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX by_path path TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, key, role, path, line, ordinal)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.code_repair_done
 CREATE TABLE IF NOT EXISTS loom.code_repair_done
 (

@@ -208,6 +208,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_pr_decision_reads` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number, body_sha256, requeue)` |  |  | 1 skip index (set) |
 | `code_pr_history` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number)` |  |  | 3 skip index (bloom_filter, minmax) |
 | `code_pr_reviews` | `ReplacingMergeTree(version)` | `(org, namespace, path, pr_number, comment_id)` |  |  |  |
+| `code_registrations` | `ReplacingMergeTree(version)` | `(org, namespace, key, role, path, line, ordinal)` |  |  | 2 skip index (bloom_filter) |
 | `code_repair_done` | `ReplacingMergeTree` | `(org, namespace, head, path, source, model, qualified_name, row_id, version)` |  |  |  |
 | `code_repo_audience` | `ReplacingMergeTree(version)` | `(org, namespace)` |  |  |  |
 | `code_repo_groups` | `ReplacingMergeTree(version)` | `(org, repo_group)` |  |  |  |

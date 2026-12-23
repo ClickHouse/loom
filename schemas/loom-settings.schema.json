@@ -2126,6 +2126,11 @@
           "type": "integer",
           "description": "Max distinct chunk commits a run compares; past it the stale set is a floor (`truncated`)."
         },
+        "code_registration_facts": {
+          "default": true,
+          "type": "boolean",
+          "description": "Store where the code puts functions in tables and calls through them (`loom.code_registrations`): each file's facts as it is indexed, and the files already indexed a few thousand per ingest pass. Off writes, reads and retires none."
+        },
         "code_repo": {
           "default": "",
           "type": "string",
