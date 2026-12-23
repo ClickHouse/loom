@@ -126,7 +126,7 @@ burst raised with the rate cut records both.
 | Table | Field | Rule | Filed on | Made again by | Since migration |
 | --- | --- | --- | --- | --- | --- |
 | `loom.blacklist` | `tombstoned_at` | `presence` (set widens) | namespace | `blacklist.add` | 279 |
-| `loom.code_repo_audience` | `audience_grants` | `set_diff` (an added item widens) | namespace | `code.repo.set_access` | 353 |
+| `loom.code_repo_audience` | `audience_grants` | `set_diff` (an added item widens) | namespace | `code.repo.set_access` | 354 |
 | `loom.code_repo_groups` | `is_deleted` | `flag_on_restrictive` | org | `code.repo_group.set` | 279 |
 | `loom.code_repo_groups` | `members` | `set_diff` (an added item widens) | org | `code.repo_group.set` | 279 |
 | `loom.code_repos` | `active` | `flag_off_restrictive` | namespace | `code.repo.add` | 279 |
