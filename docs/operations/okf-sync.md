@@ -16,20 +16,28 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
 
 ## What a run writes
 
-- **Nothing, when nothing changed.** The import reads the live rows under its identity
-  first and skips a concept whose row already holds the same value, type, tags,
-  confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared
-  class, else `imported`), and the entities when the bundle carries them. Tags
-  `memory.set` adds itself (`sensitivity:`, `attribute:`) are not a difference. It skips
-  an edge that is already live. When several concepts in the bundle share a key (rows of
-  different writers), the most recently updated one is written. Re-sending an identical
-  row would count as a reinforcement: a version row, an audit row and a higher ranking
-  boost on every run. A concept with `sources:` is the exception: it is written on every
-  run, because the reads the import makes do not return the source it links to. So is a
-  concept the target merges into another key's row: each run sends it again and reinforces
-  that row, and the last line counts it as merged.
-  [Import](../features/integrations/okf.md#import) names more of the concepts a run sends
-  again.
+- **Nothing, when nothing changed.** The import reads the live rows and pending proposals
+  under its identity first and skips a concept whose row already holds the same value,
+  type, tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
+  declared class, else `imported`), and the entities when the bundle carries them. Tags
+  `memory.set` adds itself (`sensitivity:`, `attribute:`) are not a difference, nor are
+  the [tags the server owns](../concepts/memory.md#how-the-state-is-stored)
+  (`kind-status:`, `set-aside:`, `decision:owner:`, `decision:maker:` and their
+  companions), which the public Loom drops from a write, nor the `semantic` type it stores
+  a `procedural` concept under when the value is not a procedure body. It skips an edge
+  that is already live. When several concepts in the bundle share a key (rows of different
+  writers), the most recently updated one is written. Re-sending an identical row would
+  count as a reinforcement: a version row, an audit row and a higher ranking boost on
+  every run. A concept with `sources:` is the exception: it is written on every run,
+  because the reads the import makes do not return the source it links to. So is a concept
+  the target merges into another key's row: each run sends it again and reinforces that
+  row, and the last line counts it as merged. A concept the public Loom stores as a
+  proposal is sent once: while the proposal is pending and holds the concept, each run
+  counts it as unchanged and names its key among the writes that wait for an
+  administrator, and a concept that changed is sent to it as a proposal, whoever runs the
+  import. After a rejection the next run under the review rule proposes the concept again,
+  once. [Import](../features/integrations/okf.md#import) names more of the concepts a run
+  sends again.
 - **One `memory.set` per new or changed concept**, through the conflict, blacklist and
   audit checks of any other write, with the token as its actor. A row the source marked
   `derived` or `external` keeps that class; every other row is stored as `imported`,
@@ -37,9 +45,10 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   sides the copy carries no `origin:` tags.
 - **One `memory.delete_version` per pruned row.** `--prune` deletes only rows under the
   import's `--agent`, written by its token, whose `source_trace` starts with `okf:` and
-  whose key is no longer in the bundle. Rows anyone else wrote in the namespace stay. Give
-  each bundle imported into the namespace its own `--agent` (`--prune` refuses without
-  one). Pruning tombstones the row and permanently refuses its removed content.
+  whose key is no longer in the bundle, a pending proposal among them: it is withdrawn
+  from the review queue. Rows anyone else wrote in the namespace stay. Give each bundle
+  imported into the namespace its own `--agent` (`--prune` refuses without one). Pruning
+  tombstones the row and permanently refuses its removed content.
 - **One `memory.link` with `tombstone` per retracted link.** `--prune` retracts the
   import's own row of a link it wrote, once the bundle no longer has the edge and both
   keys of the link are in the bundle or pruned by that run: a link removed at the source

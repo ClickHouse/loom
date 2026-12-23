@@ -56,6 +56,71 @@ PLACEHOLDER_MODEL: Final = "-"
 # The request of every judge that goes through bench/judges.py: it fixes the
 # temperature and the JSON-object mode.
 _ACHAT: Final = "bench.judges:achat"
+# The chat-completions wire `achat` sends through, with `count`, which reads the reply's
+# token counts the reserve learns from, and `_error_body`, which decodes the 400 the
+# refusal readers read. Left out: the `traits` helpers the refusal readers
+# (`learn_from_refusal`, `resend_starved`) call (`learn_output_limit`, `starved_error`,
+# `learn_refusal`), which learn what a provider's 400 names, and `traits.traits`, which
+# reads the process's learned traits; the lists it starts from are pinned below.
+_CHAT_WIRE: Final = (
+    "server.llm.chat_completions:ChatCompletions.payload",
+    "server.llm.openai:effort_for",
+    "server.llm.traits:output_cap",
+    "server.llm.openai:_error_body",
+    "server.llm.openai:learn_from_refusal",
+    "server.llm.openai:resend_starved",
+    "server.llm.chat_completions:ChatCompletions.cap_field",
+    "server.llm.chat_completions:ChatCompletions.effort",
+    "server.llm.chat_completions:ChatCompletions.reply",
+    "server.llm.openai:count",
+    "server.llm.chat_completions:_answer",
+    "server.llm.chat_completions:_reasoned",
+    "server.llm.openai:is_starved",
+    "server.llm.traits:note_reply",
+    "server.llm.traits:starved_cap",
+    "server.llm.traits:resend_payload",
+    "server.llm.traits:_reserve_max",
+    "server.llm.traits:note_hidden",
+)
+# The constants those and `achat` read: the cap's field, the fields a model may refuse,
+# the effort order, the starved floor, the re-send budget, and the models sent no
+# temperature.
+_CHAT_WIRE_CONSTANTS: Final = (
+    "server.llm.chat_completions:CAP_FIELD",
+    "server.llm.chat_completions:ChatCompletions.optional",
+    "server.llm.traits:EFFORT_ORDER",
+    "server.llm.traits:STARVED_FLOOR",
+    "server.llm.traits:MAX_RESENDS",
+    "server.llm.traits:_DEFAULT_SAMPLING_MODELS",
+    "server.llm.traits:_DEFAULT_SAMPLING_RE",
+)
+# The Messages API wire `achat` sends a Claude model through, which any run may name as
+# its judge, and `is_claude`, which picks the wire; the cap, reserve and re-send
+# functions are the ones above. Left out, as above: the `traits` helpers the refusal
+# reader calls (`learn_output_limit`, `learn_refusal`, `names`, `names_inside`) and
+# `traits.traits`. Neither wire pins a setting its functions read
+# (`llm_anthropic_effort`, `llm_openai_reasoning_effort`,
+# `llm_hidden_reasoning_reserve_max`): a setting is the run's environment, and a pin
+# never depends on the shell that computes it.
+_MESSAGES_WIRE: Final = (
+    "bench.judges:is_claude",
+    "server.llm.anthropic:_payload",
+    "server.llm.anthropic:_refusal",
+    "server.llm.anthropic:_schema_rejected",
+    "server.llm.anthropic:_asked_one_hour",
+    "server.llm.anthropic:_thought",
+    "server.llm.anthropic:_thinking_starved",
+    "server.llm.anthropic:_thinking_tokens",
+)
+# The constants those read: the fields a model may refuse and the cache lifetimes.
+_MESSAGES_WIRE_CONSTANTS: Final = (
+    "server.llm.anthropic:_OPTIONAL",
+    "server.llm.anthropic:_DEFAULT_TTL",
+    "server.llm.traits:CACHE_TTL_FIELD",
+)
+# What every judge that calls `achat` reads.
+_ACHAT_WIRE: Final = (_ACHAT, *_CHAT_WIRE, *_MESSAGES_WIRE)
+_ACHAT_CONSTANTS: Final = (*_CHAT_WIRE_CONSTANTS, *_MESSAGES_WIRE_CONSTANTS)
 _DESIGN_RATIONALE: Final = "bench.design_rationale"
 
 
@@ -107,7 +172,8 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         "bench.agent_work_judge",
         prompts=("JUDGE_SYSTEM",),
         prompt_functions=("judge_prompt",),
-        scoring=("judge_rows", _ACHAT, "parse_verdict", "answer_score"),
+        scoring=("judge_rows", *_ACHAT_WIRE, "parse_verdict", "answer_score"),
+        constants=_ACHAT_CONSTANTS,
     ),
     "beam": JudgeSpec(
         "bench.beam",
@@ -118,11 +184,12 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             "score_answer",
             "_judge_chat",
             "_chat",
-            _ACHAT,
+            *_ACHAT_WIRE,
             "parse_json_object",
             "rubric_score",
             "event_ordering_score",
         ),
+        constants=_ACHAT_CONSTANTS,
     ),
     "code_intel_qa": JudgeSpec(
         "bench.code_intel_qa",
@@ -151,7 +218,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             "judge",
             f"{_DESIGN_RATIONALE}.llm:Model.__call__",
             f"{_DESIGN_RATIONALE}.llm:ProviderComplete.__call__",
-            _ACHAT,
+            *_ACHAT_WIRE,
             f"{_DESIGN_RATIONALE}.llm:parse_json",
             f"{_DESIGN_RATIONALE}.score:readable",
             f"{_DESIGN_RATIONALE}.score:pass_metrics",
@@ -163,6 +230,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             f"{_DESIGN_RATIONALE}.score:REQUIRED",
             f"{_DESIGN_RATIONALE}.score:LIST_FIELDS",
             f"{_DESIGN_RATIONALE}.score:GOLD_LIST",
+            *_ACHAT_CONSTANTS,
         ),
     ),
     "dialogue_consistency": JudgeSpec(
@@ -177,14 +245,16 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         "bench.locomo_qa",
         models=("_PINNED_JUDGE_MODEL",),
         prompts=("_JUDGE_TEMPLATE", "_JUDGE_ADVERSARIAL_TEMPLATE"),
-        scoring=("judge_label", "_chat", _ACHAT, "parse_judge_label"),
+        scoring=("judge_label", "_chat", *_ACHAT_WIRE, "parse_judge_label"),
+        constants=_ACHAT_CONSTANTS,
     ),
     "longmemeval": JudgeSpec(
         "bench.longmemeval",
         models=("_OFFICIAL_JUDGE_MODEL",),
         prompt_functions=("_official_anscheck_prompt", "_stale_answer_prompt"),
         budgets=(("attempts", "_JUDGE_ATTEMPTS"),),
-        scoring=("_llm_judge", _ACHAT, "_stale_answer_check"),
+        scoring=("_llm_judge", *_ACHAT_WIRE, "_stale_answer_check"),
+        constants=_ACHAT_CONSTANTS,
     ),
     "memory_integrity": JudgeSpec(
         "bench.memory_integrity",
@@ -237,7 +307,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             "run",
             f"{_DESIGN_RATIONALE}.llm:Model.__call__",
             f"{_DESIGN_RATIONALE}.llm:ProviderComplete.__call__",
-            _ACHAT,
+            *_ACHAT_WIRE,
             f"{_DESIGN_RATIONALE}.llm:parse_json",
             "bench._gate:normalize_label",
         ),
@@ -248,6 +318,7 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
             f"{_DESIGN_RATIONALE}.llm:PROVIDER_TIMEOUT_S",
             f"{_DESIGN_RATIONALE}.llm:CHARS_PER_TOKEN_WORST",
             "bench._gate:JUDGED",
+            *_ACHAT_CONSTANTS,
         ),
     ),
 }

@@ -4,6 +4,7 @@ which orgs and users it passes over, and what it never writes."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -765,6 +766,7 @@ async def test_an_answer_cut_off_at_the_cap_is_refused_not_retried(
     refusal held until the user's memories or the schema change, never a backoff."""
     from server.llm import customer
     from server.llm.client import LLMResult
+    from server.settings.budgets import llm_max_tokens
 
     class CutOff:
         async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any) -> Any:
@@ -773,13 +775,16 @@ async def test_an_answer_cut_off_at_the_cap_is_refused_not_retried(
     monkeypatch.setattr(settings, "structured_profile_model", "")
     monkeypatch.setattr(w.llm_client, "get_llm_client", CutOff)
     monkeypatch.setattr(w, "emit_worker_cost_event_for", lambda **kw: None)
-    with customer.for_org("o"), pytest.raises(w.CutOff):
+    cap = llm_max_tokens("structured_profile") + ps.answer_tokens(_PROPS)
+    # The error names the cap the worker asked for; the client may send another.
+    said = f"the answer was cut off at the client's output cap (the worker asked for {cap} tokens)"
+    with customer.for_org("o"), pytest.raises(w.CutOff, match=f"^{re.escape(said)}$"):
         await w._ask("o", "n", _PROPS, "- [2026-01-01] My tz is Europe/Berlin.")
 
     written = _one_user(monkeypatch)
 
     async def ask(*a: Any) -> dict[str, Any]:
-        raise w.CutOff("the answer was cut off at 32 tokens")
+        raise w.CutOff(said)
 
     monkeypatch.setattr(w, "_ask", ask)
     with pytest.raises(w.Refused, match="cut off"):

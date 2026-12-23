@@ -25,6 +25,7 @@ from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceRegisterOntologyInput,
+    OntologyKind,
 )
 from server.identity.app import code_refs, ontology_refs
 from server.identity.app import namespace_ontology as onto
@@ -870,6 +871,48 @@ async def test_ever_accepted_decides_what_a_retired_entry_restores_as(
     # A new entry written retired was never accepted.
     out = await _entity(name="draft", status="tombstoned")
     assert out.entry is not None and out.entry.rejected
+
+
+async def test_the_audit_subject_carries_the_entrys_verdict(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the audit row of a retire from pending leaves the verdict to the two
+    statuses: a term accepted once, moved back to pending and retired is no rejection, as
+    the list says (`rejected` from `ever_accepted`)."""
+    input = NamespaceRegisterOntologyInput(
+        org="acme", namespace="eng", kind="entity_type", name="invoice"
+    )
+
+    async def verdict(status: str) -> tuple[str, bool]:
+        clock[0] += timedelta(seconds=5)
+        out = await _entity(name="invoice", status=status)
+        after = onto.register_audit_subject(input, out.model_dump())["after"]
+        return after["status"], after["rejected"]
+
+    assert [await verdict(s) for s in ("pending", "tombstoned")] == [
+        ("pending", False),
+        ("tombstoned", True),
+    ]
+    assert [await verdict(s) for s in ("accepted", "pending", "tombstoned")] == [
+        ("accepted", False),
+        ("pending", False),
+        ("tombstoned", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"), [("entity_type", "incident"), ("relation_verb", "escalates")]
+)
+async def test_a_name_stored_retired_is_audited_as_rejected(
+    table: Ontology, fleet: list[int], kind: OntologyKind, name: str
+) -> None:
+    """Fails when a name stored retired with no entry before it, as Tune's Reject stores a
+    draft, is audited without the verdict both histories word as "Rejected"."""
+    out = await _register(kind=kind, name=name, status="tombstoned")
+    input = NamespaceRegisterOntologyInput(org="acme", namespace="eng", kind=kind, name=name)
+    subject = onto.register_audit_subject(input, out.model_dump())
+    assert subject["before"] is None
+    assert (subject["after"]["status"], subject["after"]["rejected"]) == ("tombstoned", True)
 
 
 async def test_a_row_written_before_the_column_restores_as_accepted(

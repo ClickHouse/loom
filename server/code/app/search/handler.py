@@ -43,6 +43,7 @@ from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import remaining_token_budget
 from server.code.store.index import CodeRepo
+from server.core import label_scope
 from server.core.ch import caller_shaped
 from server.core.llm_free import reads_llm_free
 from server.core.ttl_cache import TtlCache
@@ -1117,13 +1118,15 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
         # A scope that does not resolve personalizes nothing (fail closed).
         scope = request_read_filters(auth)
         namespaces = tuple(await resolve_my_namespaces(org)) if auth is not None else None
+        # Two callers of the same namespaces whose label scopes differ read different rows.
+        label = await label_scope.scope(org, namespaces)
     except (AuthInsufficientError, IdentityIncompleteError):
         return []
     except Exception as e:  # noqa: BLE001 — personalization is best-effort
         degradations.partial("code_index", "personalization_dropped", e)
         logger.debug("code.search: caller namespaces unavailable: %s", e)
         return []
-    key = (org, user_id, namespaces, scope)
+    key = (org, user_id, namespaces, scope, label.cache_key)
     cached = _RECENT_DIR_CACHE.get(key)
     if cached is None:
         started = time.monotonic()
@@ -1143,7 +1146,8 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
     return cached[0]
 
 
-# key -> (dirs, failed read's text or ""), kept five minutes from the read's start
+# (org, user, namespaces, read scope, label scope's `cache_key`) -> (dirs, failed read's
+# text or ""), kept five minutes from the read's start
 _RECENT_DIR_CACHE: TtlCache[
-    tuple[str, str, tuple[str, ...] | None, ReadFilters], tuple[list[str], str]
+    tuple[str, str, tuple[str, ...] | None, ReadFilters, tuple[Any, ...]], tuple[list[str], str]
 ] = TtlCache(300.0, name="code.recent_dirs", maxsize=2000)
