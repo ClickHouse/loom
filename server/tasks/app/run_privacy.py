@@ -15,13 +15,13 @@ from typing import Any, Final
 
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
+from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
 from server.memory.app.provenance import session_owner
 from server.memory.domain.fact_scope import person_tag
 from server.operations.base import Role
 from server.tasks.api.models_run import RunRow
 
 STORE_WRITES: Final = "store_writes"
-_CLIENTS: Final = frozenset({"claude-code", "codex"})
 _COUNTS: Final = ("loom", "native", "harness")
 _COUNT_MAX: Final = 10_000  # not a setting: the plugins clamp each count to it
 
@@ -41,7 +41,7 @@ def stamp_store_writes(meta: dict[str, Any], incoming: Mapping[str, Any], org: s
     sent = incoming[STORE_WRITES]
     # A client that is not a string is no client: a list or an object cannot be hashed.
     client = sent.get("client") if isinstance(sent, Mapping) else None
-    if not isinstance(client, str) or client not in _CLIENTS:
+    if not isinstance(client, str) or client not in PLUGIN_HOOK_CLIENTS:
         meta.pop(STORE_WRITES, None)
         return
     meta[STORE_WRITES] = {
