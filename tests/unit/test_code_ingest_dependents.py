@@ -1802,7 +1802,9 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
 ) -> None:
     """Before a commit writes, the record an earlier step left runs at the commit the
     index holds (`base_sha`); a resumed slice's record is the commit's own rounds, and
-    runs at the commit."""
+    runs at the commit. Its sibling texts are read at that same revision, not at the
+    commit the pass is ingesting."""
+    from server.code.app.index import ingest_resolve
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
 
@@ -1812,9 +1814,11 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
     await d.owe(repo, "o", "n", {"src/a.cpp": [["gone", "idG"]]})
     base = "b" * 40
     revisions: list[str] = []
+    text_sources: list[tuple[str, str] | None] = []
 
     async def fake_run(repo_, org, ns, **kw):
         revisions.append(kw["commit_sha"])
+        text_sources.append(ingest_resolve._GIT_TEXT_SOURCE.get())
         return None, None
 
     class _Git:
@@ -1832,7 +1836,11 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
         return None
 
     monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
-    with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
+    # the pass reads sibling texts at the commit it ingests, as `pass_stream` sets it
+    with (
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        ingest_budget.git_text_source("/g", SHA),
+    ):
         await ingest_commit._ingest_commit(
             repo,
             "o",
@@ -1854,4 +1862,5 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
             skip=skip,
         )
     assert revisions == [SHA if skip else base]
+    assert text_sources == [("/g", SHA if skip else base)]
     assert _owed(repo) == {}

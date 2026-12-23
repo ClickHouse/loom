@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from server.code.app.index.denylist import default_denylist
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest import record_oversize
-from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult
+from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult, git_text_source
 from server.core.ch import own_write_reads, stops_when_cut
 from server.core.errors import caller_text
 from server.settings import settings
@@ -85,7 +85,8 @@ async def _ingest_commit(
             # so a name added and removed in between would never reach the delta. Until it
             # runs, the commit fails and waits for the next pass. It runs at the revision
             # whose writes it records: this commit's when it resumes a slice, else the
-            # commit the index holds, so a dependent is never read from a tree not landed.
+            # commit the index holds, so a dependent, and every sibling text it reads, is
+            # never read from a tree not landed.
             await _resolve_owed(
                 repo,
                 org,
@@ -535,8 +536,9 @@ async def _resolve_owed(
     try:
         # The symbols after the writes and the rows the step resolves against, read where
         # the writes landed: a lagging replica's older rows would make the delta empty
-        # and the record would be cleared with the step owed.
-        with own_write_reads():
+        # and the record would be cleared with the step owed. Sibling texts come from
+        # `sha` too, the revision the step re-extracts at, not the pass's commit.
+        with own_write_reads(), git_text_source(git_dir, sha):
             now = await symbol_keys(repo, org, ns, list(owed))
             await resolve_dependents(
                 repo,
