@@ -155,6 +155,24 @@ async def test_a_plain_read_that_finds_a_read_in_flight_reads_nothing_more(
     assert registry.asked == ["before the write"]
 
 
+async def test_a_request_cut_while_it_waits_leaves_the_turn_to_the_read_behind_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request cut during its wait for the read in flight takes the turn,
+    or keeps the read behind it waiting."""
+    registry = _Registry(monkeypatch)
+    first = await registry.in_flight()
+    cut, forced = _read(), _read(force=True)
+    await _queued(cut, forced)
+    cut.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cut
+    registry.answer.set()
+    assert _hosts(await forced) == ["new.example"]
+    assert _hosts(await first) == ["old.example"]
+    assert registry.asked == ["before the write", "after the write"]
+
+
 async def _a_read_that_does_not_land(
     monkeypatch: pytest.MonkeyPatch,
     end: Callable[[asyncio.Task[Any], asyncio.Event], Awaitable[None]],
