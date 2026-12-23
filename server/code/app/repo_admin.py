@@ -74,6 +74,7 @@ from server.code.domain.index.remote import (
     written_as_path,
 )
 from server.code.domain.index.repos import registry_repos
+from server.code.domain.index.tier_health import WATERMARK_FOR_TIER
 from server.core import (
     governance_journal,
     leases,
@@ -1318,6 +1319,17 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
         if not await CodeRepo(ch).change_code_repo_fields(row, changes):
             raise GrantBusyError(
                 f"{quoted_name(cfg.namespace)} changed while this update was made; retry"
+            )
+        if "scip_ts_projects" in changes:
+            # The TypeScript tier's watermark stands for the projects it indexed: cleared,
+            # its next pass indexes the new list in full, as a first run does, and retires
+            # the rows of a project the list no longer names.
+            await CodeRepo(ch).set_state(
+                cfg.org,
+                cfg.namespace,
+                WATERMARK_FOR_TIER["typescript"],
+                "",
+                detail="scip_ts_projects changed",
             )
     await reg.refresh_db_repos(force=True)
     changed = [f for f in _UPDATABLE if _column_of(f) in changes]

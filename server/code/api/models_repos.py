@@ -589,6 +589,7 @@ class CodeRepoUpdateInput(BaseModel):
     # new producer.
     scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] | None = None
     scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
+    # Clears the TypeScript tier's watermark: its next pass indexes the new list in full.
     scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
     # Refused with REMOVE_AND_ADD when named: each decides what is indexed.
     repo: str | None = None

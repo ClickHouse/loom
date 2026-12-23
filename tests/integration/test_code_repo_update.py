@@ -239,3 +239,46 @@ async def test_an_update_checks_the_entry_its_claim_reads_not_the_one_read_befor
     now = await store.code_repo_row(org, added.namespace)
     assert now is not None and now["indexer"] == "external"
     assert (now["scip_producer"] or "", now["github_token_enc"] or "") == ("", "")
+
+
+async def test_a_changed_typescript_project_list_is_indexed_at_the_next_pass(
+    admin_of: str,
+) -> None:
+    """A TypeScript entry for `web`, its branch head and tier watermark both at A; the
+    update to `web` and `tools` without a new commit makes the tier's next pass run, in full,
+    rather than find its watermark current and leave `tools` unindexed."""
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+    from server.code.workers import scip_ts_delta
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=org,
+            repo="team-a/web",
+            branch="main",
+            scip_producer="typescript",
+            scip_ts_projects=["web"],
+        )
+    )
+    store = CodeRepo()
+    head = "a" * 40
+    await store.set_state(org, added.namespace, "git_head", head)
+    await store.set_state(org, added.namespace, scip_ts_delta.WATERMARK, head)
+    out = await repo_admin.handle_code_repo_update(
+        CodeRepoUpdateInput(org=org, namespace=added.namespace, scip_ts_projects=["web", "tools"])
+    )
+    assert out.applies_next_pass == ["scip_ts_projects"]
+    await reg.refresh_db_repos(force=True)
+    cfg = repo_for_namespace(org, added.namespace)
+    assert cfg is not None and cfg.scip_ts_projects == ("web", "tools")
+
+    # The tier's own pass over the entry: past its watermark check, it stops at the
+    # checkout (none here) instead of returning with the tier called current.
+    result = scip_ts_delta.CodeScipTsDeltaResult()
+    await scip_ts_delta._run_repo(store, cfg, result)
+    assert result.skipped and "missing" in result.skipped[0], result.skipped
+    assert await store.get_state(org, added.namespace, scip_ts_delta.WATERMARK) in ("", None)

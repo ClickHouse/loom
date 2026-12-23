@@ -409,6 +409,10 @@ changing what is indexed. A maintainer (role `admin` on the namespace) names the
 | `forge`, `scip_producer`, `scip_extra_producers`, `scip_ts_projects` | at the next ingest pass                                                                                                       |
 | `access_token` (a rotation)                                          | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
 
+A changed `scip_ts_projects` clears the TypeScript tier's watermark under the entry's claim,
+so its next pass indexes the new list in full, without waiting for a commit, and retires
+the rows of a project the list no longer names.
+
 The call takes the entry's account claim, waiting as the other registry writers do,
 reads the row under it and writes only that row: if another change still holds the entry
 when the wait ends, it answers busy and nothing changes. Every refusal below that depends

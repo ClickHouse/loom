@@ -2128,7 +2128,7 @@ Change what a repository added from the page (a registry entry) says about itsel
 | `access_token` | `str \| None` | `None` | A rotation of the stored token for the entry's remote. |
 | `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm'] \| None` | `None` | The compiler tier's producer, '' inferred; applies at the next pass, which runs the new producer. |
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
-| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` | Clears the TypeScript tier's watermark: its next pass indexes the new list in full. |
 | `repo` | `str \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
 | `branch` | `str \| None` | `None` |  |
 | `path_prefixes` | `list[str] \| None` | `None` |  |
