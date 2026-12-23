@@ -609,8 +609,11 @@ knows the two runs cannot measure:
 - `search_prior_max_boost` in runs whose `prefer` names neither `current` nor
   `authoritative`, the priors it bounds: run each arm with `--param prefer` naming one,
   over documents that a source grade, a replacement or an archive tells apart;
-- `search_prior_recent_half_life_days` in runs whose `prefer` does not name `recent`: run
-  each arm with `--param prefer` naming it, over passages of different ages.
+- `search_prior_recent_half_life_days` in runs whose `prefer` does not name `recent`, in
+  runs that rank by one leg, which serves the recency leg off, or under a recorded
+  `search_fusion_weights` that weighs the recency leg 0: run each arm in hybrid mode with
+  `--param prefer` naming `recent` and a recency weight above 0, over passages of
+  different ages.
 
 Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
 server does, a leg not named weighing 1, so two spellings of one set of weights are one

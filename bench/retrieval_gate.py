@@ -82,14 +82,14 @@ PRIOR_BOOST_SETTING: Final = "search_prior_max_boost"
 PRIORS: Final = ("current", "authoritative")
 # The half-life of the recency leg of `prefer` `recent`.
 RECENCY_HALF_LIFE_SETTING: Final = "search_prior_recent_half_life_days"
-# The runs that fuse each leg whose part in the fusion a report's knobs decide
-# (`_unfused_legs`): only they read its weight. No document search fuses `live`.
+# The conditions of the runs that fuse each leg whose part in the fusion a report's knobs
+# decide (`_unfused_legs`): only they read its weight. No document search fuses `live`.
 LEG_RUNS: Final = {
-    "lexical": "search_mode hybrid and a lexical_weight above 0",
-    "keys": "search_mode hybrid",
-    "literal": "search_mode hybrid and --param literal=auto",
-    "recency": "--param prefer naming recent",
-    "rewrite": "--param rewrite=on, on a deployment that turns the leg on",
+    "lexical": ("search_mode hybrid", "a lexical_weight above 0"),
+    "keys": ("search_mode hybrid",),
+    "literal": ("search_mode hybrid", "--param literal=auto"),
+    "recency": ("--param prefer naming recent",),
+    "rewrite": ("--param rewrite=on, on a deployment that turns the leg on",),
 }
 
 
@@ -230,8 +230,9 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     `FUSION_WEIGHTS_SETTING` from the value `one` recorded to `other`, two values that
     serve other weights: every leg whose weight it changes is one their requests do not
     fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
-    changes may be fused. Any one of the runs named is enough, so a condition another one
-    named extends is left out."""
+    changes may be fused. Any one of the runs named is enough, so a run whose conditions
+    hold another's is left out. SystemExit when either value is not a string, which is how
+    `settings.list` serves this setting."""
     if not isinstance(one, str) or not isinstance(other, str):
         raise SystemExit(
             f"a recorded {FUSION_WEIGHTS_SETTING} is not the string settings.list serves:"
@@ -242,15 +243,18 @@ def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | No
     changed = sorted(leg for leg in {*a, *b} if a.get(leg) != b.get(leg))
     if not set(changed) <= _unfused_legs(report):
         return None
-    named = list(dict.fromkeys(LEG_RUNS[leg] for leg in changed if leg in LEG_RUNS))
-    runs = [run for run in named if not any(run.startswith(f"{o} and ") for o in named)]
-    return f"they change only legs their requests do not fuse ({', '.join(changed)}): " + (
-        f"run each arm with {runs[0]}"
-        if len(runs) == 1
-        else f"run each arm with one of: {'; '.join(runs)}"
-        if runs
-        else "no document search fuses live, so no harness run measures it"
-    )
+    needs = [LEG_RUNS[leg] for leg in changed if leg in LEG_RUNS]
+    runs: list[str] = []
+    for need in needs:
+        run = " and ".join(need)
+        if run not in runs and not any(set(other) < set(need) for other in needs):
+            runs.append(run)
+    why = f"they change only legs their requests do not fuse ({', '.join(changed)})"
+    if not runs:
+        return f"{why}: no document search fuses live, so no harness run measures it"
+    if len(runs) == 1:
+        return f"{why}: run each arm with {runs[0]}"
+    return f"{why}: run each arm with one of: {'; '.join(runs)}"
 
 
 def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
@@ -262,8 +266,9 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
     "on"` is served off fails in the harness, so no pair of its reports that reads the
     rewrite switch holds two values of it, and no report holds a rewrite model call its
     timeout cut off. The priors and the recency leg apply only as a request's `prefer`
-    asks (`hit_priors.apply_priors`), and the fusion's weights and k only in a fused
-    ranking (`_fused`)."""
+    asks (`hit_priors.apply_priors`); the fusion's weights and k, and the recency leg, only
+    in a fused ranking (`_fused`, `hit_priors.served`); and the recency leg's half-life
+    only under a recency weight above 0, which scales its term."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
     # A sent rerank is never empty (the harness refuses one), so this reads it as sent.
@@ -301,12 +306,15 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
             " off gives no answer, so the leg is served off and the run fails: no harness run"
             " measures it"
         )
-    if setting in (FUSION_WEIGHTS_SETTING, FUSION_K_SETTING) and not _fused(report):
+    prefer = _ran_at(report, "prefer")
+    fused_only = (FUSION_WEIGHTS_SETTING, FUSION_K_SETTING, RECENCY_HALF_LIFE_SETTING)
+    if setting in fused_only and not _fused(report):
+        unasked = setting == RECENCY_HALF_LIFE_SETTING and "recent" not in prefer
         return (
             "their requests rank by one leg, and only a fused ranking reads it: run each arm"
             " in search_mode hybrid, the default"
+            + (", with --param prefer naming recent" if unasked else "")
         )
-    prefer = _ran_at(report, "prefer")
     if setting == PRIOR_BOOST_SETTING and not any(p in prefer for p in PRIORS):
         return (
             "it bounds the priors of prefer current and authoritative, which their requests do"
@@ -318,6 +326,16 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
             "only the recency leg of prefer recent reads it, which their requests do not ask"
             " for: run each arm with --param prefer naming recent, over passages of different"
             " ages"
+        )
+    weights = report.get("settings", {}).get(FUSION_WEIGHTS_SETTING)
+    if (
+        setting == RECENCY_HALF_LIFE_SETTING
+        and isinstance(weights, str)
+        and served_fusion_weights(weights).get("recency") == 0
+    ):
+        return (
+            f"their recorded {FUSION_WEIGHTS_SETTING} weighs the recency leg 0, which scales"
+            " its term to nothing: run each arm with a recency weight above 0"
         )
     return None
 
