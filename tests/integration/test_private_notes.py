@@ -23,6 +23,7 @@ import server.memory.store as memory_repo
 from server.auth.jwt import mint_token
 from server.core import pg
 from server.core.ch import get_client
+from server.core.diagnostics import private_work
 from server.identity.app import policy_gate
 from server.memory.app import move_to_team, pg_admission, private_notes
 from server.memory.store import MemoryRow, build_memory_version_row, pg_memory
@@ -177,7 +178,9 @@ class _Team:
             " WHERE org = {org:String} AND namespace = {ns:String}"
             for t in tables
         )
-        rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
+        # No server's statement (`_moved_tables`): it names the tables moved to Postgres too.
+        with private_work():
+            rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
         held = {str(r["t"]): int(r["n"]) for r in rows}
         if pg.enabled():
             sql = "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2"

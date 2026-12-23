@@ -781,13 +781,13 @@ def test_roster_sizes_derive_from_the_registry():
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
 # its `contains` description, the 28 of its sentence on reading a document hit without
-# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 of
-# `vocabulary` among `loom_context_pack`'s `only_sections`, and the 101 of memory.set's
-# `stage` and `only_for` with the sentence that names them: how an agent saves an idea or a
-# one-off without making it a rule.
+# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 each
+# of `vocabulary` and `private_notes` among `loom_context_pack`'s `only_sections`, and the
+# 101 of memory.set's `stage` and `only_for` with the sentence that names them: how an agent
+# saves an idea or a one-off without making it a rule.
 CODING_CEILING_END = 10_605
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_601
+CODING_CEILING = 10_603
 COMPACT_CEILING = 4_034
 CORE_CEILING = 5_479
 CORE_CODE_CEILING = 8_948
