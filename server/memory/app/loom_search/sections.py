@@ -47,6 +47,7 @@ from server.core.read_envelope import (
     TrimmedReason,
     WithheldReason,
 )
+from server.memory.domain.search_types import Looked
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 
@@ -322,6 +323,8 @@ class SectionResult:
     # then alone. None for a section that counted nothing, whose leg reads so whenever the
     # request lost a namespace to its audience.
     audience_lost: bool | None = None
+    # What of its namespaces a section that answered did not read (`searched`).
+    looked: Looked = field(default_factory=Looked)
 
 
 class Section(Protocol):

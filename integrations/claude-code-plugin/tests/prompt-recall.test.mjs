@@ -1965,6 +1965,16 @@ test("past-session turns are pointers under the header that names the call that 
     after: "",
   });
   assert.deepEqual(alone.seen, block.citations);
+  // Nor does that line take room from them: four full lines are 643 of the 700 characters.
+  const many = turns(
+    [1, 2, 3, 4, 5].map((n) => [`session:s3#${n}`, `- [session:s3#${n} 2026-11-02] ${"x".repeat(200)}`]),
+  );
+  const turnsAlone = (options) =>
+    asPointers(withTurns(PACK, many), [], { accepted: new Set(["conversations"]), ...options });
+  const four = turnsAlone();
+  assert.deepEqual(four.seen, many.citations.slice(0, 4));
+  assert.equal(turnsAlone({ maxChars: four.text.length }).text, four.text);
+  assert.equal(turnsAlone({ maxChars: four.text.length - 1 }).seen.length, 3);
   const both = pointersOf(
     asPointers(withTurns(memories([["memory:ns/k", "- [memory:ns/k by=ann] Use it."]]), block)).text,
   );

@@ -219,6 +219,18 @@ async def test_a_call_that_shares_the_key_is_a_site(case: str) -> None:
         assert not down.facts, "a call is not a registration of its caller"
 
 
+@pytest.mark.parametrize("case", [c for c, (_, end) in LINKS.items() if end[3] != "same_list"])
+async def test_a_key_whose_read_stopped_links_nothing(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Not a list's: its calls are those of one receiver, and no answer serves them."""
+    files, (function, _, _, reason, _) = LINKS[case]
+    monkeypatch.setattr(served, "ROWS_PER_KEY", 1)
+    found = await _of(_Repo(files), function)
+    assert found.facts and not found.sites
+    assert found.note == f"common {reason.removeprefix('same_')}, not linked"
+
+
 async def test_a_pair_that_is_not_released_gives_facts_alone() -> None:
     files, (function, caller, *_) = LINKS["table T.f"]
     repo = _Repo(files)
@@ -271,8 +283,9 @@ async def test_the_calls_of_another_language_do_not_make_an_event_common(
     assert [s["path"] for s in found.sites] == ["app/checkout.js"] and not found.note
     # a read that stopped can have left out calls of the handler's own language
     monkeypatch.setattr(served, "ROWS_PER_KEY", len(others) + 1)
-    found = await _of(repo, "bill", sent={"app/pay0.py": ()})
-    assert not found.sites and found.note == "common event, not linked"
+    for deleted in (["app/pay0.py"], others):
+        found = await _of(repo, "bill", sent=dict.fromkeys(deleted, ()))
+        assert not found.sites and found.note == "common event, not linked"
 
 
 async def test_a_member_name_of_two_structs_does_not_link_a_call_of_an_unknown_type() -> None:

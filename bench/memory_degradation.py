@@ -33,8 +33,8 @@ measures; whether an agent acts on noise needs a paid run and prints as `not mea
 The run is not valid, and prints no score, when the server does not show a row with the
 stage, scope and tag it was written with; when a fact, or more than 5 percent of a
 namespace's rows, is not served (refused, merged, stored as a duplicate); when the vectors do
-not find the last row within 60 s; when a pack is not complete, because its deadline cut a
-section or one failed; or when a read finds less than 80 percent of the facts with no noise:
+not find the last row within 60 s; when a pack lacks its memories, because its deadline cut them
+or their search failed; or when a read finds less than 80 percent of the facts with no noise:
 then the set or the embedder is wrong, not the noise. Two things are counted and stop no run:
 a fact that a distractor disputes (`disputed_facts`; it is `conflicted`, so it is served and
 ranks lower, which the noise did), and an answer for which the server fell back on something,
@@ -351,10 +351,15 @@ def hook_requests(scope: Scope, facts: Iterable[Fact]) -> list[dict[str, Any]]:
 def read_hook(post: Post, scope: Scope, facts: Iterable[Fact]) -> list[Answer]:
     """The memories the hook prints for each fact's prompt, in their order."""
     packs = [post("context.pack", r["body"], r["headers"]) for r in hook_requests(scope, facts)]
-    # A section that was cut or failed would read as facts lost to the noise.
-    cut = [p["coverage"]["summary"] for p in packs if not p["coverage"]["complete"]]
-    if cut:
-        raise NotValidError(f"{scope['namespace']}: {len(cut)} packs are not complete: {cut[0]}")
+    # Memories that were cut or failed would read as facts lost to the noise. The hook also
+    # asks for procedures, and no row of the set is one.
+    lost = [
+        p["coverage"]["summary"]
+        for p in packs
+        if ("memories", "searched") not in [(g["leg"], g["state"]) for g in p["coverage"]["legs"]]
+    ]
+    if lost:
+        raise NotValidError(f"{scope['namespace']}: {len(lost)} packs lack memories: {lost[0]}")
     cited = f"memory:{scope['namespace']}/"
     return [
         Answer([c.removeprefix(cited) for c in printed["cites"]], bool(pack.get("degraded")))

@@ -1109,6 +1109,12 @@ class KnowledgeSearchOutput(AudienceEcho):
     # slot, so an output that merges several searches' hits takes a new one
     # (`CoverageNotes.joined`).
     _coverage_notes: CoverageNotes = PrivateAttr(default_factory=CoverageNotes)
+    # Not on the wire: the namespaces an `all_mine` search ended before, on a close hit of
+    # those it reads first (`search_private_first`).
+    _unreached: tuple[str, ...] = PrivateAttr(default=())
+    # Not on the wire: whether the search of a repository's documents that joins this one
+    # was dropped (`repo_docs.RepoSearch.dropped`).
+    _repo_dropped: bool = PrivateAttr(default=False)
     # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
     # which the op's handler counts in `coverage.trimmed`.
     _archived_trimmed: int = PrivateAttr(default=0)
