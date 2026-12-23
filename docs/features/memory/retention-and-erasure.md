@@ -1933,13 +1933,15 @@ Only active and conflicted memories are listed. A memory that is pinned, locked,
 for its current text, of sensitivity `high`, or of type `episodic` or `profile` is never
 listed, nor is a definition of the whole namespace, and one with file rules only under
 `misleading`. A dashboard read does not count as served. A token narrowed to one user
-lists and counts that user's memories alone.
+lists and counts that user's memories alone, those among the first 1,000 memories of the
+namespace's group: in a larger group some of that user's memories are not listed.
 
 Several agents, users or sessions can hold a memory under the same key. A run reports the
-key, so a use of one of these memories keeps all of them out of `unused`, while the days
-each was served are its own. `misleading` counts the usage events the deployment still
-keeps ([the usage ledger](#the-usage-ledger)); a use a run reported at any time keeps a
-memory out of `unused`.
+key, so a use of one of these memories keeps all of them out of `unused`, while a day the
+key was served counts for the newest of them the reader could read. `misleading` counts the
+usage events the deployment still keeps ([the usage ledger](#the-usage-ledger)); a use a
+run reported at any time keeps a memory out of `unused`, unless `memory.move` has since
+given it another key.
 
 `unused` and `not_served` need 90 days of
 [read receipts](../../architecture/read-receipts.md). Before that they are empty, and

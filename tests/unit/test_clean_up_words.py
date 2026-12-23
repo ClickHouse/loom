@@ -40,8 +40,6 @@ def _row(**fields: Any) -> ReportRow:
         ("misleading", {"misled": 3, "used": 1}, "Misled 3 times, used once"),
         ("misleading", {"misled": 2}, "Misled twice, never used"),
         ("misleading", {"misled": 5, "used": 2}, "Misled 5 times, used twice"),
-        # Labels taken back since the text changed can outnumber the ones left.
-        ("misleading", {"misled": 2, "used": -1}, "Misled twice, never used"),
         (
             "unused",
             {"served_days": 14},

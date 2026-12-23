@@ -616,7 +616,7 @@ The memories of a namespace to consider removing, and why; it changes nothing.
 | `next_cursor` | `str \| None` | Send as `cursor` for the next page; null on the last. |
 | `may_expire` | `bool` | Whether a memory expired here can be restored: false in a namespace that removes memories by age, where lowering the confidence (`demote`) is what is left. |
 | `why_not` | `str` | Why `may_expire` is false; "" when it is true. |
-| `receipts_since` | `str \| None` | Null when 90 days of reads are kept. |
+| `receipts_since` | `str \| None` | The UTC day since when Loom keeps the org's reads, when that is less than 90 days ago; "" when it keeps none, null when it keeps 90 days. |
 | `degraded` | `list[str]` | `memory.clean_up: <group>_unread` for each group that could not be read, which is then empty; ask again after a minute. |
 
 ## `memory.clear`

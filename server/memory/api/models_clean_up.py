@@ -30,8 +30,9 @@ class MemoryCleanUpInput(BaseModel):
 
 class CleanUpGroup(BaseModel):
     group: Group
-    # The memories in the group that you may read. A page counts out those that left the
-    # group since the report was made, at most 10 minutes before.
+    # The memories in the group that you may read; for a token narrowed to one user or
+    # session, those among the first 1,000 of the namespace's group. A page counts out those
+    # that left the group since the report was made, at most 10 minutes before.
     total: int
 
 
@@ -72,9 +73,9 @@ class MemoryCleanUpOutput(BaseModel):
     may_expire: bool = True
     # Why `may_expire` is false; "" when it is true.
     why_not: str = ""
-    # Null when 90 days of reads are kept. Else `unused` and `not_served` cannot be judged
-    # and are empty, and this is the UTC day Loom keeps the org's reads since, or "" when
-    # it keeps none.
+    # The UTC day since when Loom keeps the org's reads, when that is less than 90 days ago;
+    # "" when it keeps none, null when it keeps 90 days. Unless null, `unused` and
+    # `not_served` cannot be judged and are empty.
     receipts_since: str | None = None
     # `memory.clean_up: <group>_unread` for each group that could not be read, which is then
     # empty; ask again after a minute. Left out when none failed.

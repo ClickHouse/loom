@@ -26,6 +26,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import read_receipts
 from server.memory.store.sql import ROW_KEY, attested_sql
 from server.memory.store.usage import (
+    LABEL_KEPT,
     MISLED_EVENT,
     USAGE_WINDOW,
     USED_CITED_EVENT,
@@ -82,6 +83,23 @@ _ROW = (
     " h.written_on AS written_on, count() OVER () AS total"
 )
 
+
+def _credits(narrow: str) -> str:
+    """What is left of each credit whose events `narrow` keeps, as `include_usage` counts
+    it: nothing once its label is gone, and at least zero."""
+    return f"""
+        SELECT memory_id, event_type, credited_at, greatest(sum(event_count), 0) AS credit
+        FROM loom.memory_usage_events
+        WHERE {_SCOPE} AND {narrow} AND {USAGE_WINDOW}
+        GROUP BY memory_id, event_type, credited_at
+        HAVING {LABEL_KEPT}"""
+
+
+_MISLED_CREDITS = _credits(f"event_type = '{MISLED_EVENT}'")
+_REPORTED_CREDITS = _credits(
+    "memory_id IN (SELECT memory_id FROM reported)"
+    f" AND event_type IN ('{MISLED_EVENT}', '{USED_EVENT}', '{USED_CITED_EVENT}')"
+)
 _REPORTED_HEADS = _heads(
     f"({ROW_KEY}) IN (SELECT {ROW_KEY} FROM loom.memory"
     f" WHERE {_SCOPE} AND memory_id IN (SELECT memory_id FROM reported))"
@@ -90,9 +108,9 @@ _REPORTED_HEADS = _heads(
 # listed for its old mistakes. `other` is the last version that held a different text.
 _MISLEADING_SQL = f"""
     WITH reported AS (
-        SELECT memory_id FROM loom.memory_usage_events
-        WHERE {_SCOPE} AND event_type = '{MISLED_EVENT}' AND {USAGE_WINDOW}
-        GROUP BY memory_id HAVING sum(event_count) >= {MIN_MISLED}
+        SELECT memory_id FROM ({_MISLED_CREDITS}
+        )
+        GROUP BY memory_id HAVING sum(credit) >= {MIN_MISLED}
     ),
     heads AS ({_REPORTED_HEADS}
     ),
@@ -114,14 +132,9 @@ _MISLEADING_SQL = f"""
     FROM heads AS h
     INNER JOIN (
         SELECT e.memory_id AS memory_id,
-               sumIf(e.event_count, e.event_type = '{MISLED_EVENT}') AS misled,
-               sumIf(e.event_count, e.event_type != '{MISLED_EVENT}') AS used
-        FROM (
-            SELECT memory_id, event_type, event_count, credited_at
-            FROM loom.memory_usage_events
-            WHERE {_SCOPE} AND memory_id IN (SELECT memory_id FROM reported)
-              AND event_type IN ('{MISLED_EVENT}', '{USED_EVENT}', '{USED_CITED_EVENT}')
-              AND {USAGE_WINDOW}
+               sumIf(e.credit, e.event_type = '{MISLED_EVENT}') AS misled,
+               sumIf(e.credit, e.event_type != '{MISLED_EVENT}') AS used
+        FROM ({_REPORTED_CREDITS}
         ) AS e
         INNER JOIN texts AS t ON t.memory_id = e.memory_id
         WHERE e.credited_at >= t.since
@@ -133,12 +146,12 @@ _MISLEADING_SQL = f"""
 """
 
 # A day counts when a run that reported what it used was served the text the memory holds
-# now, by the run the receipt names or by its session, and the memory has a daily count of
-# its own: a receipt names a key and a text, which several writers can hold. A run's use is
-# credited to the newest copy of a key, so the use of any copy keeps all of them. The totals
-# hold uses and evidence of any age; an answer's citation is in the events alone. An answer
-# recorded whole in the private store is not read here: a missed day only keeps a memory
-# off the list.
+# now, by the run the receipt names or by its session, and the memory has a daily count,
+# which a read writes on the newest copy of the key in its reader's scope: a receipt names a
+# key and a text, which several writers can hold. A run's use is credited to the newest copy
+# of a key, so the use of any copy keeps all of them. The totals hold uses and evidence of
+# any age; an answer's citation is in the events alone. An answer recorded whole in the
+# private store is not read here: a missed day only keeps a memory off the list.
 _UNUSED_SQL = f"""
     WITH reporting AS (
         SELECT run_id, any(session_id) AS session FROM loom.agent_runs

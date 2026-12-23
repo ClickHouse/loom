@@ -71,7 +71,19 @@ class _Space:
         }
         self._insert("memory", [row | columns])
 
-    def label(self, key: str, event: str, count: int, *, days: float = 1) -> None:
+    def label(
+        self,
+        key: str,
+        event: str,
+        count: int,
+        *,
+        days: float = 1,
+        credited_at: datetime | None = None,
+    ) -> datetime:
+        """An event written `days` ago, and the time of its credit: a label's own, or for
+        one that takes a label back that label's, given as `credited_at`."""
+        written = _ago(days)
+        credited_at = credited_at or written
         self._insert(
             "memory_usage_events",
             [
@@ -79,11 +91,12 @@ class _Space:
                     "memory_id": self.ids[key],
                     "event_type": event,
                     "event_count": count,
-                    "ts": _ago(days),
-                    "credited_at": _ago(days),
+                    "ts": written,
+                    "credited_at": credited_at,
                 }
             ],
         )
+        return credited_at
 
     def run(self, run_id: str, *, session: str = "-", **columns: Any) -> None:
         run = {"agent": "bot", "run_id": run_id, "session_id": session, "goal": "fix CI"}
@@ -188,8 +201,11 @@ async def test_misleading_lists_what_misled_more_often_than_it_was_used(space: _
     space.memory("once")
     space.label("once", "misled", 1)
     space.memory("taken_back")
-    space.label("taken_back", "misled", 3)
-    space.label("taken_back", "misled", -2)
+    credited_at = space.label("taken_back", "misled", 3, days=2)
+    space.label("taken_back", "misled", -2, credited_at=credited_at)
+    # A label that left the ledger before what took it back counts nothing.
+    space.label("used_as_often", "used", -1, credited_at=_ago(3))
+    space.label("never_used", "misled", -1, credited_at=_ago(3))
     # A run that failed is no report on what it was served.
     space.memory("failed_runs")
     space.label("failed_runs", "harm", 5)
@@ -200,6 +216,9 @@ async def test_misleading_lists_what_misled_more_often_than_it_was_used(space: _
     space.label("retagged", "misled", 4, days=20)
     moved = move_trace("notes.md", str(uuid.uuid4()), "old_key")
     space.memory("retagged", days=10, tags=["ops"], source_trace=moved)
+    # Two retractions at once take one use back twice: it counts zero, not less.
+    credited_at = space.label("retagged", "used", 1, days=2)
+    space.label("retagged", "used", -2, credited_at=credited_at)
 
     answer = await space.clean_up("misleading")
 
@@ -273,7 +292,8 @@ async def test_unused_lists_what_agents_that_report_use_were_served_and_did_not_
 @pytest.mark.asyncio
 async def test_unused_tells_the_copies_of_a_key_apart(space: _Space) -> None:
     """A run reports a key and its use is credited to one memory of it, so no copy of a used
-    key is unused. A receipt names a key too: the days count for the copy served on them."""
+    key is unused. A receipt names a key too: the days count for the copy that holds the
+    daily counts."""
     space.reads_kept_since(120)
     space.run("r-tells", memories_used=["another"])
     ten = range(1, 11)

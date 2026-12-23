@@ -116,7 +116,7 @@ def _day(iso: str) -> str:
 def reason_of(group: Group, row: ReportRow) -> str:
     """Why the group lists the row, in the words a person reads."""
     if group == "misleading":
-        used = f"used {_times(row.used)}" if row.used > 0 else "never used"
+        used = f"used {_times(row.used)}" if row.used else "never used"
         return f"Misled {_times(row.misled)}, {used}"
     if group == "unused":
         return f"Served on {row.served_days} days to agents that report use; none used it"
