@@ -687,6 +687,22 @@ time. A `--journal-read-only` drill runs whole inside `governance_journal.drilli
 `record` writes no outbox row at all, so no change the drill makes over its restored copies
 reaches, through a drainer of its outbox, the journal it reads.
 
+A widening change is never made again: whether it should still hold is a decision for the
+people who own it. After the restrictive records the run lists each widening record from
+the governance tables' replay start whose change the restored store lacks
+(`server/cli/journal_widening.py`), and with `--apply` writes one
+`governance.restore_not_reapplied` audit event per row, filed where the change's record
+was. It decides from the restored rows read once the outbox is drained, before any step
+writes to the restored store, so a version the replay or the source cleanup writes never
+reads as holding a lost change. A row's version alone says it holds a change only when the
+restored copy could hold that version: drawn before the group's point plus the margin and
+before each restrictive record of the row. Any other row is decided by its values, so a
+second run of the same restore lists what the first did. An applied run also writes its
+outcome as the restored store's row of `loom.deployment_config` (`last_restore:clickhouse`
+or `last_restore:postgres`), which the reported readiness check `restore_recovery_target`
+and the `loom doctor` line `last_restore` read
+([widening changes after a restore](../operations/backup-and-recovery.md#widening-changes-after-a-restore)).
+
 ## Erasure
 
 The outbox holds no memory content, and is classified as such in the erasure census

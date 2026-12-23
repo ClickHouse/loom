@@ -44,6 +44,7 @@ from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
 from server.cli import journal_widening
+from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
@@ -1401,6 +1402,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "0123456789abcdef:",
         ["acme"],
         datetime(2026, 1, 1),
+        ch=c,
+    ),
+    # A restore files a lost widening change's event on the org of a namespace this read
+    # does not find.
+    "restore widening namespaces": lambda c: journal_widening.restored_namespaces(
+        [
+            Opened(
+                seq=1,
+                record_id="r-1",
+                kind="namespace_grants",
+                org="acme",
+                namespace="team",
+                committed_at=datetime(2026, 1, 1),
+                doc={"filed_on": "namespace"},
+            )
+        ],
         ch=c,
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.

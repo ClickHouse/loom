@@ -223,15 +223,20 @@ def _visibility(value: str) -> dict[str, Any]:
         (_ns_head(), False),  # older, without the change
         (_ns_head(visibility="public"), True),  # older, holding the change
         (_ns_head(updated_at=datetime(2026, 3, 1, 10, 2)), True),  # written after the record
+        # Drawn at or after `until`: a version a reconcile may have written, which the row's
+        # values decide.
+        (_ns_head(updated_at=datetime(2026, 3, 1, 10, 5)), False),
+        (_ns_head(updated_at=datetime(2026, 3, 1, 10, 5), visibility="public"), True),
     ],
 )
-def test_a_change_is_held_by_a_row_holding_it_or_written_after_it(
+def test_a_change_is_held_by_a_row_holding_it_or_written_after_it_and_before_until(
     head: dict[str, Any] | None, expected: bool
 ) -> None:
     heads = {} if head is None else {(NS, governance_replay.key_of(NS, head)): head}
     entry = _visibility("public")
-    at = T0 + timedelta(minutes=1)
-    assert journal_widening.held(NS, entry, heads, restored="clickhouse", at=at) is expected
+    at, until = T0 + timedelta(minutes=1), T0 + timedelta(minutes=5)
+    held = journal_widening.held(NS, entry, heads, restored="clickhouse", at=at, until=until)
+    assert held is expected
 
 
 def test_a_created_row_is_held_while_the_restored_table_holds_it_live() -> None:
@@ -265,11 +270,12 @@ def test_a_change_in_a_store_not_restored_is_held_and_one_unread_is_not(
     were; a Postgres head keyed apart from its record cannot be read by its key, so its
     change is listed for an admin to check."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    at = T0 + timedelta(minutes=1)
-    assert journal_widening.held(NS, _visibility("public"), {}, restored="clickhouse", at=at)
+    at, until = T0 + timedelta(minutes=1), T0 + MARGIN
+    entry = _visibility("public")
+    assert journal_widening.held(NS, entry, {}, restored="clickhouse", at=at, until=until)
     bot = {"key": {"name": "triage"}, "fields": {"active": {"new": True}}}
     machines = "loom.machine_identities"
-    assert not journal_widening.held(machines, bot, {}, restored="postgres", at=at)
+    assert not journal_widening.held(machines, bot, {}, restored="postgres", at=at, until=until)
 
 
 # -- the events -------------------------------------------------------------------------------
@@ -324,7 +330,8 @@ def test_a_step_that_writes_the_row_after_the_head_read_hides_no_lost_widening(
     old = _ns_head()
     rows = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
     store = _Store(monkeypatch, (NS, old))
-    run = _run(_journal(ring, rows))
+    journal = _journal(ring, rows)
+    run = _run(journal)
     assert asyncio.run(run.prepare("clickhouse")) == 0
     asyncio.run(run.read_widening_heads("clickhouse", ch=None))
     rewritten = {**old, "updated_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0)}
@@ -332,6 +339,12 @@ def test_a_step_that_writes_the_row_after_the_head_read_hides_no_lost_widening(
     assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 0
     assert [(w.kind, w.event) for w in run.report.widening] == [("namespaces", "written")]
     assert store.log.count(f"read {NS}") == 1  # the replay reads no widening head again
+    # A second run reads the row the cleanup wrote, drawn after the backup's point and
+    # margin: its values decide, and the change is listed again.
+    store.written_before = {e["request_id"] for e in store.events}
+    rerun = _run(journal)
+    assert _reconciled(rerun) == 0
+    assert [(w.kind, w.event) for w in rerun.report.widening] == [("namespaces", "already written")]
 
 
 def test_a_change_listed_with_no_head_read_fails_the_run(
@@ -386,15 +399,21 @@ def test_a_dry_run_lists_the_events_it_would_write(
 def test_a_failed_event_fails_the_run_and_the_rest_are_written(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The namespace was made public, a grant made and the namespace's retention shortened.
+    The visibility's event fails and the grant's is written. A second run reads the row
+    the replay wrote at the restriction's time, after the lost change: the row's values
+    decide, so the visibility's event is written then."""
     old = _ns_head()
+    public = {**old, "visibility": "public"}
     rows = [
-        *_records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1)),
+        *_records(NS, old, public, T0 + timedelta(minutes=1)),
         *_records(
             GRANTS,
             None,
             {**GRANT_KEY, "role": "viewer", "status": "active"},
             T0 + timedelta(minutes=2),
         ),
+        *_records(NS, public, {**public, "retention_days": 10}, T0 + timedelta(minutes=3)),
     ]
     store = _Store(monkeypatch, (NS, old))
     emit = store.emit
@@ -405,11 +424,20 @@ def test_a_failed_event_fails_the_run_and_the_rest_are_written(
         return await emit(event_type, **kw)
 
     monkeypatch.setattr(audit, "emit_strict", refused)
-    run = _run(_journal(ring, rows))
+    journal = _journal(ring, rows)
+    run = _run(journal)
     assert _reconciled(run) == 1
     assert [(w.kind, w.event) for w in run.report.widening] == [
         ("namespaces", "failed"),
         ("namespace_grants", "written"),
+    ]
+    monkeypatch.setattr(audit, "emit_strict", emit)
+    store.written_before = {e["request_id"] for e in store.events}
+    rerun = _run(journal)
+    assert _reconciled(rerun) == 0
+    assert [(w.kind, w.event) for w in rerun.report.widening] == [
+        ("namespaces", "written"),
+        ("namespace_grants", "already written"),
     ]
 
 
@@ -455,10 +483,83 @@ def test_a_failed_listing_read_fails_the_run_and_the_restrictive_replay_still_ru
         "namespaces": (journal_widening, "restored_namespaces"),
         "events": (journal_widening, "written"),
     }[fails]
+    read = getattr(*target)
     monkeypatch.setattr(*target, refused)
-    run = _run(_journal(ring, rows))
+    journal = _journal(ring, rows)
+    run = _run(journal)
     assert _reconciled(run) == 1
     assert [r.status for r in run.report.restrictive] == ["applied"]
+    assert run.report.widening == [] and store.events == []
+    # The rerun the failure asks for reads the row the replay wrote at the retention's
+    # time, after the lost visibility: the row's values decide, and the change is listed.
+    monkeypatch.setattr(*target, read)
+    rerun = _run(journal)
+    assert _reconciled(rerun) == 0
+    assert [(w.fields, w.event) for w in rerun.report.widening] == [(["visibility"], "written")]
+
+
+def test_a_rerun_lists_the_widening_part_of_a_change_whose_restrictive_part_was_replayed(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One write made the namespace public and shortened its retention. The replay writes
+    the retention at its record's time rounded up to the whole second, after the widening
+    part's record; a second run decides that row by its values and lists the widening part
+    again."""
+    old = _ns_head()
+    at = T0 + timedelta(minutes=1, milliseconds=500)
+    rows = _records(NS, old, {**old, "visibility": "public", "retention_days": 10}, at)
+    store = _Store(monkeypatch, (NS, old))
+    journal = _journal(ring, rows)
+    assert _reconciled(_run(journal)) == 0
+    assert store.rows[(NS, governance_replay.key_of(NS, NS_KEY))]["updated_at"] > at.replace(
+        tzinfo=None
+    )
+    store.written_before = {e["request_id"] for e in store.events}
+    rerun = _run(journal)
+    assert _reconciled(rerun) == 0
+    assert [(w.part, w.event) for w in rerun.report.widening] == [
+        ("widening part", "already written")
+    ]
+
+
+def test_an_override_of_a_kind_this_build_does_not_name_is_listed_with_a_generic_redo(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runtime override of a kind `REDO` does not name, as a newer build records it, and
+    one recorded without its kind are each listed, named by the op the overrides' field
+    rule names."""
+    at = T0 + timedelta(minutes=1)
+
+    def raised(key: dict[str, Any]) -> dict[str, Any]:
+        body = {"rows": [{"key": key, "fields": {"value": {"old": 5, "new": 50}}}]}
+        row = outbox_row(at, body=body, kind="runtime_overrides")
+        return {**row, "org": "-", "namespace": "-", "effect": "widening", "filed_on": "deployment"}
+
+    rows = [raised({"kind": "ratelimit.future", "key": '["acme"]'}), raised({"key": '["acme"]'})]
+    store = _Store(monkeypatch)
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 0
+    assert [(w.label, w.control, w.checked) for w in run.report.widening] == [
+        ("runtime overrides widened", NO_CONTROL, True),
+        ("runtime overrides widened", NO_CONTROL, False),
+    ]
+    assert all("`/v1/admin/settings.set`" in w.redo for w in run.report.widening)
+    assert len(store.events) == 2
+
+
+def test_a_fault_while_listing_fails_the_run_once_and_the_reconcile_goes_on(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _ns_head()
+    rows = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
+    store = _Store(monkeypatch, (NS, old))
+
+    def fault(*a: Any, **kw: Any) -> dict[str, str]:
+        raise RuntimeError("a fault")
+
+    monkeypatch.setattr(journal_widening, "ids", fault)
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 1
     assert run.report.widening == [] and store.events == []
 
 
@@ -1012,15 +1113,19 @@ def test_the_doctor_line_reads_the_last_restore_as_readiness_does(
 
     from server.cli import doctor
 
-    row = _missed("postgres", T0, "no genesis")
+    # A restore time with an offset: the doctor sends it as UTC text, for a parameter that
+    # names UTC, since its HTTP read has no session time zone.
+    row = {**_missed("postgres", T0, "no genesis"), "at": "2026-03-01T12:00:00+02:00"}
     stored: dict[str, dict[str, Any]] = {"last_restore:postgres": {"value": json.dumps(row)}}
     later: list[dict[str, Any]] = [{"n": 0, "p": None}]
     asked: list[dict[str, Any]] = []
+    statements: list[str] = []
 
     def query(_settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         asked.append(params)
         if "deployment_config" in sql:
             return [stored[params["name"]]] if params["name"] in stored else []
+        statements.append(sql)
         return later
 
     monkeypatch.setattr(doctor, "_doctor_ch_query", query)
@@ -1031,6 +1136,8 @@ def test_the_doctor_line_reads_the_last_restore_as_readiness_does(
         {"name": "last_restore:postgres"},
         {"g": "governance", "after": "2026-03-01 10:00:00.000"},
     ]
+    [statement] = statements
+    assert "{after:DateTime64(3, 'UTC')}" in statement
     later[0]["n"] = 1
     status, detail = doctor._doctor_last_restore_check(SimpleNamespace())[1:]
     assert status == doctor.PASS and "after the restore of postgres" in detail

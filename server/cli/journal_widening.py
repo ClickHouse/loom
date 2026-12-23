@@ -9,7 +9,9 @@ Whether the restored store holds a change is decided from its rows as restored, 
 the outbox is drained and before any step of the reconcile writes to that store: the source
 cleanup and the replay write newer versions of rows, which would read as holding a lost
 widening of the same row. A row written after the change was recorded holds it or a later
-change of the row; an older one holds it when it holds the change's values. The outbox is
+change of the row, when the restored copy could hold that version (`_trusted_until`): a
+version a reconcile could have written, as an earlier run of the same restore did, is not
+taken. Any other row holds the change when it holds the change's values. The outbox is
 never asked: a backup copies its tables one after another, so a restored outbox row says
 nothing about the table the change was made in.
 
@@ -42,6 +44,7 @@ from server.cli.journal_replay import (
     earliest,
     family,
     replay_start,
+    restored_until,
 )
 from server.cli.restore_report import NotReapplied, ScimSummary, Uncovered
 from server.core import governance_journal_store as journal_store
@@ -51,10 +54,9 @@ from server.core.ch import decision_reads, query_tag, sequential_reads
 from server.core.error_summary import error_with_code
 from server.core.governance_fields import (
     GOVERNED_FIELDS,
-    REDO,
     TABLE_KEYS,
     holds,
-    redo_key,
+    redo_of,
     widened,
 )
 
@@ -142,18 +144,23 @@ async def read_heads(records: Iterable[Opened], restored: str, *, ch: Any) -> He
 
 
 def _not_listed(e: Exception) -> None:
-    print(
-        f"  widening changes: not listed, a read failed: {error_with_code(e)}; run again",
-        file=sys.stderr,
-    )
+    print(f"  widening changes: not all listed: {error_with_code(e)}; run again", file=sys.stderr)
 
 
 def held(
-    table: str, entry: Mapping[str, Any], heads: Heads, *, restored: str, at: datetime
+    table: str,
+    entry: Mapping[str, Any],
+    heads: Heads,
+    *,
+    restored: str,
+    at: datetime,
+    until: datetime,
 ) -> bool:
     """Whether the restored store holds one row of a widening record committed at `at`:
     always where its head is in a store that was not restored; never where its row cannot
-    be read by its key (`checkable`), so an admin checks it."""
+    be read by its key (`checkable`), so an admin checks it. A row drawn after `at` and
+    before `until` (`_trusted_until`) holds the change or a later one; any other row holds
+    it when it holds the change's values."""
     if governance_replay.head_store(table) != restored:
         return True
     if not checkable(table, entry):
@@ -161,7 +168,11 @@ def held(
     head = heads.get((table, governance_replay.key_of(table, entry["key"])))
     # Strictly after: a row drawn at the record's own commit time may be the change or a
     # write before it, which its values decide.
-    if head is not None and governance_replay.newer(table, head, at, strict=True):
+    if (
+        head is not None
+        and governance_replay.newer(table, head, at, strict=True)
+        and not governance_replay.newer(table, head, until)
+    ):
         return True
     return holds(table, entry, head)
 
@@ -220,8 +231,12 @@ class _Edit:
     fields: frozenset[str]
 
 
-def _edits(records: Iterable[Opened]) -> dict[tuple[str, tuple[Any, ...]], list[_Edit]]:
-    out: dict[tuple[str, tuple[Any, ...]], list[_Edit]] = defaultdict(list)
+_Edits = dict[tuple[str, tuple[Any, ...]], list[_Edit]]
+
+
+def _edits(records: Iterable[Opened]) -> _Edits:
+    """The rows each restrictive record changed, by table and key."""
+    out: _Edits = defaultdict(list)
     for r in records:
         table = f"loom.{r.kind}"
         if family(r.kind) != "field":
@@ -238,6 +253,24 @@ def _edits(records: Iterable[Opened]) -> dict[tuple[str, tuple[Any, ...]], list[
     return out
 
 
+def _row_edits(edits: _Edits, table: str, entry: Mapping[str, Any]) -> list[_Edit]:
+    """The restrictive records' changes of one record entry's row."""
+    key = _key(table, entry)
+    return edits.get((table, governance_replay.key_of(table, key)), []) if key else []
+
+
+def _trusted_until(
+    table: str, row_edits: Iterable[_Edit], points: Sequence[GroupPoint]
+) -> datetime:
+    """The time a restored row of `table` must be drawn before for its version alone to say
+    it holds a widening change recorded earlier: the earliest of its group's point plus the
+    margin (`restored_until`) and the commit time of each restrictive record of the row. A
+    later version may be one a reconcile of the same restore wrote: the replay writes a
+    row's version at one of its restrictive records' commit time or after it, and the other
+    steps at the time they run."""
+    return min([restored_until(points, group_of(table)), *(e.at[0] for e in row_edits)])
+
+
 def _related(edits: Sequence[_Edit], record: Opened, fields: frozenset[str]) -> tuple[str, str]:
     """The restrictive record of the same row and field just before the widening one,
     which it reverses, and the one just after, which supersedes it; '' for none. A change's
@@ -247,7 +280,7 @@ def _related(edits: Sequence[_Edit], record: Opened, fields: frozenset[str]) -> 
     same = [
         e
         for e in edits
-        if e.change_id != change_id and (e.fields & fields or "row" in e.fields | fields)
+        if e.change_id != change_id and (e.fields & fields or "row" in (e.fields | fields))
     ]
     before = max((e for e in same if e.at < at), key=lambda e: e.at, default=None)
     after = min((e for e in same if e.at > at), key=lambda e: e.at, default=None)
@@ -263,9 +296,11 @@ async def restored_namespaces(records: Iterable[Opened], *, ch: Any) -> set[tupl
         if r.doc.get("filed_on") == "namespace" and r.namespace:
             wanted[r.org].add(r.namespace)
     found: set[tuple[str, str]] = set()
-    for org, names in wanted.items():
-        registered = await namespaces_repo.classifications(org, sorted(names), ch=ch)
-        found |= {(org, ns) for ns in registered}
+    # A decision read: an event filed on a namespace it misses is filed on the org.
+    with decision_reads():
+        for org, names in wanted.items():
+            registered = await namespaces_repo.classifications(org, sorted(names), ch=ch)
+            found |= {(org, ns) for ns in registered}
     return found
 
 
@@ -295,33 +330,49 @@ async def report_widening(
         return 0
     if heads is None:
         return 1
-    lacking = [
-        (record, n, entry)
-        for record in records
-        for n, entry in enumerate(_rows(record))
-        if not held(f"loom.{record.kind}", entry, heads, restored=restored, at=record.committed_at)
-    ]
-    if not lacking:
-        return 0
-    restore = restore_id(run.report.restored, run.points)
     with query_tag("reconcile.journal.widening"):
         try:
+            edits = _edits(run.records)
+            if not (lacking := _lacking(run, records, heads, edits, restored)):
+                return 0
+            restore = restore_id(run.report.restored, run.points)
             places = await restored_namespaces((r for r, _, _ in lacking), ch=ch)
             filed = {r.record_id: filing(r, places) for r, _, _ in lacking}
             orgs = {org for org, _, _ in filed.values()}
             done = await written(f"{restore}:", orgs, earliest(run.points), ch=ch)
+            return await _listed(run, restore, lacking, filed, done, edits, apply=apply, ch=ch)
         except Exception as e:  # noqa: BLE001 — a listing must not stop the reconcile steps after it
             _not_listed(e)
             return 1
-        return await _listed(run, restore, lacking, filed, done, apply=apply, ch=ch)
+
+
+_Lacking = list[tuple[Opened, int, Mapping[str, Any]]]
+
+
+def _lacking(
+    run: JournalRun, records: Iterable[Opened], heads: Heads, edits: _Edits, restored: str
+) -> _Lacking:
+    """Each row of `records` the restored store does not hold (`held`), with its place in
+    its record."""
+    out: _Lacking = []
+    for record in records:
+        table = f"loom.{record.kind}"
+        for n, entry in enumerate(_rows(record)):
+            until = _trusted_until(table, _row_edits(edits, table, entry), run.points)
+            if not held(
+                table, entry, heads, restored=restored, at=record.committed_at, until=until
+            ):
+                out.append((record, n, entry))
+    return out
 
 
 async def _listed(
     run: JournalRun,
     restore: str,
-    lacking: list[tuple[Opened, int, Mapping[str, Any]]],
+    lacking: _Lacking,
     filed: Mapping[str, tuple[str, str, str]],
     done: set[str],
+    edits: _Edits,
     *,
     apply: bool,
     ch: Any,
@@ -335,66 +386,70 @@ async def _listed(
     report = run.report
     # The changes that also restrict: a widening record of one is its widening part.
     parts = {_change_id(r) for r in run.records} - {""}
-    edits = _edits(run.records)
+    # Each record once, in the order listed.
+    superseded: dict[str, None] = {}
+    reversals: dict[tuple[str, str], None] = {}
     scim: dict[str, ScimSummary] = {}
     failed = 0
-    for record, n, entry in lacking:
-        table = f"loom.{record.kind}"
-        org, namespace, missing = filed[record.record_id]
-        fields = frozenset(entry.get("fields") or ())
-        redo = REDO[redo_key(record.kind, entry.get("key") or {})]
-        key = _key(table, entry)
-        row_edits = edits.get((table, governance_replay.key_of(table, key)), []) if key else []
-        reverses, superseded_by = _related(row_edits, record, fields)
-        request_id = f"{restore}:{record.record_id}:{n}"
-        out = NotReapplied(
-            restore_id=restore,
-            record_id=record.record_id,
-            entry=n,
-            seq=record.seq,
-            kind=record.kind,
-            change_id=_change_id(record),
-            committed_at=record.committed_at,
-            fields=sorted(fields),
-            ids=ids(table, entry, namespace),
-            label=redo.label,
-            control=redo.control,
-            redo=redo.how,
-            self_service=redo.self_service,
-            part="widening part" if _change_id(record) in parts else "whole",
-            checked=checkable(table, entry),
-            reverses=reverses,
-            superseded_by=superseded_by,
-            namespace_missing=missing,
-            filed=(org, namespace),
-            event="already written" if request_id in done else "would write",
-        )
-        if apply and out.event == "would write":
-            try:
-                await audit.emit_strict(
-                    EVENT,
-                    org=org,
-                    namespace=namespace,
-                    actor=REPLAY_ACTOR,
-                    subject=out.model_dump(mode="json", exclude={"filed", "event"}),
-                    request_id=request_id,
-                    ch=ch,
-                )
-                out.event = "written"
-            except Exception as e:  # noqa: BLE001 — one event's failure must not strand the rest
-                out.event = "failed"
-                failed += 1
-                print(f"  failed: {error_with_code(e)}", file=sys.stderr)
-        report.widening.append(out)
-        if superseded_by and record.record_id not in report.superseded:
-            report.superseded.append(record.record_id)
-        if reverses and (pair := (record.record_id, reverses)) not in report.reversals:
-            report.reversals.append(pair)
-        if record.kind in _DIRECTORY:
-            _count_directory(scim, record, entry)
-        print(f"  {record.kind} {record.record_id}#{n}: not re-applied, event {out.event}")
-    report.widening_by_kind = dict(Counter(w.kind for w in report.widening))
-    report.scim = list(scim.values())
+    try:
+        for record, n, entry in lacking:
+            table = f"loom.{record.kind}"
+            org, namespace, missing = filed[record.record_id]
+            fields = frozenset(entry.get("fields") or ())
+            redo = redo_of(record.kind, entry.get("key") or {})
+            reverses, superseded_by = _related(_row_edits(edits, table, entry), record, fields)
+            request_id = f"{restore}:{record.record_id}:{n}"
+            out = NotReapplied(
+                restore_id=restore,
+                record_id=record.record_id,
+                entry=n,
+                seq=record.seq,
+                kind=record.kind,
+                change_id=_change_id(record),
+                committed_at=record.committed_at,
+                fields=sorted(fields),
+                ids=ids(table, entry, namespace),
+                label=redo.label,
+                control=redo.control,
+                redo=redo.how,
+                self_service=redo.self_service,
+                part="widening part" if _change_id(record) in parts else "whole",
+                checked=checkable(table, entry),
+                reverses=reverses,
+                superseded_by=superseded_by,
+                namespace_missing=missing,
+                filed=(org, namespace),
+                event="already written" if request_id in done else "would write",
+            )
+            if apply and out.event == "would write":
+                try:
+                    await audit.emit_strict(
+                        EVENT,
+                        org=org,
+                        namespace=namespace,
+                        actor=REPLAY_ACTOR,
+                        subject=out.model_dump(mode="json", exclude={"filed", "event"}),
+                        request_id=request_id,
+                        ch=ch,
+                    )
+                    out.event = "written"
+                except Exception as e:  # noqa: BLE001 — one event's failure must not strand the rest
+                    out.event = "failed"
+                    failed += 1
+                    print(f"  failed: {error_with_code(e)}", file=sys.stderr)
+            report.widening.append(out)
+            if superseded_by:
+                superseded[record.record_id] = None
+            if reverses:
+                reversals[(record.record_id, reverses)] = None
+            if record.kind in _DIRECTORY:
+                _count_directory(scim, record, entry)
+            print(f"  {record.kind} {record.record_id}#{n}: not re-applied, event {out.event}")
+    finally:
+        # What was listed, also when a fault stopped the listing.
+        report.widening_by_kind = dict(Counter(w.kind for w in report.widening))
+        report.superseded, report.reversals = list(superseded), list(reversals)
+        report.scim = list(scim.values())
     return failed
 
 

@@ -71,10 +71,11 @@ FROM ({_LAST})
 WHERE s = 'completed' AND point >= now64(3) - toIntervalDay({{lock_days:UInt32}})
 """
 
-# A group's first completed point at or after a time; `loom doctor` sends it over HTTP too.
+# A group's first completed point at or after a UTC time; `loom doctor` sends it over HTTP
+# too, with no session time zone, so the parameter names its own.
 FIRST_COMPLETED_SQL: Final = f"""
 SELECT count() AS n, min(point) AS p FROM ({_LAST})
-WHERE table_group = {{g:String}} AND s = 'completed' AND point >= {{after:DateTime64(3)}}
+WHERE table_group = {{g:String}} AND s = 'completed' AND point >= {{after:DateTime64(3, 'UTC')}}
 """
 
 

@@ -1056,7 +1056,7 @@ _BUDGET = Redo(
 )
 
 # Each widening change by its record's kind, and a runtime override's by the override's kind
-# (`redo_key`): tests/unit/test_journal_widening.py holds every kind that can widen to a
+# (`redo_of`): tests/unit/test_journal_widening.py holds every kind that can widen to a
 # row, and each control to a page and tab the dashboard shows.
 REDO: Final[Mapping[str, Redo]] = {
     "namespace_grants": Redo(
@@ -1194,9 +1194,18 @@ REDO: Final[Mapping[str, Redo]] = {
 }
 
 
-def redo_key(kind: str, key: Mapping[str, Any]) -> str:
-    """The `REDO` entry of a widening record's row: its kind, or a runtime override's own."""
-    return str(key.get("kind") or "") if kind == "runtime_overrides" else kind
+def redo_of(kind: str, key: Mapping[str, Any]) -> Redo:
+    """How a widening record's row is made again: its kind's `REDO` entry, or a runtime
+    override's by the override's own kind. A kind `REDO` does not name (a newer build's
+    override, or one recorded without its kind) takes an entry with no control that names
+    the ops its table's field rules name."""
+    name = str(key.get("kind") or "") if kind == "runtime_overrides" else kind
+    if (redo := REDO.get(name)) is not None:
+        return redo
+    table = f"loom.{kind}"
+    ops = sorted({r.redo for (t, _), r in GOVERNED_FIELDS.items() if t == table and r.redo})
+    how = "an admin makes it again" + (f" ({', '.join(f'`{op}`' for op in ops)})" if ops else "")
+    return Redo(f"{kind.replace('_', ' ')} widened", NO_CONTROL, how)
 
 
 # -- comparing ---------------------------------------------------------------------------

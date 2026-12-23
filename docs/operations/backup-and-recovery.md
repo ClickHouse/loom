@@ -1625,7 +1625,10 @@ A window in which a change may be in no record is in the report's `uncovered` li
 with its start, end and step: before the journal's coverage start, while no journal store
 was configured or the journal was the restored Postgres one, and for a governed field that
 joined the journal after its group's replay start, until every replica ran the build that
-journals it. Each leaves the recovery target not met.
+journals it. Each leaves the recovery target not met. A journal store configured in place
+of another starts a journal of its own, whose coverage starts at its genesis: the
+reconcile reads the configured store alone, so a restore to a point before the change
+names the window before that genesis.
 
 An applied run records its outcome as the last restore of the store it reconciled, one row
 for each store, so the run for one store of a restore of both keeps the other's outcome.
@@ -1645,17 +1648,23 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
 
 - The check reads the restored rows once the outbox is drained, before any step of the run
   writes to the restored store, so a version the source cleanup or the replay writes never
-  reads as holding a widening of the same row. A row written after the change was recorded
-  holds it, or a later change of the row; an older one, or one written at the same time,
-  holds it when it holds the change's values. The outbox is never asked: a
-  backup copies its tables one after another, so a restored outbox row says nothing about
-  the table the change was made in.
+  reads as holding a widening of the same row. A row drawn after the change was recorded
+  holds it, or a later change of the row, when the restored copy could hold that version:
+  drawn before the group's point plus the write margin, and before each restrictive record
+  of the row, at whose commit time the replay writes the row's version. Any other row holds
+  the change when it holds its values: an older row, one drawn at the same time, and one
+  drawn later, such as a row an earlier run of the same restore wrote. So a second run
+  lists what the first listed. The outbox is never asked: a backup copies its tables one
+  after another, so a restored outbox row says nothing about the table the change was
+  made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
   namespace's readers and an org's event to the org's admins. No token's `audit.list` reads
-  a deployment's event (a revocation lifted, a rate limit, budget or setting raised): the
-  report lists it for the operator who ran the restore. A change filed on a namespace the
-  restore lacks is filed on its org, and names the namespace in `namespace_missing`.
+  a deployment's event (a revocation lifted, a rate limit, budget or setting raised), as
+  for every event filed on the deployment. The report of each run of the restore lists it
+  for the operator who ran it, and a platform admin makes it again. A change filed on a
+  namespace the restore lacks is filed on its org, and names the namespace in
+  `namespace_missing`.
 - Its subject names ids: the row's key, the set members the change added or removed to
   widen access (counted where they are digests), the record and its change, never a
   value. It names the change in plain words
@@ -1674,7 +1683,8 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   again.
 - A second run of the same restore (the same store and points) finds the events the first
   one wrote and writes none again (`already written`). A restore that also restored the
-  audit log lost them, and writes them again.
+  audit log lost them, and writes them again. A failed event, and a listing that a failed
+  read or a fault stopped, fail the run (exit 1): run it again.
 
 Redo each change through the control named, which shows its own preview before anything is
 applied. [The governance journal reference](../reference/governance-journal.md#widening-changes-and-their-redo)

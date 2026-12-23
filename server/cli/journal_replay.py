@@ -187,6 +187,12 @@ def replay_start(points: Sequence[GroupPoint], group: Group) -> datetime:
     return next(p.point for p in points if p.group == group) - pg.write_margin()
 
 
+def restored_until(points: Sequence[GroupPoint], group: Group) -> datetime:
+    """The latest time a row of the group's restored copy is taken to have been drawn at:
+    its point plus the margin. A row drawn later is taken as written after the restore."""
+    return next(p.point for p in points if p.group == group) + _margin()
+
+
 # -- records --------------------------------------------------------------------------------
 
 Family = Literal["field", "removal", "control", "evidence"]
