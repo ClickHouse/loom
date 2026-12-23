@@ -537,14 +537,46 @@ def test_a_renamed_files_old_path_is_judged_on_the_index_until_its_new_text_is_s
             False,
         ),
         (
-            "pkg/box.py",
-            "import functools\n\n\n@functools.cache\ndef readAll():\n    return 1\n",
-            "pkg.box::readAll",
-            5,
+            "src/box.ts",
+            'class Box {\n  @readAll("readAll")\n  readAll(limit: number) {\n    return limit;\n  }\n}\n',
+            "src.box::Box::readAll",
+            3,
+            False,
+        ),
+        (
+            "src/Box.java",
+            'class Box {\n  @Query("""\n    select readAll\n    """)\n  /* readAll */\n'
+            "  int readAll(int limit) {\n    return limit;\n  }\n}\n",
+            "src.Box::Box.readAll",
+            6,
+            False,
+        ),
+        (
+            "src/Box.java",
+            "class Box {\n  @A\n  @B\n  @C\n  @D\n  int readAll(int limit) {\n    return limit;\n  }\n"
+            "  int readAll(long limit) {\n    return 1;\n  }\n}\n",
+            "src.Box::Box.readAll",
+            6,
+            False,
+        ),
+        (
+            "src/box.ts",
+            "class Box {\n  @Get()\n  readAll() {\n    return 1;\n  }\n}\n",
+            "src.box::Box::readAll",
+            3,
             True,
         ),
     ],
-    ids=["static", "anonymous", "template", "same_name", "same_id"],
+    ids=[
+        "static",
+        "anonymous",
+        "template",
+        "same_name",
+        "decorator",
+        "text_block",
+        "overload",
+        "same_id",
+    ],
 )
 def test_a_cited_definition_is_followed_from_the_line_its_index_row_gives(
     monkeypatch: pytest.MonkeyPatch, path: str, text: str, name: str, line: int, one_id: bool
@@ -554,12 +586,13 @@ def test_a_cited_definition_is_followed_from_the_line_its_index_row_gives(
     A move by one line puts the one where the other was."""
     from server.code.store.index.symbol_rank import _prefer_scip
 
-    [parser] = [r for r in _Index({path: text}, []).symbols if r["name"] == "readAll"]
+    [parser, *_] = [r for r in _Index({path: text}, []).symbols if r["name"] == "readAll"]
     compiler = {**parser, "tier": "scip", "qualified_name": name, "start_line": line}
     compiler |= {"end_line": line} | ({} if one_id else {"symbol_id": "c", "signature": "(scip:c)"})
     [row] = _prefer_scip([compiler, parser])
     was = row["start_line"]
-    assert parser["start_line"] <= was == (parser["start_line"] if one_id else line)
+    assert not one_id or parser["start_line"] < line
+    assert was == (parser["start_line"] if one_id else line)
     repo = _CitedRepo(names={"readAll": [row]})
 
     def changes(now: str) -> Any:
@@ -633,6 +666,11 @@ def test_the_edits_that_decide_a_registration_are_named(monkeypatch: pytest.Monk
     async def failed(*a: Any, **kw: Any) -> list[str]:
         raise gitrepo.GitError("timed out")
 
+    async def stem_alone(git_dir: str, rev: str, literal: str, *a: Any, **kw: Any) -> list[str]:
+        if literal == '"dictMap"':
+            raise gitrepo.GitError("timed out")
+        return [old] if literal == '"dict"' else []
+
     def ask(*more: str, git_dir: str = "/mirror") -> dict[str, Any]:
         text = " ".join(f"`{n}`" for n in [*at_head, "dictFresh", "dictNowhere", *more])
         files = {old: "\n", new: 'f("dictMoved");\nf("dictFresh");\n'}
@@ -655,6 +693,10 @@ def test_the_edits_that_decide_a_registration_are_named(monkeypatch: pytest.Monk
     assert _changes(out) == changed[:2] and "overlay_changes_known" not in out
     monkeypatch.setattr(gitrepo, "grep_paths", failed)
     assert "overlay_changes_known" not in ask()
+    # the edits drop the stem's registration, which does not say where the name has its own
+    monkeypatch.setattr(gitrepo, "grep_paths", stem_alone)
+    out = ask("dictMap")
+    assert "dictMap" not in [c[-1] for c in _changes(out)] and "overlay_changes_known" not in out
 
 
 # ---- the brief -----------------------------------------------------------------

@@ -1083,6 +1083,7 @@ class ParsedSymbols(NamedTuple):
     degraded: bool  # the parse raised or ran past its limits, as the same source does again
     lang: str  # '' when no parser reads the file
     kept: bool  # its facts, which are whole, were in the per-file cache: no parse ran
+    code: str  # `SentText.code`; '' when its calls could not be listed
 
 
 async def parse_symbols(
@@ -1097,7 +1098,7 @@ async def parse_symbols(
         return None
     pf, facts = got
     kept = pf is None and not facts.degraded  # a parse that failed leaves no `pf` either
-    return ParsedSymbols(facts.symbols, facts.degraded, facts.lang, kept)
+    return ParsedSymbols(facts.symbols, facts.degraded, facts.lang, kept, facts.text.code)
 
 
 def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:

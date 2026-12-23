@@ -20,6 +20,7 @@ class SentFile:
     path: str
     lang: str
     lines: tuple[str, ...]  # as the ingest counts them: a final newline starts one more
+    code: tuple[str, ...]  # `lines` without their strings, comments and imports
     symbols: tuple[Any, ...]  # every kind, as the ingest parses them
 
     def row(self, s: Any) -> dict[str, Any]:
@@ -41,11 +42,12 @@ class SentFile:
         }
 
     def name_line(self, row: dict[str, Any]) -> int:
-        """The first line of the definition `row` that holds its name as a whole word, which
-        the compiler tier can give as its start; its start when none does."""
+        """The first line of the definition `row` whose code holds its name as a whole word,
+        which the compiler tier can give as its start; its start when none does. A decorator
+        above it can quote the name (a route) or have it (`@get("/x")` above `get`)."""
         start = int(row["start_line"])
-        lines = self.lines[start - 1 : int(row["end_line"])]
-        name = re.compile(rf"(?<!\w){re.escape(row['name'])}(?!\w)")
+        lines = self.code[start - 1 : int(row["end_line"])]
+        name = re.compile(rf"(?<![\w$@]){re.escape(row['name'])}(?![\w$])")
         return next((n for n, text in enumerate(lines, start) if name.search(text)), start)
 
 
@@ -114,7 +116,8 @@ async def sent_tree(org: str, ns: str) -> SentTree | None:
         elif parsed.lang not in langs:
             unused[path] = po.LANGUAGE
         else:
-            files[path] = SentFile(path, parsed.lang, tuple(text.split("\n")), parsed.symbols)
+            lines, code = (tuple(t.split("\n")) for t in (text, parsed.code or text))
+            files[path] = SentFile(path, parsed.lang, lines, code, parsed.symbols)
     outcome = "partial" if unused else "hit" if kept and all(kept) else "built"
     record_code_overlay(kind="working", outcome=outcome)
     deleted = frozenset(p for p, new in removed.items() if not po.keeps_rows(p, new, unused))

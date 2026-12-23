@@ -284,8 +284,8 @@ The answer names what it did with them:
 - `overlay_changes_known: true` when the text was compared with the index. Without it, no
   `overlay_changes` does not mean that nothing changed. `code.verify_citations` leaves it out
   when a name was not looked for as a registration string: this host has no mirror, the
-  search ran out of time, or the text cites more than eight such names. The changes it does
-  list still hold.
+  search failed or used up its git calls or time, or the text cites more than eight such
+  names. The changes it does list still hold.
 - `overlay_unused`: each file the answer read from the index after all, with the reason.
 
 | Reason       | The file                                                                                    |

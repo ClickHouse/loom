@@ -422,12 +422,14 @@ class Edits:
             return None
         name = norm(symbol)
         if name and line and (rows := self._defined(name, path)):
-            now = min(
-                rows, key=lambda r: (r["qualified_name"] != name, abs(r["start_line"] - line))
+            at_name = (path, symbol, line) in self.at_name  # compare like with like
+            starts = [
+                (r, self.tree.files[r["path"]].name_line(r) if at_name else r["start_line"])
+                for r in rows
+            ]
+            now, start = min(
+                starts, key=lambda at: (at[0]["qualified_name"] != name, abs(at[1] - line))
             )
-            start = now["start_line"]
-            if (path, symbol, line) in self.at_name:  # compare like with like
-                start = self.tree.files[now["path"]].name_line(now)
             if now["path"] == path and start == line:
                 return None
             return OverlayChange("moved", now["path"], start, line, "", was.text)
@@ -971,20 +973,19 @@ async def _registration_leg(
         return _registration_paths(name, indexed), _registration_paths(name, now)
 
     async def one(c: cit.Citation) -> bool:
-        """Judge `c` by its registration; whether every search for it was made."""
+        """Judge `c` by its registration; whether every search for it was made. One that was
+        not ends it: a stem says nothing of a name that may be registered itself."""
         was = edits.was[id(c)] if edits is not None else None
-        searched = True
         for literal in [c.name, *_combinator_stems(c.name)]:
             if (hits := await grep(literal)) is None:
-                searched = False
-                continue
+                return False
             indexed, now = hits
             if was is not None and not _found(was):
                 _judge_registered(was, literal, indexed, ns)
             _judge_registered(c, literal, now, ns)
             if _found(c):
                 break
-        return searched
+        return True
 
     searched = await asyncio.gather(*(one(c) for c in names[:REGISTRATION_GREP_CAP]))
     if edits is not None and (len(names) > REGISTRATION_GREP_CAP or not all(searched)):
