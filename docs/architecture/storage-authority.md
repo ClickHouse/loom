@@ -3309,9 +3309,10 @@ with the same idempotency key too, and a call that answers writes its audit row.
 
 - `org.issuers.set`, `org.set_model_calls` and a change of a sign-in connection write the
   same values again.
-- `org.set_retention` finds the value stored and answers the stored row without writing. A
-  lengthening whose first send landed leaves no widening record in the
-  [governance journal](governance-journal.md).
+- `org.set_retention` finds the value stored and answers the stored row without writing,
+  with `changed: false`, which its audit row records: the send whose answer was lost made
+  the change and wrote no row. A lengthening whose first send landed leaves no widening
+  record in the [governance journal](governance-journal.md).
 - A new sign-in connection whose first send landed answers 409, since the org has a
   connection for that issuer, and a 409 writes no audit row. `org.sso.get` lists the
   connection; an `org.sso.set` naming its `connection_id` answers, and its audit row
@@ -3348,14 +3349,22 @@ again: most of them write the same row in place, or find it and write nothing. T
 - `/oauth/register` makes a new client at each call. The first one, which no sign-in used,
   is deleted once `LOOM_OAUTH_UNUSED_CLIENT_SECONDS` have passed since its registration.
 
+An `org.admin.add` or `org.admin.remove` sent again where the first send landed finds the
+row as that send left it and answers `changed: false`, which its audit row records. The send
+whose answer was lost made the change and wrote no `org.admin.add` or `org.admin.remove`
+row, and no `org_admin.granted` or `org_admin.revoked` row: of the two, only the removal
+wrote one, the `token.revoked` row of the tokens it ended. Where the first send did not
+land, the call sent again makes the change and answers `changed: true`.
+
 These answer in a form of their own, which carries no `outcome_unknown: true`:
 
 - `loom revoke-token` says that the revocation may be recorded. Run again, it finds the
   revocation or writes it again in place.
 - The org claim page, for an owner claim redeemed through the identity provider, answers a
-  503 page saying that the claim is spent and that the person may be the org's admin. Signing
-  in shows whether the grant landed. Where it did not, a platform admin reissues the claim,
-  and its redeem binds the account again.
+  503 page saying that the claim is spent and that the person may be the org's admin, and
+  writes an `auth.org_owner_grant_unconfirmed` audit row naming the org and the account.
+  Signing in shows whether the grant landed. Where it did not, a platform admin reissues
+  the claim, and its redeem binds the account again.
 - The OAuth token endpoint answers `temporarily_unavailable` for any failure and puts the
   spent code, device grant or refresh token back. The client's retry mints another token; a
   grant that landed names a token nobody was shown, and expires.

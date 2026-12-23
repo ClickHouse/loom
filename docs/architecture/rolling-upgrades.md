@@ -15747,7 +15747,36 @@ in ClickHouse as before.
      `tests/unit/test_task_briefing_pages.py` and `tests/unit/test_reply_shapes.py`
      check N's side; the mixed-version gate does not check this rule.
 
-689. **A build reads a speaker scope's namespaces as its parser does, and a later build
+689. **An org admin change and an org's default retention say whether the call changed
+     anything** (no migration; no stored form but keys of an audit row's subject; wire
+     change on `org.admin.add`, `org.admin.remove`, `org.set_retention` and
+     `org.retention`). N answers `changed` on the first three: false when the account
+     already was an org admin of the org, when an earlier call had removed it, or when
+     the days sent are the days the org stored. `org.retention` shares the output of
+     `org.set_retention` and answers the field as null. N's audit row of each of the
+     three records `changed` beside the org and the account or the days, which are all a
+     row of N-1 holds. The `org_admin.granted` row an add writes records it too, and a
+     removal writes an `org_admin.revoked` row that records it. N-1 answers without the
+     field and writes its rows without the key, and a row it wrote keeps none, so a
+     reader of an answer or of `loom.audit_log` reads an absent `changed` as not said,
+     never as false. The field is null by default on the wire, so a generated SDK of N
+     decodes N-1's answer with `changed` null, and an older SDK ignores the field in N's.
+     A keyed call's stored answer replays as it was stored, with no check against the
+     op's output: one N-1 stored replays on N without `changed`, and one N stored
+     replays on N-1 with it. N's grant of an account that holds a live org admin row and
+     N's revocation of a revoked row write nothing, under both authorities, where N-1's
+     grant writes the row again with a new `granted_at` (in ClickHouse, the row's next
+     version); no build reads that time to decide anything, each build reads a row
+     either wrote, and with no router both take the org's lease. N writes an
+     `auth.org_owner_grant_unconfirmed` audit row at a bind of an owner claim whose
+     grant may be in force; either build's `audit.list` answers that row and an
+     `org_admin.revoked` row as stored, and no build decides anything from them. Nothing
+     else is stored, there is no operator step, and a rollback needs none.
+     `tests/unit/test_identity_audit_subjects.py`, `tests/unit/test_governed_write.py`,
+     `tests/unit/test_org_owner_claims.py` and `tests/unit/test_org_retention_pg.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+690. **A build reads a speaker scope's namespaces as its parser does, and a later build
      that changes a scope below the parts the list checks bumps its version** (no
      migration, no stored form): N's `erasure.list`, the identifier counts it shows and
      `erasure.suppressions_list`'s requesters read a stored speaker scope through
