@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Label } from "@clickhouse/click-ui/Label";
+import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { NamespaceInfo } from "../../api";
@@ -30,7 +31,7 @@ export interface FieldControlProps {
   admin: boolean;
   /** The server does not serve the field, or a save is out. */
   disabled: boolean;
-  /** A date or list row: its text, the stored value until it is edited. */
+  /** A draft row: its text, the stored value until it is edited. */
   text: string;
   edit: (text: string) => void;
   /** After a change the control confirmed itself: read the subject's settings again, and
@@ -58,7 +59,44 @@ export function FieldControl(props: FieldControlProps) {
       return <TextControl {...props} />;
     case "emails":
       return <OptOutControl {...props} />;
+    case "allow_deny":
+      return <ChoiceControl {...props} />;
   }
+}
+
+// The words of an allow-or-deny row: its options, and the help line under it.
+const CHOICES: Readonly<Record<string, { deny: string; hint: string }>> = {
+  facet_person_grouping: {
+    deny: "Deny: counts and group-by on person facets are refused",
+    hint: "Filtering by one person still works",
+  },
+};
+
+/** An allow-or-deny row: a select whose pick is the row's draft, sent by the tab's Save. */
+function ChoiceControl({ field, text, edit, disabled }: FieldControlProps) {
+  const id = useId();
+  const words = CHOICES[field.name];
+  return (
+    <div>
+      <Select
+        id={id}
+        label={field.label}
+        value={text}
+        disabled={disabled}
+        triggerProps={words && { "aria-describedby": `${id}-hint` }}
+        onSelect={edit}
+        options={[
+          { value: "allow", label: "Allow" },
+          { value: "deny", label: words?.deny ?? "Deny" },
+        ]}
+      />
+      {words && (
+        <p id={`${id}-hint`} className="m-0 mt-1 text-xs text-text-muted">
+          {words.hint}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function TextControl({ field, text, edit, disabled }: FieldControlProps) {

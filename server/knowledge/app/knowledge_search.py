@@ -1352,6 +1352,7 @@ async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> 
         input.facets,
         input.facet_counts,
         input.facet_values,
+        home=input.namespace,
         sources=None if scope.sources is None else scope.sources.named(),
         selects_nothing=_selects_nothing(scope.sources, scope.namespaces),
     )

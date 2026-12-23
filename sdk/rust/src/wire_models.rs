@@ -3053,6 +3053,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
             ("dry_run", ""),
+            ("facet_person_grouping", ""),
         ],
     ),
     (
@@ -3102,6 +3103,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
             ("dry_run", ""),
+            ("facet_person_grouping", ""),
             ("link_suggestions", ""),
             ("memory_protection", "memory_protection"),
             ("preferred_namespaces", ""),
@@ -37446,6 +37448,15 @@ pub struct OptOutEntryOut {
     pub added_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionEntryFacetPersonGrouping {
+    #[serde(rename = "allow")]
+    Allow,
+    #[serde(rename = "deny")]
+    Deny,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CollectionEntry {
@@ -37471,6 +37482,8 @@ pub struct CollectionEntry {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
+    #[serde(default = "default_collection_entry_facet_person_grouping")]
+    pub facet_person_grouping: Option<CollectionEntryFacetPersonGrouping>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37725,6 +37738,15 @@ pub struct CollectionSettingsSetOutput {
     pub attribution_preview: Option<AttributionPreview>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionSettingsSetInputFacetPersonGrouping {
+    #[serde(rename = "allow")]
+    Allow,
+    #[serde(rename = "deny")]
+    Deny,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CollectionSettingsSetInput {
@@ -37773,6 +37795,12 @@ pub struct CollectionSettingsSetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_person_grouping: Option<Option<CollectionSettingsSetInputFacetPersonGrouping>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -37798,6 +37826,7 @@ impl CollectionSettingsSetInput {
             archived_down_rank_factor: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
+            facet_person_grouping: None,
             dry_run: None,
             preview_sha256: None,
         }
@@ -37869,6 +37898,17 @@ impl CollectionSettingsSetInput {
     }
     pub fn attribution_opt_out_remove_null(mut self) -> Self {
         self.attribution_opt_out_remove = Some(None);
+        self
+    }
+    pub fn facet_person_grouping(
+        mut self,
+        facet_person_grouping: CollectionSettingsSetInputFacetPersonGrouping,
+    ) -> Self {
+        self.facet_person_grouping = Some(Some(facet_person_grouping));
+        self
+    }
+    pub fn facet_person_grouping_null(mut self) -> Self {
+        self.facet_person_grouping = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -116143,6 +116183,15 @@ pub enum NamespaceGetOutputClassification {
     Restricted,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGetOutputFacetPersonGrouping {
+    #[serde(rename = "allow")]
+    Allow,
+    #[serde(rename = "deny")]
+    Deny,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceGetOutput {
@@ -116254,6 +116303,8 @@ pub struct NamespaceGetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_namespace_get_output_attribution_opt_out")]
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
+    #[serde(default = "default_namespace_get_output_facet_person_grouping")]
+    pub facet_person_grouping: Option<NamespaceGetOutputFacetPersonGrouping>,
     #[serde(default = "default_namespace_get_output_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_namespace_get_output_updated_at")]
@@ -119277,6 +119328,15 @@ pub enum NamespaceRegisterInputCleanUpAuto {
     MisleadingAndUnused,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputFacetPersonGrouping {
+    #[serde(rename = "allow")]
+    Allow,
+    #[serde(rename = "deny")]
+    Deny,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInput {
@@ -119572,6 +119632,12 @@ pub struct NamespaceRegisterInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub facet_person_grouping: Option<Option<NamespaceRegisterInputFacetPersonGrouping>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -119634,6 +119700,7 @@ impl NamespaceRegisterInput {
             archived_down_rank_factor: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
+            facet_person_grouping: None,
             dry_run: None,
             preview_sha256: None,
         }
@@ -120044,6 +120111,17 @@ impl NamespaceRegisterInput {
     }
     pub fn attribution_opt_out_remove_null(mut self) -> Self {
         self.attribution_opt_out_remove = Some(None);
+        self
+    }
+    pub fn facet_person_grouping(
+        mut self,
+        facet_person_grouping: NamespaceRegisterInputFacetPersonGrouping,
+    ) -> Self {
+        self.facet_person_grouping = Some(Some(facet_person_grouping));
+        self
+    }
+    pub fn facet_person_grouping_null(mut self) -> Self {
+        self.facet_person_grouping = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -156535,6 +156613,9 @@ fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
 fn default_collection_entry_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_facet_person_grouping() -> Option<CollectionEntryFacetPersonGrouping> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -168446,6 +168527,10 @@ fn default_namespace_get_output_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_facet_person_grouping(
+) -> Option<NamespaceGetOutputFacetPersonGrouping> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_created_at() -> Option<String> {

@@ -45,6 +45,7 @@ from server.identity.app.namespace import (
     resolve_subject,
 )
 from server.identity.domain import collection_names
+from server.identity.domain.facet_grouping import GroupingPolicy, served
 from server.identity.store import collections as collections_repo
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -441,13 +442,13 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    labels, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
+    labels, counts, in_sessions, rules, lifecycles, (opt_outs, groupings) = await asyncio.gather(
         _labels(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
         _page_lifecycles(input.org, authorized),
-        _page_opt_outs(input.org, administered),
+        _page_people_settings(input.org, administered, authorized),
     )
     entries = [
         _CollectionEntry(
@@ -461,6 +462,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
+            facet_person_grouping=groupings.get(ns),
             **lifecycles.get(ns, {}),
         )
         for ns in page
@@ -537,6 +539,26 @@ async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptO
         if (entries := attribution_settings.read_back({"attribution_opt_out": raw})) is not None:
             out[ns] = entries
     return out
+
+
+async def _page_people_settings(
+    org: str, administered: list[str], authorized: list[str]
+) -> tuple[dict[str, list[OptOutEntryOut]], dict[str, GroupingPolicy]]:
+    """The page's settings about people, read side by side: the attribution opt-out lists
+    of the collections the caller administers and the person grouping of each."""
+    return await asyncio.gather(_page_opt_outs(org, administered), _page_groupings(org, authorized))
+
+
+async def _page_groupings(org: str, namespaces: list[str]) -> dict[str, GroupingPolicy]:
+    """The person-grouping policy of each of the page's collections; none when the read
+    fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a policy set on another replica a moment ago
+            stored = await namespaces_repo.person_grouping(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — the list answers without the policies
+        degradations.partial("collection.list", "person_grouping_unread", e)
+        return {}
+    return {ns: served(value) for ns, value in stored.items()}
 
 
 async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDeleteOutput:

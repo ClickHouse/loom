@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
-from server.core.ch import own_write_reads
+from server.core.ch import decision_settings, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.pg_registry import equals, equals_any, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
@@ -160,6 +160,30 @@ async def opt_out_lists(
             params={"org": org, "ns": names, "n": len(names)},
         )
     return {str(r["namespace"]): str(r["attribution_opt_out"] or "") for r in rows}
+
+
+async def person_grouping(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """{namespace: its stored person-grouping policy} of each of `namespaces` that has a
+    directory row, read from a replica that has every change of it (under the Postgres
+    authority, from the registry's head). Its answer decides whether a read is refused."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    columns = ("namespace", "facet_person_grouping")
+    if pg.enabled():
+        rows = await pg_registry.select(
+            columns, "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {', '.join(columns)} FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
+            params={"org": org, "ns": names, "n": len(names)},
+            settings={"select_sequential_consistency": 1, **decision_settings()},
+        )
+    return {str(r["namespace"]): str(r["facet_person_grouping"]) for r in rows}
 
 
 async def unclaimed_rows(

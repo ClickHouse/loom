@@ -7,7 +7,10 @@
  * counted is a filter only, with a control by its declared type. The picks ride one address
  * key (lib/facetAddress.ts), so a reload and a copied link keep them, and a change searches
  * again from the first page. A pick no control shows, such as one carried from another
- * place that does not declare its field, is listed as a chip that removes it.
+ * place that does not declare its field, is listed as a chip that removes it. Where a
+ * namespace the search reads denies person grouping, the server refuses the counts of a
+ * person field; the panel then counts no person field for the rest of the view, says where
+ * grouping is off, and keeps each such field as a filter.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -19,6 +22,7 @@ import { Skeleton } from "../components/Skeleton";
 import { Chip, LoadingSkeleton, Summary } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { REASON_WORDS } from "../lib/coverageWords";
+import { ApiError } from "../lib/errors";
 import { type FacetPick, readFacetPicks, setPick, togglePick, writeFacetPicks } from "../lib/facetAddress";
 import type { PlaceSourcesRead } from "../lib/usePlaceSources";
 import { useShowMore } from "../lib/useShowMore";
@@ -47,6 +51,16 @@ const VALUE_CHARS_MAX = 256;
 const FIELDS_UNREAD = "The facet fields these sources declare could not be read.";
 // Said of the picks of fields the place does not declare, which a search leaves out.
 const NOT_DECLARED = "Not applied: no source here declares these fields.";
+// The declared type a namespace may deny grouping by.
+const PERSON = "person";
+
+/** What a search refused for grouping by a person facet names: the fields refused and the
+ *  namespaces that deny it; null for any other error. */
+export function personGroupingRefusal(e: unknown): { fields: string[]; deniedIn: string[] } | null {
+  if (!(e instanceof ApiError) || e.status !== 422 || e.detail["reason"] !== "person_grouping_denied") return null;
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : []);
+  return { fields: names(e.detail["fields"]), deniedIn: names(e.detail["denied_in"]) };
+}
 
 /** The declared fields of the place's source list and how many one search counts; an
  *  error when the list failed or answers that the fields could not be read. */
@@ -75,17 +89,39 @@ export function defaultCounted(fields: readonly DeclaredFacet[], max: number): s
     .map((f) => f.field);
 }
 
+/** Person grouping found off in a place: the namespaces that deny it, and the fields a
+ *  search was refused for. */
+export interface PersonOff {
+  deniedIn: string[];
+  fields: string[];
+}
+
+/** Whether `facet` cannot be counted while `off` holds: a person field, or one refused. */
+export const uncountable = (facet: DeclaredFacet, off: PersonOff | null): boolean =>
+  !!off && (facet.types.includes(PERSON) || off.fields.includes(facet.field));
+
 /** The fields a search counts, in the order turned on, and `toggle`, which turns one on
  *  or off. Turning one on past the most a search counts turns off the one turned on first,
- *  and `note` says so. A new place starts from its defaults. */
+ *  and `note` says so. `personRefused` takes a refusal of person grouping: it turns person
+ *  grouping off for the rest of the place's view, and answers whether that changed the
+ *  fields counted; a second refusal changes nothing, so it is shown as the error it is. A
+ *  new place starts from its defaults. */
 export function useCountedFields(
   read: FacetFieldsRead,
   place: string,
-): { counted: string[]; toggle: (field: string) => void; note: string } {
+): {
+  counted: string[];
+  toggle: (field: string) => void;
+  note: string;
+  personOff: PersonOff | null;
+  personRefused: (refusal: PersonOff) => boolean;
+} {
   const [chosen, setChosen] = useState<{ place: string; fields: string[] } | null>(null);
   const [note, setNote] = useState("");
+  const [off, setOff] = useState<{ place: string; refusal: PersonOff } | null>(null);
+  const personOff = off?.place === place ? off.refusal : null;
   const ready = read.status === "ready" ? read : null;
-  const declared = ready?.fields ?? [];
+  const declared = (ready?.fields ?? []).filter((f) => !uncountable(f, personOff));
   const max = ready?.max ?? 0;
   const counted =
     max <= 0
@@ -104,7 +140,13 @@ export function useCountedFields(
     setChosen({ place, fields: next });
     setNote(dropped ? `Counting ${field} instead of ${dropped}; ${max} fields are counted at once` : "");
   };
-  return { counted, toggle, note };
+  const personRefused = (refusal: PersonOff) => {
+    const kept = declared.filter((f) => !uncountable(f, refusal)).map((f) => f.field);
+    if (personOff || counted.every((f) => kept.includes(f))) return false;
+    setOff({ place, refusal });
+    return true;
+  };
+  return { counted, toggle, note, personOff, personRefused };
 }
 
 /** The filter control a field shown as a filter only takes. */
@@ -375,6 +417,7 @@ export function LibraryFacets({
   leg,
   searching,
   onRetry,
+  personOff,
 }: {
   read: FacetFieldsRead;
   onRetryRead: () => void;
@@ -392,6 +435,8 @@ export function LibraryFacets({
   searching: boolean;
   /** Runs the search again. */
   onRetry: () => void;
+  /** Person grouping is off where the search reads: its fields are filters only. */
+  personOff: PersonOff | null;
 }) {
   // Nothing until the fields are known: most places declare none.
   if (read.status === "loading") return null;
@@ -445,6 +490,9 @@ export function LibraryFacets({
         </p>
       )}
       {notHere}
+      {personOff && (
+        <p className="text-xs text-text-muted">{`Person grouping is off in ${personOff.deniedIn.join(", ")}`}</p>
+      )}
       {/* In the page from the start, so the swap of a counted field is announced. */}
       <p role="status" aria-live="polite" className="text-xs text-text-muted">
         {note}
@@ -471,7 +519,7 @@ export function LibraryFacets({
                 picks={picks}
                 onPicks={setPicks}
                 searching={searching}
-                onCount={counting ? () => onToggleCount(facet.field) : null}
+                onCount={counting && !uncountable(facet, personOff) ? () => onToggleCount(facet.field) : null}
               />
             ))}
           </div>

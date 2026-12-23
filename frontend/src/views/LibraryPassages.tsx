@@ -76,7 +76,13 @@ import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { usePlaceSources } from "../lib/usePlaceSources";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
-import { facetFieldsOf, facetTypes, LibraryFacets, useCountedFields } from "./LibraryFacets";
+import {
+  facetFieldsOf,
+  facetTypes,
+  LibraryFacets,
+  personGroupingRefusal,
+  useCountedFields,
+} from "./LibraryFacets";
 import { PassageFilterRow, passageFiltersSent, usePassageFilters } from "./LibraryPassageFilters";
 import { LiveSourcePicker, LiveSourceResults } from "./LiveSourcePicker";
 
@@ -560,6 +566,10 @@ export function LibraryPassages({
         if (most > asked.topK) void search(q, most);
         return;
       }
+      // A namespace read denies person grouping: the fields counted change, and the filter
+      // row's change searches once more without them.
+      const personRefusal = personGroupingRefusal(e);
+      if (personRefusal && counting.personRefused(personRefusal)) return;
       // A report names a response, and the last one failed.
       dropUnfound();
       // The hits it would have replaced stay (a failed Show more, say).
@@ -837,6 +847,7 @@ export function LibraryPassages({
             leg={answer?.counted?.leg ?? null}
             searching={busy && !paging && !!want.current}
             onRetry={() => void search(want.current ?? "", TOP_K)}
+            personOff={counting.personOff}
           />
         )}
         {!knownAsOf && (

@@ -463,6 +463,36 @@ describe("LibraryFacets", () => {
     expect(within(values).getByRole("button", { name: "part-0, 20" })).toBeInTheDocument();
   });
 
+  // Fails when a refused person grouping is not searched again without the person field,
+  // the place where grouping is off is not said, the field stays countable, or a second
+  // refusal searches again instead of showing the error.
+  it("counts no person field once a namespace refuses person grouping", async () => {
+    declares({ facet_fields: [{ field: "assignee", types: ["person"] }, ...DECLARED] });
+    const refusal = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: "grouping by the person facet 'assignee' is denied in 'ns2'",
+      detail: { reason: "person_grouping_denied", fields: ["assignee"], denied_in: ["ns2"] },
+    });
+    vi.mocked(searchKnowledge).mockRejectedValueOnce(refusal);
+    answers();
+    const user = await find();
+    await screen.findByRole("list", { name: "Values of component" });
+    expect(sent(0).facet_counts).toEqual(["assignee", "component"]);
+    expect(sent().facet_counts).toEqual(["component", "severity"]);
+    expect(facets()).toHaveTextContent("Person grouping is off in ns2");
+    await user.click(within(facets()).getByText("More fields"));
+    expect(screen.getByLabelText("Filter by assignee")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Count assignee" })).toBeNull();
+
+    // A refusal that changes nothing counted is the error it is.
+    const calls = vi.mocked(searchKnowledge).mock.calls.length;
+    vi.mocked(searchKnowledge).mockRejectedValueOnce(refusal);
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await screen.findByText(/denied in 'ns2'/);
+    expect(vi.mocked(searchKnowledge).mock.calls.length).toBe(calls + 1);
+  });
+
   // Fails when a server that counts nothing is asked for counts.
   it("asks no counts of a server that counts none", async () => {
     declares({ facet_count_fields_max: undefined });

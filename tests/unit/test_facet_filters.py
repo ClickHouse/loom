@@ -270,10 +270,13 @@ async def test_resolve_reads_the_declared_fields_once_and_serves_values_at_the_c
     monkeypatch.setattr(coverage_sources, "live_sources", live)
     monkeypatch.setattr(source_rules, "declared_facets", declared)
     monkeypatch.setattr(settings, "knowledge_facet_count_max_values", 20)
-    assert await facet_reads.resolve("acme", ["eng"], None, None, 500) == facet_reads.FacetAsk()
+    assert (
+        await facet_reads.resolve("acme", ["eng"], None, None, 500, home="eng")
+        == facet_reads.FacetAsk()
+    )
     assert reads == []
     ask = await facet_reads.resolve(
-        "acme", ["eng"], {"component": "A", "severity": "low"}, ["points"], 500
+        "acme", ["eng"], {"component": "A", "severity": "low"}, ["points"], 500, home="eng"
     )
     assert reads == [[("eng", "tickets", "sid-1")]]
     assert ask.filters == (
@@ -307,10 +310,10 @@ async def test_a_source_filter_reads_the_declared_fields_of_its_sources_alone(
     monkeypatch.setattr(source_rules, "declared_facets", declared)
     ranged = {"points": FacetRange(gte=3)}
     with pytest.raises(ValidationError) as conflict:
-        await facet_reads.resolve("acme", ["eng"], ranged, None, None)
+        await facet_reads.resolve("acme", ["eng"], ranged, None, None, home="eng")
     assert conflict.value.extra["reason"] == "facet_type_conflict"
     ask = await facet_reads.resolve(
-        "acme", ["eng"], ranged, None, None, sources={("eng", "tickets")}
+        "acme", ["eng"], ranged, None, None, home="eng", sources={("eng", "tickets")}
     )
     assert [(p.field, p.column, p.lo) for p in ask.filters] == [("points", "value_number", 3.0)]
     assert reads == [
@@ -379,10 +382,10 @@ async def test_a_failed_read_of_the_declared_fields_refuses_the_search(
     monkeypatch.setattr(coverage_sources, "live_sources", live)
     monkeypatch.setattr(source_rules, "declared_facets", down)
     with pytest.raises(BackendUnavailableError):
-        await facet_reads.resolve("acme", ["eng"], {"component": "A"}, None, None)
+        await facet_reads.resolve("acme", ["eng"], {"component": "A"}, None, None, home="eng")
     monkeypatch.setattr(coverage_sources, "live_sources", over)
     with pytest.raises(ScopeTooLargeError) as refused:
-        await facet_reads.resolve("acme", ["eng"], None, ["component"], None)
+        await facet_reads.resolve("acme", ["eng"], None, ["component"], None, home="eng")
     assert refused.value.status_code == 422 and refused.value.extra == {"field": "facets"}
 
 
@@ -450,7 +453,7 @@ async def test_a_source_declares_the_default_fields_of_its_kind_its_own_rules_le
     }
     assert read == [[("eng", "forks", "sid-f"), ("eng", "repos", "sid-r")]]
     ask = await facet_reads.resolve(
-        "acme", ["eng"], {"base_ref": "main"}, ["state", "merged_at", "base_ref"], None
+        "acme", ["eng"], {"base_ref": "main"}, ["state", "merged_at", "base_ref"], None, home="eng"
     )
     assert ask.filters == (FacetPredicate("base_ref", values=("main",)),)
     assert ask.count_fields == ("state", "merged_at", "base_ref")
@@ -554,7 +557,7 @@ async def test_a_search_that_selects_nothing_resolves_its_facets_without_the_dec
     monkeypatch.setattr(settings, "knowledge_facet_count_max_fields", 1)
     with pytest.raises(ValidationError) as limited:
         await facet_reads.resolve(
-            "acme", [], None, ["component", "points"], None, selects_nothing=True
+            "acme", [], None, ["component", "points"], None, home="eng", selects_nothing=True
         )
     assert limited.value.extra["reason"] == "limit_exceeded"
 
