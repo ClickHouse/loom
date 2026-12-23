@@ -862,12 +862,13 @@ copied (read again every ten seconds), that a ready index is in use with the rec
 checked on the namespace's own chunks and its size on disk and in memory, or why
 searches are ranked by brute force. For a namespace whose method is `ivf` it shows its
 clusters instead, in the line `loom knowledge vector-search status` prints: the serving
-generation or the copy read as one cluster, the probes, the codes multiplier, the last
-check's recall, the fresh tier's rows, the build's phase and the server's sentence.
-Under a ready index one line adds what the server answers of it: the embedding model and
-its dimensions, when the index was built and last verified, its parts and the share of
-its rows that are dead. A failed build offers **Build index** again. A viewer sees the method and the state; an admin of the namespace
-changes them.
+generation or the copy read as one cluster, the probes, the codes multiplier, the recall
+of the serving generation or of a build under way or failed, the fresh tier's rows, the
+build's phase and the server's sentence. Under a ready index one line adds what the
+server answers of it: the embedding model and its dimensions, when the index was built
+and last verified, its parts and the share of its rows that are dead. A failed build
+offers **Build index** again. A viewer sees the method and the state; an admin of the
+namespace changes them.
 
 For every kind of namespace, the dialog's **SQL read access** line says who reads the
 namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):

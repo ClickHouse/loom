@@ -953,15 +953,23 @@ async def delete_chunk_ivf_by_user(
     )
 
 
-async def namespaces_of_chunk_ivf_user(
+# Every namespace that holds a vector copy row of the user's chunks or a document of the
+# user: where a training may have sampled a vector of the user's, from the copy or from
+# the chunk rows, which `chunks.supersede` deletes before the step that reads this.
+_DOCUMENT_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.chunk_ivf WHERE {ORG_UID} "
+    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.documents WHERE {ORG_UID}"
+)
+
+
+async def namespaces_of_user_documents(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The namespaces of the org that hold a vector copy row of the user's chunks."""
+    """The namespaces of the org that hold a vector copy row of the user's chunks or a
+    document of the user (`_DOCUMENT_NAMESPACES`)."""
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
-            "SELECT DISTINCT namespace FROM loom.chunk_ivf "
-            "WHERE org = {org:String} AND user_id = {uid:String}",
-            params={"org": org, "uid": user_id},
+            _DOCUMENT_NAMESPACES, params={"org": org, "uid": user_id}
         )
     return sorted(str(r["namespace"]) for r in rows)
 

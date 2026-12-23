@@ -271,7 +271,7 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
     return VectorIvfStatus(
         generation=generation,
         clusters=int(served["clusters"]) if served.get("clusters") else None,
-        clusters_capped_by=str(served.get("clusters_capped_by") or ""),
+        clusters_capped_by=str(served.get(methods.CLUSTERS_CAPPED_BY) or ""),
         probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0)),
         codes_multiplier=max(
             settings.vector_ivf_codes_multiplier, int(served.get("codes_multiplier") or 0)

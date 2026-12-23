@@ -40,11 +40,14 @@ NAMESPACES_AT_ONCE of them at once: the clusters nearest the query, the clusters
 build emptied and the fresh tier, or the whole copy as one cluster while the namespace
 has no serving centroids. A probe set whose rows would pass the scan threshold is
 clamped (`ivf.clamp`), and the answer's `applied` names it. The keyed read of the hits
-is the index read's. A failed statement, or a page short of rows the probed clusters
-still held, is answered by the scan. An `ivf` namespace the scan ranks is named with its
-reason, as an `hnsw` one is: its copy is not complete (`building`), it holds a withheld
-copy (`filtered`), its clustered read failed in the last `INDEX_SKIP_SECONDS`
-(`failed`), or the request reads no index.
+is the index read's. A failed statement, a page short of rows the probed clusters still
+held, or a namespace that returned no candidate and whose `copy/documents` row, read
+again, no longer says `ready`, is answered by the scan: an embedding rebuild's
+publication empties the copy before that row, and the cached state says `ready` until
+it is read again. An `ivf` namespace the scan ranks is named with its reason, as an
+`hnsw` one is: its copy is not complete (`building`), it holds a withheld copy
+(`filtered`), its clustered read failed in the last `INDEX_SKIP_SECONDS` (`failed`), or
+the request reads no index.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
@@ -71,7 +74,7 @@ from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import ivf, methods, thresholds
 from server.core.vectors.index import state as index_state
-from server.knowledge.app import copy_freshness, ivf_routers, search
+from server.knowledge.app import copy_freshness, ivf_routers, search, vector_copy_fill
 from server.knowledge.domain.vector_index import (
     CANDIDATE_SPARE_KEYS,
     DOCUMENT_INDEX,
@@ -493,18 +496,28 @@ async def _ivf_whole_page(
     clamped: dict[str, tuple[int, int]],
 ) -> list[search.ChunkHit] | None:
     """The live chunks among the nearest candidates of `namespaces`' clusters, nearest
-    first; None when the page is short of rows the probed clusters still held. The
-    namespaces whose probes were clamped go into `clamped`."""
+    first; None when the page is short of rows the probed clusters still held, or a
+    namespace that returned no candidate has no complete copy now. The namespaces whose
+    probes were clamped go into `clamped`."""
     limit = int(q.top_k)
     count = vi.candidate_count(limit)
     read = await bounded_gather(
         NAMESPACES_AT_ONCE, [_clustered_candidates(q, ns, count, ch) for ns in namespaces]
     )
     merged: list[dict[str, Any]] = []
+    empty: list[str] = []
     for namespace, (rows, cut) in zip(namespaces, read, strict=True):
         merged += rows
+        if not rows:
+            empty.append(namespace)
         if cut is not None:
             clamped[namespace] = cut
+    # A copy that returned no candidate may have been emptied since the cached state said
+    # it was complete, as an embedding rebuild's publication empties it before its
+    # `copy/documents` row: that row, read now, decides.
+    states = await asyncio.gather(*(vector_copy_fill.copy_state(q.org, ns) for ns in empty))
+    if any(value != vi.READY for value, _detail, _age in states):
+        return None
     full = any(len(rows) >= count for rows, _ in read)
     merged.sort(key=lambda r: float(r["distance"]))
     # A key is read twice while the build moves its row into its cluster.

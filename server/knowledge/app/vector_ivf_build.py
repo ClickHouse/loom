@@ -189,7 +189,8 @@ class _Turn:
         generation the `generation` row served last, which the row keeps when a user
         erasure names no generation in it any more; None for a copy never clustered,
         or read as one cluster again."""
-        ids = self.env.slot(self.org, self.namespace, methods.GENERATION_SLOT)[1].get("ids")
+        slot = self.env.slot(self.org, self.namespace, methods.GENERATION_SLOT)[1]
+        ids = slot.get(methods.FILED_IDS)
         return (int(ids[0]), int(ids[1])) if ids else None
 
     async def write(self, value: str, *stamp: str) -> str:
@@ -357,7 +358,7 @@ async def _train(t: _Turn) -> str | None:
             sizes = await copy_repo.cluster_sizes(org, namespace, model=model)
             rows = [sizes.get(int(c), 0) for c in ids]
             slot = env.slot(org, namespace, methods.GENERATION_SLOT)[1]
-            capped = slot.get("clusters_capped_by") or None
+            capped = slot.get(methods.CLUSTERS_CAPPED_BY) or None
     else:
         total = int(d.get("rows") or 0)
         k, capped = ivf.clusters_for(total, settings.vector_ivf_target_cluster_rows, env.dim)
@@ -405,12 +406,12 @@ async def _train(t: _Turn) -> str | None:
     )
     band, held_by = await _band(t)
     clusters = len(ids) - len(ivf.empty_ids(ids, matrix))
+    # The keys `_serve` records in the `generation` row, which the next training reads.
     d.update(
+        {methods.FILED_IDS: [int(ids[0]), int(ids[-1])], methods.CLUSTERS_CAPPED_BY: capped or ""},
         phase=vi.PHASE_FILL,
         generation=g,
-        ids=[int(ids[0]), int(ids[-1])],
         clusters=clusters,
-        clusters_capped_by=capped or "",
         sample_rows=len(sample),
         band=band,
         band_held_by=held_by,
@@ -516,7 +517,7 @@ async def _rewrite(t: _Turn) -> str | None:
     inserted again (`copy_repo.rewritten_keys`), only its former row deleted."""
     env, d = t.env, t.detail
     cents = await t.generation()
-    lo, hi = (int(i) for i in d["ids"])
+    lo, hi = (int(i) for i in d[methods.FILED_IDS])
     rows_wanted = vector_copy_fill.batch_rows(cents.matrix.shape[1])
     s, c, u, i, v = d.get(_CURSOR) or (0, 0, "", 0, 0)
     after = (int(s), int(c), str(u), int(i), int(v))
@@ -774,9 +775,8 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
     record = {
         key: d.get(key)
         for key in (
-            "ids",
+            *methods.GENERATION_RETRAIN_KEYS,
             "clusters",
-            "clusters_capped_by",
             "sample_rows",
             "band",
             "band_held_by",

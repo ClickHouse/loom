@@ -5,10 +5,12 @@
 -- when the generation was written. A generation is written whole by the `ivf` build
 -- (server/knowledge/app/vector_ivf_build.py) and never changed: reads move to it through
 -- the scope's `generation` state row, and the generations below it are deleted once no
--- read can still route by them. A namespace erasure deletes every row of the namespace.
+-- read can still route by them. A namespace erasure deletes every row of the namespace,
+-- and a user erasure every document generation of each namespace it touched.
 --
--- The rows carry no identity column: a centroid is a mean of many rows' vectors. The sort
--- key makes one scope's generation one key range, which a reader loads at once.
+-- The rows carry no identity column, but a centroid can equal one chunk's vector: a
+-- training seed, or the mean of a cluster of one row. The sort key makes one scope's
+-- generation one key range, which a reader loads at once.
 CREATE TABLE IF NOT EXISTS loom.vector_centroids
 (
     `org`              LowCardinality(String),

@@ -8,8 +8,9 @@ it, a drop inside a fill statement's time limit, a user erasure that reads which
 namespaces hold the user while a fill statement of the org can still commit, a user
 erasure that sleeps a second time limit before its drop, a user erasure that drops a
 partition a search may still read, a user erasure that leaves a centroid of a namespace
-it touched or a `generation` row naming one, and a namespace erasure that leaves its
-index state. CH-free; the statements run on a real ClickHouse in
+it touched or a `generation` row naming one, a namespace step under a legal hold or its
+release that leaves the centroids of the documents it deletes, and a namespace erasure
+that leaves its index state. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_erasure_chunk_vectors.py.
 """
 
@@ -25,6 +26,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
+from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_index_vectors as steps
@@ -407,7 +409,8 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """Records the copy step's resets, waits, `generation` rows and deletes; `kb` is the
     org's one namespace whose method is `ivf`, `plain` was clustered before it was set
     to `hnsw`, `unserved` serves no generation, and `other`, which the user is not in,
-    serves one too."""
+    serves one too. The user's namespaces are those of their copy rows and documents
+    (`namespaces_of_user_documents`)."""
     events: list[tuple[Any, ...]] = []
     generations = {
         "kb": ("2:a1", {"ids": [1, 4], "clusters_capped_by": "router", "recall": 0.97}),
@@ -450,6 +453,8 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         events.append(("generation", ns, value, json.loads(kw["detail"])))
 
     async def centroids_deleted(org: str, namespaces: Any) -> int:
+        # A centroid belongs to no document: no hold's filter narrows its delete.
+        assert erasure_mutations.current_doc_filter() is None
         events.append(("centroids", org, list(namespaces)))
         return 8
 
@@ -460,7 +465,7 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(saga_steps.memory_steps, "delete_document_centroids", centroids_deleted)
     monkeypatch.setattr(saga_steps, "_wait_out_fill", wait_out)
-    monkeypatch.setattr(saga_steps.memory_steps, "namespaces_of_chunk_ivf_user", user_namespaces)
+    monkeypatch.setattr(saga_steps.memory_steps, "namespaces_of_user_documents", user_namespaces)
     monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf_by_user", deleted)
     monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf_by_namespace", deleted)
     return events
@@ -509,3 +514,39 @@ async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
     assert dict(saga_steps.NAMESPACE_STEPS)["vector_centroids.delete"] is (
         saga_steps.memory_steps.delete_vector_centroids_by_namespace
     )
+
+
+_RELEASE = DocFilter("include", doc_keys=((13,),), docs=(("kb", "doc://released"),))
+_HELD = DocFilter("exclude", doc_keys=((11,),), namespaces=("kb",))
+
+
+@pytest.mark.parametrize("held", [_HELD, _RELEASE], ids=["erasure", "release"])
+async def test_a_held_namespaces_centroids_go_before_its_copy_rows(
+    copy_step: list[tuple[Any, ...]], held: DocFilter
+) -> None:
+    """Under a legal hold's filter the namespace step keeps the held documents' copy
+    rows, and a release runner, which runs no `vector_centroids.delete`, deletes the
+    released ones': both delete every generation of the namespace, outside the filter,
+    and empty its `generation` row before the copy rows go, so no centroid of a deleted
+    document is left and the build trains again from the rows the hold keeps."""
+    with erasure_mutations.doc_filter_scope(held):
+        assert await saga_steps._step_delete_chunk_ivf_by_ns("o", "kb") == 3
+    assert copy_step == [
+        ("reset", ("kb",), vi.RESET_ERASURE, vi.DROP_PENDING),
+        ("wait", ("kb",)),
+        ("generation", "kb", "", {"ids": [1, 4], "clusters_capped_by": "router"}),
+        ("centroids", "o", ["kb"]),
+        ("delete", "o", "kb"),
+        ("reset", ("kb",), vi.RESET_ERASURE, vi.DROP_DONE),
+    ]
+
+
+async def test_a_users_release_deletes_the_centroids_outside_its_filter(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    """The user step a release runner runs for the user's released documents deletes the
+    centroids of the user's namespaces too: under the release's filter a statement on a
+    table with no document address would delete nothing."""
+    with erasure_mutations.doc_filter_scope(_RELEASE):
+        assert await saga_steps._step_delete_chunk_ivf_by_user("o", "alice") == 3
+    assert ("centroids", "o", ["kb", "plain", "unserved"]) in copy_step

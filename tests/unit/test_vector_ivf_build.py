@@ -14,7 +14,8 @@ search or that widens probes covering every cluster, a small namespace clustered
 retrain that moves an id, drops what capped the clusters, fails on clusters left with
 no row or, failed after a reset that erased no row, stops serving the generation before
 it, a user erasure that leaves a stored centroid equal to an erased chunk's vector while
-its retrain fails, a training past the pass's deadline or deaf to the pass's stop, a
+its retrain fails or one trained on the user's chunk rows before the fill copied them, a
+training past the pass's deadline or deaf to the pass's stop, a
 turn taken with every index turned off or beside a process below the centroids'
 migration, and a batch, a training or a serve that writes copy rows, centroids or state
 rows after an erasure's reset.
@@ -895,6 +896,54 @@ async def test_a_retrain_that_finds_no_row_left_reads_the_namespace_as_one_clust
     assert w.gens == {}
     # read as one cluster, its later turns stay ready
     assert await ivf_build.turn(w.state(), w.env()) == vi.READY
+
+
+async def test_a_user_erasure_during_the_fill_deletes_a_generation_of_the_chunk_rows(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first training samples the chunk rows while the copy is not complete, so a
+    centroid can be a vector of a user's that no copy row holds yet. The user step finds
+    the namespace by the user's documents, deletes the generation the fill copies under
+    and begins the build again, which trains on the rows left."""
+    w = world()
+    env = w.env()
+    env.spent = lambda: True  # type: ignore[method-assign]  # the fill copies nothing yet
+    assert await ivf_build.turn(w.state(), env) == vi.CLUSTERING
+    assert list(w.gens) == [1] and w.copy == {}
+    for uri in [u for u in w.chunks if u.startswith("doc://2/")]:
+        del w.chunks[uri]  # `chunks.supersede`: the user's chunk rows, none of them copied
+    drops: list[str] = []
+
+    async def documents(org: str, user_id: str) -> list[str]:
+        return [NS]  # the namespace of the user's documents
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return []
+
+    async def states(spec: Any, org: str, **_: Any) -> list[IndexState]:
+        return [w.state()]
+
+    async def request_reset(spec: Any, org: str, namespaces: Any, reason: str, **kw: Any) -> None:
+        drops.append(kw["drop"])
+        w.reset += 1
+
+    async def no_copy_row(org: str, user_id: str) -> int:
+        return 0
+
+    monkeypatch.setattr(steps_memory, "namespaces_of_user_documents", documents)
+    monkeypatch.setattr(steps_memory, "delete_chunk_ivf_by_user", no_copy_row)
+    monkeypatch.setattr(index_state, "pending_drops", nothing)
+    monkeypatch.setattr(index_state, "org_build_states", states)
+    monkeypatch.setattr(index_state, "request_reset", request_reset)
+    monkeypatch.setattr(saga_steps, "_wait_out_fill", nothing)
+
+    assert await saga_steps._step_delete_chunk_ivf_by_user(ORG, "alice") == 0
+
+    assert w.gens == {} and drops == [vi.DROP_PENDING, vi.DROP_DONE]
+    assert (await _turns(w, most=20))[-1] == vi.READY
+    assert list(w.gens) == [2] and w.generations_named() == [2]
+    # no centroid of the erased rows, which sat around the third axis
+    assert not any(row[2] > 0.5 for row in w.gens[2].matrix)
 
 
 async def test_a_build_under_way_begun_again_for_a_newer_reset_keeps_its_slot(

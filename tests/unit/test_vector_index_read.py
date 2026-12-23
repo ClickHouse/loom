@@ -11,7 +11,8 @@ index read that fails the search or is tried again at once; two lists merged out
 distance order; an answer that does not name the method or the reason; a fallback
 counted against a provider; a distance that differs between the two tables; an index
 that lost rows since its build counted them served as a whole page; a rescoring bound
-checked for fewer candidates than the read asks for; and a fleet read for every org.
+checked for fewer candidates than the read asks for; a fleet read for every org; and a
+coded copy emptied since the cached state said it was complete served as an empty page.
 """
 
 from __future__ import annotations
@@ -1023,6 +1024,35 @@ async def test_a_failed_clustered_read_is_scanned_and_skipped_for_a_while(
     clock.advance(vi.INDEX_SKIP_SECONDS + 1)
     await _search(_q(namespaces=("kb",)), ch)
     assert "clustered" in ch.kinds()
+
+
+@pytest.mark.parametrize(
+    ("now", "scanned"), [("", True), (vi.BACKFILLING, True), (vi.READY, False)]
+)
+async def test_a_copy_emptied_since_the_cached_state_is_scanned(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, now: str, scanned: bool
+) -> None:
+    """An embedding rebuild's publication empties the coded copy, then its
+    `copy/documents` row, while the cached state still says `ready`: a clustered read
+    that returns no candidate reads that row again, and the scan answers unless the
+    row still says `ready`, as for a copy that is empty or holds no row the reader may
+    read."""
+    from server.knowledge.app import vector_copy_fill
+
+    async def copy_state(org: str, namespace: str) -> tuple[str, dict[str, Any], int]:
+        assert (org, namespace) == (ORG, "kb")
+        return now, {"total": 40}, 0
+
+    monkeypatch.setattr(vector_copy_fill, "copy_state", copy_state)
+    _hold()
+    _hold_clustered("kb")
+    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
+
+    hits, report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [h.source_uri for h in hits] == (["doc://k"] if scanned else [])
+    assert ch.kinds() == (["clustered", "scan"] if scanned else ["clustered"])
+    assert report.ranked == {"kb": vi.BRUTE_FORCE if scanned else vi.IVF}
 
 
 async def test_a_copy_not_yet_complete_or_a_refused_request_is_scanned(

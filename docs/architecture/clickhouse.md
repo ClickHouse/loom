@@ -2010,8 +2010,11 @@ The statement reads codes first, rescoring `max(LOOM_VECTOR_IVF_CODES_MULTIPLIER
 build's)` times its candidates, under the request's label scope, within the time limit
 of the index's candidate statement (`SEARCH_READ_SECONDS`). A clamp is named in the
 answer's `applied` (`field: "probes"`, `setting: "vector_method_threshold_documents"`).
-A failed statement, one past its limit, or a page short of rows the clusters still held,
-is answered by the scan, and the process skips the namespace's clustered read for 30 s.
+A failed statement, one past its limit, a page short of rows the clusters still held,
+or a namespace that returned no candidate and whose `copy/documents` row, read again, no
+longer says `ready` (an embedding rebuild's publication empties the copy before that
+row, and a process's cached state says `ready` until it reads the state again) is
+answered by the scan, and the process skips the namespace's clustered read for 30 s.
 A filtered request or one that sends `brute_force: true` is scanned, as for an index.
 
 **Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
@@ -2022,11 +2025,20 @@ batch writes a deleted row back and the namespace trains again from the rows lef
 namespace erasure deletes every generation of its centroids (`vector_centroids.delete`).
 A centroid holds no identity column, but it can be one erased chunk's vector: a training
 seed, or the mean of a cluster of one row. So before the user's copy rows, the user
-step deletes every document generation of each namespace that holds them, whatever its
-method, and empties its `generation` row but for the cluster ids it records and what
-capped their count. Searches scan the copy as one cluster until the retrain, which keeps
-those ids and moves each centroid to the mean of the rows left, passes its check and
-serves a new generation; a retrain that fails leaves none.
+step deletes every document generation of each namespace that holds one of them or a
+document of the user, whatever its method, and empties its `generation` row but for the
+cluster ids it records and what capped their count. The documents count because a first
+training samples the chunk rows while the copy is not complete, and the step runs after
+the user's chunk rows are deleted. Searches scan the copy as one cluster until the
+retrain, which keeps those ids and moves each centroid to the mean of the rows left,
+passes its check and serves a new generation; a retrain that fails leaves none.
+
+Under a legal hold, a namespace erasure's `chunk_ivf.delete` does the same before it
+deletes the copy rows the hold does not keep, and so does the release that later deletes
+the held documents' rows, which runs no `vector_centroids.delete`. The centroid delete
+takes no hold's filter, as a centroid belongs to no document. The build of a held
+namespace then trains again from the rows the hold keeps, so the namespace census leaves
+a held namespace's centroids out.
 
 ## Text indexes and lexical search
 

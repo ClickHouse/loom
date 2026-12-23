@@ -146,6 +146,12 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
 GENERATION_SLOT: Final = slot("generation", "documents")
 COPY_SLOT: Final = slot("copy", "documents")
 TABLE_SLOT: Final = slot("table", "documents")
+# The keys of the `generation` row's detail the namespace's next training reads: the
+# first and last cluster id the copy's rows are filed under, and what capped their
+# count. A user erasure that deletes the generation the row names keeps these alone.
+FILED_IDS: Final = "ids"
+CLUSTERS_CAPPED_BY: Final = "clusters_capped_by"
+GENERATION_RETRAIN_KEYS: Final = (FILED_IDS, CLUSTERS_CAPPED_BY)
 
 
 def scan_method(table: str, column: str = "embedding") -> Scan:

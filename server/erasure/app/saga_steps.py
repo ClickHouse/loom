@@ -1346,19 +1346,16 @@ async def _delete_copy(
     return deleted
 
 
-# What an emptied `generation` row keeps of its detail: the first and last cluster id
-# the copy's rows are filed under and what capped their count, which the next training
-# reads. The rest describes a generation the erasure deletes.
-_RETRAIN_KEYS = ("ids", "clusters_capped_by")
-
-
 async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     """Delete every generation of the document centroids of `namespaces`, whatever
     their method now: a centroid can be one erased chunk's vector, a training seed or
     the mean of a cluster of one row. Each `generation` row that names one first names
-    none, keeping only `_RETRAIN_KEYS` of its detail, so reads scan the copy as one
-    cluster until the build serves a generation trained on the rows left, and that
-    training keeps the ids the copy's rows are filed under."""
+    none, keeping only the keys of its detail the next training reads
+    (`methods.GENERATION_RETRAIN_KEYS`), so reads scan the copy as one cluster until the
+    build serves a generation trained on the rows left, and that training keeps the ids
+    the copy's rows are filed under. The delete takes no legal hold's filter: a centroid
+    belongs to no document, so a release runner, whose filter keeps every other
+    statement to its documents' rows, deletes them too."""
     if not namespaces:
         return
     keep = set(namespaces)
@@ -1372,25 +1369,32 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
                 str(row["namespace"]),
                 methods.GENERATION_SLOT,
                 "",
-                detail=json.dumps({k: detail[k] for k in _RETRAIN_KEYS if k in detail}),
+                detail=json.dumps(
+                    {k: detail[k] for k in methods.GENERATION_RETRAIN_KEYS if k in detail}
+                ),
                 actor=_INDEX_RESET_ACTOR,
             )
-    await memory_steps.delete_document_centroids(org, sorted(keep))
+    with doc_filter_scope(None):
+        await memory_steps.delete_document_centroids(org, sorted(keep))
 
 
 async def _step_delete_chunk_ivf_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
     """The vector copy rows of the user's chunks (`_delete_copy`), after the centroids
-    of the namespaces that hold them (`_forget_centroids`), which a saga that stops
-    between the two finds again by those rows. It first waits out every fill of the
-    org: one that read the user's chunk rows before `chunks.supersede` ended has then
-    committed, so the namespaces read next hold its rows. A saga that stopped inside
-    the step finds its namespaces by their drop still to come."""
+    of each namespace that holds one of those rows or a document of the user
+    (`_forget_centroids`): a training samples the chunk rows of a namespace whose copy
+    is not complete, so a centroid can be a vector of the user's that no copy row
+    holds, and `chunks.supersede` deleted those chunk rows, while the document rows stay
+    until `documents.tombstone`. A saga that stops between the two deletes finds the
+    namespaces again by those rows. It first waits out every fill of the org: one that
+    read the user's chunk rows before `chunks.supersede` ended has then committed, so
+    the namespaces read next hold its rows. A saga that stopped inside the step finds
+    its namespaces by their drop still to come."""
     await _wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
     namespaces = sorted(
         {
-            *await memory_steps.namespaces_of_chunk_ivf_user(org, user_id),
+            *await memory_steps.namespaces_of_user_documents(org, user_id),
             *await index_state.pending_drops(DOCUMENT_INDEX, org),
         }
     )
@@ -1405,13 +1409,22 @@ async def _step_delete_chunk_ivf_by_user(
 async def _step_delete_chunk_ivf_by_ns(
     org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The namespace's vector copy rows (`_delete_copy`)."""
-    return await _delete_copy(
-        org,
-        namespaces_of(namespace),
-        sleep,
-        lambda: memory_steps.delete_chunk_ivf_by_namespace(org, namespace),
-    )
+    """The namespace's vector copy rows (`_delete_copy`). Under a legal hold's filter,
+    where the step keeps the held documents' rows or a release runner deletes the
+    released ones', the namespace's centroids go first, with each `generation` row that
+    names one (`_forget_centroids`): they hold the vectors of the documents the step
+    deletes, a release runner runs no `vector_centroids.delete`, which is no document
+    step, and the build trains again from the rows the holds keep. With no filter,
+    `vector_centroids.delete` deletes the centroids and `chunk_vectors.drop` the state
+    rows."""
+    names = namespaces_of(namespace)
+
+    async def delete() -> int:
+        if current_doc_filter() is not None:
+            await _forget_centroids(org, names)
+        return await memory_steps.delete_chunk_ivf_by_namespace(org, namespace)
+
+    return await _delete_copy(org, names, sleep, delete)
 
 
 async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:

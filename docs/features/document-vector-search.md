@@ -268,8 +268,8 @@ clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_
 serving generation, or of a build under way or failed, measured them (null while a ready
 build serves no generation, as after a user erasure), the build's `phase` and a `detail`
 sentence when the copy is read as one cluster, when the build failed, or while it waits
-for ClickHouse to apply the deletes of the rows it moved. The command names the method `ivf` and prints the block on one line in place of
-the index's state:
+for ClickHouse to apply the deletes of the rows it moved. The command names the method
+`ivf` and prints the block on one line in place of the index's state:
 
 ```text
 Method: ivf (Clusters of the coded copy)
@@ -278,7 +278,9 @@ ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 
 
 An erasure of a user deletes the centroids of each namespace it touched, whose searches
 scan the coded copy as one cluster until its centroids are trained again from the rows
-left; an erasure of a namespace deletes its centroids
+left; an erasure of a namespace deletes its centroids. Under a legal hold, the erasure
+and the release of the held documents delete the namespace's centroids too, and its
+build trains again from the documents the hold keeps
 ([clusters of the coded copy](../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 ## Settings
