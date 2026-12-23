@@ -2030,15 +2030,26 @@ def test_a_switch_begun_on_the_target_clickhouse_takes_the_move_over(
         "postgresql://loom@pg",
         "postgresql://loom@pg/?dbname=loom",
         "postgresql://loom@pg/loom?service=main",
+        "postgresql://loom@pg:abc/loom",
+        "postgresql://loom@[::1/loom",
     ],
-    ids=["no-host", "query-only", "key-value", "no-database", "empty-path", "service"],
+    ids=[
+        "no-host",
+        "query-only",
+        "key-value",
+        "no-database",
+        "empty-path",
+        "service",
+        "port-not-a-number",
+        "bracket-unclosed",
+    ],
 )
 def test_a_target_postgres_named_without_its_host_or_database_is_refused(dsn: str) -> None:
     """The move's records name a target Postgres by `host:port/database`, which tells a
     resume from a run into another database: a target DSN whose host or database the URL
     does not name is refused (asyncpg takes an empty path's database from the user, not
-    from `dbname`), as is one that reads the rest from a service file. A local socket is
-    named in the query."""
+    from `dbname`), as is one that reads the rest from a service file, and one whose port
+    or host does not parse, without a traceback. A local socket is named in the query."""
     source = _side(dm.CLICKHOUSE)
     named = argparse.Namespace(to_clickhouse=None, to_postgres=dsn)
     with pytest.raises(MoveRefused, match="name the target Postgres by a URL with its host"):
