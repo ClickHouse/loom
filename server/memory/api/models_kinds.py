@@ -35,6 +35,7 @@ from server.memory.domain import record_kinds
 from server.memory.domain.record_kinds import Kind, Outcome, SetAsideReason
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 
 class SetAside(BaseModel):
@@ -159,7 +160,7 @@ class KindRecordInput(BaseModel):
     # and the name's words joined by -.
     memory_key: str = Field(default="", max_length=256)
     # A short name, the row's title.
-    name: _Name
+    name: Annotated[_Name, LEDGER_WITHHELD]
     # Keys of memories this rests on; each becomes a watched depends_on edge, and a change
     # to one flags this row.
     depends_on: list[str] = Field(default_factory=list, max_length=20)
@@ -171,11 +172,11 @@ class KindRecordInput(BaseModel):
 
 class HypothesisRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # The claim, as one or two sentences.
-    claim: _Sentences
+    claim: Annotated[_Sentences, LEDGER_WITHHELD]
     # What result would show the claim wrong.
-    refutation_criterion: _Condition = ""
+    refutation_criterion: Annotated[_Condition, LEDGER_WITHHELD] = ""
     # Why the team expects it to hold.
-    rationale: _Rationale = ""
+    rationale: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # open, supported or refuted, stated by the hypothesis's writer; unset keeps a status
     # already set, and a first record, or one over a row nothing assessed, reads the
     # evidence at the key.
@@ -184,13 +185,13 @@ class HypothesisRecordInput(KindRecordInput, PerItemInput, AudienceInput):
 
 class RequirementRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # What is required, as one or two sentences.
-    statement: _Sentences
+    statement: Annotated[_Sentences, LEDGER_WITHHELD]
     # Why it is required.
-    rationale: _Rationale = ""
+    rationale: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # Where it comes from: a customer, a contract, a regulation, a person.
-    source: _Line = ""
+    source: Annotated[_Line, LEDGER_WITHHELD] = ""
     # When it does not apply.
-    exception: _Condition = ""
+    exception: Annotated[_Condition, LEDGER_WITHHELD] = ""
     # Keys of memories it is derived from; each becomes a watched derived_from edge.
     derived_from: list[str] = Field(default_factory=list, max_length=20)
 
@@ -204,18 +205,20 @@ class TestedHypothesis(BaseModel):
 
 class ExperimentRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # What was tried.
-    tried: _Sentences
+    tried: Annotated[_Sentences, LEDGER_WITHHELD]
     # The conditions it ran under: data, load, versions.
-    conditions: _Paragraph = ""
+    conditions: Annotated[_Paragraph, LEDGER_WITHHELD] = ""
     # What happened; '' while planned.
-    result: _Rationale = ""
+    result: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # planned or done.
     status: Literal["planned", "done"]
     # The hypotheses it tests, each with its outcome; a planned experiment takes only
     # inconclusive.
     tests: list[TestedHypothesis] = Field(default_factory=list, max_length=20)
     # Links, run ids or file paths behind the result.
-    evidence_refs: list[_Ref] = Field(default_factory=list, max_length=20)
+    evidence_refs: Annotated[list[_Ref], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class KindRecordOutput(BaseModel):

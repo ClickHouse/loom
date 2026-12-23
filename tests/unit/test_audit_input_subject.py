@@ -90,8 +90,10 @@ def test_decision_record_audit_row_holds_no_decision_text(monkeypatch) -> None:
     )
     subject = _audited_subject(monkeypatch, "decision.record", body)
     assert SECRET not in json.dumps(subject)
-    assert subject["scenario"] == _digest(SECRET)
-    assert subject["alternatives"] == _digest([SECRET])
+    # A field the op marks `LedgerWithheld` keeps its length alone: an unkeyed hash of a
+    # short secret confirms a guess of it.
+    assert subject["scenario"] == {"chars": len(SECRET)}
+    assert subject["alternatives"] == {"chars": len(json.dumps([SECRET]))}
     # Who decided names a principal, as `grantee` or `approver` do.
     assert subject["decision_maker"] == "cfo"
     assert (subject["org"], subject["namespace"], subject["agent"]) == ("o", "n", "a")
@@ -100,25 +102,27 @@ def test_decision_record_audit_row_holds_no_decision_text(monkeypatch) -> None:
     assert subject["stage"] == "decided"
 
 
-def test_memory_move_audit_row_keeps_the_keys_and_hashes_the_value(monkeypatch) -> None:
+def test_memory_move_audit_row_keeps_the_keys_and_the_length_of_the_value(monkeypatch) -> None:
     body = MemoryMoveInput(
         org="o", namespace="n", agent="a", from_key="k1", to_key="k2", value=SECRET
     )
     subject = _audited_subject(monkeypatch, "memory.move", body)
     assert SECRET not in json.dumps(subject)
     assert (subject["from_key"], subject["to_key"]) == ("k1", "k2")
-    assert subject["value"] == _digest(SECRET)
-    # The hash is the one memory.get serves as the moved row's content_sha256.
-    assert subject["value"]["sha256"] == served_content_sha256(SECRET)
+    # No hash of the value: the one memory.get serves would confirm a guess of it.
+    assert subject["value"] == {"chars": len(SECRET)}
+    assert served_content_sha256(SECRET) not in json.dumps(subject)
 
 
 @pytest.mark.parametrize("value", [185_000, 0.25, True])
-def test_a_number_in_a_field_typed_any_is_hashed(monkeypatch, value: Any) -> None:
+def test_a_number_in_a_withheld_field_typed_any_keeps_only_its_length(
+    monkeypatch, value: Any
+) -> None:
     body = MemoryMoveInput(
         org="o", namespace="n", agent="a", from_key="k1", to_key="pay", value=value
     )
     subject = _audited_subject(monkeypatch, "memory.move", body)
-    assert subject["value"] == _digest(value)
+    assert subject["value"] == {"chars": len(json.dumps(value))}
 
 
 def test_import_curated_audit_row_holds_no_document(monkeypatch) -> None:
@@ -197,7 +201,9 @@ def test_a_free_form_dict_is_hashed_whole(monkeypatch) -> None:
 _SNAPSHOT_ID = "00000000-0000-4000-8000-0000000000aa"
 
 
-def test_a_restored_snapshot_keeps_its_ids_and_counts_and_hashes_its_rows(monkeypatch) -> None:
+def test_a_restored_snapshot_keeps_its_ids_and_counts_and_the_length_of_its_rows(
+    monkeypatch,
+) -> None:
     row = _SnapshotMemoryRow(
         memory_id="00000000-0000-4000-8000-000000000001",
         agent="a",
@@ -235,7 +241,9 @@ def test_a_restored_snapshot_keeps_its_ids_and_counts_and_hashes_its_rows(monkey
         "src",
         1,
     )
-    assert shaped["memories"] == _digest([row.model_dump(mode="json")])
+    # The payload is marked `LedgerWithheld`: its rows keep their length, never a hash.
+    memories = [row.model_dump(mode="json")]
+    assert shaped["memories"] == {"chars": len(json.dumps(memories, separators=(",", ":")))}
 
 
 def test_a_verify_audit_row_names_its_attester(monkeypatch) -> None:

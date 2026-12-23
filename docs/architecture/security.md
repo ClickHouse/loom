@@ -3722,7 +3722,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
   `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`
   carries no hash of a `high` row: `detail.current_sha256` is empty, and the hash comes
-  from a read by key.
+  from a read by key. Nor does a write's receipt: any viewer of the namespace reads the
+  audit log (`audit.list`), so the `memory.set`, `memory.update`, `memory.update_by_id`,
+  `memory.bulk_set` and `memory.revision` rows of a `high` row leave `content_sha256` out
+  (`sensitivity.receipt_hash`), and a `memory.amend` row keeps none. A row written before
+  keeps its hash.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any
@@ -4684,16 +4688,24 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   field an op marks `LedgerWithheld` holds text that a secret's screen stores masked or
   the `high` tier keeps from a reader ([Sensitivity](#sensitivity)). Where its mark
   withholds the text sent there, the map and the digest leave the field out and keep only
-  its length, under `_withheld`, and the row keeps no hash of that text from the answer
-  (`out_content_sha256`, `out_extract_prompt_keys`). A document's text, title, description
-  and bytes, and a revision's or a batch's value, are withheld always: the screen reads
-  the source's settings, and a revision keeps the stored row's tier, which the call does
-  not tell. A point write's value is withheld when the call labels it `high` or it reads
-  as high, and so are a conversation's text, a capture's messages and a correction's
-  reason when they read as high. The mark decides from the call alone, so the policy gate,
-  a `policy.check` dry run and the stored row agree; it reads at most 16 KiB of a text,
-  withholds a longer one unread, and withholds a text its check fails on. A reader of the
-  row, a viewer below the tier included, confirms no guess of such a text from it. A call
+  its length, under `_withheld`, and the row keeps no `out_extract_prompt_keys`, the
+  hashes of prompts that hold the text. A document's text, title, description and bytes,
+  a revision's, a batch's or a restore's value, and the text of a decision, hypothesis,
+  requirement or experiment record, are withheld always: the screen reads the source's
+  settings, a revision keeps the stored row's tier, and a record's tier reads a statement
+  the server composes, none of which the call tells. A point write's value is withheld
+  when the call labels it `high` or it reads as high, its `relations` with it, and so are
+  a conversation's text, a capture's messages and a correction's reason when they read as
+  high, a label in one message and its value in the next included. The mark decides from
+  the call alone, so the policy gate, a `policy.check` dry run and the stored row agree;
+  it reads at most 4 KiB of a text (about 2 ms of prose and 9 ms of escaped JSON on the
+  event loop), withholds a longer one unread, and withholds a text its check fails on. An
+  argument named for a SHA-256 (`if_match_sha256`, `approved_sha256`) is left out of
+  every call: it holds the hash the server answered of a stored text. Of an answer, only
+  `skill.get`'s row keeps `content_sha256`, which its fetch count reads; on the row of a
+  `memory.get` or a write it would be the hash of a value a viewer may not read. A reader
+  of the row, a viewer below the tier included, confirms no guess of such a text from it.
+  An `outcome` is kept as a word only where the op declares a fixed set of them. A call
   left with no argument to digest has no `_sha256`. The identity keys are columns of the
   row, never part of the map. A key the transports read or the mark of a restricted
   namespace stays, whether the op declares it or not, with text, a number, a switch or
@@ -4966,7 +4978,9 @@ meanwhile.
   `conversation.search` and the saved search) hold back one an earlier build embedded,
   except a chunk that holds only part of a key; see Sensitivity for the reads that serve
   it as written.
-- Every memory write leaves a hash-only audit row; no audit row carries a value.
+- Every memory write leaves an audit row that carries no value, and no hash of a `high`
+  row's value; an audit row built from an op's input keeps no hash of a field the op
+  marks `LedgerWithheld`, only lengths.
 - An erasure saga succeeds only when its residue census finds nothing.
 - A SQL user of the SQL surface reads only the views, and only the scope rows granted to
   its own login.

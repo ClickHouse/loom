@@ -67,7 +67,7 @@ from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, WITHHELD_WITH_VALUE
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
 from server.operations.reply_shape import ReplyResume
@@ -592,7 +592,7 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # behind it. A revision that names a fact keeps it however it is worded; one naming
     # none keeps a fact only while it repeats the old words. A 'high' row's facts, and a
     # proposal's, are not graphed. Not in the MCP listing.
-    relations: list[Fact] = Field(
+    relations: Annotated[list[Fact], WITHHELD_WITH_VALUE] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
     # The repo files this memory is about (repo-relative path
@@ -1570,7 +1570,7 @@ class MemoryUpdateByIdInput(BaseModel):
     # new value still names.
     entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
-    relations: list[Fact] = Field(
+    relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
     # How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the
@@ -1722,7 +1722,7 @@ class MemoryUpdateInput(BaseModel):
     # new value still names.
     entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
-    relations: list[Fact] = Field(
+    relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
 

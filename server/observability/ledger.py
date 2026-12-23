@@ -327,10 +327,10 @@ def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         return rest
 
 
-# The fields of an answer that hash the text of the call: a memory write's
-# `content_sha256` of its value, and a capture's `extract_prompt_keys`, each the SHA-256
-# of a rendered prompt that holds the transcript.
-_TEXT_HASH_RESULTS: Final = ("content_sha256", "extract_prompt_keys")
+# The field of an answer that hashes the text of the call: a capture's
+# `extract_prompt_keys`, each the SHA-256 of a rendered prompt that holds the transcript.
+# An answer's `content_sha256` is kept for `skill.get` alone (`event_args.project_result`).
+_TEXT_HASH_RESULT: Final = "extract_prompt_keys"
 
 
 def _request_args(
@@ -338,7 +338,7 @@ def _request_args(
 ) -> tuple[dict[str, str], bool]:
     """The `args` map of the row of a call of `op_name` from the call's arguments, and
     whether the row keeps no hash of the call's text from the answer
-    (`_TEXT_HASH_RESULTS`): when it withholds a text by its mark (`event_args.WITHHELD_KEY`),
+    (`_TEXT_HASH_RESULT`): when it withholds a text by its mark (`event_args.WITHHELD_KEY`),
     or when a restricted namespace's redaction left out a text such a mark withholds."""
     from server.observability.event_args import WITHHELD_KEY, project_args, withholds_text
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -421,7 +421,7 @@ def emit_agent_event(
     row (event_args.project_args). Never the text, and nothing of a field the
     op marks as carrying a credential or `LEDGER_HIDDEN` (`event_args.read_args`),
     nor more than the length of one its `LedgerWithheld` mark withholds, nor then a
-    hash of the call's text the answer holds (`_TEXT_HASH_RESULTS`).
+    hash of the call's text the answer holds (`_TEXT_HASH_RESULT`).
     """
     from server.observability.consumer import startup_recall
 
@@ -466,8 +466,7 @@ def emit_agent_event(
             result, op_name=op_name, names=keep_result_names, carried=carried
         )
         if unhashed:
-            for name in _TEXT_HASH_RESULTS:
-                projected_result.pop(RESULT_PREFIX + name, None)
+            projected_result.pop(RESULT_PREFIX + _TEXT_HASH_RESULT, None)
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts

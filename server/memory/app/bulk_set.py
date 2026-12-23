@@ -103,6 +103,7 @@ from server.memory.domain.conflicts import (
     kept_versions,
 )
 from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
@@ -2167,8 +2168,8 @@ async def _audit_bulk_write(
     *,
     operation: str = "memory.bulk_set",
 ) -> None:
-    """One hash-chained audit row per bulk write: keys, ids and content hashes
-    (never text — set_from_messages carries raw conversation), the writer and
+    """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
+    a `high` row; never text — set_from_messages carries raw conversation), the writer and
     the verdict counts. Best-effort; never fails the write."""
     from server.observability import audit as _audit
 
@@ -2184,7 +2185,10 @@ async def _audit_bulk_write(
                 "count": len(memory_rows),
                 "memory_keys": [str(r["memory_key"]) for r in memory_rows][:200],
                 "memory_ids": [str(r["memory_id"]) for r in memory_rows][:200],
-                "content_sha256": [str(r.get("content_sha256") or "") for r in memory_rows][:200],
+                # '' for a `high` row: the receipt keeps no hash of it.
+                "content_sha256": [receipt_hash(r).get("content_sha256", "") for r in memory_rows][
+                    :200
+                ],
                 "source_trace": (
                     str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
                 ),

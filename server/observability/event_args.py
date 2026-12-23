@@ -30,7 +30,9 @@ name (`read_args`): the digest and the entries are the same whatever such an
 argument holds. A field the op marks `LedgerWithheld` is left out the same way
 when its mark withholds the text sent there, text a secret's screen or the
 `high` tier keeps from a reader the row has; the row keeps its length under
-`_withheld`.
+`_withheld`. An argument named for a SHA-256 (`if_match_sha256`) is left out
+of any call, and of an answer only `skill.get`'s `content_sha256` is kept
+(`project_result`): such a hash of a stored text confirms a guess of the text.
 
 Pure: no I/O, never raises on odd input (a projection failure must not drop
 the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
@@ -44,7 +46,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
@@ -53,9 +55,9 @@ from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
-from server.observability.audit import marks_credential
+from server.observability.audit import is_vocabulary, marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.operations.base import LEDGER_HIDDEN, LedgerWithheld
+from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
 
@@ -111,6 +113,7 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # memory.set_from_messages: whether the capture asked to wait for its writer's
         # review, so the share of held captures is one GROUP BY away.
         "proposed",
+        # A fixed word only where the op declares one (`_VOCABULARY_KEYS`).
         "outcome",
         "kind",
         "scope",
@@ -205,7 +208,6 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # share of guarded writes and of their conflicts is one GROUP BY away.
         "expected_revision",
         "conflict",
-        "content_sha256",
         "duplicate_of",
         # What the write-time check decided and whether the
         # call wrote anything — `out_conflict_verdict='merge'` +
@@ -768,6 +770,26 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
     return known_fields(model, include_forbidden=True) or frozenset()
 
 
+# Identifier keys an argument is kept verbatim under only where the op's model declares
+# the field a fixed set of words (`memory.outcome`'s `outcome`). Under another op the same
+# name holds the caller's text (`decision.record`'s `outcome`), kept as a text is.
+_VOCABULARY_KEYS: Final = frozenset({"outcome"})
+
+
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _vocabulary_fields(model: type[BaseModel] | None) -> frozenset[str]:
+    """The keys of `_VOCABULARY_KEYS` that `model` declares as a Literal or an Enum."""
+    if model is None:
+        return frozenset()
+    return frozenset(
+        key
+        for name, info in model.model_fields.items()
+        if is_vocabulary(info.annotation)
+        for key in _field_keys(info, name)
+        if key in _VOCABULARY_KEYS
+    )
+
+
 def _field_keys(info: FieldInfo, name: str) -> tuple[str, ...]:
     """The keys a field of an input model is read under: its name and each alias."""
     return (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
@@ -787,20 +809,16 @@ def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
 
 @functools.cache  # by the model class: its fields are fixed once it is defined
 def _ledger_withheld(model: type[BaseModel]) -> tuple[tuple[str, LedgerWithheld], ...]:
-    """Each key of a field of `model` marked `LedgerWithheld`, with its mark."""
-    return tuple(
+    """Each key of a field of `model` marked `LedgerWithheld`, with its mark, a mark
+    withheld `along` another field after every other."""
+    marked = [
         (key, mark)
         for name, info in model.model_fields.items()
         for mark in info.metadata
         if isinstance(mark, LedgerWithheld)
         for key in _field_keys(info, name)
-    )
-
-
-# not a setting: the characters of a marked field's text its mark reads on the event loop
-# (a detector pass is about 0.6 ms a thousand characters, run at the gate and at the row);
-# a longer text is withheld unread
-WITHHELD_READ_CHARS = 16 * 1024
+    ]
+    return tuple(sorted(marked, key=lambda pair: bool(pair[1].along)))
 
 
 def _withholds(mark: LedgerWithheld, value: Any, text: str, call: dict[Any, Any]) -> bool:
@@ -818,21 +836,38 @@ def _withholds(mark: LedgerWithheld, value: Any, text: str, call: dict[Any, Any]
 def _withheld(sent: dict[Any, Any], model: type[BaseModel]) -> dict[Any, int]:
     """The keys of `sent` whose field `model` marks `LedgerWithheld` and whose mark
     withholds the value sent there, each with the length of that value's canonical form.
-    A null holds no text and stays."""
+    A null holds no text and stays. A mark `along` another field withholds with it."""
     out: dict[Any, int] = {}
     for key, mark in _ledger_withheld(model):
-        if sent.get(key) is not None and key not in out:
-            text = _canonical(sent[key])
-            if _withholds(mark, sent[key], text, sent):
-                out[key] = len(text)
+        if sent.get(key) is None or key in out:
+            continue
+        text = _canonical(sent[key])
+        held = mark.along in out if mark.along else _withholds(mark, sent[key], text, sent)
+        if held:
+            out[key] = len(text)
     return out
+
+
+# A request field named for a SHA-256 (`if_match_sha256`, `approved_sha256`, a suite
+# result's `content_sha256`) holds a hash the server answered of a stored text, which a
+# reader who guesses the text computes too: the map and the digest leave it out, under
+# any op and whether the op declares it or not.
+_HASH_SUFFIX = "sha256"
+
+
+def _names_a_hash(key: Any) -> bool:
+    return isinstance(key, str) and key.endswith(_HASH_SUFFIX)
 
 
 def _read(
     raw: dict[Any, Any], model: type[BaseModel] | None
 ) -> tuple[dict[Any, Any], dict[Any, int]]:
     """`read_args(raw, model)`, and the keys it withheld by their mark (`_withheld`)."""
-    sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
+    sent: dict[Any, Any] = {
+        key: value
+        for key, value in without_credentials(model, raw, keep=_ANY_OP_KEYS).items()
+        if not _names_a_hash(key)
+    }
     if model is None:
         return sent, {}
     known = _declared(model)
@@ -873,6 +908,7 @@ def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, A
     - each field it marks `LedgerWithheld` whose mark withholds the text sent there
       (`_withheld`): a secret's screen or tier would keep that text from a reader the row
       has, so the row keeps only its length (`project_args`);
+    - every argument named for a SHA-256 (`_names_a_hash`), whatever `model` carries;
     - every argument `model` does not declare, when it carries a credential or marks a
       field `LEDGER_HIDDEN`, since a value sent under another name than its field's lands
       there; and, whatever `model` carries, an undeclared argument whose name marks a
@@ -968,9 +1004,11 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
                 rendered = _links_arg(value)
             elif key == "expand":  # a search's links request, under `links`
                 rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
-            elif key in IDENTIFIER_KEYS:
+            elif key in IDENTIFIER_KEYS and (
+                key not in _VOCABULARY_KEYS or key in _vocabulary_fields(model)
+            ):
                 rendered = _identifier_of(key, value)
-            elif key in TEXT_KEYS:
+            elif key in TEXT_KEYS or key in _VOCABULARY_KEYS:
                 rendered = _text(value)
             elif key in COUNTED_KEYS:
                 rendered = str(len(value)) if isinstance(value, (list, tuple)) else None
@@ -1743,6 +1781,16 @@ def _found_rows(
     return sum(1 for row in rows if isinstance(row, dict) and find(row))
 
 
+def _fetched_hash_column(result: dict[str, Any]) -> dict[str, str]:
+    """`skill.get`'s `out_content_sha256`, the hash of the revision it served, which its
+    fetch census reads (`identity/store/skill_fetches.py`). No other row keeps an answer's
+    `content_sha256`: on the row of a `memory.get` or a write it would hand a viewer the
+    hash of a value they may not read, which `policy.check` compares with a guess
+    (`args_equal`)."""
+    sha = result.get("content_sha256")
+    return {RESULT_PREFIX + "content_sha256": _clip(sha)} if isinstance(sha, str) and sha else {}
+
+
 def project_result(
     result: Any,
     *,
@@ -1756,7 +1804,8 @@ def project_result(
     (`::response{eventResource: resource}`); a rule like "permit the delete
     only if a prior get returned this memory" needs the get's `memory_id` on
     the event, not just its arguments. Only identifiers are kept (no text
-    digests: outputs are read back through the memory plane, not the trace);
+    digests: outputs are read back through the memory plane, not the trace),
+    and `content_sha256` only for `skill.get` (`_fetched_hash_column`);
     a pydantic model is dumped first. Never raises, always bounded.
 
     `names` False keeps, of the identifier fields, the keys of `UNPLACED_ROW_KEYS`
@@ -1788,6 +1837,8 @@ def project_result(
             out.update(_folded_column(op_name, result))
         if op_name == "search.query":
             out.update(_catalog_column(result))
+        if op_name == "skill.get" and names:
+            out.update(_fetched_hash_column(result))
         if op_name == "knowledge.get":
             out.update(_deferred_column(result))
             out.update(_fresh_column(result))
@@ -1881,7 +1932,6 @@ __all__ = [
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",
     "WITHHELD_KEY",
-    "WITHHELD_READ_CHARS",
     "bounded_error",
     "coverage_columns",
     "declared_args",

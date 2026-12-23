@@ -120,28 +120,40 @@ LEDGER_HIDDEN = _LedgerHidden()
 class LedgerWithheld:
     """An input field whose text the op stores behind the secret screen or the `high`
     sensitivity tier, or refuses when it reads as a secret: a document's text, a memory's
-    value, a conversation turn. The screen keys what it removes, and a `high` value is read
-    by key with an audit row per read, so neither is a dictionary oracle; an unkeyed digest
-    of the text as sent would be one, to every reader of the ledger row and to a viewer's
-    `policy.check`, which compares the digest of any text it is sent. When `when(value,
-    call)` holds for the field's value and the call's arguments, the row's `args` and their
-    digest (`_sha256`) are built without the field, and the row keeps only its length
-    (`server.observability.event_args.read_args`). `when` is a pure function of the call,
+    value, a conversation turn. An unkeyed digest of the text as sent lets every reader of
+    the ledger row test guesses of the text offline, and a viewer's `policy.check`, which
+    compares the digest of any text it is sent with the stored rows, online: ten thousand
+    PINs is a loop. When `when(value, call)` holds for the field's value and the call's
+    arguments, the row's `args` and their digest (`_sha256`) are built without the field,
+    and the row keeps only its length (`server.observability.event_args.read_args`). An
+    audit row built from the input keeps no hash of the field, only lengths, whatever was
+    sent (`server.observability.audit.input_subject`). `when` is a pure function of the call,
     so the policy gate, a `policy.check` dry run and the stored row agree; where the call
     cannot tell what the store withholds (a document's screen, which reads the source's
-    settings; a revision, whose tier carries over from the stored row), it always holds.
-    Written `Annotated[T, mark]` on a field of the input model itself, as `LEDGER_HIDDEN`
-    is."""
+    settings; a revision, whose tier carries over from the stored row; a record, whose tier
+    reads a statement the server composes), it always holds. `along`: the key of another
+    marked field, which this one is withheld with and only with, as a write's `relations`
+    state facts of its `value`; `when` is not asked. Written `Annotated[T, mark]` on a
+    field of the input model itself, as `LEDGER_HIDDEN` is."""
 
     when: Callable[[Any, Mapping[Any, Any]], bool]
+    along: str = ""
 
 
 def _always(value: Any, call: Mapping[Any, Any]) -> bool:
     return True
 
 
+# not a setting: the characters of a marked text a mark's check reads, at the ledger row
+# and, with a policy on, at the gate, both on the event loop. A check reads a 4 KiB turn in
+# about 2 ms as prose and 9 ms as escaped JSON, the worst shape (16 KiB: 7 and 34 ms). A
+# longer text is withheld unread.
+WITHHELD_READ_CHARS = 4 * 1024
+
 # The mark of a field the ledger row keeps only the length of, whatever it holds.
 LEDGER_WITHHELD = LedgerWithheld(_always)
+# The mark of a write's facts of its value (`relations`), withheld with the value.
+WITHHELD_WITH_VALUE = LedgerWithheld(_always, along="value")
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse

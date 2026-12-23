@@ -32,7 +32,7 @@ from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
@@ -47,19 +47,19 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).
-    category: str = Field(min_length=1, max_length=120)
+    category: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=120)
     # The situation that needed deciding; `decision.precedents` matches a query against
     # the decision's statement, which opens with the scenario.
-    scenario: str = Field(min_length=1, max_length=2000)
+    scenario: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2000)
     # Why this outcome was chosen.
-    reasoning: str = Field(min_length=1, max_length=4000)
+    reasoning: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=4000)
     # What was decided.
-    outcome: str = Field(min_length=1, max_length=1000)
+    outcome: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=1000)
     # What was considered and not chosen — the field every "why not X"
     # question needs and most decision logs omit. The record keeps each one up to 300
     # characters, a longer one cut at a space (or between two CJK characters) and ending
     # in "…".
-    alternatives: list[str] = Field(default_factory=list, max_length=10)
+    alternatives: Annotated[list[str], LEDGER_WITHHELD] = Field(default_factory=list, max_length=10)
     # The decider's confidence, 0-1; 0 records none (the memory row and edges then
     # carry 1.0).
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -263,7 +263,7 @@ class DecisionOutcomeInput(PerItemInput, AudienceInput):
     # writer has no live decision row under the key.
     memory_key: str = Field(min_length=1)
     # What actually happened, stored on the decision record.
-    realized_outcome: str = Field(min_length=1, max_length=2000)
+    realized_outcome: Annotated[str, LEDGER_WITHHELD] = Field(min_length=1, max_length=2000)
     # None keeps the record's verdict; True/False sets it and credits (or marks) the
     # deciding run's memories.
     success: bool | None = None
@@ -318,7 +318,7 @@ class DecisionReviewInput(BaseModel):
     # ignored for withdraw.
     if_match_sha256: str = ""
     # correct only (refused with another action: fields): the fields you changed.
-    fields: CorrectFields | None = None
+    fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None
     # reject only (refused with another action: reason): why it is wrong (at most 500
     # characters), shown to writers of the namespace.
     reason: str = Field(default="", max_length=MAX_REASON_CHARS)

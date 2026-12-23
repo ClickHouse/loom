@@ -74,6 +74,7 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
@@ -1052,11 +1053,12 @@ async def _record_revision(
         namespace=memory_row["namespace"],
         # The caller, as memory.set's row names it; never the earlier writer.
         actor=app_provenance.writer_actor() or "-",
-        # Hashes and ids, never the value; the verdict the write was checked with.
+        # Ids, the hash unless the row is `high`, never the value; the verdict the write
+        # was checked with.
         subject={
             "memory_key": memory_row["memory_key"],
             "memory_id": str(memory_row["memory_id"]),
-            "content_sha256": memory_row["content_sha256"],
+            **receipt_hash(memory_row),
             "source_class": memory_row["source_class"],
             "version": memory_row["version"],
             "verdict": verdict,

@@ -1155,7 +1155,8 @@ The four operations are not MCP tools of the default listings; call them by name
 ## The audit log
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
-(key, id, content hash, actor, source class, verdict; never the value). Hourly
+(key, id, content hash, actor, source class, verdict; never the value, and no content
+hash of a `high` row). Hourly
 checkpoints chain the log. See [audit](../observability/audit.md).
 
 ## Limits

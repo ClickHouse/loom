@@ -56,6 +56,7 @@ from server.memory.domain.request_repo import (
     current_request_lineage,
     current_request_repo,
 )
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -603,12 +604,13 @@ async def _audit_set_receipt(
     *,
     ch: Any,
     memory_id: str,
-    content_sha256: str,
+    content_hash: dict[str, str],
     source_class: str,
     verdict: str,
     actor: str,
 ) -> None:
-    """A committed point write's hash-only receipt, never its value."""
+    """A committed point write's receipt, never its value, and of a `high` one no hash
+    (`sensitivity.receipt_hash`)."""
     from server.observability import audit as _audit_mod
 
     # Native commits already own a durable revision receipt and its delivery debt.
@@ -624,7 +626,7 @@ async def _audit_set_receipt(
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": memory_id,
-                "content_sha256": content_sha256,
+                **content_hash,
                 "source_class": source_class,
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
@@ -679,7 +681,7 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
             w.input,
             ch=ch,
             memory_id=w.memory_id,
-            content_sha256=w.new_sha,
+            content_hash=receipt_hash({**w.memory_row, "content_sha256": w.new_sha}),
             source_class=w.source_class,
             verdict=verdict,
             actor=w.writer_actor or "-",
