@@ -141,8 +141,8 @@ _CONSENTS_SINCE: Final = 335
 _CONSENT_KINDS_SINCE: Final = 351
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
-# schemas/migrations/353_repo_audience.sql, which creates the repository audience table.
-_REPO_AUDIENCE_SINCE: Final = 353
+# schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
+_REPO_AUDIENCE_SINCE: Final = 354
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
