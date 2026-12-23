@@ -423,7 +423,7 @@ holds no email.
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `speaker.suppress`       | Writes one suppression entry per namespace (`entry_id` from the erasure id and the namespace, so a resume writes the same one), then waits for every sync turn that read the entries before they existed: it reads each source's turn lease holder and waits until that holder's turn ends, for at most the longest sync pass plus the lease's TTL.                                                                                                                                                                                                                                                                                 |
 | `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure. The cached answers of those namespaces go with them. A key the purge does not confirm within its wait leaves the step to run again over the recorded keys.                                                                                                                                                                                                                                                                       |
-| `speaker.derived`        | Judges each derived document, memory and shadow row the preview recorded against the person's words in its erased sources, records the decision, then erases the rows that quote the person with every version and scrubs the kept rows' earlier versions that do ([derived rows](#derived-rows)).                                                                                                                                                                                                                                                                                                                                  |
+| `speaker.derived`        | Judges each derived document, memory and shadow row the preview recorded against the person's words in its erased sources, records the decision, then erases the rows that quote the person with every version and scrubs the kept rows' earlier versions that do ([derived rows](#derived-rows)). The cached answers of each namespace where it erased or scrubbed a row go with them.                                                                                                                                                                                                                                             |
 | `speaker.rewrite`        | Rewrites each found document's head without the person's turns, participants and the titles that name them, through the knowledge write funnel (`handle_knowledge_upsert` with no expected revision, refused when the document was written since the version read); removes deleted documents for good; retitles the `document` exclusion rule notes that name them.                                                                                                                                                                                                                                                                |
 | `speaker.receipts`       | Deletes the read receipts in both stores and scrubs the ledger rows that name the person as the person read for or the audience by an identifier that is no Loom user id and name no Loom user id in any role, and deletes the person's hourly spend rollup rows: in the scope's namespaces and every mirror they have had ([read receipts](read-receipts.md#erasure)). Its spellings are the person's `unmapped:<id>` values and addresses found in those rows, less each address that names a Loom principal; a check that cannot be read fails the step before any statement. It records nothing: each run reads the rows again. |
 | `speaker.purge_versions` | Purges every version below each rewritten head, and every version of each removed document (`purge_documents`, `purge_cause` `erasure`). A head's `knowledge.document.purged` row adds `older_versions: true`, since the document stays; a removed document's row does not.                                                                                                                                                                                                                                                                                                                                                         |
@@ -516,9 +516,10 @@ newest call, no content ([read receipts](read-receipts.md#a-person-erasure)).
 mark `pg_steps` once their last Postgres write has committed. A replay after a
 ClickHouse restore runs all six steps again; after a Postgres restore, those four less
 the ones the restored copy marks. A replay purges exactly the recorded decision keys (a
-recompute cannot see purged rows), applies the recorded derived decisions without
-judging again, re-reads each recorded head and rewrites it if it holds the person again, and
-purges below each recorded head.
+recompute cannot see purged rows), applies the recorded derived decisions, judging
+again only a row whose stored head is no longer the one judged (a write since, or a
+restore that brought back another head), re-reads each recorded head and rewrites it if
+it holds the person again, and purges below each recorded head.
 
 ## Derived rows
 
@@ -591,7 +592,10 @@ the judged text), is not tombstoned again. The version that ended the head is re
 and every version up to it is redacted. A document is removed only while its head is
 still that revision. A row a write superseded since is judged again as stored now,
 against the same sources, and the new decision is recorded before any write; one still
-being rewritten after three judgements in a run waits for the next run.
+being rewritten after three judgements in a run waits for the next run, which the run
+asks for once it has applied the rest of the record. The cached answers of each
+namespace where the step erased or scrubbed a row are dropped, as `speaker.decisions`
+drops those of the decisions it purges.
 
 A memory's `derived_from` edges stay: they hold the two addresses, not the person's words.
 An erased memory costs one history lookup per version and one redaction per distinct text
@@ -807,8 +811,9 @@ A derived document under a hold waits on a row of its own scope type, its revisi
 erasure erases it, `speaker_derived_scrub` with the revisions to delete when it keeps
 it. At the release the runners (`speaker_derived.release_erase`, `.release_scrub`) erase
 the document whole while its head is still the judged revision, or purge those
-revisions. One a writer revised during the hold loses only the revisions up to the
-judged one, since the release cannot judge the newer text, and its row is marked `kept`.
+revisions, and drop the namespace's cached answers. One a writer revised during the
+hold loses only the revisions up to the judged one, since the release cannot judge the
+newer text, and its row is marked `kept`.
 These rows count in no `held_skipped` or `waiting_on_holds` figure of the receipt; the
 hold's own view lists them among the erasures waiting on it, and its release's dry run
 counts them, since the release runs them. The receipt counts a released document in

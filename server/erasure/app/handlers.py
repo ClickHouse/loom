@@ -903,11 +903,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         purge=not may_have_tombstoned(row, completed=row["status"] == "completed"),
         reference=str(row.get("reference") or ""),
     )
-    if str(row["scope_type"]) == "speaker":
-        counts = _detail_counts(str(row.get("detail") or ""))
+    speaker = str(row["scope_type"]) == "speaker"
+    counts = _detail_counts(str(row.get("detail") or "")) if speaker else {}
+    if speaker:
         _set_speaker_counts(out, counts)
-        if speaker_derived.ran(row.get("steps_completed") or ()):
-            await _set_derived_fields(out, str(row["org"]), counts)
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -919,6 +918,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     # name no mirror or code store, and are no part of the receipt.
     if row.get("mirror_marked") and not authz.is_platform_admin(auth):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
+    # After the withheld answer, as `erasure.list` withholds them: a mirror receipt names
+    # no derived row and no held document.
+    if speaker and speaker_derived.ran(row.get("steps_completed") or ()):
+        await _set_derived_fields(out, str(row["org"]), counts)
     fields = (
         await _hold_fields(
             "erasure.status",

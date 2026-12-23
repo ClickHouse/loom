@@ -8,12 +8,17 @@ receipt carries in the same bytes. The confirmation erases the page and the memo
 every version, scrubs the earlier version of the kept memory, leaves the row outside its
 reach, and `erasure.list` answers the same counts as the receipt. A page on legal hold is
 named and left until the release, counted erased only after it, and a kept page under the
-same hold is neither named nor counted.
+same hold is neither named nor counted. An org admin holding only a viewer grant on two
+collections previews the person across the org: the memory of the collection holding one
+of her meetings is listed, the one of a collection holding no meeting (so not searched)
+is counted, never listed nor counted outside the reach, and the confirmation erases both.
 
 A defect these fail on: a value read as its stored JSON (its escapes never match the
 person's words), a kept memory's quoting version left, a row outside the reach erased or
 not counted, a held page erased before its release, counted before it or left after it,
-a fixed line that differs between preview and receipt, or a list row without the counts.
+a fixed line that differs between preview and receipt, a list row without the counts, or
+a viewer-only collection's row hidden from a preview that searched it, listed from one
+that did not, counted outside the reach or left.
 
 CI runs the file under either memory authority (the ClickHouse parts and
 `integration-postgres`). The release leg runs in this process (`hold_waits.run_released`),
@@ -34,7 +39,7 @@ from server.erasure.domain.scope_sentences import DERIVED_LINE, HELD_SENTENCE
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
 
@@ -60,7 +65,7 @@ _VERSIONS = (
 )
 _EDGES = (
     "SELECT count() FROM loom.operator_edges FINAL"
-    " WHERE org = {org:String} AND relation = 'derived_from' AND to_key = {uri:String}"
+    " WHERE org = {org:String} AND relation = 'derived_from' AND to_key IN {uris:Array(String)}"
     " AND tombstoned_at IS NULL"
 )
 
@@ -113,11 +118,41 @@ def _page(url: str, token: str, org: str, ns: str, uri: str, text: str, built: A
     _post(url, token, "knowledge.add", {**body, "title": "Export plan", "derived_from": built})
 
 
+def _remember(url: str, token: str, org: str, ns: str, key: str, built: str, *values: str) -> None:
+    """The memory `key` in `ns`, set to each of `values` in turn, built from `built`."""
+    identity = {"org": org, "namespace": ns}
+    for value in values:
+        body = {**identity, "agent": AGENT, "memory_key": key, "value": value}
+        wrote = _post(url, token, "memory.set", body)
+        assert not wrote.get("merged_into_key") and not wrote.get("duplicate_of"), wrote
+    link = {**identity, "from_key": key, "to_key": built, "relation": "derived_from"}
+    _post(url, token, "memory.link", link)
+
+
+def _seeded(ch: Any, org: str, keys: list[str], built: list[str], versions: int) -> None:
+    """Wait until ClickHouse holds `versions` versions of `keys` and the edge of each key
+    to one of `built`: under the Postgres authority a preview reads the rows once
+    ClickHouse holds them."""
+
+    def held() -> bool:
+        stored = ch.query(_VERSIONS, parameters={"org": org, "keys": keys})
+        edges = ch.query(_EDGES, parameters={"org": org, "uris": built})
+        return bool(stored.result_rows[0][0] >= versions and edges.result_rows[0][0] >= len(keys))
+
+    wait_until(held, description="the derived memories' versions and edges in ClickHouse")
+
+
+def _memory_found(url: str, token: str, org: str, ns: str, key: str) -> bool:
+    body = {"org": org, "namespace": ns, "agent": AGENT, "memory_key": key}
+    return bool(_post(url, token, "memory.get", body)["found"])
+
+
 def _preview_and_erase(
-    url: str, token: str, org: str, ns: str
+    url: str, token: str, org: str, namespaces: list[str]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Ana's preview in `ns` and the status at the end of the erasure requested from it."""
-    request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
+    """Ana's preview in `namespaces` and the status at the end of the erasure requested
+    from it."""
+    request = {"org": org, "namespaces": namespaces, "identifiers": {"emails": [EMAIL]}}
     answer = _post(url, token, "erasure.speaker_preview", request)
     body = speaker_request_from_preview(
         {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-3"
@@ -143,29 +178,15 @@ def test_derived_rows_quoting_the_person_are_erased_or_scrubbed_and_counted(
     built = _built_from(url, admin, org, ns, planning)
     _page(url, admin, org, ns, PAGE, f"From the planning call: {SHIP}", built)
 
-    def remember(namespace: str, key: str, *values: str) -> None:
-        identity = {"org": org, "namespace": namespace}
-        for value in values:
-            body = {**identity, "agent": AGENT, "memory_key": key, "value": value}
-            wrote = _post(url, writer, "memory.set", body)
-            assert not wrote.get("merged_into_key") and not wrote.get("duplicate_of"), wrote
-        link = {**identity, "from_key": key, "to_key": planning, "relation": "derived_from"}
-        _post(url, writer, "memory.link", link)
-
-    remember(ns, "notes/export", f"Del acta: {ACCENTED}")
-    remember(ns, "notes/demo", f"Export date from the call: {SHIP}", MOVED)
-    remember(other, "notes/copied", f"Copied from the call: {SHIP}")
+    _remember(url, writer, org, ns, "notes/export", planning, f"Del acta: {ACCENTED}")
+    _remember(
+        url, writer, org, ns, "notes/demo", planning, f"Export date from the call: {SHIP}", MOVED
+    )
+    _remember(url, writer, org, other, "notes/copied", planning, f"Copied from the call: {SHIP}")
     keys = ["notes/export", "notes/demo", "notes/copied"]
+    _seeded(ch_client, org, keys, [planning], versions=4)
 
-    def seeded() -> bool:
-        versions = ch_client.query(_VERSIONS, parameters={"org": org, "keys": keys})
-        edges = ch_client.query(_EDGES, parameters={"org": org, "uri": planning})
-        return versions.result_rows[0][0] >= 4 and edges.result_rows[0][0] >= 3
-
-    # Under the Postgres authority a preview reads the rows once ClickHouse holds them.
-    wait_until(seeded, description="the derived memories' versions and edges in ClickHouse")
-
-    answer, status = _preview_and_erase(url, admin, org, ns)
+    answer, status = _preview_and_erase(url, admin, org, [ns])
     [block] = answer["namespaces"]
     listed = {(r["kind"], r["key"]): r for r in block["derived_rows"]}
     # The kept memory quotes nobody now, so it is not listed; the copied one is counted.
@@ -232,7 +253,7 @@ def test_a_held_derived_page_is_erased_and_counted_only_after_its_release(
     )
     hold_id = placed["hold"]["hold_id"]
 
-    _answer, status = _preview_and_erase(url, admin, org, ns)
+    _answer, status = _preview_and_erase(url, admin, org, [ns])
     # Named, not counted: the hold keeps the page whole until its release.
     assert status["held_derived"] == [{"namespace": ns, "source_uri": PAGE}], status
     assert status["derived_erased"] == NONE and status["derived_scrubbed"] == NONE, status
@@ -263,3 +284,52 @@ def test_a_held_derived_page_is_erased_and_counted_only_after_its_release(
     assert after["derived_erased"] == {**NONE, "document": 1}, after
     assert after["derived_scrubbed"] == NONE and after["held_derived"] == [], after
     assert after["residue_count"] == 0 and after["held_sentence"] == HELD_SENTENCE
+
+
+def test_a_viewer_only_collections_rows_are_listed_where_searched_and_counted_where_not(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """An org admin whose only grant on two collections is a viewer's previews Ana across
+    the org. The preview searches the collection holding one of her meetings and lists the
+    memory built from it there; it does not search the one holding no meeting, and counts
+    that one's memory, built from a meeting elsewhere, in `derived_more`, never outside
+    the reach. The confirmation erases both."""
+    url = control_plane_url
+    org, tag = unique_org("speaker-derived-col"), uuid.uuid4().hex[:8]
+    ns, viewed, unsearched = f"eng-{tag}", f"col-calls-{tag}", f"col-notes-{tag}"
+    reader = "ada@example.com"
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns, viewed, unsearched],
+        roles=["admin"],
+        subject="dana@example.com",
+        is_service_account=False,
+    )
+    for name in (viewed, unsearched):
+        _post(url, owner, "collection.create", {"org": org, "namespace": name})
+        grant = {"org": org, "namespace": name, "subject": reader, "role": "viewer"}
+        _post(url, owner, "grants.create", grant)
+    acl_change_adopted()
+    lines = [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)]
+    planning, call = _transcript(org, ns, lines), _transcript(org, viewed, lines)
+    _remember(url, owner, org, viewed, "notes/call", call, f"From the call: {SHIP}")
+    _remember(url, owner, org, unsearched, "notes/plan", planning, f"From planning: {SHIP}")
+    _seeded(ch_client, org, ["notes/call", "notes/plan"], [call, planning], versions=2)
+    admin = mint_test_token(
+        org=org, roles=["org_admin", "admin"], subject=reader, is_service_account=False
+    )
+
+    answer, status = _preview_and_erase(url, admin, org, ["*"])
+    blocks = {b["namespace"]: b for b in answer["namespaces"]}
+    # The collection holding no meeting is not searched.
+    assert set(blocks) == {ns, viewed}, sorted(blocks)
+    listed = [
+        (r["kind"], r["namespace"], r["key"]) for b in blocks.values() for r in b["derived_rows"]
+    ]
+    assert listed == [("memory", viewed, "notes/call")], listed
+    assert (blocks[ns]["derived_more"], blocks[viewed]["derived_more"]) == (1, 0)
+    assert [b["derived_outside_scope"] for b in blocks.values()] == [0, 0]
+    assert status["derived_erased"] == {**NONE, "memory": 2}, status
+    assert status["derived_outside_scope"] == 0, status
+    assert not _memory_found(url, owner, org, viewed, "notes/call")
+    assert not _memory_found(url, owner, org, unsearched, "notes/plan")

@@ -1,8 +1,8 @@
 """The derived rows of a person erasure in memory, over `speaker_world`: documents built
 from the person's items with their stored revisions, memory and shadow rows with their
 versions (each value stored as `memory.set` stores it, its JSON, a tombstone carrying the
-value it deleted), the preview record's derived rows and runs, and every erase, scrub and
-wait a step makes. `DerivedWorld.install` puts it in place of the stores
+value it deleted), the preview record's derived rows and runs, and every erase, scrub,
+wait and cache drop a step makes. `DerivedWorld.install` puts it in place of the stores
 `speaker_derived` reads and writes.
 """
 
@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.core.naming import is_shadow
-from server.erasure.app import hold_waits
+from server.erasure.app import hold_waits, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.store import derived_rows, speaker_items
 from server.erasure.store import hold_waits as waits_store
@@ -81,6 +81,7 @@ class DerivedWorld:
     calls: list[str] = field(default_factory=list)
     waits: list[dict[str, Any]] = field(default_factory=list)
     wait_rows: list[dict[str, Any]] = field(default_factory=list)
+    dropped: list[set[str]] = field(default_factory=list)  # each cache drop's namespaces
 
     def page(
         self,
@@ -192,11 +193,13 @@ class DerivedWorld:
                 "purge_revisions:"
                 + ",".join(f"{u}@{list(r)}" for u, r in sorted(revisions.items()))
             )
+            pairs = []
             for u, rs in revisions.items():
                 for r in rs:
-                    if r < d.pages[(ns, u)].head:
-                        d.pages[(ns, u)].revisions.pop(r, None)
-            return RevisionPlan()
+                    if r < d.pages[(ns, u)].head and r in d.pages[(ns, u)].revisions:
+                        del d.pages[(ns, u)].revisions[r]
+                        pairs.append((u, r))
+            return RevisionPlan(pairs=sorted(pairs))
 
         async def revision_residue(org: str, ns: str, plan: RevisionPlan) -> dict[str, int]:
             n = sum(
@@ -375,6 +378,10 @@ class DerivedWorld:
                 for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 
+        async def drop_caches(org: str, namespaces: Any) -> None:
+            d.calls.append("drop_caches")
+            d.dropped.append(set(namespaces))
+
         async def admin_namespaces(org: str, namespaces: Sequence[str]) -> set[str]:
             return {ns for ns in namespaces if ns != "restricted"}
 
@@ -401,6 +408,7 @@ class DerivedWorld:
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
         monkeypatch.setattr(hold_waits, "admin_namespaces", admin_namespaces)
         monkeypatch.setattr(waits_store, "derived_waits", derived_waits)
+        monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
         return d
 
 
