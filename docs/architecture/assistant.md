@@ -1014,28 +1014,30 @@ which they do not grant (`_DERIVED` in `server/insights/domain/analysis.py`):
 `returned_items` reads what the ledger records of the answer (`event_args.project_result`),
 first match wins:
 
-1. `out_served_n`, the items the reply carried, an abstaining search's evidence included:
-   of a reply cut to its budget, or a page that continues one, only the items it holds any
-   of (`reply_budget.Fitted.carried`), so an item clipped across pages counts on each page
-   that carries part of it, and of an MCP `code.search` only the places it lists. The
-   ledger writes it for the list reads `event_args.SERVED_LISTS` names: the ops
-   `ASSISTANT_FOUND_FIELD` names, such as `memory.list` and `code.search`, each counting its
-   finds (a `code.symbol` answer of candidates or `absent` verdicts alone reads 0);
-   `memory.search`, the hits of the namespaces a `taken_up` search reads included;
-   `knowledge.search`, its live sources' hits included; a `knowledge.get` of several
-   documents (those found); `namespace.worklist`, the rows it lists (`items` and
-   `entries`, so a call that names no kind or asks `count_only` reads 0, whatever waits);
-   `namespace.validate` and `namespace.audit`, the findings that flagged a row (`count`
-   above 0, so a clean report reads 0); `namespace.taxonomy`, its tags and entities; and
-   `search.query`, every record list of its sections: the memory, knowledge,
-   conversations, profile and catalogue hits, the tracker's records with its closest and
-   nearest ones, and the live sources' hits and rows. `namespace.summary` answers counts
-   and records none. Every other list of those answers, and of the sections a counted list
-   is in, is named with its reason in `event_args.UNSERVED_LISTS`, such as the namespaces a
-   search read, a section's table form, a worklist's per-kind totals or the tracker's
-   signals, and a unit test holds the two maps to the lists the answers' models declare.
-   Which rows of a list are finds is keyed by op and list (`event_args.SERVED_FINDS`); the
-   support label's `out_hits` keeps its own rules (`event_args.HIT_FINDS`).
+1. `out_served_n`, the items the reply carried, an abstaining search's evidence included: of
+   a reply cut to its budget, or a page that continues one, only the items it holds any of
+   (`reply_budget.Fitted.carried`), so an item clipped across pages counts on each page that
+   carries part of it; of an MCP `code.search` only the places it lists; and of an assistant
+   connection's `namespace.worklist` only the rows the tool result bound keeps
+   (`lean_results.fit_worklist`). The ledger writes it for the list reads
+   `event_args.SERVED_LISTS` names: the ops `ASSISTANT_FOUND_FIELD` names, such as
+   `memory.list` and `code.search`, each counting its finds (a `code.symbol` answer of
+   candidates or `absent` verdicts alone reads 0); `memory.search`, the hits of the
+   namespaces a `taken_up` search reads included; `knowledge.search`, its live sources' hits
+   included; a `knowledge.get` of several documents (those found); `namespace.worklist`, the
+   rows it lists (`items` and `entries`, so a call that names no kind or asks `count_only`
+   reads 0, whatever waits); `namespace.validate` and `namespace.audit`, the findings that
+   flagged a row (`count` above 0, so a clean report reads 0); `namespace.taxonomy`, its
+   tags and entities; and `search.query`, every record list of its sections: the memory,
+   knowledge, conversations, profile and catalogue hits, the tracker's records with its
+   closest and nearest ones, and the live sources' hits and rows. `namespace.summary`
+   answers counts and records none. Every other list of those answers, and of the sections a
+   counted list is in, is named with its reason in `event_args.UNSERVED_LISTS`, such as the
+   namespaces a search read, a section's table form, a worklist's per-kind totals or the
+   tracker's signals, and a unit test holds the two maps to the lists the answers' models
+   declare. Which rows of a list are finds is keyed by op and list
+   (`event_args.SERVED_FINDS`); the support label's `out_hits` keeps its own rules
+   (`event_args.HIT_FINDS`).
 2. `out_found_n`, a bulk read's found keys.
 3. `out_found`, 1 or 0 for a read of one item.
 

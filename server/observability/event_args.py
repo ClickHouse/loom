@@ -1411,6 +1411,7 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
     "knowledge.get": ("items",),
     "namespace.worklist": ("items", "entries"),
     "namespace.taxonomy": ("tags", "entities"),
+    # A summary answers counts: its row records none.
     "namespace.summary": (),
     "search.query": (
         "memory.results",
@@ -1434,9 +1435,9 @@ _COUNTS = "counts by a property, not the rows they count"
 _IDENTITY = "the names the namespace's identity widened or hides"
 _NAMED = "named by the one document a single read serves, not served"
 _OF_THE_HITS = "of the hits in `results`, not hits"
+_DEGRADED = "what the answer fell back on or left out"
 # The lists of a memory search's and of a knowledge search's answer beside their hits,
 # which a sectioned search's memory and knowledge sections hold too.
-_DEGRADED = "what the answer fell back on or left out"
 _MEMORY_SEARCH_NOTES = {
     "namespaces_searched": "the namespaces the search read",
     "namespaces_skipped": "the namespaces the search left unread",
@@ -1556,7 +1557,10 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "memory_types": _COUNTS,
         "communities": "the clusters of the entity graph",
     },
-    "namespace.summary": {"type_counts": _COUNTS, "top_entities": _COUNTS},
+    "namespace.summary": {
+        "type_counts": _COUNTS,
+        "top_entities": "each entity with its degree, which a summary ranks, not rows it read",
+    },
     "namespace.worklist": {
         "kinds": _COUNTS,
         "not_listed": "the kinds not read, each with why",
@@ -1619,16 +1623,19 @@ def _positive(value: Any) -> bool:
 
 # The rows of an op's list that are a find only when they say so, by (op, path): every
 # other row of a counted list is one. `out_hits` reads these.
-HIT_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
+_PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+}
+HIT_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
+    **_PRESENT,
     # A kind is a find when something of it waits.
     ("namespace.worklist", "kinds"): lambda row: _positive(row.get("total")),
 }
 # `out_served_n` reads these: a document of several only when the read found it, and a
 # report's finding only when it flagged a row, never a clean check.
 SERVED_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
-    **HIT_FINDS,
+    **_PRESENT,
     ("knowledge.get", "items"): lambda row: row.get("found") is True,
     ("namespace.validate", "findings"): lambda row: _positive(row.get("count")),
     ("namespace.audit", "findings"): lambda row: _positive(row.get("count")),

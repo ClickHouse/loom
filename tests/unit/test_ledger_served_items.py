@@ -146,6 +146,61 @@ async def test_a_cut_worklist_counts_the_rows_its_reply_carried(emitter: _Emitte
     assert row.args["out_hits"] == "2"
 
 
+async def _mcp_assistant_worklist(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, chars: int | None
+) -> tuple[dict[str, Any], AgentEvent]:
+    """A `namespace.worklist` of 40 rows on an assistant connection, answered by the
+    transport's success path, which cuts the rows to the tool result bound
+    (`lean_results.fit_worklist`) before the fit, then its success row, in the call's own
+    work bag; under a reply budget of `chars` when given."""
+    from server.observability.assistant_call import set_assistant_call
+    from server.settings import settings
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", 6_000)
+    items = [{"memory_key": f"k{i:02d}", "kind": "stale", "value": "v" * 200} for i in range(40)]
+    answer = {
+        "org": "acme",
+        "namespace": "team",
+        "kinds": [{"kind": "stale", "total": 40}],
+        "items": items,
+        "entries": [],
+        "served_recorded": False,
+    }
+    arguments = {"org": "acme", "namespace": "team", "kinds": ["stale"]}
+    op = OPERATIONS_BY_NAME["namespace.worklist"]
+    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+    call = mcp_call._AdmittedCall(
+        1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
+    )
+    budget = ReplyBudget(chars, "call") if chars is not None else ReplyBudget()
+    set_assistant_call(True)
+    try:
+        with request_work.bind(request_work.RequestWork()), bind_budget(budget):
+            reply = await mcp_outcome._success_response(call, answer, 0, (None, None), None)
+            mcp_outcome._emit_success(op, arguments, 0, "req-1", answer)
+    finally:
+        set_assistant_call(False)
+    return reply["result"]["structuredContent"], emitter.events[-1]
+
+
+async def test_an_assistant_worklist_counts_the_rows_its_reply_carries(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent, row = await _mcp_assistant_worklist(emitter, monkeypatch, None)
+    carried = len(sent["items"])
+    # The tool result bound dropped rows from the end; the row counts those sent.
+    assert 0 < carried < 40 and sent["kinds"][0]["truncated"] is True
+    assert row.args["out_served_n"] == str(carried)
+    # A reply budget under the bound cuts further, and the fit narrows what was noted.
+    sent, row = await _mcp_assistant_worklist(emitter, monkeypatch, 2_500)
+    assert "cut" in sent and 0 < len(sent["items"]) < carried
+    assert row.args["out_served_n"] == str(len(sent["items"]))
+
+
 async def test_the_items_a_cut_reply_carried_are_read_by_its_own_op_alone() -> None:
     op = OPERATIONS_BY_NAME["memory.list"]
     arguments = {"org": "acme", "namespace": "team", "agent": "a"}

@@ -201,7 +201,7 @@ _EVENT_COLUMNS = (
         "items the reply to a served read carried (hits, rows or finds; a bulk read's keys "
         "found; 1 or 0 for a read of one item); 0 when it was served and carried none; NULL "
         "when not recorded: failed or marked calls, write and admin ops, idempotent "
-        "replays, reads that record no count, rows of an older build",
+        "replays, reads that record no count, list reads an older build recorded",
     ),
     _c(
         "error_class",
