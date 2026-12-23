@@ -342,22 +342,27 @@ It runs and times each step:
    journal read only, its report written to `drill.json.reconcile.json`. It ends the
    copy's connected accounts and crawl sources on the drill deployment alone, and asks no
    provider to revoke a grant: production still serves on those grants;
-3. the build of every `hnsw` vector index whose build has not ended for its newest reset
-   (one the reconcile reset, or one restored mid-build), by the build passes run in the
-   command itself, until each is ready or failed or the recovery time is spent. Each vector
-   class builds at the same time as the other and waits its worker's interval after each
-   pass, as the two workers of a recovering deployment do, so the rebuild takes as long as
-   theirs would. An index whose build had failed or was held for that reset is left as it
-   was, since the reconcile did not reset it. So is one no worker would build: with every
+3. the build of every `hnsw` vector index, and every document `ivf` index, whose build has
+   not ended for its newest reset (one the reconcile reset, or one restored mid-build), by
+   the build passes run in the command itself, until each is ready or failed or the
+   recovery time is spent. An `ivf` index is clustered again in the documents' pass, after
+   its `hnsw` turns, and counts in the documents' rebuild. Each vector class builds at the
+   same time as the other and waits its worker's interval after each pass, as the two
+   workers of a recovering deployment do, so the rebuild takes as long as theirs would. An
+   index whose build had failed or was held for that reset is left as it was, since the
+   reconcile did not reset it. So is one no worker would build: with every
    index turned off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0`), or of an org that takes no
    work (suspended or being deleted). A pass that fails, or that notes a failure such as
    an unread memory budget, ends its vector class's rebuild, and the report names the step
    and the error type. Each statement of the build passes runs under its class timeout, as
    on a replica, not under the reconcile's longer one;
-4. the load of the graphs of each index ready for its newest reset, as a replica's first
-   search does, and a check that each still reads within the rescoring bound its build was
-   called ready under: a part whose graph files did not restore is scanned whole. An index
-   not reached within the recovery time is counted as not loaded;
+4. the load of the graphs of each `hnsw` index ready for its newest reset, as a replica's
+   first search does, and a check that each still reads within the rescoring bound its
+   build was called ready under: a part whose graph files did not restore is scanned whole.
+   An index not reached within the recovery time is counted as not loaded. Then a check
+   that each `ivf` index ready for its newest reset holds the centroids of the generation
+   it serves in `loom.vector_centroids`: one whose centroids did not restore is read as
+   one cluster, a scan of its whole copy;
 5. on a deployment with no Postgres authority, the erasure residue census of each erasure
    the reconcile ran again. Under the Postgres authority the reconcile runs no census, so
    the drill reads none: the restored ClickHouse sits beside a Postgres that holds what
@@ -369,20 +374,20 @@ It runs and times each step:
 
 The drill passes when the whole run fits the recovery time, the reconcile exits 0, the
 census finds no row, every index it built is ready again, every ready index kept its graphs
-and no step failed. Backups that do not restore fail it, with both reports written. Run it
-with production's `vector_index_memory_budget_bytes` and `vector_index_builds_in_flight`,
-so that it times the rebuild production would wait for: with the budget at 0 it builds no
-index, and fails when the restored builds show that production builds them. The report
-(`drill.json`, owner-only) holds each step's seconds, the rebuild per vector class with the
-count of indexes the reconcile reset and of those no worker would build, each index that is
-not ready with why (`scopes_not_ready`: `failed`, `not rebuilt`, `failed before the drill`,
-`held before the drill`, `switched off` or `org takes no work`), ids and the verdict with a
-reason for each failed condition; it never holds a value. The command exits 0 when the
-drill passed, 1 when it failed, and 2 when it refused to start, with no report: a path or a
-report path it refuses, no journal store or bucket client, a Postgres that a running
-deployment may hold, a drill ClickHouse the restore cannot reach, or a refusal of the
-restore (a database that holds a table, KeeperMap paths that a running deployment
-heartbeats on). Tear the drill deployment down afterwards.
+or its centroids and no step failed. Backups that do not restore fail it, with both reports
+written. Run it with production's `vector_index_memory_budget_bytes` and
+`vector_index_builds_in_flight`, so that it times the rebuild production would wait for:
+with the budget at 0 it builds no index, and fails when the restored builds show that
+production builds them. The report (`drill.json`, owner-only) holds each step's seconds,
+the rebuild per vector class with the count of indexes the reconcile reset and of those no
+worker would build, each index that is not ready with why (`scopes_not_ready`: `failed`,
+`not rebuilt`, `failed before the drill`, `held before the drill`, `switched off` or
+`org takes no work`), ids and the verdict with a reason for each failed condition; it never
+holds a value. The command exits 0 when the drill passed, 1 when it failed, and 2 when it
+refused to start, with no report: a path or a report path it refuses, no journal store or
+bucket client, a Postgres that a running deployment may hold, a drill ClickHouse the
+restore cannot reach, or a refusal of the restore (a database that holds a table, KeeperMap
+paths that a running deployment heartbeats on). Tear the drill deployment down afterwards.
 
 On production, record the report:
 

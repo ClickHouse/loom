@@ -56,24 +56,8 @@ class Written:
     uri: str  # the document's
 
 
-def _query(stack: ReplicaStack, i: int, sql: str, **parameters: Any) -> list[tuple[Any, ...]]:
-    client = stack.client(i)
-    try:
-        return [tuple(r) for r in client.query(sql, parameters=parameters).result_rows]
-    finally:
-        client.close()
-
-
-def _command(stack: ReplicaStack, i: int, sql: str, **parameters: Any) -> None:
-    client = stack.client(i)
-    try:
-        client.command(sql, parameters=parameters)
-    finally:
-        client.close()
-
-
 def _version(stack: ReplicaStack, i: int) -> str:
-    [(version,)] = _query(stack, i, "SELECT version()")
+    [(version,)] = stack.query(i, "SELECT version()")
     return str(version)
 
 
@@ -81,8 +65,7 @@ def _tables(stack: ReplicaStack) -> list[str]:
     """Every table of the backup groups, as `loom.<name>`."""
     existing = [
         f"loom.{name}"
-        for (name,) in _query(
-            stack,
+        for (name,) in stack.query(
             0,
             "SELECT name FROM system.tables WHERE database = {db:String}"
             " AND startsWith(engine, 'Replicated') AND endsWith(engine, 'MergeTree')",
@@ -96,8 +79,8 @@ def _digests(stack: ReplicaStack, i: int, tables: list[str]) -> dict[str, tuple[
     """Each table's rows and their hash on replica `i`, once its queue is applied."""
     out = {}
     for table in tables:
-        _command(stack, i, f"SYSTEM SYNC REPLICA {table}")
-        [row] = _query(stack, i, f"SELECT count(), sum(cityHash64(*)) FROM {table}")
+        stack.command(i, f"SYSTEM SYNC REPLICA {table}")
+        [row] = stack.query(i, f"SELECT count(), sum(cityHash64(*)) FROM {table}")
         out[table] = row
     return out
 
@@ -116,8 +99,7 @@ def _patch_parts(stack: ReplicaStack, i: int) -> set[str]:
     """The active patch parts of `loom.memory` on replica `i`."""
     return {
         str(name)
-        for (name,) in _query(
-            stack,
+        for (name,) in stack.query(
             i,
             "SELECT name FROM system.parts WHERE database = {db:String} AND table = 'memory'"
             " AND active AND startsWith(name, 'patch-')",
@@ -155,10 +137,9 @@ def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
     # Lightweight updates on whatever the pin resets, and no merge on this replica folds
     # the patch away before it is seen.
     before = _patch_parts(stack, i)
-    _command(stack, i, "SYSTEM STOP MERGES loom.memory")
+    stack.command(i, "SYSTEM STOP MERGES loom.memory")
     try:
-        _command(
-            stack,
+        stack.command(
             i,
             "UPDATE loom.memory SET retention_days = 7 WHERE org = {org:String}"
             " SETTINGS enable_lightweight_update = 1",
@@ -166,8 +147,8 @@ def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
         )
         assert _patch_parts(stack, i) - before, "the lightweight update wrote no patch part"
     finally:
-        _command(stack, i, "SYSTEM START MERGES loom.memory")
-    _command(stack, i, f"OPTIMIZE TABLE {_MERGED} FINAL")
+        stack.command(i, "SYSTEM START MERGES loom.memory")
+    stack.command(i, f"OPTIMIZE TABLE {_MERGED} FINAL")
     return Written(org, namespace, uri)
 
 
@@ -189,8 +170,7 @@ def _read(stack: ReplicaStack, i: int, url: str, w: Written) -> None:
         )
     assert r.status_code == 200, r.text[:300]
     assert w.uri in {h["source_uri"] for h in r.json()["results"]}
-    stamps = _query(
-        stack,
+    stamps = stack.query(
         i,
         "SELECT DISTINCT retention_days FROM loom.memory WHERE org = {org:String}"
         " SETTINGS apply_patch_parts = 1",
@@ -202,8 +182,7 @@ def _read(stack: ReplicaStack, i: int, url: str, w: Written) -> None:
 def _rows_of(stack: ReplicaStack, i: int, orgs: list[str]) -> dict[str, tuple[Any, ...]]:
     """The written tables' rows of `orgs` and their hash on replica `i`."""
     return {
-        table: _query(
-            stack,
+        table: stack.query(
             i,
             f"SELECT count(), sum(cityHash64(*)) FROM {table} WHERE org IN {{orgs:Array(String)}}",
             orgs=orgs,

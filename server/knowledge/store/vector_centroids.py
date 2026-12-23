@@ -1,6 +1,7 @@
 """The statements on `loom.vector_centroids`, the centroids an `ivf` read routes a query
-by: one generation of a scope written whole, read back whole, and the generations below
-the serving one deleted. The namespace erasure's delete is the erasure's own
+by: one generation of a scope written whole, read back whole, looked for (the restore
+drill's check that a restore kept the serving one), and the generations below the
+serving one deleted. The namespace erasure's delete is the erasure's own
 (`server/erasure/store/steps_memory.py`).
 
 A generation is never changed once written: reads move to it through the scope's
@@ -41,6 +42,10 @@ _ROW: Final = (("cid", "<u4"), ("rows", "<u8"), ("centroid", ch_stream.VECTOR))
 # The newest generation the scope holds, of any model: a build numbers its own above it,
 # so a generation written by a build that failed is never written over.
 LATEST_GENERATION: Final = f"SELECT max(generation) AS g FROM {TABLE} WHERE {_SCOPE}"
+# A row of the generation `g`, of any model, if the scope holds one.
+HOLDS_GENERATION: Final = (
+    f"SELECT 1 AS held FROM {TABLE} WHERE {_SCOPE} AND generation = {{g:UInt32}} LIMIT 1"
+)
 # The generations below `g` but `keep`, the serving one (0, which no generation is, for
 # none).
 DELETE_GENERATIONS_BELOW: Final = (
@@ -145,6 +150,22 @@ async def latest_generation(
         LATEST_GENERATION, _scope(org, namespace, cls, scope)
     )
     return int((row or {}).get("g") or 0)
+
+
+async def holds_generation(
+    org: str,
+    namespace: str,
+    cls: str,
+    scope: str,
+    *,
+    generation: int,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether the scope holds a row of `generation`, of any model."""
+    row = await (ch or _default_client()).query_one(
+        HOLDS_GENERATION, {**_scope(org, namespace, cls, scope), "g": generation}
+    )
+    return row is not None
 
 
 async def delete_generations_below(

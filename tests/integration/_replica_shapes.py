@@ -82,6 +82,22 @@ class ReplicaStack:
             secure=False,
         )
 
+    def query(self, i: int, sql: str, **parameters: Any) -> list[tuple[Any, ...]]:
+        """The rows of `sql` on replica `i`, its `parameters` bound."""
+        client = self.client(i)
+        try:
+            return [tuple(r) for r in client.query(sql, parameters=parameters).result_rows]
+        finally:
+            client.close()
+
+    def command(self, i: int, sql: str, **parameters: Any) -> None:
+        """`sql` run on replica `i`, its `parameters` bound."""
+        client = self.client(i)
+        try:
+            client.command(sql, parameters=parameters)
+        finally:
+            client.close()
+
     def server(self, name: str) -> AbstractContextManager[str]:
         """Another Loom server on the first replica, configured as the fixture's; its URL."""
         return loom_server(name, self.env, ready_timeout=_BOOT_S)

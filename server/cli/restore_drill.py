@@ -18,15 +18,17 @@ before the restore writes there. Steps, each timed:
    drill appends nothing to the journal, and it ends the copy's connected accounts on the
    drill deployment alone, asking no provider to revoke a grant production still serves
    on;
-3. build every `hnsw` index whose build has not ended for its newest reset (one the
-   reconcile reset, or one restored mid-build), with the build passes run in this process,
-   each class on a task of its own at its worker's interval, until each is ready or failed
-   or the recovery time is spent. An index whose build had failed or was held for that
-   reset is left as found, and only named in the report; so is one no worker would build:
-   with every index switched off, or of an org that takes no work;
-4. load the graphs of each index ready for its newest reset once, as a replica's first
-   search does, and check each still reads within the rescoring bound its build was called
-   ready under (the graph files restored with its parts);
+3. build every `hnsw` index, and every document `ivf` index, whose build has not ended for
+   its newest reset (one the reconcile reset, or one restored mid-build), with the build
+   passes run in this process, each class on a task of its own at its worker's interval,
+   until each is ready or failed or the recovery time is spent. An index whose build had
+   failed or was held for that reset is left as found, and only named in the report; so is
+   one no worker would build: with every index switched off, or of an org that takes no
+   work;
+4. load the graphs of each `hnsw` index ready for its newest reset once, as a replica's
+   first search does, and check each still reads within the rescoring bound its build was
+   called ready under (the graph files restored with its parts); and check that each
+   `ivf` index ready for its newest reset holds the centroids of the generation it serves;
 5. the erasure residue census the reconcile ran, which only a deployment with no Postgres
    authority runs: under it the restored ClickHouse sits beside a Postgres that holds what
    people wrote after an erasure, and a census would count that. No check of the removed
@@ -37,12 +39,12 @@ before the restore writes there. Steps, each timed:
 
 The drill passes when the whole run, the rebuild included, fits the recovery time, the
 reconcile exits 0, the census finds nothing, every reset index a worker would build is built
-again, every ready index kept its graphs and no step failed. Backups that do not restore
-fail it too. A restore that refuses, or that cannot reach the drill's ClickHouse, stops it
-with no report. The report (owner-only)
-holds ids and timings only, and names each index that is not ready with why; `record`
-writes it, without the per-scope maps, as a `drill` row of production's
-`loom.backup_points`, which `loom doctor` and `LoomRestoreDrillFailed` read.
+again, every ready index kept its graphs or its centroids and no step failed. Backups that
+do not restore fail it too. A restore that refuses, or that cannot reach the drill's
+ClickHouse, stops it with no report. The report (owner-only) holds ids and timings only,
+and names each index that is not ready with why; `record` writes it, without the per-scope
+maps, as a `drill` row of production's `loom.backup_points`, which `loom doctor` and
+`LoomRestoreDrillFailed` read.
 """
 
 from __future__ import annotations
@@ -134,6 +136,9 @@ class DrillReport(StrictModel):
     index_resets: int  # the vector indexes the reconcile reset, as it printed
     index_rebuild: dict[str, IndexRebuild]  # vector class -> its rebuild; {} with none reset
     graphs_restored: bool | None  # None when the warm-up did not run to its end
+    # every ready `ivf` index holds the centroids of the generation it serves; None when
+    # the check did not run to its end
+    centroids_restored: bool | None
     # `<class>:<org>/<namespace>` -> its graphs' load, in seconds
     scopes_warm_s: dict[str, float] = Field(default_factory=dict, max_length=NAMED_SCOPES)
     # `<class>:<org>/<namespace>` -> why its index is not ready: `failed` or `not rebuilt`
@@ -176,6 +181,11 @@ def verdict(report: DrillReport) -> list[str]:
             "a ready vector index did not load its graphs or reads past the rescoring bound: "
             "its graph files did not restore with its parts"
         )
+    if report.centroids_restored is False:
+        reasons.append(
+            "a ready ivf index lacks the centroids of the generation it serves: they did not "
+            "restore, and its reads scan its whole copy"
+        )
     return reasons + report.errors
 
 
@@ -194,7 +204,8 @@ def _step_seconds(steps: Sequence[StepTime], name: str) -> float:
 class Measured:
     """What the steps after the restore found, in one connection: filled as they run, so a
     connection that fails keeps what was measured before. The reconcile's exit is None
-    until it begins, and `graphs_restored` until the warm-up ends."""
+    until it begins, `graphs_restored` until the warm-up ends, and `centroids_restored`
+    until the centroid check ends."""
 
     reconcile_exit: int | None = None
     reconcile_steps: list[StepTime] = field(default_factory=list)
@@ -206,7 +217,13 @@ class Measured:
     scopes_warm_s: dict[str, float] = field(default_factory=dict)
     warm_up_s: float = 0.0
     graphs_restored: bool | None = None
+    centroids_restored: bool | None = None
     errors: list[str] = field(default_factory=list)
+
+
+# The class whose build pass also builds `ivf` indexes, after its `hnsw` turns
+# (`build.Plane.after_pass`): `ivf` is served for the documents alone (`methods.SERVED`).
+IVF_CLASS: Final = "documents"
 
 
 def planes() -> dict[str, Plane]:
@@ -214,20 +231,31 @@ def planes() -> dict[str, Plane]:
     from server.knowledge.app.vector_index_build import DOCUMENTS
     from server.memory.app.vector_index_build import MEMORY
 
-    return {"documents": DOCUMENTS, "memory": MEMORY}
+    return {IVF_CLASS: DOCUMENTS, "memory": MEMORY}
 
 
 def scope_id(cls: str, state: IndexState) -> str:
     return f"{cls}:{state.org}/{state.namespace}"
 
 
+def builds(cls: str, state: IndexState) -> bool:
+    """Whether the class's build pass builds the scope's index: its method is `hnsw`, or
+    `ivf` in the class that builds it (`IVF_CLASS`)."""
+    from server.core.vectors.index import domain as vi
+
+    return state.method == vi.HNSW or (state.method == vi.IVF and cls == IVF_CLASS)
+
+
 def reached(state: IndexState) -> str:
     """The value a scope's build reached for its newest reset, `ready`, `failed` or `held`;
     '' while it is still to build: begun for an older reset, queued, building, or `off`,
-    from which a build begins while indexes are on."""
+    from which a build begins while indexes are on. An `ivf` build's row names its method,
+    so a row an `hnsw` build left ends none (`vector_ivf_build.turn`)."""
     from server.core.vectors.index import domain as vi
 
     if state.detail.get("reset") != state.reset:
+        return ""
+    if state.method == vi.IVF and state.detail.get("method") != vi.IVF:
         return ""
     return state.build if state.build in (vi.READY, vi.FAILED, vi.HELD) else ""
 
@@ -235,8 +263,8 @@ def reached(state: IndexState) -> str:
 def built_with_indexes_on(state: IndexState) -> bool:
     """Whether a scope's restored build shows that the deployment it was backed up from had
     indexes on: a build begun for some reset, or one queued for a slot. With every index
-    off a pass writes only `off`, and before it its drop's `building` row, which names no
-    reset."""
+    off an `hnsw` pass writes only `off`, and before it its drop's `building` row, which
+    names no reset, and an `ivf` pass writes nothing."""
     from server.core.vectors.index import domain as vi
 
     return state.build == vi.QUEUED or "reset" in state.detail
@@ -292,7 +320,7 @@ class _Rebuild:
         for cls, plane in self.by_class.items():
             scopes: set[str] = set()
             for s in await index_state.build_states(plane.spec):
-                if s.method != vi.HNSW:
+                if not builds(cls, s):
                     continue
                 scope = scope_id(cls, s)
                 if end := reached(s):
@@ -365,13 +393,15 @@ class _Rebuild:
 async def rebuild(
     by_class: Mapping[str, Plane], deadline: float, errors: list[str]
 ) -> tuple[dict[str, IndexRebuild], dict[str, str]]:
-    """Every `hnsw` scope whose build has not ended for its newest reset, built by the
-    class's build pass run in this process until each is ready or failed or `deadline`
-    (monotonic) passes: one entry per class with such a scope. Each class runs on a task of
-    its own and waits the worker's interval (`build.PASS_INTERVAL_SECONDS`) after each pass,
-    as the class's worker does on a recovering deployment, so the rebuild takes as long as
-    theirs would. Each pass is bound as a worker pass resuming from the cursor the class's
-    previous pass left, so the hourly orphan sweep runs hourly here too.
+    """Every scope a build pass builds (`builds`: `hnsw`, and the documents' `ivf`, which
+    their pass builds after its `hnsw` turns) whose build has not ended for its newest
+    reset, built by the class's build pass run in this process until each is ready or
+    failed or `deadline` (monotonic) passes: one entry per class with such a scope, both
+    methods counted together. Each class runs on a task of its own and waits the worker's
+    interval (`build.PASS_INTERVAL_SECONDS`) after each pass, as the class's worker does on
+    a recovering deployment, so the rebuild takes as long as theirs would. Each pass is
+    bound as a worker pass resuming from the cursor the class's previous pass left, so the
+    hourly orphan sweep runs hourly here too.
 
     A scope whose build had failed or was held for its newest reset is left as found: the
     reconcile did not reset it, and a failed build stays failed until its method is set
@@ -458,6 +488,51 @@ async def warm_up(
     return warm, graphs
 
 
+async def centroids_restored(by_class: Mapping[str, Plane]) -> bool:
+    """Whether each `ivf` scope ready for its newest reset (`reached`) holds the centroids
+    of the generation its `generation` row serves, which its reads route by: a scope whose
+    centroids did not restore is read as one cluster, a scan of its whole copy. A scope
+    read as one cluster serves no generation, and one not ready is named by `rebuild`. Each
+    scope takes one short read of its key range, so the check runs to its end past the
+    recovery time too, and prints each scope that lacks its centroids to stderr."""
+    from server.core.ch import set_query_tag
+    from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import methods
+    from server.core.vectors.index import state as index_state
+    from server.knowledge.store import vector_centroids
+
+    plane = by_class.get(IVF_CLASS)
+    if plane is None:
+        return True
+    held = True
+    set_query_tag(f"restore_drill.centroids.{IVF_CLASS}")
+    try:
+        ready = {
+            (s.org, s.namespace)
+            for s in await index_state.build_states(plane.spec)
+            if s.method == vi.IVF and reached(s) == vi.READY
+        }
+        if not ready:
+            return True
+        for row in await index_state.read_slots(plane.spec, [methods.GENERATION_SLOT]):
+            org, namespace = str(row["org"]), str(row["namespace"])
+            generation = methods.generation_of(str(row["value"]))
+            if not generation or (org, namespace) not in ready:
+                continue
+            if not await vector_centroids.holds_generation(
+                org, namespace, IVF_CLASS, "", generation=generation
+            ):
+                print(
+                    f"loom restore-drill: {IVF_CLASS}:{org}/{namespace} lacks the centroids of "
+                    f"the generation it serves, {generation}",
+                    file=sys.stderr,
+                )
+                held = False
+    finally:
+        set_query_tag("")
+    return held
+
+
 def _postgres_serves() -> str:
     """Why the drill's Postgres may be a running deployment's, or ''. Under the Postgres
     authority the restore's migrations and the reconcile write there, so it is read before
@@ -502,13 +577,13 @@ async def measure(
     deadline: float,
     by_class: Mapping[str, Plane],
 ) -> None:
-    """The reconcile, the rebuild, the warm-up and the census, on one connection, into
-    `out`. A step that raises or notes a failure is a finding of the drill, and the steps
-    after it still run. Only the reconcile takes the bulk statements' deadline the
-    connection was opened in: the rebuild and the warm-up send each statement under its
-    class timeout, as a replica's worker and first search do: they time what production
-    would see, and a statement that hangs ends at that timeout, not hours past the
-    recovery time."""
+    """The reconcile, the rebuild, the warm-up with the centroid check, and the census, on
+    one connection, into `out`. A step that raises or notes a failure is a finding of the
+    drill, and the steps after it still run. Only the reconcile takes the bulk statements'
+    deadline the connection was opened in: the rebuild and the warm-up send each statement
+    under its class timeout, as a replica's worker and first search do: they time what
+    production would see, and a statement that hangs ends at that timeout, not hours past
+    the recovery time."""
     from server.cli import journal_replay, restore
     from server.core.ch import statement_timeout
 
@@ -542,6 +617,10 @@ async def measure(
             out.scopes_warm_s, out.graphs_restored = await warm_up(by_class, deadline, out.errors)
         except Exception as e:  # noqa: BLE001 — a warm-up that raises is the drill's finding, in its verdict
             _failure(out.errors, f"the warm-up failed: {error_with_code(e)}")
+        try:
+            out.centroids_restored = await centroids_restored(by_class)
+        except Exception as e:  # noqa: BLE001 — a centroid check that raises is the drill's finding, in its verdict
+            _failure(out.errors, f"the centroid check failed: {error_with_code(e)}")
         out.warm_up_s = time.monotonic() - start
 
 
@@ -641,6 +720,7 @@ def run(capacity_class: CapacityClass, pairs: Sequence[tuple[str, str]], report_
         index_resets=sum(report.index_resets.values()),
         index_rebuild=measured.index_rebuild,
         graphs_restored=measured.graphs_restored,
+        centroids_restored=measured.centroids_restored,
         scopes_warm_s=measured.scopes_warm_s,
         scopes_not_ready=measured.scopes_not_ready,
         errors=measured.errors,
@@ -742,8 +822,8 @@ def _refusal(args: argparse.Namespace) -> tuple[list[tuple[str, str]], str]:
         group, sep, path = source.partition("=")
         if not sep or group not in GROUPS:
             return [], (
-                f"--from {source}: name a group (governance, memory or content), then = and "
-                "the path loom backup run printed"
+                f"--from {source}: name a group ({', '.join(GROUPS)}), then = and the path "
+                "loom backup run printed"
             )
         pairs.append((group, path))
     if why := restore_refusal(pairs)[1]:

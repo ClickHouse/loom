@@ -1976,23 +1976,28 @@ from the drill's report; the report file and its `.reconcile.json` hold the step
   indexes left to build`: the drill ran with `vector_index_memory_budget_bytes` at 0 while
   the restored builds show production builds indexes, so it timed no rebuild. Set the
   drill deployment's budget to production's and run the drill again.
-- A step's error: `the restore exited …`, `the connection failed: …`, `the reconcile
-  failed: …`, `the index rebuild failed: …`, `the <class> build pass failed: …` or
-  `… noted failures: …`, or `the warm-up failed: …`. The step raised or noted a failure,
-  and the reason names its error type and code, never a value; the drill's error output
-  holds the message. After `the restore exited 1`, it names what stopped the restore: a
-  group's `RESTORE` error, which means backups that do not restore, or the migrate or the
-  view that failed. Each would stop a real restore too, unless the drill deployment caused
-  it, such as its ClickHouse or Keeper going away during the restore: then fix the drill
-  deployment, run the drill again on a new one and record that run. For another step's
-  error, once the store it names is reachable, run the drill again on a new drill
-  deployment.
+- A step's error: `the restore exited …`, `the connection failed: …`,
+  `the reconcile failed: …`, `the index rebuild failed: …`,
+  `the <class> build pass failed: …` or `… noted failures: …`, `the warm-up failed: …`, or
+  `the centroid check failed: …`. The step raised or noted a failure, and the reason names
+  its error type and code, never a value; the drill's error output holds the message. After
+  `the restore exited 1`, it names what stopped the restore: a group's `RESTORE` error,
+  which means backups that do not restore, or the migrate or the view that failed. Each
+  would stop a real restore too, unless the drill deployment caused it, such as its
+  ClickHouse or Keeper going away during the restore: then fix the drill deployment, run
+  the drill again on a new one and record that run. For another step's error, once the
+  store it names is reachable, run the drill again on a new drill deployment.
 - `the warm-up stopped at the recovery time with ready indexes not loaded: …`: the steps
   before the warm-up spent the recovery time; the `total` reason names the slow step.
 - `a ready vector index did not load its graphs or reads past the rescoring bound`: the
   drill's error output names the index whose load failed; otherwise a graph index's files
   did not restore with its parts. Check that the backup destination keeps every file of a
   part.
+- `a ready ivf index lacks the centroids of the generation it serves`: the drill's error
+  output names each such index and the generation its `generation` state row serves, which
+  `loom.vector_centroids` does not hold, so a real restore would read it as one cluster, a
+  scan of its whole copy. Check that the content group's backups hold
+  `loom.vector_centroids`.
 
 The alert clears once a passing drill is recorded.
 

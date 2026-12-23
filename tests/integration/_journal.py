@@ -3,8 +3,9 @@ it: on a bucket of a local S3-compatible store (`LOOM_TEST_S3_ENDPOINT`) with ob
 or in Postgres under the Postgres authority. The drainer appends nothing before an audit
 key signs, and the workers make the first one within their first hour: `first_key` makes
 it with `loom secrets rotate --audit-key` and waits for the genesis. `bucket_copy` makes a
-restore drill's own document bucket, holding a copy of the journal alone. Every helper
-takes the server's environment."""
+restore drill's own document bucket, holding a copy of the journal alone. Every journal
+helper takes the server's environment. Also the op calls those cases make (`post`, `ok`)
+and the restrictive outbox rows the journal is to hold (`restrictive_since`)."""
 
 from __future__ import annotations
 
@@ -13,10 +14,12 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
@@ -25,6 +28,7 @@ from tests.integration._redact import redact
 ROOT = Path(__file__).resolve().parents[2]
 _GENESIS_S = 120.0
 _CLI_S = 600
+_OP_S = 120.0
 # The local store's credentials and region.
 _S3 = {
     "AWS_ACCESS_KEY_ID": "test",
@@ -124,6 +128,54 @@ def pg_rows(env: Mapping[str, str], sql: str, *args: Any) -> list[tuple[Any, ...
             await conn.close()
 
     return asyncio.run(go())
+
+
+class Outboxed(NamedTuple):
+    record_id: str
+    committed_at: datetime
+    kind: str
+
+
+def restrictive_since(
+    env: Mapping[str, str], since: datetime, *, client: Callable[[], Any], database: str
+) -> list[Outboxed]:
+    """The restrictive outbox rows committed since `since`, oldest first, read where the
+    server wrote them: Postgres under its authority (`LOOM_PG_DSN` in `env`), else
+    `database` on ClickHouse, through a `client()` of the server's replica."""
+    if "LOOM_PG_DSN" in env:
+        rows = pg_rows(
+            env,
+            "SELECT record_id::text, committed_at, kind FROM loom.governance_outbox"
+            " WHERE effect = 'restrictive' AND committed_at >= $1 ORDER BY committed_at",
+            since,
+        )
+    else:
+        ch = client()
+        try:
+            rows = ch.query(
+                "SELECT toString(record_id), committed_at, kind"
+                f" FROM {database}.governance_outbox"
+                " WHERE effect = 'restrictive' AND committed_at >= {since:DateTime64(6)}"
+                " ORDER BY committed_at",
+                parameters={"since": since.replace(tzinfo=None)},
+            ).result_rows
+        finally:
+            ch.close()
+    return [
+        Outboxed(str(r), at if at.tzinfo else at.replace(tzinfo=UTC), str(kind))
+        for r, at, kind in rows
+    ]
+
+
+def post(url: str, bearer: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    """`POST /v1/<op>` with `body`, as the holder of `bearer`."""
+    with httpx.Client(base_url=url, timeout=_OP_S) as c:
+        return c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"})
+
+
+def ok(r: httpx.Response) -> dict[str, Any]:
+    assert r.status_code == 200, r.text[:300]
+    return dict(r.json())
 
 
 def _started(env: Mapping[str, str]) -> bool:

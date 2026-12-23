@@ -32,7 +32,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
 from server.core.backup_groups import GROUPS
@@ -151,16 +150,6 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
         yield Production(authority, url, env, processes[0], cleanup, admin, name)
 
 
-def _post(url: str, bearer: str, op: str, body: dict[str, Any]) -> httpx.Response:
-    with httpx.Client(base_url=url, timeout=120.0) as c:
-        return c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"})
-
-
-def _ok(r: httpx.Response) -> dict[str, Any]:
-    assert r.status_code == 200, r.text[:300]
-    return dict(r.json())
-
-
 def _library(url: str, org: str) -> None:
     """The library's documents, searched through an `hnsw` index once each is chunked."""
     librarian = token(org, LIBRARY, f"sa:librarian-{uuid.uuid4().hex[:6]}", role="admin")
@@ -170,14 +159,16 @@ def _library(url: str, org: str) -> None:
         for s in SUBJECTS
         for p in PLACES
     ]
-    _ok(_post(url, librarian, "knowledge.bulk_add", {**at, "entries": entries}))
+    journal.ok(journal.post(url, librarian, "knowledge.bulk_add", {**at, "entries": entries}))
 
     def chunked() -> bool:
-        r = _post(url, librarian, "knowledge.vector_search_status", at)
+        r = journal.post(url, librarian, "knowledge.vector_search_status", at)
         return r.status_code == 200 and r.json()["chunks_live"] == len(entries)
 
     wait_until(chunked, max_wait=_CHUNKED_S, interval=3, description="the library chunked")
-    switched = _ok(_post(url, librarian, "knowledge.vector_search_set", {**at, "method": "hnsw"}))
+    switched = journal.ok(
+        journal.post(url, librarian, "knowledge.vector_search_set", {**at, "method": "hnsw"})
+    )
     assert switched["method"] == "hnsw", switched
 
 
@@ -188,29 +179,6 @@ def _backup(env: dict[str, str]) -> dict[str, str]:
     lines = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
     assert [(o["group"], o["status"]) for o in lines] == [(g, "completed") for g in GROUPS]
     return {o["group"]: o["path"] for o in lines}
-
-
-def _restrictive_since(production: Production, since: datetime) -> list[str]:
-    """The restrictive outbox rows committed since `since`, read where the server wrote
-    them: Postgres under its authority, else ClickHouse."""
-    if production.authority == "postgres":
-        rows = journal.pg_rows(
-            production.env,
-            "SELECT record_id::text FROM loom.governance_outbox"
-            " WHERE effect = 'restrictive' AND committed_at >= $1",
-            since,
-        )
-        return [str(r) for (r,) in rows]
-    client = ch_client_from_env()
-    try:
-        found = client.query(
-            f"SELECT toString(record_id) FROM {production.database}.governance_outbox"
-            " WHERE effect = 'restrictive' AND committed_at >= {since:DateTime64(6)}",
-            parameters={"since": since.replace(tzinfo=None)},
-        ).result_rows
-    finally:
-        client.close()
-    return [str(r) for (r,) in found]
 
 
 def _drill_rows(database: str) -> list[tuple[Any, ...]]:
@@ -235,16 +203,16 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     url, env = production.url, production.env
     admin = token(org, TEAM, f"sa:admin-{uuid.uuid4().hex[:6]}", role="admin")
     at = {"org": org, "namespace": TEAM}
-    _ok(
-        _post(
+    journal.ok(
+        journal.post(
             url,
             admin,
             "memory.set",
             {**at, "agent": AGENT, "memory_key": "fact/plan", "value": "x"},
         )
     )
-    _ok(
-        _post(
+    journal.ok(
+        journal.post(
             url,
             admin,
             "knowledge.add",
@@ -259,8 +227,8 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     paths = _backup(env)
 
     erased = datetime.now(UTC)
-    _ok(
-        _post(
+    journal.ok(
+        journal.post(
             url,
             admin,
             "erasure.request",
@@ -272,7 +240,12 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
             },
         )
     )
-    records = _restrictive_since(production, erased)
+    records = [
+        r.record_id
+        for r in journal.restrictive_since(
+            env, erased, client=ch_client_from_env, database=production.database
+        )
+    ]
     assert records, "the erasure wrote no restrictive record"
     journal.wait_held(env, records)
 
@@ -290,6 +263,7 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     report: dict[str, Any] = json.loads(report_path.read_text())
     assert (report["verdict"], report["reasons"], report["errors"]) == ("passed", [], [])
     assert (report["reconcile_exit"], report["census_rows"]) == (0, 0)
+    assert (report["graphs_restored"], report["centroids_restored"]) == (True, True), report
     assert set(report["points"]) == set(GROUPS)
     timings = report["timings"]
     assert min(timings.values()) >= 0, timings

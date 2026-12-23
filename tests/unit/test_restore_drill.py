@@ -29,10 +29,11 @@ from server.core.backup_groups import GROUPS, LITE, RECOVERY_TIME, backup_path
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import preflight
 from server.core.schema.journal import migration_number
-from server.core.vectors.index import budget, build
+from server.core.vectors.index import budget, build, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
+from server.knowledge.store import vector_centroids
 from server.observability import otel_probes
 from server.settings import settings
 from server.workers import pass_context
@@ -73,6 +74,7 @@ def _report(**fields: Any) -> DrillReport:
             "memory": IndexRebuild(reset=1, rebuilt=1, failed=0, not_taken=0, seconds=30.0),
         },
         "graphs_restored": True,
+        "centroids_restored": True,
         "scopes_warm_s": {"documents:acme/docs": 1.5},
         "verdict": "passed",
     }
@@ -124,6 +126,11 @@ def test_a_drill_that_meets_every_condition_passes() -> None:
             {"graphs_restored": False},
             "a ready vector index did not load its graphs or reads past the rescoring bound: "
             "its graph files did not restore with its parts",
+        ),
+        (
+            {"centroids_restored": False},
+            "a ready ivf index lacks the centroids of the generation it serves: they did not "
+            "restore, and its reads scan its whole copy",
         ),
         (
             {"errors": ["the index rebuild failed: RuntimeError"]},
@@ -180,6 +187,13 @@ def _state(
         detail={} if built_for is None else {"reset": built_for},
         ages_ms={},
     )
+
+
+def _ivf(ns: str, build_value: str, *, reset: int, built_for: int | None) -> IndexState:
+    """A document scope whose method is `ivf`, its build row written by an `ivf` build,
+    which names its method, begun for the reset `built_for`, or for none (`queued`)."""
+    state = _state(ns, build_value, reset=reset, built_for=built_for, method=vi.IVF)
+    return state._replace(detail={**state.detail, "method": vi.IVF})
 
 
 class _Planes:
@@ -257,6 +271,52 @@ def test_the_rebuild_reports_each_class_it_built_again(
     }
     assert not_ready == {"documents:acme/b": "failed"}
     assert fake.passes == {"documents": 2, "memory": 1}
+
+
+def test_the_documents_ivf_indexes_are_built_again_and_counted_with_their_class(
+    monkeypatch: pytest.MonkeyPatch, no_wait: None
+) -> None:
+    """The documents' build pass clusters each `ivf` index the reconcile reset again after
+    its `hnsw` turns: the drill waits for each and counts it in the documents' rebuild. A
+    ready row an `hnsw` build left names no method and ends no `ivf` build, and memory's
+    pass builds no `ivf` index."""
+    script = {
+        "documents": [
+            [
+                _state("graph", vi.READY, reset=7, built_for=5),
+                _ivf("reset", vi.READY, reset=7, built_for=5),
+                _ivf("queued", vi.QUEUED, reset=7, built_for=None),
+                _state("was-hnsw", vi.READY, reset=7, built_for=7, method=vi.IVF),
+                _ivf("served", vi.READY, reset=7, built_for=7),
+            ],
+            [
+                _state("graph", vi.READY, reset=7, built_for=7),
+                _ivf("reset", vi.CLUSTERING, reset=7, built_for=7),
+                _ivf("queued", vi.CLUSTERING, reset=7, built_for=7),
+                _ivf("was-hnsw", vi.READY, reset=7, built_for=7),
+                _ivf("served", vi.READY, reset=7, built_for=7),
+            ],
+            [
+                _state("graph", vi.READY, reset=7, built_for=7),
+                _ivf("reset", vi.READY, reset=7, built_for=7),
+                _ivf("queued", vi.FAILED, reset=7, built_for=7),
+                _ivf("was-hnsw", vi.READY, reset=7, built_for=7),
+                _ivf("served", vi.READY, reset=7, built_for=7),
+            ],
+        ],
+        "memory": [[_ivf("m", vi.READY, reset=7, built_for=5)]],
+    }
+    fake = _Planes(script)
+    monkeypatch.setattr(index_state, "build_states", fake.build_states)
+    monkeypatch.setattr(build, "run_once", fake.run_once)
+    out, not_ready = asyncio.run(restore_drill.rebuild(fake.planes, float("inf"), []))
+    assert {cls: (r.reset, r.rebuilt, r.failed) for cls, r in out.items()} == {
+        "documents": (4, 3, 1)
+    }
+    assert not_ready == {"documents:acme/queued": "failed"}
+    assert fake.passes == {"documents": 2, "memory": 0}
+    report = _report(index_rebuild=out, index_resets=1, scopes_not_ready=not_ready)
+    assert restore_drill.verdict(report) == ["documents: 1 of 4 reset scopes failed their build"]
 
 
 def test_a_restored_index_that_failed_or_was_held_for_its_reset_is_left_and_named(
@@ -732,6 +792,99 @@ def test_a_warm_up_that_raises_leaves_no_query_tag(ready_scopes: None) -> None:
     assert asyncio.run(warm()) == ""
 
 
+@pytest.fixture
+def ivf_scopes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Ready `ivf` scopes and the generation each serves: `held`, the generations the
+    centroids table holds as `(namespace, generation)`, which a case may take one from,
+    and `asked`, each one the check asked about."""
+
+    async def build_states(_spec: Any) -> list[IndexState]:
+        return [
+            _ivf("served", vi.READY, reset=1, built_for=1),
+            _ivf("lost", vi.READY, reset=1, built_for=1),
+            _ivf("one-cluster", vi.READY, reset=1, built_for=1),
+            # Reset after its build: not ready, so `rebuild` names it.
+            _ivf("older", vi.READY, reset=2, built_for=1),
+            _state("graph", vi.READY, reset=1, built_for=1),
+        ]
+
+    async def read_slots(_spec: Any, slots: list[str], **_: Any) -> list[dict[str, Any]]:
+        assert slots == [methods.GENERATION_SLOT]
+        served = {"served": "4:ab12", "lost": "6:cd34", "one-cluster": "", "older": "9:ef56"}
+        return [
+            {"org": "acme", "namespace": ns, "slot": slots[0], "value": v, "detail": {}}
+            for ns, v in served.items()
+        ]
+
+    held = {("served", 4), ("lost", 6)}
+    asked: list[tuple[str, int]] = []
+
+    async def holds_generation(
+        org: str, namespace: str, cls: str, scope: str, *, generation: int
+    ) -> bool:
+        assert (org, cls, scope) == ("acme", "documents", "")
+        asked.append((namespace, generation))
+        return (namespace, generation) in held
+
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_centroids, "holds_generation", holds_generation)
+    return SimpleNamespace(held=held, asked=asked)
+
+
+def test_every_ready_ivf_index_holding_the_centroids_it_serves_passes(
+    ivf_scopes: SimpleNamespace,
+) -> None:
+    """Only a ready `ivf` index that serves a generation is asked about: one read as one
+    cluster serves none, and one reset after its build is not ready."""
+    assert asyncio.run(restore_drill.centroids_restored(_warm_planes(_Store()))) is True
+    assert ivf_scopes.asked == [("served", 4), ("lost", 6)]
+
+
+def test_a_ready_ivf_index_whose_centroids_did_not_restore_fails_the_check(
+    ivf_scopes: SimpleNamespace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ivf_scopes.held.discard(("lost", 6))
+    assert asyncio.run(restore_drill.centroids_restored(_warm_planes(_Store()))) is False
+    err = capsys.readouterr().err
+    assert "documents:acme/lost lacks the centroids of the generation it serves, 6" in err
+    assert "served" not in err
+    report = _report(centroids_restored=False)
+    assert restore_drill.verdict(report) == [
+        "a ready ivf index lacks the centroids of the generation it serves: they did not "
+        "restore, and its reads scan its whole copy"
+    ]
+
+
+def test_with_no_ready_ivf_index_the_centroid_check_reads_no_slot(
+    ready_scopes: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unread(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        raise AssertionError("no generation row to read")
+
+    monkeypatch.setattr(index_state, "read_slots", unread)
+    assert asyncio.run(restore_drill.centroids_restored(_warm_planes(_Store()))) is True
+    assert asyncio.run(restore_drill.centroids_restored({})) is True
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_centroid_read_finds_a_generation_of_any_model_in_its_scope_alone() -> None:
+    setup = [
+        clickhouse_local.ddl("vector_centroids"),
+        "INSERT INTO loom.vector_centroids "
+        "(org, namespace, vector_class, embedding_model, generation, cid, centroid, rows) "
+        "VALUES ('acme', 'docs', 'documents', 'model-2', 4, 1, [0.6, 0.8], 3), "
+        "('acme', 'other', 'documents', 'model-1', 6, 1, [1.0, 0.0], 1)",
+    ]
+
+    def held(namespace: str, generation: int) -> list[dict[str, Any]]:
+        params = {"org": "acme", "ns": namespace, "cls": "documents", "scope": "", "g": generation}
+        return clickhouse_local.run(setup, vector_centroids.HOLDS_GENERATION, params)
+
+    assert held("docs", 4) == [{"held": 1}]
+    assert held("docs", 6) == [] and held("other", 4) == []
+
+
 def _measured(
     monkeypatch: pytest.MonkeyPatch, by_class: dict[str, Any], *, reconcile_error: bool = False
 ) -> Any:
@@ -754,8 +907,10 @@ def test_a_warm_up_that_raises_is_a_finding_and_the_report_is_still_written(
         raise RuntimeError("no embedder configured")
 
     out = _measured(monkeypatch, _warm_planes(_Store(), model=no_embedder))
-    # A warm-up that did not end checked no graph: only its error fails the drill.
+    # A warm-up that did not end checked no graph: only its error fails the drill. The
+    # centroid check after it still ran.
     assert out.reconcile_exit == 0 and out.graphs_restored is None
+    assert out.centroids_restored is True
     assert [e.split(":")[0] for e in out.errors] == ["the warm-up failed"]
     assert "RuntimeError" in out.errors[0] and "no embedder" not in out.errors[0]
     assert "the warm-up failed" in capsys.readouterr().err
@@ -777,10 +932,11 @@ def test_a_rebuild_whose_states_do_not_read_is_a_finding(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(index_state, "build_states", unreadable)
     out = _measured(monkeypatch, _warm_planes(_Store()))
-    assert out.index_rebuild == {}
+    assert out.index_rebuild == {} and out.centroids_restored is None
     assert [e.split(":")[0] for e in out.errors] == [
         "the index rebuild failed",
         "the warm-up failed",
+        "the centroid check failed",
     ]
 
 
@@ -813,8 +969,8 @@ def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
             )
         )
         assert statement_timeout_var.get() == STATEMENT_TIMEOUT_S
-    # The rebuild's read of the scopes, then the warm-up's.
-    assert seen == [("reconcile", STATEMENT_TIMEOUT_S), ("documents", 0.0), ("documents", 0.0)]
+    # The rebuild's read of the scopes, then the warm-up's, then the centroid check's.
+    assert seen == [("reconcile", STATEMENT_TIMEOUT_S), *[("documents", 0.0)] * 3]
     assert out.errors == [] and list(out.scopes_warm_s) == ["documents:acme/docs"]
 
 
@@ -1088,11 +1244,12 @@ def test_backups_that_do_not_restore_fail_the_drill_with_both_reports(
     assert restore_drill.run("10m", PATHS, path) == 1
     assert drill_env["connections"] == 0 and "reconcile" not in drill_env
     report = DrillReport.model_validate_json(path.read_text())
-    assert (report.verdict, report.reconcile_exit, report.graphs_restored) == (
-        "failed",
-        None,
-        None,
-    )
+    assert (
+        report.verdict,
+        report.reconcile_exit,
+        report.graphs_restored,
+        report.centroids_restored,
+    ) == ("failed", None, None, None)
     assert report.errors == report.reasons == ["the restore exited 1"]
     assert report.timings.migrate_s == 15.0 and report.timings.restore_s == 100.0
     assert report.points == {g: POINT.replace(tzinfo=UTC) for g in GROUPS}
@@ -1147,7 +1304,7 @@ def test_run_refuses_inside_an_event_loop(tmp_path: Path) -> None:
     ("argv", "why"),
     [
         (["--from", f"governance={PATHS[0][1]}"], "a drill restores every group"),
-        (["--from", "staging=x"], "name a group"),
+        (["--from", "staging=x"], f"name a group ({', '.join(GROUPS)})"),
         (
             [*(f"--from={g}={p}" for g, p in PATHS[:2]), "--from", "content=nope"],
             "loom restore-drill run: nope is not a path loom backup run wrote",

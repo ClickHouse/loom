@@ -92,8 +92,8 @@ tests:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: "The last restore drill did not meet its recovery time"
-              description: "The newest drill recorded in loom.backup_points failed. Its detail names each reason: the recovery time, the reconcile, the index rebuild, the census or the graphs."
+              summary: "The last restore drill failed"
+              description: "The newest drill recorded in loom.backup_points failed. Its detail names each reason: the recovery time, the reconcile, the index rebuild, the census, the graphs or the centroids."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrestoredrillfailed
       - eval_time: 15m
         alertname: LoomRestoreDrillFailed

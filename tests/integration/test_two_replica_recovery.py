@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 import httpx
 import pytest
@@ -127,70 +127,20 @@ def deployment(request: pytest.FixtureRequest) -> Iterator[Deployment]:
         stacks.close()
 
 
-def _query(stack: ReplicaStack, i: int, sql: str, **parameters: Any) -> list[tuple[Any, ...]]:
-    client = stack.client(i)
-    try:
-        return [tuple(r) for r in client.query(sql, parameters=parameters).result_rows]
-    finally:
-        client.close()
-
-
-def _command(stack: ReplicaStack, i: int, sql: str) -> None:
-    client = stack.client(i)
-    try:
-        client.command(sql)
-    finally:
-        client.close()
-
-
-class Outboxed(NamedTuple):
-    record_id: str
-    committed_at: datetime
-    kind: str
-
-
-def _restrictive_since(stack: ReplicaStack, since: datetime) -> list[Outboxed]:
+def _restrictive_since(stack: ReplicaStack, since: datetime) -> list[journal.Outboxed]:
     """The restrictive outbox rows committed since `since`, read where the server wrote
     them: Postgres under its authority, else ch-1."""
-    if "LOOM_PG_DSN" in stack.env:
-        rows = journal.pg_rows(
-            stack.env,
-            "SELECT record_id::text, committed_at, kind FROM loom.governance_outbox"
-            " WHERE effect = 'restrictive' AND committed_at >= $1 ORDER BY committed_at",
-            since,
-        )
-    else:
-        rows = _query(
-            stack,
-            0,
-            "SELECT toString(record_id), committed_at, kind"
-            f" FROM {stack.database}.governance_outbox"
-            " WHERE effect = 'restrictive' AND committed_at >= {since:DateTime64(6)}"
-            " ORDER BY committed_at",
-            since=since.replace(tzinfo=None),
-        )
-    return [
-        Outboxed(str(r), at if at.tzinfo else at.replace(tzinfo=UTC), str(kind))
-        for r, at, kind in rows
-    ]
+    return journal.restrictive_since(
+        stack.env, since, client=lambda: stack.client(0), database=stack.database
+    )
 
 
-def _journalled(stack: ReplicaStack, since: datetime) -> dict[str, Outboxed]:
+def _journalled(stack: ReplicaStack, since: datetime) -> dict[str, journal.Outboxed]:
     """The restrictive outbox rows since `since` by record id, once the journal holds every
     one."""
     rows = {r.record_id: r for r in _restrictive_since(stack, since)}
     journal.wait_held(stack.env, rows)
     return rows
-
-
-def _post(url: str, bearer: str, op: str, body: dict[str, Any]) -> httpx.Response:
-    with httpx.Client(base_url=url, timeout=60.0) as c:
-        return c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"})
-
-
-def _ok(r: httpx.Response) -> dict[str, Any]:
-    assert r.status_code == 200, r.text[:300]
-    return dict(r.json())
 
 
 def _without_lost_replica(stack: ReplicaStack) -> None:
@@ -199,9 +149,8 @@ def _without_lost_replica(stack: ReplicaStack) -> None:
     then no fetch left of a part only it had."""
     databases = [stack.database, f"{stack.database}_telemetry"]
     for db in databases:
-        _command(stack, 1, f"SYSTEM DROP REPLICA '{LOST}' FROM DATABASE {db}")
-        _command(
-            stack,
+        stack.command(1, f"SYSTEM DROP REPLICA '{LOST}' FROM DATABASE {db}")
+        stack.command(
             1,
             f"SYSTEM DROP DATABASE REPLICA '{LOST}' FROM SHARD '{SHARD}' FROM DATABASE {db}",
         )
@@ -209,8 +158,7 @@ def _without_lost_replica(stack: ReplicaStack) -> None:
     _wait_cluster(stack, 1)
     wait_until(
         lambda: (
-            not _query(
-                stack,
+            not stack.query(
                 1,
                 "SELECT 1 FROM system.replication_queue"
                 " WHERE database IN {dbs:Array(String)} AND type = 'GET_PART' LIMIT 1",
@@ -226,7 +174,7 @@ def _without_lost_replica(stack: ReplicaStack) -> None:
 def _wait_cluster(stack: ReplicaStack, hosts: int) -> None:
     wait_until(
         lambda: (
-            _query(stack, 1, f"SELECT count() FROM system.clusters WHERE cluster = '{_CLUSTER}'")
+            stack.query(1, f"SELECT count() FROM system.clusters WHERE cluster = '{_CLUSTER}'")
             == [(hosts,)]
         ),
         max_wait=60,
@@ -252,8 +200,7 @@ def _new_replica(stack: ReplicaStack) -> None:
     stack.create_databases(0)
     wait_until(
         lambda: (
-            _query(
-                stack,
+            stack.query(
                 1,
                 "SELECT active_replicas FROM system.replicas"
                 " WHERE database = {db:String} AND table = 'read_receipts'",
@@ -292,9 +239,13 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
     at = {"org": org, "namespace": namespace, "agent": AGENT}
     memory = {**at, "memory_key": "fact/plan"}
     grant = {**at, "subject": _SUBJECT}
-    _ok(_post(stack.url, admin, "memory.set", {**memory, "value": "the plan moves to friday"}))
-    _ok(_post(stack.url, admin, "grants.create", {**grant, "role": "writer"}))
-    _ok(_post(stack.url, leaver, "memory.get", memory))
+    journal.ok(
+        journal.post(
+            stack.url, admin, "memory.set", {**memory, "value": "the plan moves to friday"}
+        )
+    )
+    journal.ok(journal.post(stack.url, admin, "grants.create", {**grant, "role": "writer"}))
+    journal.ok(journal.post(stack.url, leaver, "memory.get", memory))
 
     # 1. ch-2 stops; the point is a little before, as the runbook takes it.
     point = datetime.now(UTC) - timedelta(seconds=5)
@@ -303,14 +254,14 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
 
     # 2-3. On ch-1, a token revocation and a memory deletion, then both in the journal.
     _revoke_token(stack.url, leaver)
-    _ok(_post(stack.url, admin, "memory.delete", memory))
+    journal.ok(journal.post(stack.url, admin, "memory.delete", memory))
     made = _journalled(stack, point)
     assert {r.kind for r in made.values()} >= {"revoked_tokens", "memory.delete"}, made
 
     # 4-5. A grant revocation, then ch-1 lost with its disk two seconds later, and no Loom
     # left serving.
     revoked = datetime.now(UTC)
-    _ok(_post(stack.url, admin, "grants.revoke", grant))
+    journal.ok(journal.post(stack.url, admin, "grants.revoke", grant))
     late = [r for r in _restrictive_since(stack, revoked) if r.record_id not in made]
     assert late, "the grant revocation wrote no restrictive record"
     time.sleep(2)
@@ -351,12 +302,12 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
             if kind == "revoked_tokens":
                 _revoke_token(url_b, leaver)
             elif kind == "memory.delete":
-                _ok(_post(url_b, admin, "memory.delete", memory))
+                journal.ok(journal.post(url_b, admin, "memory.delete", memory))
             else:
                 assert kind == "namespace_grants", again
-                _ok(_post(url_b, admin, "grants.revoke", grant))
-        assert _post(url_b, leaver, "memory.get", memory).status_code == 401
-        got = _post(url_b, admin, "memory.get", memory)
+                journal.ok(journal.post(url_b, admin, "grants.revoke", grant))
+        assert journal.post(url_b, leaver, "memory.get", memory).status_code == 401
+        got = journal.post(url_b, admin, "memory.get", memory)
         assert got.status_code == 404 or not got.json().get("found"), got.text[:300]
 
     _new_replica(stack)
