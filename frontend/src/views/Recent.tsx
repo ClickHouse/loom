@@ -26,6 +26,7 @@ import { UpstreamBadge } from "../components/UpstreamBadge";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, Loading, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { MemoryScopeMissing } from "../components/MemoryScopeMissing";
+import { BusyButton } from "../components/ui/BusyButton";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
@@ -66,6 +67,7 @@ import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "../lib/readScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
@@ -491,6 +493,7 @@ function MemoryList({
     listedIn,
     notes: own,
     showAllNotes,
+    readingAllNotes,
     retry,
   } = useMemoryListRead({
     identity: listIdentity,
@@ -812,6 +815,14 @@ function MemoryList({
       : entriesAt;
     return withNotes(teamPage, notesBetween(notes, at.page === 0 ? null : at.first, at.next));
   }, [searchActive, showDeleted, listFiltered, listed, notes, flatList, teamPage, entriesAt, page, pageSize]);
+  // "Show all your private notes" leaves with its last note read.
+  const olderNotes = own.total > own.rows.length;
+  const handOffFocus = useLastPageFocus({
+    loading: readingAllNotes,
+    more: olderNotes,
+    rows: () => [], // the notes it adds stand at their dates, on this page or another
+    fallback: () => document.getElementById("memories-list-top"),
+  });
   // A decision the cascade retired with its document maps to that document while it can
   // still bring the decision back: read once, when one is listed and Restore is open.
   const decisionDocs = useDocumentsOfDecisions(
@@ -927,11 +938,14 @@ function MemoryList({
   // One count, at the end of the toolbar: the range while browsing, the
   // matches for a search or a filter, the last one while a read is in flight, nothing on an
   // error or before the first read. A reader's private notes are counted after it, the ones
-  // not read yet too while the server alone filtered them; beside them the browse says its
-  // total, as the pager holds the range.
+  // not read yet too while the server alone filtered them (it takes no agent for them and
+  // knows no Verified); beside them the browse says its total, as the pager holds the range.
   const matches = (n: number) => `${n.toLocaleString()} match${n === 1 ? "" : "es"}`;
-  const privateCount = searchActive || showDeleted || notes.length < own.rows.length ? notes.length : own.total;
+  const filteredHere = listFilter.agent !== "" || listFilter.status === "verified" || notes.length < own.rows.length;
+  const privateCount = searchActive || showDeleted || filteredHere ? notes.length : own.total;
   const andPrivate = privateCount > 0 ? `, ${privateCount.toLocaleString()} private to you` : "";
+  // The server's "no strong match" is of the namespace's rows: nothing where only notes show.
+  const weak = searchAbstain !== null && (flatList.length > 0 || notes.length === 0);
   // "Verified by another person" before its search has answered (none typed, or one on its
   // way): no row is shown, so no count is, neither the browse range nor an earlier search's.
   const reviewedUnanswered = reviewedUnsearched || (reviewedOnly && !searchActive);
@@ -941,7 +955,7 @@ function MemoryList({
       : searchActive
         ? // What a search covers: the newest rows holding the word, when there are more.
           // With no strong match (the low-confidence note), the rows shown are the nearest.
-          `${searchAbstain ? `0 matches · ${flatList.length.toLocaleString()} nearest` : matches(flatList.length)}${andPrivate}${keywordTotal > keywordShown ? ` · the newest ${keywordShown.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
+          `${weak ? `0 matches · ${flatList.length.toLocaleString()} nearest` : matches(flatList.length)}${andPrivate}${keywordTotal > keywordShown ? ` · the newest ${keywordShown.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
         : showDeleted || listFiltered
           ? // A tag or agent filter, Pinned, Conflicted, Undecided and the instruction-file
             // statuses are matched on the server, whose total is exact; Verified counts the
@@ -1269,7 +1283,7 @@ function MemoryList({
           </Button>
         </div>
       )}
-      {!searching && !ranking && searchAbstain && (
+      {!searching && !ranking && weak && (
         <Alert
           role="status"
           state="warning"
@@ -1277,8 +1291,9 @@ function MemoryList({
           className="mb-3"
           text={
             <>
-              <strong>Low confidence.</strong> No strong match for "{keywordFor}" — these are best-effort results; treat
-              them as weak.
+              <strong>Low confidence.</strong> No strong match for "{keywordFor}"{" "}
+              {notes.length > 0 ? `in ${identity.namespace}: the memories not marked Private` : "— these"} are
+              best-effort results; treat them as weak.
             </>
           }
         />
@@ -1499,12 +1514,20 @@ function MemoryList({
               Your private notes could not be read just now.
             </p>
           )}
-          {!searchActive && own.total > own.rows.length && (
+          {!searchActive && olderNotes && (
             <p className="mb-3 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
               Older private notes of yours are not in this list.
-              <Button type="empty" htmlType="button" onClick={showAllNotes}>
+              <BusyButton
+                type="empty"
+                htmlType="button"
+                busy={readingAllNotes}
+                onClick={() => {
+                  handOffFocus([]);
+                  showAllNotes();
+                }}
+              >
                 Show all your private notes
-              </Button>
+              </BusyButton>
             </p>
           )}
           {/* Where a page change takes the reader: a heading a screen reader announces. */}

@@ -1,7 +1,13 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toastErrorLine: vi.fn(),
+}));
 import type { MemoryListEntry, MyNamespaceEntry, WhoAmI } from "../api";
+import { toastErrorLine } from "../components/Toast";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
@@ -45,6 +51,12 @@ interface Asked {
 
 /** A server that could not read the notes, once set. */
 let unread = false;
+/** A server that finds no strong match among the team's rows, once set. */
+let abstain = false;
+/** The calls the server fails. */
+let fails: (q: Asked) => boolean = () => false;
+/** What a page of the person's own namespace says of its version, and what it waits for. */
+let home: { version?: string; ready: Promise<void> };
 
 /** A server holding `team` and the reader's `notes`, both newest first; what it was asked. */
 function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000) {
@@ -62,6 +74,7 @@ function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000
       return {
         results: team.slice(0, 2).map((e, i) => hit(e, TEAM, 0.8 - i * 0.4)),
         private_results: notes.slice(0, 1).map((e) => hit(e, HOME, 0.6)),
+        abstain,
       };
     }
     if (q.op !== "memory.list") return {};
@@ -76,7 +89,7 @@ function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000
       total: rows.length,
       today: 0,
       truncated: offset + page.length < rows.length,
-      namespace_version: "1",
+      namespace_version: q.namespace === HOME ? home.version : "1",
       ...(unread ? { degraded: ["memory.list: private_notes_unread (timeout)"] } : {}),
       ...(own.length > 0 && !unread
         ? { private_entries: own.slice(0, 50), private_total: own.length, private_namespace: HOME }
@@ -86,11 +99,14 @@ function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const q = { op: url.replace("/v1/", ""), ...JSON.parse(String(init?.body ?? "{}")) } as Asked;
     asked.push(q);
+    if (q.namespace === HOME) await home.ready;
+    if (fails(q)) return Response.json({ detail: { code: "INTERNAL_ERROR" } }, { status: 500 });
     return Response.json(answer(q));
   });
   return asked;
 }
 
+const UNREAD = "Your private notes could not be read just now.";
 const keys = () =>
   [...document.querySelectorAll("[data-card] .list-row-open")].map((el) => el.getAttribute("aria-label"));
 const card = (key: string) => screen.getByRole("button", { name: key }).closest("[data-card]") as HTMLElement;
@@ -120,7 +136,9 @@ const person: WhoAmI = {
 describe("Memories with private notes", () => {
   beforeEach(() => {
     localStorage.clear();
-    unread = false;
+    unread = abstain = false;
+    fails = () => false;
+    home = { version: "1", ready: Promise.resolve() };
     resetNamespaceRoleCache();
     useStore.setState({
       authed: true,
@@ -132,15 +150,17 @@ describe("Memories with private notes", () => {
     });
   });
   afterEach(() => {
+    vi.useRealTimers();
     cleanup();
     vi.unstubAllGlobals();
+    vi.clearAllMocks();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, inspectedMemoryKey: null });
     history.replaceState(null, "", "/");
   });
 
   // Fails when a note is a row of the team: out of its date, in the team's count, or taken by
   // a bulk action.
-  it("merged, counted, not exported", async () => {
+  it("merged at its date, counted apart, left out of the bulk selection", async () => {
     serve([row("team_new", 0), row("team_old", 20)], [note("my_note", 10)]);
     render(<Recent />);
     await screen.findByText("my_note");
@@ -213,15 +233,37 @@ describe("Memories with private notes", () => {
     await screen.findByText("my_note");
     unread = true;
     useStore.getState().bumpMemoriesVersion();
-    expect(await screen.findByText("Your private notes could not be read just now.")).toBeInTheDocument();
+    expect(await screen.findByText(UNREAD)).toBeInTheDocument();
     expect(keys()).toEqual(["team_0", "my_note", "team_1"]);
   });
 
+  // Fails when a refresh that failed after a write leaves the note on screen as if it were
+  // today's, or when nothing asks for the notes again.
+  it("says so when a later page could not read the notes again, and asks at the next refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = [note("my_note", 555)];
+    serve(many(60), notes);
+    render(<Recent />);
+    await waitFor(() => expect(keys()).toHaveLength(50));
+    await nextPage();
+    await screen.findByText("my_note");
+
+    notes.length = 0;
+    fails = (q) => q.limit === 1;
+    useStore.getState().bumpMemoriesVersion();
+    expect(await screen.findByText(UNREAD)).toBeInTheDocument();
+    expect(keys()).toContain("my_note");
+
+    fails = () => false;
+    await vi.advanceTimersByTimeAsync(8000);
+    await waitFor(() => expect(keys()).not.toContain("my_note"));
+    expect(screen.queryByText(UNREAD)).toBeNull();
+  });
+
+  const SIXTY = Array.from({ length: 60 }, (_, i) => note(`note_${i}`, 100 + i));
+
   it("reads the notes past the 50 of a first page when asked", async () => {
-    const asked = serve(
-      many(2),
-      Array.from({ length: 60 }, (_, i) => note(`note_${i}`, 100 + i)),
-    );
+    const asked = serve(many(2), SIXTY);
     render(<Recent />);
     await waitFor(() => expect(keys()).toHaveLength(52));
     expect(within(toolbar()).getByText("2 memories, 60 private to you")).toBeInTheDocument();
@@ -230,6 +272,50 @@ describe("Memories with private notes", () => {
     await screen.findByText("note_59");
     expect(all).not.toBeInTheDocument();
     expect(asked.find((q) => q.private_to)).toMatchObject({ namespace: HOME, private_to: TEAM });
+    // The button left with the focus, which the list's heading takes.
+    expect(document.getElementById("memories-list-top")).toHaveFocus();
+
+    // A read that cannot tell, and the next one that can, leave them all and read none again.
+    unread = true;
+    useStore.getState().bumpMemoriesVersion();
+    await screen.findByText(UNREAD);
+    unread = false;
+    useStore.getState().bumpMemoriesVersion();
+    await waitFor(() => expect(screen.queryByText(UNREAD)).toBeNull());
+    expect(screen.getByText("note_59")).toBeInTheDocument();
+    // The page filters them by agent itself.
+    await userEvent.type(screen.getByLabelText("Search memories"), "agent:bot");
+    expect(await within(toolbar()).findByText("2 matches, 60 private to you")).toBeInTheDocument();
+    expect(asked.filter((q) => q.private_to)).toHaveLength(1);
+  });
+
+  it("says that it reads the notes, and that a read stopped before their end", async () => {
+    let answer = () => {};
+    // A page without its version cannot show that the notes held still.
+    home = { ready: new Promise((resolve) => (answer = resolve)) };
+    serve(many(2), SIXTY);
+    render(<Recent />);
+    const all = await screen.findByRole("button", { name: "Show all your private notes" });
+    await userEvent.click(all);
+    expect(all).toHaveAttribute("aria-busy", "true");
+    answer();
+    await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith("Not all of your private notes were read.", null));
+    await waitFor(() => expect(all).not.toHaveAttribute("aria-busy"));
+    expect(all).toHaveFocus();
+    expect(keys()).toHaveLength(52);
+
+    home.version = "1";
+    await userEvent.click(all);
+    expect(await screen.findByText("note_59")).toBeInTheDocument();
+  });
+
+  // The server filters no note by agent: those past the first 50 may be another agent's.
+  it("counts the notes it holds under a filter the page applies itself", async () => {
+    serve(many(2), SIXTY);
+    render(<Recent />);
+    await waitFor(() => expect(keys()).toHaveLength(52));
+    await userEvent.type(screen.getByLabelText("Search memories"), "agent:bot");
+    expect(await within(toolbar()).findByText("2 matches, 50 private to you")).toBeInTheDocument();
   });
 
   it("a search ranks the notes among the team's hits and counts them apart", async () => {
@@ -240,5 +326,29 @@ describe("Memories with private notes", () => {
     await userEvent.type(screen.getByLabelText("Search memories"), "elsewhere");
     await screen.findByText("2 matches, 1 private to you");
     expect(keys()).toEqual(["team_a", "my_note", "team_b"]);
+  });
+
+  // The verdict is the server's on the team's rows: a note that matches, by rank or by its
+  // words, does not make them real matches.
+  it.each(["elsewhere", "my_note"])("keeps the team's weak matches weak beside a note (%s)", async (words) => {
+    abstain = true;
+    serve([row("team_a", 0), row("team_b", 10)], [note("my_note", 20)]);
+    render(<Recent />);
+    await screen.findByText("my_note");
+    await userEvent.type(screen.getByLabelText("Search memories"), words);
+    await screen.findByText("0 matches · 2 nearest, 1 private to you");
+    expect(screen.getByText(/Low confidence/).parentElement).toHaveTextContent(
+      `No strong match for "${words}" in team: the memories not marked Private are best-effort results`,
+    );
+  });
+
+  it("calls no note weak when the team has no match at all", async () => {
+    abstain = true;
+    serve([], [note("my_note", 20)]);
+    render(<Recent />);
+    await screen.findByText("my_note");
+    await userEvent.type(screen.getByLabelText("Search memories"), "elsewhere");
+    await screen.findByText("0 matches, 1 private to you");
+    expect(screen.queryByText(/Low confidence/)).toBeNull();
   });
 });

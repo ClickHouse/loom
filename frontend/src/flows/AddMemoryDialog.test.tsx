@@ -3,13 +3,14 @@
  * after a success, so the person does not send it again; a failure keeps it open and says why.
  * A note saved as private closes it only when the answer says it was kept private.
  */
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   setMemory: vi.fn(),
+  getMemory: vi.fn(),
 }));
 vi.mock("../lib/tagVocabulary", () => ({ sharedTagVocabulary: vi.fn(async () => []) }));
 vi.mock("../lib/errorWords", async (importOriginal) => ({
@@ -21,7 +22,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
   toast: vi.fn(),
   toastWithId: vi.fn(),
 }));
-import { setMemory } from "../api";
+import { getMemory, setMemory, type MemoryDetail } from "../api";
 import { toast, toastWithId } from "../components/Toast";
 import { toastCommitted } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
@@ -111,6 +112,75 @@ describe("AddMemoryDialog", () => {
       inspectedMemoryKey: "coffee_pref",
       inspectedScope: { namespace: "team" },
     });
+  });
+
+  describe("a private save that is done, whose answer does not say where the note is", () => {
+    const pending = new ApiError({ status: 503, code: "PUBLICATION_PENDING", detail: { committed: true } });
+    const save = async (row: Partial<MemoryDetail> | Error) => {
+      signedIn(AVAILABLE);
+      vi.mocked(setMemory).mockRejectedValue(pending);
+      if (row instanceof Error) vi.mocked(getMemory).mockRejectedValue(row);
+      else vi.mocked(getMemory).mockResolvedValue(row as MemoryDetail);
+      return mount({ isPrivate: true });
+    };
+
+    // Fails when a note the team can read is reported as done.
+    it("is an error when the team holds the note", async () => {
+      const { onOpenChange } = await save({ found: true, value: "oat milk" });
+      expect(await screen.findByRole("alert")).toHaveTextContent("This note was not kept private. It is in team,");
+      expect(vi.mocked(getMemory).mock.calls[0].slice(0, 2)).toEqual([identity, "coffee_pref"]);
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(toastCommitted).not.toHaveBeenCalled();
+    });
+
+    it("is done when the note read back is private", async () => {
+      const { onOpenChange } = await save({ found: true, value: "oat milk", private: true, namespace: "home" });
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(vi.mocked(toastCommitted).mock.calls).toEqual([[pending]]);
+    });
+
+    it.each([
+      ["no row yet", { found: false }],
+      ["another memory under the key", { found: true, value: "tea" }],
+      ["a failed read", new Error("Failed to fetch")],
+    ])("is not confirmed on %s", async (_, row) => {
+      const { onOpenChange } = await save(row);
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      const [, line, more] = vi.mocked(toastCommitted).mock.calls[0];
+      expect(line).toMatch(/did not confirm that it is private/);
+      more?.action?.run();
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: "coffee_pref",
+        inspectedScope: { namespace: "team" },
+      });
+    });
+  });
+
+  it("words a refused private note for the person", async () => {
+    signedIn(AVAILABLE);
+    const message =
+      "Not saved. Your own namespace is being created: try again in a second. Do not save it to the team instead; tell the user.";
+    vi.mocked(setMemory).mockRejectedValue(new ApiError({ status: 503, code: "OVERLOADED", message }));
+    await mount({ isPrivate: true });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Not saved. Your own namespace is being created: try again in a second.",
+    );
+  });
+
+  it("a switch that turned unavailable while on can be turned off", async () => {
+    signedIn(AVAILABLE);
+    render(<AddMemoryDialog open onOpenChange={() => {}} identity={identity} onAdded={() => {}} />);
+    const user = userEvent.setup();
+    const button = screen.getByRole("switch", { name: "Private" });
+    await user.type(screen.getByLabelText("Key (lower_snake_case)"), "coffee_pref");
+    await user.type(screen.getByLabelText("Value"), "oat milk");
+    await user.click(button);
+    act(() => signedIn({ available: false, why: "no_reach", fix: "Create a token." }));
+    expect(screen.getByRole("button", { name: "Add memory" })).toBeDisabled();
+    await user.click(button);
+    expect(button).not.toBeChecked();
+    expect(button).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add memory" })).toBeEnabled();
   });
 
   it("unavailable switch gives the fix", () => {

@@ -11,7 +11,7 @@ import {
   type SearchHit,
 } from "../api";
 import { CARD_VALUE_CHARS } from "../components/MemoryCard";
-import { toastError } from "../components/Toast";
+import { toastError, toastErrorLine } from "../components/Toast";
 import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
@@ -500,9 +500,10 @@ export function useMemorySearch(
             ),
           );
           // The server hedges (abstain) when the top hit is below threshold;
-          // surface it so weak matches aren't read as confident answers.
+          // surface it so weak matches aren't read as confident answers. It judges the
+          // namespace's hits alone, so a private note's match does not lift it.
           setSearchAbstain(
-            r.abstain && kwKeys.size === 0 && !r.private_results?.length
+            r.abstain && !kw?.entries.length
               ? r.abstain_reason || "No strong match — showing best-effort results."
               : null,
           );
@@ -586,7 +587,7 @@ interface OwnNotes {
   total: number;
   home: string;
   unread: boolean;
-  /** The rows and their versions as text, by which a read tells that nothing changed. */
+  /** What was asked, the rows and their versions as text: the same text is the same notes. */
   seen: string;
 }
 const NO_NOTES: OwnNotes = { rows: [], total: 0, home: "", unread: false, seen: "" };
@@ -717,22 +718,25 @@ export function useMemoryListRead({
       let knownVersion = "";
       let hiddenProfiles = 0;
       const notesKey = [identity, memoriesVersion, showDeleted, filter];
+      const request = listRequest(filter, showDeleted);
+      const notesUnread = () => setFirstNotes((prev) => (prev.unread ? prev : { ...prev, unread: true }));
       // Every first page carries the notes, an unchanged one too. Rows that say the same keep
       // the ones on screen, so no card renders again.
       const takeNotes = (r: MemoryListResponse) => {
+        if (r.degraded?.some((note) => note.includes("private_notes_unread"))) return notesUnread();
         notesFor.current = notesKey;
-        if (r.degraded?.some((note) => note.includes("private_notes_unread"))) {
-          setFirstNotes((prev) => (prev.unread ? prev : { ...prev, unread: true }));
-          return;
-        }
         const rows = notesOf(r);
         const total = r.private_total ?? 0;
         hasNotes.current = total > 0;
-        const seen = JSON.stringify([total, rows.map((e) => [rowIdOf(identity.namespace, e), e.version_text])]);
+        const versions = rows.map((e) => [rowIdOf(identity.namespace, e), e.version_text]);
+        const seen = JSON.stringify([request, total, versions]);
         const next = total > 0 ? { rows, total, home: r.private_namespace ?? "", unread: false, seen } : NO_NOTES;
-        setFirstNotes((prev) => (prev.seen === next.seen && !prev.unread ? prev : next));
+        setFirstNotes((prev) => {
+          if (prev.seen !== next.seen) return next;
+          return prev.unread ? { ...prev, unread: false } : prev;
+        });
       };
-      const asked = { ...listRequest(filter, showDeleted), agent: filter.agent || undefined, signal };
+      const asked = { ...request, agent: filter.agent || undefined, signal };
       const fetchOnce = async (isFirst: boolean) => {
         try {
           // Recently-deleted is a bounded 14-day grace set; fetch it in one shot
@@ -741,10 +745,11 @@ export function useMemoryListRead({
           const paged = !showDeleted && !filtered;
           const lim = showDeleted ? 500 : filtered ? 1000 : readSize;
           const off = paged ? readPage * readSize : 0;
-          if (off > 0 && isFirst && notesKey.some((k, i) => k !== notesFor.current[i])) {
+          // Asked again at each refresh until it answers.
+          if (off > 0 && notesKey.some((k, i) => k !== notesFor.current[i])) {
             void listMemories(identity, 1, asked).then(
               (r) => live() && takeNotes(r),
-              () => {}, // the notes on screen stand
+              () => live() && notesUnread(),
             );
           }
           const r = await listMemories(identity, lim, {
@@ -873,39 +878,49 @@ export function useMemoryListRead({
   }, 8000);
 
   // The namespace whose notes were asked for past the ones a first page carries, and those of
-  // `firstNotes` once read.
+  // `firstNotes` once read to their end.
   const scopeKey = `${identity.org}/${identity.namespace}`;
   const [allFor, setAllFor] = useState("");
-  const [all, setAll] = useState<{ of: OwnNotes; rows: MemoryListEntry[] } | null>(null);
+  const [all, setAll] = useState<{ of: string; rows: MemoryListEntry[] } | null>(null);
   const showAllNotes = useCallback(() => setAllFor(scopeKey), [scopeKey]);
+  const moreNotes = firstNotes.total > firstNotes.rows.length;
+  const allRead = all?.of === firstNotes.seen;
   useAbortableEffect(
     async (signal, live) => {
-      const { home, rows, total } = firstNotes;
-      if (allFor !== scopeKey || total <= rows.length) return;
-      const read: MemoryListEntry[] = [];
+      const { home, seen } = firstNotes;
+      if (allFor !== scopeKey || !moreNotes) return;
+      const rows: MemoryListEntry[] = [];
+      let done = false;
       try {
         for await (const page of listPages({ ...identity, namespace: home }, 1000, {
           ...listRequest(filter, showDeleted),
+          include_profile: true, // as the first page's
           privateTo: identity.namespace,
           signal,
         })) {
-          read.push(...page.entries.map((e) => ({ ...e, namespace: home })));
+          rows.push(...page.entries.map((e) => ({ ...e, namespace: home })));
+          done = page.done;
         }
-        if (live()) setAll({ of: firstNotes, rows: read });
+        if (!live()) return;
+        if (done) return setAll({ of: seen, rows });
+        toastErrorLine("Not all of your private notes were read.", null);
       } catch (e) {
         if (!live()) return;
-        setAllFor("");
-        toastError("Your private notes were not all read", e, { read: true });
+        toastError("Not all of your private notes were read", e, { read: true });
       }
+      setAllFor("");
     },
-    // A filter's change reaches `firstNotes` with the read it starts.
-    [allFor, scopeKey, firstNotes],
+    // By what they say: a read that cannot tell leaves the notes as they are. A filter's
+    // change reaches `seen` with the read it starts.
+    [allFor, scopeKey, firstNotes.seen],
   );
-  const notes = all?.of === firstNotes ? { ...firstNotes, rows: all.rows } : firstNotes;
+  // The full read is the later one, so its count is the one shown.
+  const notes = moreNotes && allRead ? { ...firstNotes, rows: all.rows, total: all.rows.length } : firstNotes;
 
   const retry = () => {
     setLoadError(null);
     setEntries(null);
+    notesFor.current = []; // the failed read dropped them
     void fetchOnceRef.current(true);
   };
 
@@ -924,6 +939,7 @@ export function useMemoryListRead({
     listedIn,
     notes,
     showAllNotes,
+    readingAllNotes: allFor === scopeKey && moreNotes && !allRead,
     retry,
   };
 }

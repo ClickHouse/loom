@@ -1093,15 +1093,19 @@ can ([private notes](../architecture/security.md#private-notes)). Where the serv
 a note private for the caller, the switch is off and disabled, and the line under it says why
 and what to do. If a save asked for a private note and its answer does not say the note was
 kept private, the dialog stays open as an error that names the namespace the note is in, with
-**Open** to delete it there.
+**Open** to delete it there. When the save is done but its answer cannot say where the note is,
+the page looks for it: a note it cannot find yet is reported as not confirmed private, with
+**Open** to check for the badge.
 
 On a team's Memories page the person's private notes about that team stand among its memories
 at their dates, each with a **Private** badge. Only their owner is sent them.
 
 - **Counts.** The toolbar reads "312 memories, 4 private to you". The pager counts the team's
-  memories alone, so a page can show more cards than its size.
+  memories alone, so a page can show more cards than its size. Under an agent filter or
+  **Verified**, only the private notes read so far are counted.
 - **Filters, search and Recently deleted** show the notes that match, counted apart. A search
-  returns at most three by similarity, and up to 50 that hold the words typed.
+  returns at most three by similarity, and up to 50 that hold the words typed. When the team
+  has no strong match, the low-confidence notice speaks of the team's memories alone.
 - **More than 50.** The list first carries the newest 50. **Show all your private notes** reads
   the others.
 - **Bulk actions leave them out.** A private note has no checkbox, and while memories are
