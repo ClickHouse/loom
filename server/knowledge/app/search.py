@@ -3,8 +3,8 @@ the exact-key leg and the literal leg, each under the same filters (tags require
 excluded, recency, the document's date, URI prefix, session, class, format, block type,
 every word of the query, a literal string), and their reciprocal-rank fusion, the
 literal leg's matches first. A search ordered by date runs the lexical leg alone, newest
-document first. The vector leg of an unfiltered request reads a namespace's verified
-vector index where it has one (`vector_index_read`).
+document first. The vector leg ranks each namespace by its method, through a verified
+vector index where the read plan says the graph serves the request (`vector_index_read`).
 """
 
 from __future__ import annotations
@@ -303,37 +303,38 @@ async def hybrid_search(
     ch: _CHClient | None = None,
 ) -> list[ChunkHit]:
     """The vector leg: the top-K chunks by cosine distance ascending, under the
-    request's filters. The namespaces whose vector index the request may read
-    (`vector_index_read.plan`) are ranked through it, and every other namespace by the
-    scan of `loom.chunks`, the two at once; their lists merge by distance, which both
-    compute exactly from the same stored values. An index read that fails or cannot
-    fill its page is answered by the scan of its namespaces. What ranked the leg is
-    recorded for the request (`vector_index_read.record`).
+    request's filters. Each namespace is ranked as the read plan says
+    (`vector_index_read.plan`): through its graph, or by its scan of `loom.chunks`,
+    exact or codes first, one statement per path, all at once. Their lists merge by
+    distance, which every path computes exactly from the same stored values. A graph
+    read that fails or cannot fill its page is answered by the scan of its namespaces.
+    What ranked the leg is recorded for the request (`vector_index_read.record`).
     """
     ch = ch or _default_client()
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
     plan = await vector_index_read.plan(q, ch)
-    if not plan.indexed:
-        vector_index_read.record(plan, q.namespaces)
-        return await _scan(q, ch)
-    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
-    through, scanned = await asyncio.gather(
-        vector_index_read.page(q, plan.indexed, ch, rows=plan.rows),
-        _scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
+    scans = plan.by_method()
+    whole = len(scans) == 1 and not plan.graph()
+    graph, scanned = await asyncio.gather(
+        vector_index_read.page(q, plan, ch),
+        asyncio.gather(
+            *(
+                _scan(
+                    q if whole else dataclasses.replace(q, namespaces=names), ch, exact=m == "exact"
+                )
+                for m, names in scans.items()
+            )
+        ),
     )
-    if through is None:
-        through = await _scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
-        plan = plan.failed()
-    vector_index_read.record(plan, q.namespaces)
-    hits = [*through, *scanned]
+    hits = [*graph.hits, *(hit for page in scanned for hit in page)]
+    if graph.fell:
+        plan = plan.failed(graph.fell)
+        hits += await _scan(dataclasses.replace(q, namespaces=tuple(graph.fell)), ch)
+    vector_index_read.record(plan)
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
     return hits[: q.top_k]
-
-
-async def _no_hits() -> list[ChunkHit]:
-    return []
 
 
 async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
@@ -364,13 +365,15 @@ def literal_dropped(reason: object = "") -> None:
     lexical_leg.note_literal_dropped()
 
 
-async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
+async def _scan(q: HybridSearchQuery, ch: _CHClient, *, exact: bool = False) -> list[ChunkHit]:
     """One vector-ranked scan over loom.chunks with optional tag + recency
-    filters. Returns top-K by cosineDistance ascending. An answer that reports
+    filters. Returns top-K by cosineDistance ascending: codes first where the column's
+    codec applies, at full precision alone when `exact`. An answer that reports
     coverage counts the copies the scan withheld (`copy_freshness.counted_rows`).
     """
     scope, params, held = await _held_where(q, ch)
     where = _leaving_out(scope, params, held)
+    quantized = False if exact else None
 
     async def nearest_rows(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
         filters = where if counted is None else scope
@@ -389,7 +392,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         WHERE {" AND ".join(filters)}
         ORDER BY distance ASC
         LIMIT {{top_k:UInt32}}{rows}
-        {vector_search_settings(limit=limit, table="loom.chunks")}
+        {vector_search_settings(limit=limit, quantized=quantized, table="loom.chunks")}
     """
         return await ch.query_all(sql, params=params, **lexical.text_index_settings(filters))
 
@@ -494,17 +497,11 @@ async def _common_where(
         "embedding_dim > 0",
         live,
     ]
-    # Scope, not a filter: a vector index holds no hidden chunk, so it still serves.
+    # Scope, not a filter: a vector index holds no hidden chunk.
     if not q.include_hidden:
         where.append("hidden = 0")
     filters, bound = _filters(q)
     return where + filters, params | bound
-
-
-def filtered(q: HybridSearchQuery) -> bool:
-    """Whether the request narrows its namespaces' chunks by any filter, or reads them
-    as they were live at a past time: a vector index holds the chunks live now."""
-    return q.record_ns is not None or bool(_filters(q)[0])
 
 
 def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:

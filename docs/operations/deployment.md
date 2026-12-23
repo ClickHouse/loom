@@ -607,12 +607,14 @@ then drop the copy by hand. To keep the change only the copy holds, run
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
-   deployment sets one (its environment, `.env`, the settings file, or a live override for
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`), pass that value on its line:
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` on `memory_embeddings`,
-   `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on `code_summaries`,
-   `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and
-   `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` on the rest. Where
+   deployment sets one (its environment, `.env`, the settings file, or a live override),
+   pass that value on its line: `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on
+   `code_summaries`, `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and on
+   every other line the `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_<CLASS>` of the column's vector
+   class (`server/core/vectors/index/classes.py`): `MEMORY` for `memory_embeddings` and
+   `memory_chunks`, `CODE` for `code_chunks` and `code_answers`, `CONVERSATIONS` for
+   `session_summaries` and `conversation_embeddings`, `ENTITIES` for `entity_vectors` and
+   `entity_summaries`, `DOCUMENTS` for `chunks` and `OTHER` for `categories`. Where
    `allow_suspicious_codecs` cannot be on, the tool refuses `--chain`. Skip the
    `entity_vectors` line and it stays as it is, plain or coded without the chain; or,
    where it is plain, rebuild it without `--chain` and keep quantization without the

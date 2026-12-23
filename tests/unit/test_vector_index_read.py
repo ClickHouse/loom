@@ -1,17 +1,20 @@
 """A document vector search through a namespace's vector index
 (`server/knowledge/app/vector_index_read.py`): which namespaces a request reads through
-their index, the candidate statement and the keyed read, the fallback to the scan, and
-what the answer says ranked it.
+their index, the candidate statement and the keyed read, the filtered read and its
+refill, the fallback to the scan, and what the answer says ranked it.
 
 A defect these fail on: a search that reads an index no fresh `ready` row vouches for,
 one of another reset, model or width, or one stamped before a process below the
-migration beat; a filtered, oversized or brute-force request sent to an index; a
-retired version sent to the keyed read; a short page served as whole; a failed or slow
-index read that fails the search or is tried again at once; two lists merged out of
-distance order; an answer that does not name the method or the reason; a fallback
-counted against a provider; a distance that differs between the two tables; an index
-that lost rows since its build counted them served as a whole page; a rescoring bound
-checked for fewer candidates than the read asks for; and a fleet read for every org.
+migration beat; an oversized, past-time or brute-force request sent to an index, or a
+filtered one whose filters keep too few of its rows; a graph read that asks for more
+candidates than the ceiling, or without the ceiling's limit; a filtered read that is
+refilled more than once or served short; a retired version sent to the keyed read; a
+short page served as whole; a failed or slow index read that fails the search or is
+tried again at once; two lists merged out of distance order; an answer that does not
+name the method or the reason; a fallback counted against a provider; a distance that
+differs between the two tables; an index that lost rows since its build counted them
+served as a whole page; a rescoring bound checked for fewer candidates than the read
+asks for; and a fleet read for every org.
 """
 
 from __future__ import annotations
@@ -28,7 +31,9 @@ import pytest
 
 from server.core.ch import sequential_reads_var
 from server.core.past_time import record_bound_ns
+from server.core.read_envelope import Applied
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import search, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
@@ -37,12 +42,15 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import degradations, provider_health
+from server.settings import settings as live
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 ORG, MODEL, WIDTH = "acme", "m", 8
 S = index_state.sql(DOCUMENT_INDEX)
 NOTE = "knowledge: vector_index_fallback ({})"
+# The path a namespace whose graph does not serve a read takes.
+SCAN = methods.class_scan("documents")
 
 
 def _state(namespace: str = "docs", *, detail: dict[str, Any] | None = None, **over: Any):
@@ -65,8 +73,8 @@ def _state(namespace: str = "docs", *, detail: dict[str, Any] | None = None, **o
 
 
 class _CH:
-    """Answers the candidate statement, the keyed read and the scan, and records each
-    with its parameters and settings."""
+    """Answers the filter count, the candidate statement, the keyed read and the scan,
+    and records each with its parameters and settings."""
 
     def __init__(
         self,
@@ -75,11 +83,13 @@ class _CH:
         live: list[tuple[str, str, int, int]] | None = None,
         scan: list[dict[str, Any]] | None = None,
         candidate_error: Exception | None = None,
+        matches: int = 0,
     ) -> None:
         self.candidates = candidates or []
         self.live = live
         self.scan = scan or []
         self.candidate_error = candidate_error
+        self.matches = matches
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any] | None]] = []
 
     async def query_all(
@@ -90,6 +100,9 @@ class _CH:
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         params = params or {}
+        if sql.startswith("SELECT count() AS n FROM loom.chunks"):
+            self.calls.append(("count", sql, params, settings))
+            return [{"n": self.matches}]
         if "FROM loom.chunk_vectors" in sql:
             self.calls.append(("candidates", sql, params, settings))
             if self.candidate_error is not None:
@@ -173,11 +186,21 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     return clock
 
 
+def _slots(*states: vi.IndexState) -> index_state._State:
+    """The org's state rows as the method of a namespace is read from them: its `method`
+    and `build` slots."""
+    rows = [
+        {"namespace": s.namespace, "slot": slot, "value": value}
+        for s in states
+        for slot, value in (("method", s.method), ("build", s.build))
+    ]
+    return index_state._State(rows, frozenset(s.namespace for s in states), WIDTH)
+
+
 def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float = 0.0) -> None:
     """Put the org's state in the process's caches, as a read `read_ago_s` ago found it."""
-    indexed = frozenset(s.namespace for s in states if s.method == vi.HNSW)
     now = time.monotonic()
-    index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, index_state._State([], indexed, WIDTH))
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(*states))
     index_state._fleet[DOCUMENT_INDEX] = (now, below_age_ms)
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
         {s.namespace: s for s in states}, below_age_ms, now - read_ago_s
@@ -206,6 +229,7 @@ async def test_a_ready_stamped_namespace_is_read_through_the_index(clock: Manual
     assert settings == {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": 256,
+        "max_limit_for_vector_search_queries": 1000,
         "max_execution_time": 1,
     }
     sql, params, _ = ch.of("keyed")
@@ -224,14 +248,27 @@ async def test_a_ready_stamped_namespace_is_read_through_the_index(clock: Manual
     assert degradations.current() == []
 
 
-async def test_no_method_row_takes_the_scan_and_says_brute_force() -> None:
-    """With no state to read, a search is the one statement on `loom.chunks`."""
+async def test_an_unread_state_takes_the_scan_and_says_brute_force() -> None:
+    """With no state to read, a search is the one statement on `loom.chunks`, and no
+    reason: the scan is the method an unread state serves."""
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
     hits, report = await _search(_q(), ch)
 
     assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://a"]
     assert report.vector_methods() == ["brute_force"] and report.vector_index_skipped() == []
+
+
+async def test_a_namespace_with_no_method_row_takes_the_class_default(clock: ManualClock) -> None:
+    """A namespace the state holds no row of takes `vector_method_default_documents`:
+    `hnsw` with no graph built, so the scan ranks it, named `building`."""
+    _hold(_state("wiki"))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)])
+
+    _hits, report = await _search(_q(), ch)
+
+    assert ch.kinds() == ["scan"] and report.ranked == {"docs": SCAN}
+    assert report.vector_index_skipped() == [("docs", "building")]
 
 
 async def test_a_leg_outside_a_report_records_nothing_and_notes_nothing(clock: ManualClock) -> None:
@@ -282,10 +319,7 @@ async def test_an_unreadable_fleet_is_a_scan_that_says_unverified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fail closed: the method is `hnsw` and the fleet cannot be read, so no index is."""
-    index_state._cache[(DOCUMENT_INDEX, ORG)] = (
-        math.inf,
-        index_state._State([], frozenset({"docs"}), WIDTH),
-    )
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(_state()))
 
     async def unreadable(*_: Any, **__: Any) -> Any:
         raise ConnectionError("no fleet")
@@ -309,10 +343,7 @@ async def test_the_search_state_is_read_once_and_kept(
     beside."""
     orgs = (ORG, "another-org")
     for org in orgs:
-        index_state._cache[(DOCUMENT_INDEX, org)] = (
-            math.inf,
-            index_state._State([], frozenset({"docs"}), WIDTH),
-        )
+        index_state._cache[(DOCUMENT_INDEX, org)] = (math.inf, _slots(_state(org=org)))
     reads: list[str] = []
 
     async def below(_ch: Any, migration: int) -> tuple[int, bool]:
@@ -386,42 +417,189 @@ _FILTERS: dict[str, Any] = {
 }
 
 
+def _narrows(q: HybridSearchQuery) -> bool:
+    """Whether the plan holds the request against an index: a reason of the request
+    itself, or a filter it counts."""
+    return bool(vector_index_read._request_reason(q) or search._filters(q)[0])
+
+
 def test_every_field_of_the_query_is_a_filter_or_named_as_none() -> None:
     """A field added to the query is classified here before an index serves it: a
     filter the index read does not know would be applied after the graph."""
     fields = {f.name for f in dataclasses.fields(HybridSearchQuery)}
     assert fields == _NOT_A_FILTER | set(_FILTERS)
-    assert not search.filtered(_q())
+    assert not _narrows(_q())
     for name, value in _FILTERS.items():
-        assert search.filtered(_q(**{name: value})), name
+        assert _narrows(_q(**{name: value})), name
     # The literal leg's own scan filters on its terms; it never reads an index.
-    assert search.filtered(_q(literals=("X",), literal_leg=True))
+    assert _narrows(_q(literals=("X",), literal_leg=True))
 
 
 @pytest.mark.parametrize(
-    ("over", "reason"),
+    ("over", "method", "reason"),
     [
-        *(({name: value}, "filtered") for name, value in _FILTERS.items()),
-        ({"brute_force": True}, "requested"),
-        ({"include_hidden": True}, "filtered"),
-        ({"top_k": 126}, "page_size"),
+        ({"brute_force": True}, "exact", "requested"),
+        ({"include_hidden": True}, SCAN, "filtered"),
+        ({"record_ns": _FILTERS["record_ns"]}, SCAN, "version_resolved"),
+        ({"top_k": 126}, SCAN, "page_size"),
     ],
 )
 async def test_a_request_the_index_cannot_answer_is_scanned(
-    clock: ManualClock, over: dict[str, Any], reason: str
+    clock: ManualClock, over: dict[str, Any], method: str, reason: str
 ) -> None:
-    """A filter, a request for brute force, a read of hidden passages (which no index
-    holds) and a page over 125 rows are answered by the scan, with the reason and no
-    note: that is how the method works."""
-    _hold(_state())
-    ch = _CH(scan=[_scanned("doc://a", 0.4)])
+    """A request for brute force (the exact scan), a read of hidden passages (which no
+    index holds), a read at a past time and a page over 125 rows are answered by the
+    scan, with the reason and no note: that is how the method works. None of them
+    counts a filter."""
+    _hold(_state(detail={"rows": 1000}))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=1000)
 
     _hits, report = await _search(_q(**over), ch)
 
     assert ch.kinds() == ["scan"]
-    assert report.vector_methods() == ["brute_force"]
+    assert report.ranked == {"docs": method} and report.vector_methods() == ["brute_force"]
     assert report.vector_index_skipped() == [("docs", reason)]
     assert degradations.current() == []
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [(name, value) for name, value in _FILTERS.items() if name != "record_ns"]
+)
+async def test_a_filter_that_keeps_too_few_rows_is_scanned(
+    clock: ManualClock, name: str, value: Any
+) -> None:
+    """Each filter is counted against the rows the build counted; one that keeps less
+    than `vector_filter_postfilter_min_share` of them is answered by the scan, named
+    `filtered`. The count stops at its time limit and reads no graph."""
+    _hold(_state(detail={"rows": 1000}))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=299)
+
+    _hits, report = await _search(_q(**{name: value}), ch)
+
+    assert ch.kinds() == ["count", "scan"]
+    sql, params, settings = ch.of("count")
+    assert "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}" in sql
+    assert "hidden = 0" in sql and (params["org"], params["ns"]) == (ORG, "docs")
+    assert settings is not None
+    assert (settings["max_execution_time"], settings["timeout_overflow_mode"]) == (0.25, "break")
+    assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
+        ("docs", "filtered")
+    ]
+    assert degradations.current() == []
+
+
+async def test_a_filter_count_is_kept_for_the_searches_that_send_the_same_filters(
+    clock: ManualClock,
+) -> None:
+    """A second search with the same filter and values reads no count; another value
+    is counted again."""
+    _hold(_state(detail={"rows": 1000}))
+    for tags in (["policy"], ["policy"], ["draft"]):
+        await _search(_q(tags=tags), _CH(scan=[_scanned("doc://a", 0.4)], matches=10))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=10)
+    await _search(_q(tags=["draft"]), ch)
+    assert ch.kinds() == ["scan"]
+    ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=10)
+    await _search(_q(tags=["other"]), ch)
+    assert ch.kinds() == ["count", "scan"]
+
+
+def _filtered_index(live: int) -> _CH:
+    """A namespace of 1,000 index rows whose filter keeps half of them, of which the
+    `live` nearest pass the keyed read."""
+    near = [_candidate(f"doc://{n:04d}", n / 10_000) for n in range(1000)]
+    keep = [("docs", f"doc://{n:04d}", 0, 1) for n in range(live)]
+    return _CH(candidates=near, live=keep, scan=[_scanned("doc://s", 0.5)], matches=500)
+
+
+async def test_a_filtered_read_takes_more_candidates_and_its_filters_on_the_keyed_read(
+    clock: ManualClock,
+) -> None:
+    """A filter that keeps half the rows sends the read to the graph with
+    `vector_filter_fetch_multiplier` times its candidates, and the keyed read takes the
+    filter and the keys the share needs: the page and its spares, divided by it."""
+    _hold(_state(detail={"rows": 1000}))
+    ch = _filtered_index(live=1000)
+
+    hits, report = await _search(_q(tags=["policy"]), ch)
+
+    assert ch.kinds() == ["count", "candidates", "keyed"]
+    _sql, params, settings = ch.of("candidates")
+    assert params["c"] == 800 and settings is not None
+    assert settings["hnsw_candidate_list_size_for_search"] == 800
+    sql, params, _settings = ch.of("keyed")
+    assert "tags" in sql and len(params["keys"]) == (10 + docs.CANDIDATE_SPARE_KEYS) * 2
+    assert len(hits) == 10 and report.ranked == {"docs": "hnsw"}
+    assert report.vector_index_skipped() == [] and report.applied == []
+
+
+async def test_a_filtered_read_past_the_ceiling_is_cut_and_says_so(clock: ManualClock) -> None:
+    """No graph read asks for more candidates than `vector_index_candidate_ceiling`: a
+    filtered read of 30 rows wants 2,400, asks for 1,000 and the answer names the cut
+    once."""
+    _hold(_state(detail={"rows": 1000}))
+    ch = _filtered_index(live=1000)
+
+    _hits, report = await _search(_q(tags=["policy"], top_k=30), ch)
+
+    _sql, params, settings = ch.of("candidates")
+    assert params["c"] == 1000 and settings is not None
+    assert settings["max_limit_for_vector_search_queries"] == 1000
+    assert report.applied == [
+        Applied(
+            field="candidates",
+            requested=2400,
+            served=1000,
+            setting="vector_index_candidate_ceiling",
+        )
+    ]
+
+
+async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: ManualClock) -> None:
+    """A filtered read whose keys leave the page short reads the rest of its candidates,
+    then asks the graph once more at the ceiling; still short, the namespace takes its
+    scan, named `filtered`, with no note and no skip of its index."""
+    _hold(_state(detail={"rows": 1000}))
+    ch = _filtered_index(live=3)
+
+    hits, report = await _search(_q(tags=["policy"]), ch)
+
+    assert [params["c"] for kind, _sql, params, _s in ch.calls if kind == "candidates"] == [
+        800,
+        1000,
+    ]
+    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
+        ("docs", "filtered")
+    ]
+    assert degradations.current() == [] and len(vector_index_read._skips) == 0
+
+
+async def test_a_refill_that_fills_the_page_serves_it(clock: ManualClock) -> None:
+    """The refill's page is whole when it is full: the graph serves it."""
+    _hold(_state(detail={"rows": 1000}))
+    near = [_candidate(f"doc://{n:04d}", n / 10_000) for n in range(1000)]
+    keep = [("docs", f"doc://{n:04d}", 0, 1) for n in range(900, 1000)]
+    ch = _CH(candidates=near, live=keep, matches=500)
+
+    hits, report = await _search(_q(tags=["policy"]), ch)
+
+    assert ch.kinds().count("candidates") == 2 and "scan" not in ch.kinds()
+    assert [h.source_uri for h in hits] == [f"doc://{n:04d}" for n in range(900, 910)]
+    assert report.ranked == {"docs": "hnsw"} and report.vector_index_skipped() == []
+
+
+async def test_the_graph_takes_its_candidate_list_from_the_setting(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`vector_hnsw_ef_search` sets the graph's candidate list, never under the count."""
+    monkeypatch.setattr(live, "vector_hnsw_ef_search", 64)
+    _hold(_state())
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)])
+    await _search(_q(), ch)
+    _sql, params, settings = ch.of("candidates")
+    assert params["c"] == 80 and settings is not None
+    assert settings["hnsw_candidate_list_size_for_search"] == 80
 
 
 async def test_a_page_of_125_rows_asks_for_a_thousand_candidates(clock: ManualClock) -> None:
@@ -642,7 +820,7 @@ async def test_indexed_and_unindexed_namespaces_merge_by_distance(clock: ManualC
     """The indexed namespace is read through its index and the other by the scan of
     that namespace alone; the page is the nearest of both, and the answer names both
     methods."""
-    _hold(_state("docs"))
+    _hold(_state("docs"), _state("notes", method=vi.BRUTE_FORCE))
     ch = _CH(
         candidates=[_candidate("doc://a", 0.1), _candidate("doc://c", 0.3)],
         scan=[_scanned("doc://b", 0.2, "notes"), _scanned("doc://d", 0.4, "notes")],
@@ -806,10 +984,12 @@ async def test_the_same_key_has_the_same_distance_from_both_tables(tmp_path: Pat
         await ch.query_all(statement)
     asked = _q(org="o", query_vec=[math.sin(i) for i in range(3072)], top_k=5, embedding_model="m")
 
-    through = await vector_index_read.page(asked, ("docs",), ch)  # type: ignore[arg-type]
+    leg = vector_index_read.LegPlan("docs", "hnsw", count=vi.candidate_count(5))
+    read = await vector_index_read.page(asked, vector_index_read.Plan((leg,)), ch)  # type: ignore[arg-type]
     scanned = await hybrid_search(asked, ch=ch)  # type: ignore[arg-type]
 
-    assert through is not None and len(scanned) == 5
+    through = read.hits
+    assert not read.fell and len(scanned) == 5
     assert [h.source_uri for h in through] == [h.source_uri for h in scanned]
     assert "doc://3" not in {h.source_uri for h in through}
     for index_hit, scan_hit in zip(through, scanned, strict=True):
@@ -906,7 +1086,7 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
 
     assert [(h.namespace, h.source_uri) for h in hits] == [("docs", "doc://b"), ("wiki", "doc://w")]
     assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
-    assert report.ranked == {"docs": vi.BRUTE_FORCE, "wiki": vi.HNSW}
+    assert report.ranked == {"docs": SCAN, "wiki": "hnsw"}
     assert ch.of("candidates")[1]["idx"] == ["wiki"]
     sql, params, _settings = ch.of("scan")
     assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql

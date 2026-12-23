@@ -22291,6 +22291,7 @@ type SearchInput struct {
 	URIPrefix      *[]string          `json:"uri_prefix,omitempty"`
 	Literal        *string            `json:"literal,omitempty"`
 	MinSimilarity  Optional[float64]  `json:"min_similarity,omitempty"`
+	BruteForce     *bool              `json:"brute_force,omitempty"`
 	TopK           *int64             `json:"top_k,omitempty"`
 	Tags           *[]string          `json:"tags,omitempty"`
 	TagsEvery      *bool              `json:"tags_every,omitempty"`

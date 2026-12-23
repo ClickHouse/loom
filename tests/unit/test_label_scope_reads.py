@@ -304,6 +304,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
+            "server.knowledge.store.vector_index:filter_matches",
             "server.knowledge.store.vector_index:live_chunks",
             "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",

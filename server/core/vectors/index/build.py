@@ -85,6 +85,7 @@ from server.core.vectors.index import budget
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec, IndexState
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -761,6 +762,12 @@ async def _settle(turn: _Turn) -> str:
     return await turn.write(vi.READY, vi.AUDITED_AT, vi.READY_AT)
 
 
+def _candidate_list() -> int:
+    """The candidate list the build's reads of a graph keep: the one searches keep
+    (`vector_hnsw_ef_search`), so the recall check measures the graph searches read."""
+    return max(settings.vector_hnsw_ef_search, vi.CANDIDATE_COUNT)
+
+
 async def _load_probe(turn: _Turn) -> str:
     """Load the namespace's graphs through one candidate read with a stored vector; the
     replica that answered it, '' for an index that holds no vector."""
@@ -773,7 +780,7 @@ async def _load_probe(turn: _Turn) -> str:
             model=env.model,
             of=own,
             count=vi.CANDIDATE_COUNT,
-            candidate_list=vi.SEARCH_CANDIDATE_LIST,
+            candidate_list=_candidate_list(),
             seconds=vi.VERIFY_READ_SECONDS,
         )
     return ""
@@ -828,7 +835,7 @@ async def _recall(turn: _Turn) -> float | None:
             model=env.model,
             of=own,
             count=vi.CANDIDATE_COUNT,
-            candidate_list=vi.SEARCH_CANDIDATE_LIST,
+            candidate_list=_candidate_list(),
             seconds=vi.VERIFY_READ_SECONDS,
             keys=vi.RECALL_NEIGHBOURS + turn.plane.spare_keys,
         )
@@ -857,7 +864,7 @@ async def _look(turn: _Turn) -> None:
             model=env.model,
             of=own,
             count=vi.CANDIDATE_COUNT,
-            candidate_list=vi.SEARCH_CANDIDATE_LIST,
+            candidate_list=_candidate_list(),
             seconds=vi.VERIFY_READ_SECONDS,
         )
 

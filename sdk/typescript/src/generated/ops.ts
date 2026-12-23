@@ -21711,6 +21711,7 @@ export interface SearchQueryInput {
   uri_prefix?: string[];
   literal?: "auto" | "off";
   min_similarity?: number | null;
+  brute_force?: boolean;
   top_k?: number;
   tags?: string[];
   tags_every?: boolean;

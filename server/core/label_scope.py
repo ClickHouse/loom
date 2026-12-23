@@ -497,7 +497,9 @@ class LabelScope:
     request may read there, and `withhold` to those its caller reads and its audience does
     not, which a coverage count reports and no read serves. `org`, `admit` and
     `caller_admit` (the caller's without the audience, set only under one) let a shadow
-    term past `SHADOW_IDS_BOUND_MAX` ids apply the same rule in SQL."""
+    term past `SHADOW_IDS_BOUND_MAX` ids apply the same rule in SQL. `est_hidden` maps a
+    target to the rows its `unheld` entries hide, as the summary last estimated them: a
+    read plans by it (`removal_share`), and no read filters by it."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -508,6 +510,8 @@ class LabelScope:
     org: str = ""
     admit: AdmitContext | None = None
     caller_admit: AdmitContext | None = None
+    # An estimate, not the rows a read may see: it takes no part in the scope's identity.
+    est_hidden: Mapping[str, int] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def narrows(self) -> bool:
@@ -515,6 +519,19 @@ class LabelScope:
         names: a read that ranks from a copy without the label columns (postings, index
         candidates) applies it to the rows it ranks."""
         return bool(self.unheld) or self.summary_unread
+
+
+def removal_share(scope: LabelScope, namespace: str, rows: int) -> float | None:
+    """The share of the namespace's `rows` that the request's lapsed label removals leave
+    it, from the summary's estimates (`est_hidden`); None when no removal hides a row of
+    the namespace from it. 0.0 when the removals could not be read, which hide every row
+    that carries one. A read routes by it and serves nothing by it: the predicate decides
+    each row."""
+    if scope.summary_unread:
+        return 0.0
+    if not scope.unheld.get(namespace):
+        return None
+    return max(0.0, 1.0 - scope.est_hidden.get(namespace, 0) / max(rows, 1))
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:

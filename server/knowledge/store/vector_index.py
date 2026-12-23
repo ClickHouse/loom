@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from server.core import pg
 from server.core.ch import statement_timeout
@@ -34,6 +34,8 @@ from server.knowledge.store.chunks import (
     moves_params,
     moves_parts,
 )
+from server.knowledge.store.lexical import text_index_settings
+from server.settings import settings
 
 
 class _SearchReader(Protocol):
@@ -222,6 +224,17 @@ CANDIDATES = (
     "FROM loom.chunk_vectors WHERE org = {org:String} AND namespace IN {idx:Array(String)} "
     "AND embedding_model = {model:String} ORDER BY distance ASC LIMIT {c:UInt32}"
 )
+# How many live chunk rows of one namespace a search's filters keep, among those an index
+# holds (`_INDEXABLE`): what decides whether its graph serves the filtered read. The
+# filters follow `AND`; a count stopped at its time limit undercounts, which never sends
+# a read to the graph that should scan.
+FILTER_MATCHES = (
+    "SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND embedding_model = {model:String} AND embedding_dim > 0 AND hidden = 0 AND "
+)
+# The time a filter count may take, in ClickHouse; past it the count stops where it is.
+# not a setting: a planning budget, which a stopped count only makes more careful.
+FILTER_MATCH_SECONDS: Final = 0.25
 # The build's own reads search for a vector the index stores, named by its key. The
 # statement takes the vector itself, as a scalar subquery ClickHouse evaluates before
 # it reads the graph, so no vector passes through the process. The subquery is an
@@ -529,10 +542,13 @@ def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
 
 
 def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
-    """What a read through the index's graph is sent with."""
+    """What a read through the index's graph is sent with. ClickHouse reads no graph for
+    a `LIMIT` above `max_limit_for_vector_search_queries` and scans instead, without
+    saying so: the setting is the deployment's candidate ceiling, which no read passes."""
     return {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": candidate_list,
+        "max_limit_for_vector_search_queries": settings.vector_index_candidate_ceiling,
         "max_execution_time": seconds,
     }
 
@@ -579,6 +595,27 @@ async def candidates(
             },
             settings=_search_settings(candidate_list, seconds),
         )
+
+
+async def filter_matches(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    filters: Sequence[str],
+    params: dict[str, Any],
+    ch: _SearchReader | None = None,
+) -> int:
+    """How many chunk rows of the namespace the request's `filters` keep, with their
+    `params`, as far as the count got in `FILTER_MATCH_SECONDS`."""
+    stop = {"max_execution_time": FILTER_MATCH_SECONDS, "timeout_overflow_mode": "break"}
+    with statement_timeout(1):
+        rows = await (ch or _default_client()).query_all(
+            FILTER_MATCHES + " AND ".join(filters),
+            params={**params, "org": org, "ns": namespace, "model": model},
+            settings=stop | text_index_settings(list(filters)).get("settings", {}),
+        )
+    return int(rows[0]["n"]) if rows else 0
 
 
 async def candidates_of_stored(

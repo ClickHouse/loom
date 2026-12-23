@@ -250,8 +250,8 @@ async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
     ch = ch or _default_client()
     return vector_search_settings(
         limit=limit,
-        fetch_multiplier=float(settings.memory_search_fact_codes_fetch_multiplier),
         quantized=await fact_codes_first(ch, settings_obj=settings),
+        table="loom.memory_embeddings",
     )
 
 

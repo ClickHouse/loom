@@ -65,31 +65,23 @@ async def test_probe_is_cached_for_the_ttl(monkeypatch) -> None:
     assert await P.patch_free(ch, ttl_seconds=60) is False and ch.probes == 2  # refreshed
 
 
-def test_mode_parsing() -> None:
-    assert P.codes_first_mode(None) == "auto" and P.codes_first_mode("AUTO") == "auto"
-    assert P.codes_first_mode("on") == "on" and P.codes_first_mode(True) == "on"
-    assert P.codes_first_mode("off") == "off" and P.codes_first_mode(False) == "off"
-    assert P.codes_first_mode("garbage") == "auto"
-
-
 class _S:
     vector_search_quantized_codes = True
-    memory_search_fact_codes_first = "auto"
+    vector_method_default_memory = "codes_first"
     memory_embeddings_patch_parts_probe_seconds = 60
 
 
 @pytest.mark.asyncio
-async def test_fact_codes_first_follows_the_mode_and_the_probe() -> None:
+async def test_fact_codes_first_follows_the_class_method_and_the_probe() -> None:
     s = _S()
     assert await P.fact_codes_first(_CH(0), settings_obj=s) is True
     P.reset()
-    assert await P.fact_codes_first(_CH(2), settings_obj=s) is False
-    s.memory_search_fact_codes_first = "on"
-    assert await P.fact_codes_first(_CH(2), settings_obj=s) is True  # pinned on
-    s.memory_search_fact_codes_first = "off"
+    assert await P.fact_codes_first(_CH(2), settings_obj=s) is False  # patch parts
+    s.vector_method_default_memory = "exact"
     P.reset()
-    assert await P.fact_codes_first(_CH(0), settings_obj=s) is False  # pinned off
-    s.memory_search_fact_codes_first = "on"
+    assert await P.fact_codes_first(_CH(0), settings_obj=s) is False  # the exact method
+    s.vector_method_default_memory = "hnsw"
+    assert await P.fact_codes_first(_CH(0), settings_obj=s) is True  # its scan reads codes
     s.vector_search_quantized_codes = False
     assert await P.fact_codes_first(_CH(0), settings_obj=s) is False  # deployment flag off
 
@@ -123,9 +115,8 @@ async def test_main_leg_carries_the_codes_flag_only_on_a_patch_free_table() -> N
     await vector_search(_q(execution_planes=["fact"]), ch=ch)
     tail = _settings_tail(_fact_sql(ch))
     assert "vector_search_use_quantized_codes = 1" in tail
-    assert (
-        "vector_search_index_fetch_multiplier = 3.0" in tail
-    )  # the fleet's x3; x1 failed identity
+    # the memory class's multiplier (`vector_codes_first_multiplier_memory`)
+    assert "vector_search_index_fetch_multiplier = 5.0" in tail
     # The thread pin is a setting, off by default.
     assert "max_threads" not in tail and "query_plan_direct_read_from_text_index = 0" in tail
 
@@ -155,10 +146,10 @@ async def test_exact_scan_opens_its_own_settings_block_before_the_thread_pin(mon
 
 
 @pytest.mark.asyncio
-async def test_main_leg_pinned_off_never_probes(monkeypatch) -> None:
+async def test_main_leg_of_the_exact_method_never_probes(monkeypatch) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "memory_search_fact_codes_first", "off")
+    monkeypatch.setattr(settings, "vector_method_default_memory", "exact")
     ch = _CH(0)
     await vector_search(_q(execution_planes=["fact"]), ch=ch)
     assert ch.probes == 0

@@ -39,6 +39,7 @@ from server.core.read_envelope import (
     LegCoverage,
     LegState,
     NextCall,
+    VectorLeg,
     WithheldReason,
     audience_marked,
     coverage_add_leg,
@@ -323,6 +324,8 @@ class _Knowledge(NamedTuple):
     applied: tuple[Applied, ...] = ()
     archived: int = 0
     literal: LiteralOutcome | None = None
+    # How the served search's vector leg ranked each namespace.
+    vector: tuple[VectorLeg, ...] = ()
 
 
 async def _filtered_knowledge(
@@ -338,13 +341,13 @@ async def _filtered_knowledge(
     # served: the widened one once its hits answer; its applied options, archived trims
     # and literal passes too.
     notes, applied, archived = first._coverage_notes, first.applied, first._archived_trimmed
-    literal = first._literal
+    literal, vector = first._literal, first._vector
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        nonlocal lexical, notes, applied, archived, literal
+        nonlocal lexical, notes, applied, archived, literal, vector
         found = await widen(k)
         notes, applied, archived = found._coverage_notes, found.applied, found._archived_trimmed
-        literal = found._literal
+        literal, vector = found._literal, found._vector
         wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
         # leaves the answer incomplete; other metadata belongs to the first pass.
@@ -358,7 +361,7 @@ async def _filtered_knowledge(
     section, below = knowledge_above_floor(know, plan.min_similarity, literal=plan.input.literal)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
-    return _Knowledge(section, lexical, notes, tuple(applied), archived, literal)
+    return _Knowledge(section, lexical, notes, tuple(applied), archived, literal, tuple(vector))
 
 
 async def _ordinary_knowledge(
@@ -643,12 +646,13 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    section, lexical, notes, applied, archived, literal = knowledge
+    section, lexical, notes, applied, archived, literal, vector = knowledge
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
     )
+    leg.vector = list(vector) or None
     result = SectionResult("knowledge", section, leg, applied=list(applied), literal=literal)
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)

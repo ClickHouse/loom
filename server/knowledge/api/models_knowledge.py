@@ -38,6 +38,7 @@ from server.core.read_envelope import (
     CoverageView,
     Cut,
     SourceCoverage,
+    VectorLeg,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_access import AccessListIn
@@ -681,8 +682,8 @@ class KnowledgeSearchInput(ReplyChars, AudienceInput):
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
-    # Rank this request by brute force even where a namespace's index is on: slower,
-    # highest recall. Default false.
+    # Rank this request by the exact scan of every namespace, whatever its method:
+    # slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = False
     # Record time: search the passages `namespace` served at that instant, ranked with
     # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
@@ -751,16 +752,19 @@ class KnowledgeSearchInput(ReplyChars, AudienceInput):
 
 
 class VectorIndexSkip(BaseModel):
-    # A searched namespace whose document vector search method is `hnsw`.
+    # A searched namespace this search ranked otherwise than by its vector search method:
+    # one whose method is `hnsw` by its scan, or any by the exact scan under `brute_force`.
     namespace: str
-    # Why this search ranked it by brute force: `building` (the index is not ready),
-    # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
-    # (the request carries a filter, or a source of the namespace is withheld),
-    # `page_size` (the request asks for too many rows),
+    # Why: `building` (the index is not ready), `below_min_size` (the namespace holds
+    # fewer chunks than an index is built for), `merging` (its parts hold too many rows
+    # to rescore for this page size), `filtered` (the request's filters keep too few of
+    # its rows, a source of the namespace is withheld, the request reads hidden chunks,
+    # or a filtered read of the index came back short), `permission` (label removals the
+    # caller does not hold leave too few of its rows), `page_size` (the request asks for
+    # too many rows), `version_resolved` (the request reads a past record time),
     # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
     # last ten minutes) or `failed` (a read of the index failed, timed out or came back
-    # short). A search with `include_hidden` reads hidden chunks, which no index holds:
-    # `filtered`.
+    # short).
     reason: str
 
 
@@ -815,12 +819,15 @@ class KnowledgeSearchOutput(AudienceEcho):
     # being retired, a deleted document or a write not committed; under the ClickHouse
     # authority the older version of a document being replaced.
     stale_dropped: int = 0
-    # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
-    # namespace's vector index, approximate) or both; empty when no vector leg ran.
+    # The methods that ranked the vector leg: `brute_force` (a scan of the chunks, exact
+    # or compressed codes first), `hnsw` (a namespace's vector index, approximate) or
+    # both; empty when no vector leg ran. `coverage.legs[].vector` names the method of
+    # each namespace.
     vector_methods: list[str] = Field(default_factory=list)
-    # Each searched namespace whose method is `hnsw` that this search ranked by brute
-    # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
-    # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
+    # Each searched namespace this search ranked otherwise than by its method, as
+    # `{namespace, reason}` with the reason `building`, `below_min_size`, `merging`,
+    # `filtered`, `permission`, `page_size`, `version_resolved`, `requested`, `unverified`
+    # or `failed`; empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -871,6 +878,9 @@ class KnowledgeSearchOutput(AudienceEcho):
     # Not on the wire: what the literal passes did (None when no literal applied), which
     # the coverage's documents leg names.
     _literal: LiteralOutcome | None = PrivateAttr(default=None)
+    # Not on the wire: how the vector leg ranked each namespace searched, which the
+    # coverage's documents leg names (`vector`).
+    _vector: list[VectorLeg] = PrivateAttr(default_factory=list)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
     # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
     # notes of every producer on one render reach the answer. `model_copy` shares the

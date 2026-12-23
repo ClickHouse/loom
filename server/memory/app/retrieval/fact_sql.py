@@ -193,17 +193,15 @@ async def _fact_leg_sql(
     # lazy materialization and ClickHouse skips the lazy step while the table
     # carries a patch part, so with patch parts present the
     # flag reads MORE than the plain scan (304 vs 177 ms on a large tenant).
-    # `fact_codes_first` says yes only under `on`, or under `auto` when the
-    # 60 s probe of system.parts read zero patch parts; the shortlist is then
-    # LIMIT x `memory_search_fact_codes_fetch_multiplier`.
+    # `fact_codes_first` says yes unless the memory class's default method is `exact`,
+    # and only while the 60 s probe of system.parts read zero patch parts; the shortlist
+    # is then LIMIT x `vector_codes_first_multiplier_memory`.
     # Off, the statement carries no vector settings: an exact scan. No table
     # has a vector index; the identity PREWHERE keeps the read to the tenant's
     # granules, and ClickHouse sorts their distances exactly.
     codes_first = await fact_codes_first(ch, settings_obj=_vs_settings)
     codes_sql = vector_search_settings(
-        limit=internal_limit,
-        fetch_multiplier=float(_vs_settings.memory_search_fact_codes_fetch_multiplier),
-        quantized=codes_first,
+        limit=internal_limit, quantized=codes_first, table="loom.memory_embeddings"
     )
     # bm25_hybrid's predicate tests a distance. In the WHERE that is the exact distance of
     # every row of the scope, so the read takes nothing from the codes: the vector column

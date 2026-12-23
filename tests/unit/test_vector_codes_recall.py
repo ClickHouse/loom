@@ -195,7 +195,7 @@ def test_reads_state_their_codes_setting(capsys: Any) -> None:
     assert len(coded) == len(exact) == vcr.PROBES
     assert coded[0][2] == {
         "vector_search_use_quantized_codes": 1,
-        "vector_search_index_fetch_multiplier": 3.0,
+        "vector_search_index_fetch_multiplier": 5.0,
     }
     assert exact[0][2] == {"vector_search_use_quantized_codes": 0}
     for sql, _, _ in ch.calls:
@@ -545,7 +545,7 @@ def test_the_multipliers_are_the_ones_in_force(
     capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        runtime_overrides, "load", _snapshot({"memory_search_fact_codes_fetch_multiplier": 5.0})
+        runtime_overrides, "load", _snapshot({"vector_codes_first_multiplier_memory": 6.0})
     )
     monkeypatch.setattr(settings, "code_search_cards_fetch_multiplier", 12.0)
     ch = FakeCH()
@@ -554,7 +554,7 @@ def test_the_multipliers_are_the_ones_in_force(
     rc, out = run(ch, capsys=capsys)
     found = lines(out)
     for name in ("fact_leg", "past_time_vector_leg"):
-        assert found[name]["multiplier"] == 5.0 and found[name]["multiplier_source"] == "override"
+        assert found[name]["multiplier"] == 6.0 and found[name]["multiplier_source"] == "override"
     assert found["code_cards"]["multiplier"] == 12.0
     sent = {
         c[2]["vector_search_index_fetch_multiplier"]
@@ -570,19 +570,19 @@ def test_without_an_override_the_catalog_multiplier_is_sent(capsys: Any) -> None
     counting(ch)
     _, out = run(ch, "--read", "fact_leg", capsys=capsys)
     fact = lines(out)["fact_leg"]
-    assert fact["multiplier"] == 3.0 and fact["multiplier_source"] == "default"
+    assert fact["multiplier"] == 5.0 and fact["multiplier_source"] == "default"
 
 
 def test_a_short_limit_is_probed_at_the_shortlist_floor(
     capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """LIMIT 3 at x3 would rescore 9 rows; the server sends 90.5 / 3 for the 90-row
+    """LIMIT 3 at x5 would rescore 15 rows; the server sends 90.5 / 3 for the 90-row
     floor, and so does the probe, under the floor in force."""
     ch = FakeCH()
     counting(ch)
     rc, out = run(ch, "--read", "derived_date_seed", capsys=capsys)
     seed = lines(out)["derived_date_seed"]
-    assert seed["multiplier"] == 3.0 and seed["sent_multiplier"] == 90.5 / 3
+    assert seed["multiplier"] == 5.0 and seed["sent_multiplier"] == 90.5 / 3
     assert {c[2]["vector_search_index_fetch_multiplier"] for c in ch.probes(1)} == {90.5 / 3}
     assert rc == 0
 
@@ -593,7 +593,7 @@ def test_a_short_limit_is_probed_at_the_shortlist_floor(
     ch = FakeCH()
     counting(ch)
     run(ch, "--read", "derived_date_seed", capsys=capsys)
-    assert {c[2]["vector_search_index_fetch_multiplier"] for c in ch.probes(1)} == {3.0}
+    assert {c[2]["vector_search_index_fetch_multiplier"] for c in ch.probes(1)} == {5.0}
 
 
 # -- read sets and probes ------------------------------------------------------------
@@ -958,9 +958,9 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 assert "limit" in kw, f"{rel}:{fn.name} passes no limit"
                 column = kw["column"].value if "column" in kw else "embedding"  # type: ignore[attr-defined]
                 table = kw.get("table")
-                if table is None:
-                    found.append((rel, fn.name, "stated", "", column))
-                elif isinstance(table, ast.Constant):
+                # The class whose multiplier the read takes is the table's.
+                assert table is not None, f"{rel}:{fn.name} names no table"
+                if isinstance(table, ast.Constant):
                     found.append((rel, fn.name, "literal", str(table.value), column))
                 elif isinstance(table, ast.Name) and table.id in constants:
                     found.append(

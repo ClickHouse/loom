@@ -107977,6 +107977,12 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub brute_force: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub top_k: Option<Integer>,
     #[serde(
         default,
@@ -108120,6 +108126,7 @@ impl SearchInput {
             uri_prefix: None,
             literal: None,
             min_similarity: None,
+            brute_force: None,
             top_k: None,
             tags: None,
             tags_every: None,
@@ -108202,6 +108209,10 @@ impl SearchInput {
     }
     pub fn min_similarity_null(mut self) -> Self {
         self.min_similarity = Some(None);
+        self
+    }
+    pub fn brute_force(mut self, brute_force: bool) -> Self {
+        self.brute_force = Some(brute_force);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {

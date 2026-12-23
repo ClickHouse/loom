@@ -1396,7 +1396,8 @@ async def test_a_recall_check_below_the_floor_fails_with_the_value(ch: _CH) -> N
     assert len(searched) == 6  # every stored vector, up to thirty
     assert searched[0][3] == {
         "vector_search_with_rescoring": 1,
-        "hnsw_candidate_list_size_for_search": vi.SEARCH_CANDIDATE_LIST,
+        "hnsw_candidate_list_size_for_search": settings.vector_hnsw_ef_search,
+        "max_limit_for_vector_search_queries": settings.vector_index_candidate_ceiling,
         "max_execution_time": vi.VERIFY_READ_SECONDS,
     }
     # Each asks for the candidates of a search's default page and keeps its page and

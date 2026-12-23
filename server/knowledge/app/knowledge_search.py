@@ -232,8 +232,9 @@ class _SearchRenderer:
             ],
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
-            applied=[*applied, *_literal_applied(self.input)],
+            applied=[*applied, *_literal_applied(self.input), *self.vector.applied],
         )
+        output._vector = self.vector.legs()
         output._lexical = self.lexical.lexical_path()
         output._literal = self._literal_outcome()
         output._archived_trimmed = archived
@@ -360,7 +361,8 @@ def literal_first(hits: list[_SearchHit]) -> list[_SearchHit]:
 
 def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
-    read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
+    read ended: its documents leg (`knowledge_leg`) with how its vector leg ranked each
+    namespace (`vector_index_read.Report.legs`), the sources of the namespaces it
     read, the copies its reads left out for their state (`coverage_tally`), the
     namespaces the request withheld for their default label (`reach.withheld_counts`) and
     the notes its producers added to the output."""
@@ -373,6 +375,7 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
     leg.literal = literal_coverage(
         output._literal, output.results[0].matched_by if output.results else ()
     )
+    leg.vector = output._vector or None
     live = output.live.results if output.live is not None else []
     return present_coverage(
         [audience_marked(leg, reach.audience_cut())],

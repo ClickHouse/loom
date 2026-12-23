@@ -257,14 +257,14 @@ def _union_row(
 def test_stage_one_inherits_the_multiplier_and_carries_no_thread_pin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Stage 1 carries the deployment's codes multiplier, and no `max_threads`
+    """Stage 1 carries the memory class's codes multiplier, and no `max_threads`
     pin on a no-FINAL scan (the threads follow the marks)."""
     from server.memory.app.retrieval.chunks import _chunk_candidates_sql
     from server.settings import settings
 
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     sql = _chunk_candidates_sql(60, "")
-    multiplier = float(settings.vector_search_quantized_fetch_multiplier)
+    multiplier = float(settings.vector_codes_first_multiplier_memory)
     assert f"vector_search_index_fetch_multiplier = {multiplier}" in sql
     assert "max_threads" not in sql
     assert "c.parent_memory_key AS parent_memory_key" in sql.split("FROM", 1)[0]

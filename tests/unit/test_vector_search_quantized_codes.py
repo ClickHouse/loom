@@ -26,11 +26,12 @@ def test_the_switch_on_adds_the_setting_once_after_the_multiplier(monkeypatch) -
     assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 3.0, {_NAME} = 1"
 
 
-def test_quantized_reads_use_their_own_smaller_multiplier(monkeypatch) -> None:
-    """The codes-first scan keeps LIMIT x the codes multiplier; with codes off
-    the read carries no settings; an explicit caller value still wins."""
+def test_a_bare_read_takes_the_documents_multiplier_and_a_caller_value_wins(monkeypatch) -> None:
+    """The codes-first scan keeps LIMIT x the codes multiplier: the bare form reads the
+    documents class's; with codes off the read carries no settings; an explicit caller
+    value still wins."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    monkeypatch.setattr(settings, "vector_search_quantized_fetch_multiplier", 3.0)
+    monkeypatch.setattr(settings, "vector_codes_first_multiplier_documents", 3.0)
     assert "vector_search_index_fetch_multiplier = 3.0" in search_sql.vector_search_settings(
         limit=60
     )
@@ -40,6 +41,73 @@ def test_quantized_reads_use_their_own_smaller_multiplier(monkeypatch) -> None:
     assert "vector_search_index_fetch_multiplier = 7.0" in search_sql.vector_search_settings(
         limit=60, fetch_multiplier=7.0
     )
+
+
+# The multiplier of each vector class, by its setting.
+_MULTIPLIERS = (
+    "vector_codes_first_multiplier_documents",
+    "vector_codes_first_multiplier_memory",
+    "vector_codes_first_multiplier_code",
+    "vector_codes_first_multiplier_conversations",
+    "vector_codes_first_multiplier_entities",
+    "vector_codes_first_multiplier_tracker",
+    "vector_codes_first_multiplier_other",
+)
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "setting"),
+    [
+        ("loom.chunks", "embedding", "vector_codes_first_multiplier_documents"),
+        ("loom.memory_embeddings", "embedding", "vector_codes_first_multiplier_memory"),
+        ("loom.memory_chunks", "embedding", "vector_codes_first_multiplier_memory"),
+        ("loom.code_summaries", "embedding", "vector_codes_first_multiplier_code"),
+        ("loom.code_answers", "question_embedding", "vector_codes_first_multiplier_code"),
+        (
+            "loom.session_summaries",
+            "summary_embedding",
+            "vector_codes_first_multiplier_conversations",
+        ),
+        (
+            "loom.conversation_embeddings",
+            "embedding",
+            "vector_codes_first_multiplier_conversations",
+        ),
+        ("loom.entity_vectors", "entity_embedding", "vector_codes_first_multiplier_entities"),
+        ("loom.entity_summaries", "summary_embedding", "vector_codes_first_multiplier_entities"),
+        ("loom.qa_item_embeddings", "embedding", "vector_codes_first_multiplier_tracker"),
+        ("loom.categories", "embedding", "vector_codes_first_multiplier_other"),
+    ],
+)
+def test_each_table_reads_the_multiplier_of_its_class(
+    monkeypatch: pytest.MonkeyPatch, table: str, column: str, setting: str
+) -> None:
+    """A read that names its table and passes no multiplier takes the
+    `vector_codes_first_multiplier_<class>` of its column's class, above the floor."""
+    from server.core.vectors import codes_state
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda *_: True)
+    for other in _MULTIPLIERS:
+        monkeypatch.setattr(settings, other, 2.0)
+    monkeypatch.setattr(settings, setting, 6.0)
+    frag = search_sql.vector_search_settings(limit=60, table=table, column=column)
+    assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 6.0, {_NAME} = 1"
+    # Under the floor the shortlist is raised to it, whatever the class's multiplier.
+    monkeypatch.setattr(settings, "vector_search_quantized_min_shortlist", 900)
+    frag = search_sql.vector_search_settings(limit=60, table=table, column=column)
+    sent = search_sql.shortlist_multiplier(60, 6.0)
+    assert sent > 6.0 and f"vector_search_index_fetch_multiplier = {sent}," in frag
+
+
+def test_an_exact_read_sends_no_codes_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`quantized=False`, the exact method's scan, carries no codes setting whatever the
+    deployment and the column say."""
+    from server.core.vectors import codes_state
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda *_: True)
+    assert search_sql.vector_search_settings(limit=60, quantized=False, table="loom.chunks") == ""
 
 
 def _rescored(limit: int, multiplier: float) -> int:

@@ -6533,21 +6533,6 @@
           "type": "integer",
           "description": "Body length (chars) for bodies=\"excerpt\" (the MCP search default); a decision or constraint row keeps its stored excerpt."
         },
-        "memory_search_fact_codes_fetch_multiplier": {
-          "default": 3.0,
-          "type": "number",
-          "description": "Over-fetch of the codes pass on the main leg; x1 is too low (it changes the top-10 on a quarter of queries)."
-        },
-        "memory_search_fact_codes_first": {
-          "default": "auto",
-          "enum": [
-            "auto",
-            "on",
-            "off"
-          ],
-          "type": "string",
-          "description": "Codes-first main fact leg (`vector_search_use_quantized_codes = 1`), safe only while loom.memory_embeddings has no patch part (ClickHouse skips the lazy rescore under patch parts). \"auto\" follows a 60 s system.parts probe (gauge loom.memory_embeddings.patch_parts); \"on\" / \"off\" pin it. The setting ships only where the replica probe finds it."
-        },
         "memory_search_fallback_max_llm_calls": {
           "default": 2,
           "type": "integer",
@@ -9475,10 +9460,81 @@
           "type": "boolean",
           "description": "Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on."
         },
+        "vector_codes_first_multiplier_code": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "vector_codes_first_multiplier_conversations": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "vector_codes_first_multiplier_documents": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of each vector class, 1 to 100: the codes keep LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are rescored at full precision. A leg that sends its own shortlist keeps it."
+        },
+        "vector_codes_first_multiplier_entities": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "vector_codes_first_multiplier_memory": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "vector_codes_first_multiplier_other": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "vector_codes_first_multiplier_tracker": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
         "vector_codes_state_probe_seconds": {
           "default": 60,
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
+        },
+        "vector_filter_fetch_multiplier": {
+          "default": 10.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "How many times its candidates, 1 to 100, a graph read under a filter or a label removal asks for."
+        },
+        "vector_filter_postfilter_min_share": {
+          "default": 0.3,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan."
+        },
+        "vector_hnsw_ef_search": {
+          "default": 256,
+          "maximum": 10000,
+          "minimum": 16,
+          "type": "integer",
+          "description": "Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that asks for more candidates keeps that many."
+        },
+        "vector_hnsw_rescore_multiplier": {
+          "default": 8.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Candidates a search through an HNSW graph asks for per row it serves, 1 to 100, and at least 60, each rescored at full precision."
         },
         "vector_index_builds_in_flight": {
           "default": 2,
@@ -9493,6 +9549,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Of those, builds of one org at once, 1 to 32."
+        },
+        "vector_index_candidate_ceiling": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Most candidates a search asks of an HNSW graph, 100 to 10,000. A search that needs more for its page is ranked by the scan; a filtered read asks for at most this many."
         },
         "vector_index_memory_budget_bytes": {
           "anyOf": [
@@ -9547,7 +9610,7 @@
             "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none."
+          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. A search ranks a namespace with no `method` row by it; `hnsw` serves once the namespace's index is built, and its scan until then."
         },
         "vector_method_default_entities": {
           "default": "codes_first",
@@ -9565,7 +9628,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). Only the write-time conflict check's candidate read takes it, for a namespace with no `method` row; no search reads it."
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). The main fact leg reads codes first unless it is `exact`, and the write-time conflict check's candidate read takes it for a namespace with no `method` row."
         },
         "vector_method_default_other": {
           "default": "codes_first",
@@ -9589,11 +9652,6 @@
           "default": true,
           "type": "boolean",
           "description": "Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore."
-        },
-        "vector_search_quantized_fetch_multiplier": {
-          "default": 3.0,
-          "type": "number",
-          "description": "Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent."
         },
         "vector_search_quantized_min_shortlist": {
           "default": 90,

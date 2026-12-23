@@ -1175,10 +1175,11 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
         codes_state.set_coded(reading)
         assert await statement(11) == in_where
     codes_state.set_coded(coded)
-    # a patch part on the table under the pinned mode: ClickHouse skips the codes there
-    monkeypatch.setattr(settings, "memory_search_fact_codes_first", "on")
+    # a patch part on the table: ClickHouse skips the codes there, so the read is exact
     patch_parts.set_reading(1)
-    assert await statement(11) == in_where
+    patched = await statement(11)
+    assert patched.split(cut)[0] == in_where.split(cut)[0]
+    assert "vector_search_use_quantized_codes" not in patched.split(cut)[1]
     patch_parts.set_reading(0)
     assert await statement(11) == past
     # an exact read, whose sort computes every row's distance either way

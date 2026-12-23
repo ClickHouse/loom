@@ -1066,18 +1066,34 @@ _INDEX_READ_ROWS = rows_by_substring(
 
 async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document search through a namespace's vector index: the state it reads, the
-    candidate statement and the keyed read of `loom.chunks`."""
+    count of the rows a filter keeps, the candidate statement and the keyed read of
+    `loom.chunks`."""
+    from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as S
-    from server.knowledge.app import vector_index_read
+    from server.knowledge.app import search, vector_index_read
     from server.knowledge.app.search import HybridSearchQuery
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
+    from server.knowledge.store import vector_index as repo
 
     await S.org_build_states(DOCS, ORG, ch=ch)
     query = HybridSearchQuery(
         org=ORG, namespaces=(NS,), embedding_model=MODEL, query_vec=SMALL_VEC, top_k=4
     )
+    filters, bound = search._filters(
+        HybridSearchQuery(
+            org=ORG,
+            namespaces=(NS,),
+            embedding_model=MODEL,
+            query_vec=SMALL_VEC,
+            top_k=4,
+            tags=["policy"],
+            since_seconds=3600,
+        )
+    )
+    await repo.filter_matches(ORG, NS, model=MODEL, filters=filters, params=bound, ch=ch)
+    leg = vector_index_read.LegPlan(NS, "hnsw", count=vi.candidate_count(4))
     try:
-        assert await vector_index_read.page(query, (NS,), ch) is not None
+        assert not (await vector_index_read.page(query, vector_index_read.Plan((leg,)), ch)).fell
     finally:
         vector_index_read.reset_skips()
 
