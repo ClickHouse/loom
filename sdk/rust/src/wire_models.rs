@@ -3623,7 +3623,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "collection.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("compliance.export", &[("audience", "audience")]),
     (
         "conflicts.allowlist_list",
         &[("reply_offset", ""), ("audience", "audience")],

@@ -802,6 +802,11 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_triple_memories",
             "loom.entity_edges",
             "loom.entity_triples",
+            # The names only the purged rows projected (`entity_names.prune_names`).
+            "loom.entity_canonical_map",
+            "loom.entity_name_keys",
+            "loom.entity_degree",
+            "loom.entity_decisions",
             # A row derived from a decision a provider's terms purge, and its copies.
             "loom.shared",
             "loom.shared_versions",
