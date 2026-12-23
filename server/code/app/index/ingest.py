@@ -319,17 +319,7 @@ async def ingest_file(
     )
     if run_symbol:
         wrote_symbols |= await _facet_stage(
-            repo,
-            org,
-            ns,
-            pf,
-            path,
-            source,
-            commit_sha,
-            facets,
-            contracts,
-            is_sql=is_sql,
-            parsed=parse_ok,
+            repo, org, ns, pf, path, source, commit_sha, facets, contracts, parsed=parse_ok
         )
 
     # ---- file row ----------------------------------------------------------
@@ -673,7 +663,6 @@ async def _facet_stage(
     facets: list[Facet],
     contracts: list[Facet],
     *,
-    is_sql: bool,
     parsed: bool,
 ) -> bool:
     """Key-diff the file's test facets, contract facts and registration facts; whether a
@@ -685,6 +674,7 @@ async def _facet_stage(
     key-diffed, so a call the file no longer makes is tombstoned. So are registration
     facts, which are read from the file only when its parse worked (`parsed`)."""
     wrote = False
+    is_sql = pf.lang == SQL_LANG and _statement_records_on()
     if _facets_ride_symbols(pf, path, is_sql, facets):
         wrote = await _reconcile_facets(
             repo, org, ns, path, facets, commit_sha, table="code_test_facets"

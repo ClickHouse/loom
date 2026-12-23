@@ -120,6 +120,7 @@ def test_each_form_states_its_row_and_the_rest_states_none(path: str) -> None:
         # a default export has no name there: its importer's stands for it
         ("src/a.mjs", 'import bus from "./bus"; bus.emit("k");', "src/bus"),
         ("src/a.cjs", 'const bus = require("./bus"); bus.emit("k");', "src/bus"),
+        ("src/a.ts", 'export const bus = require("./bus"); bus.emit("k");', "src/bus"),
         # only an extension of a script goes
         ("src/a.ts", 'import { bus } from "./bus.service"; bus.emit("k");', "src/bus.service"),
         ("src/a.ts", 'import { bus } from "socket.io"; bus.emit("k");', "socket.io"),
@@ -173,6 +174,113 @@ def test_a_name_a_python_function_binds_is_not_the_modules(top: str) -> None:
     python = top + "\ndef f(%s):\n    %s\n    bus.emit('k')\n"
     for parameters, first in (("bus", "pass"), ("", "bus = make()"), ("", "global bus")):
         assert _receivers(python % (parameters, first), "app/a.py") == [""]
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("src/a.ts", 'function f(bus: Bus) { all.forEach((bus) => { bus.emit("k"); }); }'),
+        ("src/a.ts", 'if (main) { const bus = new Bus(); }\nfunction f(bus) { bus.emit("k"); }'),
+        ("app/a.py", 'def f(bus: Bus):\n    def g(bus):\n        bus.emit("k")\n'),
+        ("app/a.py", 'try:\n    bus = Bus()\nfinally:\n    pass\ndef f(bus):\n    bus.emit("k")\n'),
+    ],
+)  # fmt: skip
+def test_a_name_without_a_type_has_not_that_of_the_one_it_hides(path: str, source: str) -> None:
+    assert _receivers(source, path) == [""]
+
+
+def test_a_typed_name_of_a_function_or_a_namespace_has_its_type() -> None:
+    for source in (
+        # what it hides has no type
+        'import { bus } from "./bus"; function f(bus: Bus) { bus.emit("k"); }',
+        'const bus = make(); function f(bus: Bus) { bus.emit("k"); }',
+        'namespace A { const bus = new Bus(); bus.emit("k"); }',
+    ):
+        assert _receivers(source, "src/a.ts") == ["type:Bus"], source
+
+
+def test_what_a_python_function_only_reads_is_the_modules() -> None:
+    module = "class Jobs:\n    def run(self): ...\norder_paid = Signal()\n"
+    for parameters in ("bus, other: Jobs, *rest: Jobs", "bus, sig=order_paid, j: Jobs = Jobs"):
+        source = f'{module}def f({parameters}):\n    bus.on("k", Jobs.run)\n    order_paid.send()\n'
+        assert [(f.key, f.symbol) for f in _facts(source, "app/a.py")] == [
+            ("k", "app.a::Jobs::run"),
+            ("signal:order_paid", "app.a::f"),
+        ]
+    for body in (
+        "    with order_paid:\n        order_paid.send()\n",
+        "    try: ...\n    except E:\n        order_paid.send()\n        return order_paid\n",
+    ):
+        assert len(_facts(f"{module}def f():\n{body}", "app/a.py")) == 1, body
+    # and what it gathers, takes apart or names in a clause is its own
+    for binds in (
+        "*order_paid",
+        "**order_paid",
+        "*order_paid: T",
+        "order_paid=1",
+        "order_paid: T = 1",
+    ):
+        assert _facts(f"{module}def f({binds}):\n    order_paid.send()\n", "app/a.py") == [], binds
+    for binds in (
+        "with a as order_paid: ...",
+        "for i, (j, *order_paid) in a: ...",
+        "[i, order_paid] = a",
+        "if (order_paid := a): ...",
+    ):
+        source = f"{module}def f():\n    {binds}\n    order_paid.send()\n"
+        assert _facts(source, "app/a.py") == [], binds
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["try:\n    {}\nexcept E:\n    x = 1", "if a:\n    pass\nelse:\n    {}", "with a:\n    {}"],
+)
+def test_a_name_of_a_python_block_is_the_modules(block: str) -> None:
+    source = block.format("order_paid = Signal(); hooks = []")
+    source += "\ndef f():\n    order_paid.send()\n    hooks.append(f)\n    for h in hooks: h()\n"
+    assert [(f.role, f.receiver) for f in _facts(source, "app/a.py")] == [
+        ("emit", "module:app/a#order_paid"),
+        ("list_add", "module:app/a#hooks"),
+        ("list_call", "module:app/a#hooks"),
+    ]
+    decorated = "@final\nclass Bus: ...\ndef f():\n    Bus.emit('k')\n"
+    assert _receivers(decorated, "app/a.py") == ["module:app/a#Bus"]
+
+
+def test_a_decorated_function_that_is_no_symbol_has_its_bare_name() -> None:
+    loop = "for sig in (saved, deleted):\n    @receiver(sig)\n    def clear(sender): ...\n"
+    assert _handlers(loop, "app/a.py") == {"signal:sig": "clear"}
+    inside = "def wire():\n" + "".join(f"    {line}\n" for line in loop.splitlines())
+    assert _handlers(inside, "app/a.py") == {"signal:sig": "clear"}
+
+
+@pytest.mark.parametrize(
+    ("path", "heritage", "states"),
+    [
+        ("src/a.ts", "implements OnInit", False),
+        ("src/a.ts", "extends Base implements OnInit", True),
+        ("src/a.ts", "extends Base<T>", True),
+        ("src/a.js", "extends Base", True),
+        ("src/a.js", "", False),
+    ],
+)
+def test_a_handler_the_class_lacks_is_one_of_its_base(
+    path: str, heritage: str, states: bool
+) -> None:
+    source = f'class A {heritage} {{ go() {{ el.on("k", this.onResize); }} }}'
+    assert _handlers(source, path) == ({"k": "onResize"} if states else {})
+
+
+def test_a_handler_the_python_class_lacks_is_one_of_its_base() -> None:
+    source = "class A({}):\n    def go(self):\n        el.on('k', self.on_resize)\n"
+    for bases, states in (
+        ("Base", True),
+        ("Base[T]", True),
+        ("object", False),
+        ("metaclass=M", False),
+    ):
+        found = _handlers(source.format(bases), "app/a.py")
+        assert found == ({"k": "on_resize"} if states else {}), bases
 
 
 def test_a_handler_is_the_function_its_scope_defines() -> None:
@@ -255,8 +363,10 @@ def test_a_key_over_the_length_and_a_broken_file_state_nothing() -> None:
     assert list(_handlers(signals, "app/a.py")) == ["signal:post_save"]
 
 
-def test_a_long_literal_or_chain_of_calls_is_not_read_again_at_each_step() -> None:
-    # either one takes minutes when it is
+def test_a_long_line_or_chain_of_calls_is_not_read_again_at_each_step() -> None:
+    # each takes minutes when it is, and the line of imports many gigabytes
+    imports = "# " + "import()" * 60_000 + "\ndef f(): ...\nxs = []\nxs.append(f)\n"
+    assert [f.role for f in _facts(imports, "app/a.py")] == ["list_add"]
     assert _facts(f"rows.push(`{' ' * 200_000}`);", "src/a.ts") == []
     chain = "function f() {}\n$(el)" + '.on("k", f)' * 2_000
     assert len(_facts(chain, "src/a.ts")) == 2_000

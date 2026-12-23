@@ -5,8 +5,8 @@ or put in a list, and the code that emits the event or calls what the list holds
 `receiver` holds the tokens that say which emitter or list it is: `type:Billing`, the
 class of the object, and `module:src/bus#bus`, the module it comes from and its name
 there. Two rows mean the same object only when they share a token. A local or a parameter
-whose type the file does not state has none, nor has one that hides a name of the top
-level.
+whose type the file does not state has none, nor has one that hides a name of an outer
+function or a typed one of the top level.
 
 A pattern over the bytes finds the sites and the tree is asked only there: one query over
 every node costs more than all of this, and most files state nothing. The symbols, the
@@ -22,13 +22,10 @@ from functools import cached_property, lru_cache
 from typing import Any
 
 from server.code.domain.extract.edges_treesitter import _fallback_caller
+from server.code.domain.extract.lang_python import _MODULE_GUARDS, module_scope
 from server.code.domain.extract.lang_typescript_nodes import _is_function_like, _unwrap
 from server.code.domain.extract.package_keys import py_import_bindings, ts_import_bindings
-from server.code.domain.extract.py_receivers import (
-    _BINDING_NODES,
-    PyReceiverTyper,
-    _bound_identifiers,
-)
+from server.code.domain.extract.py_receivers import PyReceiverTyper
 from server.code.domain.extract.registrations import MAX_KEY, Registration
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.treesitter import ParsedFile, node_text
@@ -50,10 +47,15 @@ _LIBRARY_TYPES = frozenset({
 # what binds names for the code in it, besides a class; the root of a Python tree is a
 # "module" too
 _PY_SCOPES = frozenset({"function_definition", "lambda"})
-_JS_SCOPES = _FUNCTION_NODES | {"internal_module", "module"}
+_NAMESPACES = frozenset({"internal_module", "module"})
+_JS_SCOPES = _FUNCTION_NODES | _NAMESPACES
 _CLASSES = frozenset({
     "class_declaration", "abstract_class_declaration", "class", "class_definition",
 })  # fmt: skip
+# what stands beside the base classes: a class has no method from any of them
+_NO_BASES = frozenset({"implements_clause", "keyword_argument", "comment"})
+# what a definition can stand in, and the field that holds it
+_WRAPPERS = {"export_statement": "declaration", "decorated_definition": "definition"}
 # what gives a function without a name one, and in which field
 _HOLDERS = {
     "variable_declarator": "name",
@@ -80,8 +82,9 @@ _JS_LOOPS = re.compile(
     rb"for\s*(?:await\s*)?\(\s*(?:const|let|var)\s+([\w$]+)\s+of\s+[\w$.#]+\s*\)"
 )
 _PY_LOOPS = re.compile(rb"for\s+(\w+)\s+in\s+[\w.]+\s*:")
-# one import statement of Python, from the word on
-_PY_IMPORT = re.compile(r"import[^\S\n]*(?:\([^()]*\)|[^\n]*)")
+# one import statement of Python, from the word on and to the end of its last line, so that
+# no two matches share a line
+_PY_IMPORT = re.compile(r"import[^\S\n]*(?:\([^()]*\))?[^\n]*")
 
 _JS_CALLED = "(call_expression function: (identifier) @called)"
 _PY_CALLED = "(call function: (identifier) @called)"
@@ -100,13 +103,35 @@ _JS_BOUND = """
 (catch_clause parameter: (identifier) @bound)
 (for_in_statement left: (identifier) @bound)
 """
+_PY_BOUND = """
+(function_definition name: (_) @defined)
+(class_definition name: (_) @defined)
+(parameters (identifier) @bound)
+(lambda_parameters (identifier) @bound)
+(typed_parameter (identifier) @bound)
+(default_parameter name: (identifier) @bound)
+(typed_default_parameter name: (identifier) @bound)
+(assignment left: (identifier) @bound)
+(augmented_assignment left: (identifier) @bound)
+(named_expression name: (identifier) @bound)
+(for_statement left: (identifier) @bound)
+(for_in_clause left: (identifier) @bound)
+(as_pattern_target (identifier) @bound)
+(as_pattern_target (tuple (identifier) @bound))
+(pattern_list (identifier) @bound)
+(tuple_pattern (identifier) @bound)
+(list_pattern (identifier) @bound)
+(list_splat_pattern (identifier) @bound)
+(dictionary_splat_pattern (identifier) @bound)
+(global_statement (identifier) @bound)
+(nonlocal_statement (identifier) @bound)
+"""
 _BOUND = {
     "javascript": _JS_BOUND + "(formal_parameters (identifier) @bound)",
     "typescript": _JS_BOUND
     + "(required_parameter pattern: (identifier) @bound)"
     + "(optional_parameter pattern: (identifier) @bound)",
-    "python": "(function_definition name: (_) @defined) (class_definition name: (_) @defined)"
-    + f"[{' '.join(f'({kind})' for kind in sorted(_BINDING_NODES))}] @binder",
+    "python": _PY_BOUND,
 }
 
 
@@ -280,8 +305,11 @@ class _File:
         # a decorator that the parser could not tie to a definition has none
         if definition is None or definition.type != "function_definition" or not arguments:
             return
-        first = arguments[0]
-        handler, line = self._caller(_line(definition)), _line(call)
+        first, line = arguments[0], _line(call)
+        named = definition.child_by_field_name("name")
+        handler = self._text(named)
+        # one in a loop is no symbol of the file
+        handler = self._symbols.get((handler, _line(named)), handler)
         if method == "receiver":
             for node in first.named_children if first.type in ("list", "tuple") else [first]:
                 if node.type != "comment" and (signal := self._signal(node)):
@@ -379,10 +407,6 @@ class _File:
         """A symbol's name and first line -> its qualified name."""
         return {(s.name, s.start_line): s.qualified_name for s in self._pf.symbols}
 
-    @cached_property
-    def _derived(self) -> set[str]:
-        return {derived.rpartition("::")[2] for derived, _ in self._pf.inherits}
-
     def _reference(self, value: Any) -> tuple[Any, str]:
         """The node and the text of the `f`, `this.h` or `Class.h` that `value` is, or that
         it calls `.bind(...)` on; no text for any other value."""
@@ -406,10 +430,10 @@ class _File:
         if head in _SELF:
             owner, around = self._class_of(node), self._fallback(_line(node))
             own = around.qualified_name if around.name == owner else ""
-            elsewhere = owner in self._derived
+            elsewhere = self._extends(node)
         else:
             local = self._local(node, head)
-            own = f"{self._module_scope}::{head}" if local is None else local
+            own = f"{module_scope(self._path)}::{head}" if local is None else local
             elsewhere = local is None and self._is_imported(head)
         if (qualified := f"{own}::{member}" if member else own) in self._functions:
             return qualified
@@ -417,11 +441,6 @@ class _File:
         # an imported class is made and a constant is read, not called
         known = elsewhere and len(bare) <= MAX_KEY and not bare.lstrip("_")[:1].isupper()
         return bare if known else ""
-
-    @cached_property
-    def _module_scope(self) -> str:
-        """What the qualified name of each of the file's functions starts with."""
-        return next(iter(self._functions), "").partition("::")[0]
 
     def _taker(self, name: Any) -> Any:
         """The innermost function around `name` that takes it as a parameter, or None."""
@@ -438,13 +457,28 @@ class _File:
             named = function.parent.child_by_field_name(_HOLDERS[function.parent.type])
         return self._text(named) if named is not None else ""
 
+    def _class_node(self, node: Any) -> Any:
+        """The class whose body holds `node`, or None."""
+        return next((a for a in self._around(node) if a.type in _CLASSES), None)
+
     def _class_of(self, node: Any) -> str:
-        """The class whose body holds `node`, '' for none and for one without a name."""
-        for a in self._around(node):
-            if a.type in _CLASSES:
-                named = a.child_by_field_name("name")
-                return self._text(named) if named is not None else ""
-        return ""
+        """The name of the class whose body holds `node`, '' for none and for one without."""
+        owner = self._class_node(node)
+        named = owner.child_by_field_name("name") if owner is not None else None
+        return self._text(named) if named is not None else ""
+
+    def _extends(self, node: Any) -> bool:
+        """Whether the class around `node` has a base class, whose methods the file may not
+        show."""
+        owner = self._class_node(node)
+        if owner is None:
+            return False
+        bases = owner.child_by_field_name("superclasses") or next(
+            (c for c in owner.named_children if c.type == "class_heritage"), None
+        )
+        return bases is not None and any(
+            c.type not in _NO_BASES and self._text(c) != "object" for c in bases.named_children
+        )
 
     # -- the receiver's tokens ---------------------------------------------------------
 
@@ -459,14 +493,21 @@ class _File:
         origin, kind = self._origin(node, name), ""
         if name in _SELF:
             kind = self._class_of(node)
-        elif bool(origin) == (name in self._top):
-            # neither an import, which states no type, nor a name that hides one of the top
-            # level: the typer would give it the type of the hidden one
-            kind = self._typer.type_of(_line(node), name)
+        elif origin is None or name in self._top:  # an import states no type
+            kind = self._type(node, name)
         tokens = [_token("type", kind)] if kind and kind not in _LIBRARY_TYPES else []
         if origin:
             tokens.append(_token("module", "#".join(origin)))
         return " ".join(filter(None, tokens))
+
+    def _type(self, node: Any, name: str) -> str:
+        """The class of an object; '' for a name that hides another, since the typer records
+        typed names only and would answer with the type of the hidden one."""
+        # to the typer a name of a namespace is one of the file's top level
+        binders = [a for a in self._binders(node, name) if a.type not in _NAMESPACES]
+        if len(binders) > 1 or (binders and self._typer.type_of(0, name)):  # 0: in no function
+            return ""
+        return self._typer.type_of(_line(node), name)
 
     def _origin(self, node: Any, name: str) -> tuple[str, str] | None:
         """The module `name` comes from and its name there; None for a name that a function
@@ -488,13 +529,18 @@ class _File:
             return None
         return origin if self._local(node, name.partition(".")[0]) is None else None
 
-    def _local(self, node: Any, name: str) -> str | None:
-        """The symbol that `name` is in the innermost scope around `node` that binds it, ''
-        for any other value; None for a name that no scope below the file's binds."""
+    def _binders(self, node: Any, name: str) -> list[Any]:
+        """The scopes around `node` that bind `name`, innermost first, without the file."""
         around = [a for a in self._around(node) if a.type in self._scopes]
         if around and around[-1].id not in self._bound:
             self._read_bound(around[-1])
-        return next((names[name] for a in around if name in (names := self._bound[a.id])), None)
+        return [a for a in around if name in self._bound[a.id]]
+
+    def _local(self, node: Any, name: str) -> str | None:
+        """The symbol that `name` is in the innermost scope around `node` that binds it, ''
+        for any other value; None for a name that no scope below the file's binds."""
+        binders = self._binders(node, name)
+        return self._bound[binders[0].id][name] if binders else None
 
     def _read_bound(self, outermost: Any) -> None:
         """Fill `_bound` for the scope `outermost` and those inside it."""
@@ -508,20 +554,28 @@ class _File:
         found = self._captures(_BOUND[self._pf.lang], outermost)
         for n in found["bound"]:
             bind(n, self._text(n))
-        for n in found["binder"]:
-            for name in _bound_identifiers(n, self._source):
-                bind(n, name)
         for n in found["defined"]:  # last: `f = wrap(f)` after `def f` is still that function
             name = self._text(n)
             bind(n.parent, name, self._symbols.get((name, _line(n)), ""))
+
+    def _statements(self) -> Iterator[Any]:
+        """The statements of the file's top level, in Python also those in its `if`, `try` and
+        `with`, which are no scope; of an exported or decorated definition, the definition."""
+        blocks = [self._root]
+        while blocks:
+            for node in blocks.pop().named_children:
+                if self._python and node.type in _MODULE_GUARDS:
+                    blocks.append(node)
+                elif field := _WRAPPERS.get(node.type):
+                    yield node.child_by_field_name(field) or node
+                else:
+                    yield node
 
     @cached_property
     def _top(self) -> set[str]:
         """The variables and the classes of the file's top level."""
         names: set[str] = set()
-        for node in self._root.named_children:
-            if node.type == "export_statement":
-                node = node.child_by_field_name("declaration") or node
+        for node in self._statements():
             if node.type in _CLASSES:
                 named = [node.child_by_field_name("name")]
             elif node.type in ("lexical_declaration", "variable_declaration"):
@@ -553,7 +607,7 @@ class _File:
             )
         return "\n".join(
             self._text(node)
-            for node in self._root.named_children
+            for node in self._statements()
             if node.type == "import_statement"
             or (
                 node.type in ("lexical_declaration", "variable_declaration")
