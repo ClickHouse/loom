@@ -15947,9 +15947,10 @@ in ClickHouse as before.
      run N-1 makes from the cleared watermark leaves them until N's next pass. Before a
      run of N's pass writes the rows of a module `scip_commit_go_retry` names from a
      commit, N names it there from a full run's base `""`, and drops it once its move
-     has landed and ended the module's marks, so a pass that stops in between leaves the
-     module owed in full. N-1 reads that as its own full-run retry: it runs the module in
-     full and leaves it out of its window run, and its full run lists no deletion, so the
+     has landed and ended the module's marks, unless another pass wrote the commit there
+     after N's read (below), so a pass that stops in between leaves the module owed in
+     full. N-1 reads that as its own full-run retry: it runs the module in full and
+     leaves it out of its window run, and its full run lists no deletion, so the
      compiler rows of a Go file of the module that the branch deleted before N-1's
      target, and that no delta applied since retired, stay, reading stale as the fast
      tier's rows of it are gone, until N's next full run of the module, which retires
@@ -15963,10 +15964,11 @@ in ClickHouse as before.
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its
      read: a module it does not name stays owed from that entry's base past its move
-     unless a run of the pass built it from there or in full, or in full where its own
-     run of the module failed from another base, and one it names from another commit is
-     owed in full. N writes a module that failed to the key before it marks the module's
-     files `unbuilt:`, so an N pass that stops between leaves no mark that no retry ends;
+     unless a run of the pass built it from there or in full, or in full where a run of
+     the pass from another base failed it or wrote its rows, and one it names from
+     another commit is owed in full. N writes a module that failed to the key before it
+     marks the module's files `unbuilt:`, so an N pass that stops between leaves no mark
+     that no retry ends;
      N-1 writes no such mark. N-1 writes the key from the map it read, holding no such
      lease, just before its move, and after its checkout where it drops a name that is no
      module of it, so where no `code_tier:go` lease keeps the two builds' passes apart

@@ -4199,6 +4199,76 @@ async def test_a_refused_delta_puts_back_the_bases_of_the_modules_its_run_has_no
     assert json.loads(state[w.RETRY]) == {"svc": a}
 
 
+@pytest.mark.asyncio
+async def test_a_refused_delta_puts_back_the_base_another_pass_wrote_for_a_module_it_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The watermark is at `b`, and another pass writes `svc` owed from `a` once this one
+    has read the key, empty. The window from `b` changes `svc`, which builds, and the run
+    owes it in full before its apply; the delta is refused (over the node cap): the pass
+    stops with `svc` owed from `a` again, as the key owed it before, its rows untouched."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, w.WATERMARK: b}
+    monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 10)
+    real_owe_first = w._owe_first
+
+    async def owe_first(*args, **kw):  # once the pass read the key
+        state[w.RETRY] = json.dumps({"svc": a})
+        return await real_owe_first(*args, **kw)
+
+    async def harness(co, base, head, out, modules, cfg_):
+        assert (base, modules) == (b, ["svc"])
+        files = [{"path": f"svc/z{i}.go", "symbols": [], "edges": []} for i in range(5)]
+        (out / "svc.json").write_text(json.dumps({"delta_version": 1, "commit": c, "files": files}))
+        return Unmasked(b"done svc\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(w, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["svc/x.go"]))
+    monkeypatch.setattr(w, "_owe_first", owe_first)
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    assert await _native_pass(_versioned_repo(state), _Cfg()) == "FileRefused"
+    assert json.loads(state[w.RETRY]) == {"svc": a} and state[w.WATERMARK] == b
+
+
+@pytest.mark.asyncio
+async def test_a_run_writes_the_retry_key_before_its_apply_only_where_it_owes_a_module_anew(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The key names `../x`, no module of the checkout, and the window from `b` changes
+    `lib` and `svc`: `svc` builds and `lib` fails. The run owes none of its modules anew
+    before its apply, so the pass writes the key once, before its move: `lib` owed from
+    `b`, the name dropped."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, w.WATERMARK: b, w.RETRY: json.dumps({"../x": a})}
+    repo = _versioned_repo(state)
+
+    async def harness(co, base, head, out, modules, cfg_):
+        return _built(out, head, modules, "skip lib: scip-go failed: x\ndone svc\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/y.go", "svc/x.go"]))
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    assert await _native_pass(repo, _Cfg()) == "TierDegraded"  # `lib` failed
+    assert repo.writes.count(w.RETRY) == 1
+    assert json.loads(state[w.RETRY]) == {"lib": b}
+
+
 def _named_task(name: str) -> bool:
     """Whether the task running now is the one named `name` (`asyncio.create_task`)."""
     import asyncio
