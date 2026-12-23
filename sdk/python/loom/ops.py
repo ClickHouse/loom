@@ -27413,6 +27413,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    hint: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]

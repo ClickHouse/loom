@@ -601,8 +601,9 @@ def test_an_add_stamps_each_channel_and_starts_its_entries(world: _World) -> Non
     assert src.config == {"backfill_days": 7, "team_id": TEAM} and src.items == out.items
     detail = _detail(world)
     assert detail["slack_config"] == {"team_id": TEAM, "backfill_days": 7}
+    # The add's notice named mining, as the source mines.
     assert detail["slack_channels"][DESIGN] == slack_domain.stored_entry(
-        slack_domain.channel_entry(read_from=stamp, name="design")
+        slack_domain.channel_entry(read_from=stamp, name="design", mining_notice="named")
     )
     assert "follow" not in detail["slack_channels"][DESIGN]  # a channel item stores none
     assert detail["slack_channels"][DESIGN]["status"] == "ok"
@@ -881,7 +882,9 @@ def test_read_again_restarts_the_channel_from_now_keeping_when_it_stopped(
     assert out.added == [] and [(c.id, c.status) for c in out.channels] == [(DESIGN, "ok")]
     stored = _detail(world)
     assert stored["slack_channels"][DESIGN] == slack_domain.stored_entry(
-        slack_domain.channel_entry(read_from=later.isoformat(), name="design", stopped_at=stopped)
+        slack_domain.channel_entry(
+            read_from=later.isoformat(), name="design", stopped_at=stopped, mining_notice="named"
+        )
     )
     assert stored["requested_at"] and not stored.get("full")
     subject = app.source_update_audit_subject(body, out.model_dump())

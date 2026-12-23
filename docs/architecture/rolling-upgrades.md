@@ -15706,7 +15706,28 @@ in ClickHouse as before.
      gate checks N's refusal of both while N-1 serves, N-1's 404, and N's plan and pack
      once N-1 stops.
 
-687. **An org admin change and an org's default retention say whether the call changed
+687. **A Slack channel waiting for the notice that names decision mining**
+     (`359_slack_mining_notice_gate.sql`, no statement; `SLACK_MINING_NOTICE_MIGRATION`).
+     N records on each read channel's entry whether the notice its members were told
+     named mining (`mining_notice`), and its mining leg holds back the documents of a
+     channel that is not `named` (`slack.mining_hold`). N-1's mining leg mines every
+     read channel of a source that mines. So N turns a source's mining on (an update
+     that sends `mine_decisions: true` over a stored false) only once
+     `machines.fleet_at` says every live process runs the gate migration: until then the
+     call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30)
+     and writes nothing. Turning mining off, and every other call, is not gated. The
+     entry key is kept by N-1's turns, whose `channel_entry` and `stored_entry` keep a
+     key they do not know, and an entry N-1 writes without it reads `named` on a source
+     that mines and `not_named` on one that does not (`slack.normalize_mining_notice`),
+     so the upgrade changes no channel's mining and no stored `mine_decisions`. The
+     state keys N writes (`mining_confirmed`, `mining_on_at`) are kept by N-1's state
+     writes, which keep keys they do not know. The answer's `hint`, the channel status
+     `mining_pending_notice` and the work-list state of the same name are additive.
+     Rolled back to N-1 after mining was turned on, the waiting channels are mined: turn
+     the source's mining off before rolling back. `tests/unit/test_slack_mining_notice.py`
+     checks the gate; the mixed-version gate does not check this rule.
+
+688. **An org admin change and an org's default retention say whether the call changed
      anything** (no migration; no stored form but keys of an audit row's subject; wire
      change on `org.admin.add`, `org.admin.remove`, `org.set_retention` and
      `org.retention`). N answers `changed` on the first three: false when the account

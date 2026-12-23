@@ -185,6 +185,11 @@ SLACK_NAME_RULES_MIGRATION = 352
 # options: a source stores one only once every live process runs it, since an older
 # build rewrites a native row's options from the keys it knows and would drop it.
 RECHECK_AGE_MIGRATION = 356
+# The migration whose build first holds a Slack channel's documents back from mining until
+# its members were told that a model reads them (`slack.mining_hold`). A source's mining
+# is turned on only once every live process runs it: an older build's mining leg would
+# mine every read channel at once, whatever its notice said.
+SLACK_MINING_NOTICE_MIGRATION = 359
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -2138,6 +2143,7 @@ __all__ = [
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
+    "SLACK_MINING_NOTICE_MIGRATION",
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",

@@ -676,7 +676,10 @@ dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
 `org.issuers.get`, `org.domain.list`) are hidden with their writes, and so are the org's
 accounts (`admin.users`) and its repair queue of failed projections
 (`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
-value, and `extraction_policy.get` stay callable. `blacklist.add` serves a namespace's
+value, and `extraction_policy.get` stay callable, and so does
+`delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
+view; granting one and ending one (`delegation.admin_consent.set`,
+`delegation.admin_consent.revoke`) are hidden. `blacklist.add` serves a namespace's
 pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
 org or deployment is an administrator's. Every other op that declares the `org_admin` or
 `platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
