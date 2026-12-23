@@ -99,3 +99,61 @@ groups:
           summary: "Calls were admitted while the rate limiter failed"
           description: "ratelimit_on_error admits calls the limiter could not meter. Find the error kind in the limiter's log line or ops.incidents (kind admission), fix the shared bucket table or the limiter, or set ratelimit_on_error back to refuse."
           runbook_url: __RUNBOOK_URL__#loomratelimiteradmittedonerror
+      # A bridge can still expose a former lease holder. Use only the newest
+      # successful check, and stop trusting it after three probe intervals.
+      - alert: LoomNamespacesDegraded
+        expr: |
+          max by (reason) (
+            loom_sli_degraded_namespaces{job="__JOB__"}
+            and ignoring(reason) (
+              (loom_sli_namespace_check_time_seconds{job="__JOB__"} > time() - 900)
+              == scalar(max(loom_sli_namespace_check_time_seconds{job="__JOB__"}))
+            )
+          ) > 0
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Namespace degradation ({{ $labels.reason }}) affects {{ $value }} namespaces"
+          description: "The last 15 minutes show over 10% server faults or over 10% slow successes. Find the affected namespaces in the request ledger."
+          runbook_url: __RUNBOOK_URL__#loomnamespacesdegraded
+      - alert: LoomNamespaceCheckStale
+        expr: |
+          (time() - max(loom_sli_namespace_check_time_seconds{job="__JOB__"}) >= 900
+            or absent_over_time(loom_sli_namespace_check_time_seconds{job="__JOB__"}[15m]))
+          and on () loom_process_open_fds_ratio{job="__JOB__"}
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Loom has no recent namespace health check"
+          description: "Check the workers lease and the namespace health query before relying on namespace counts."
+          runbook_url: __RUNBOOK_URL__#loomnamespacecheckstale
+      - alert: LoomLedgerDropped
+        expr: sum by (reason) (increase(loom_ledger_dropped_total{job="__JOB__"}[15m])) > 0
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Loom lost ledger rows ({{ $labels.reason }})"
+          description: "The ledger lost rows in the last 15 minutes. Namespace counts and SLO history can undercount requests."
+          runbook_url: __RUNBOOK_URL__#loomledgerdropped
+      - alert: LoomSliRollupStalled
+        expr: |
+          max(
+            (
+              (loom_sli_namespace_check_time_seconds{job="__JOB__"} > time() - 900)
+              == scalar(max(loom_sli_namespace_check_time_seconds{job="__JOB__"}))
+            )
+            unless (loom_sli_rollup_lag_s_seconds{job="__JOB__"} <= 600)
+          )
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Loom request rollup is behind or missing"
+          description: "The storage probe runs but has no SLI mark within ten minutes. Check the refresh before reading recent SLO history."
+          runbook_url: __RUNBOOK_URL__#loomslirollupstalled
