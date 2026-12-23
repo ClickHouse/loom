@@ -7239,6 +7239,7 @@ export interface ErasureStatusOutput {
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
   storage_clear_at?: string | null;
+  keys_retired?: boolean | null;
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;

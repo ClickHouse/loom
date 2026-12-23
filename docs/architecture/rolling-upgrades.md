@@ -16779,7 +16779,20 @@ in ClickHouse as before.
      `tests/integration/test_settled_recall.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-726. **A person erasure reads an included mirror by every stored version**
+726. **Content keys stored wrapped** (Postgres migration `154_content_key_wraps.sql`, which
+     rebuilds `loom.content_keys` with a `wrap` column and drops
+     `loom.erasure_ledger.keys_deleted`; wire change: `erasure.status` answers
+     `keys_retired`, and `/v1/health` no longer answers `pg_repack_unusable`). N stores
+     every content key encrypted under its org's wrap and opens it in the statement that
+     reads it ([storage authority](storage-authority.md#content-keys)). N-1 would read a
+     wrapped key as a plain one, so no sealed row would open for it, and its key insert
+     names no `wrap`, which the column refuses. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves on migration 154. A rollback is the
+     full stop's restore: the migration copies the keys and drops the plain table. Under the
+     ClickHouse authority nothing changes. No gate holds the rollout, and the mixed-version
+     gate does not check this rule.
+
+728. **A person erasure reads an included mirror by every stored version**
      (`371_speaker_mirror_versions_gate.sql`, no statement;
      `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
      N's saga reads every document any stored version of which names the person by

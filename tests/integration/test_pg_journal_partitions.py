@@ -33,7 +33,7 @@ from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.settings import settings
 from tests.integration._pg_database import own_database
-from tests.integration._stored_memory import seal_as_boot
+from tests.integration._stored_memory import seal_as_boot, store_content_key
 
 pytestmark = pytest.mark.asyncio
 
@@ -284,11 +284,7 @@ async def _stored_secret(conn: Any, memory_id: uuid.UUID) -> str:
     under its memory's content key, which this adds: JSON text."""
     from server.memory.domain.sealed_memory import seal_row
 
-    await conn.execute(
-        "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', 'n', $1, $2)",
-        memory_id,
-        _CONTENT_KEY,
-    )
+    await store_content_key(conn, "o", "n", memory_id, _CONTENT_KEY)
     row = seal_row({"value": "the secret", "memory_type": "semantic"}, _CONTENT_KEY)
     return json.dumps({"row": row})
 

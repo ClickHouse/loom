@@ -213,6 +213,13 @@ built from it is right.
   and every ranking arm swept against it on the paired bootstrap bound.
 - **`hard_distractors.py`** — near-copies of the gold that differ in the one
   fact that matters: recall, MRR, intrusion and cite score before and after.
+- **`memory_degradation.py`** — recall under noise: 60 facts of one repository while
+  labelled noise grows to 80 percent of the rows (an undecided idea, an instruction for
+  one session, a rule of another repository, advice shown often and never used). Reads
+  `memory.search`, and what the coding plugin's prompt hook would print, by the plugin's
+  own code (`recall_body.mjs`, needs Node). Gates the facts among the first three and the
+  prompts that show another repository's rule; `--small` runs in CI. No model beyond the
+  embedder ([tiers](../docs/benchmarks/methodology.md#noise-tiers)).
 - **`plane_ablation.py`** — the same questions under `execution_planes` masks:
   which retrieval planes earn their keep.
 - **`retrieval_determinism.py`** — is `memory.search` a function of its
@@ -953,6 +960,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Why did query X miss?                                                          | `lme_diagnose.py` after longmemeval                                           |
 | Is recall holding without paying LLM-judge cost?                               | `quality.py`                                                                  |
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
+| Does the right memory stay on top as noise is added?                           | `memory_degradation.py` (free with a local embedder; `--small`: 12 facts)     |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |

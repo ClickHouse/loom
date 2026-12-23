@@ -1008,7 +1008,7 @@ written during the hold that does not hold them, and purges only the rows below 
 removes one held for its title. A saga a build before 371 completed
 with a mirror included may have left such versions: once N serves alone,
 `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the steps
-that own them again ([rolling upgrades](rolling-upgrades.md), rule 726).
+that own them again ([rolling upgrades](rolling-upgrades.md), rule 728).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

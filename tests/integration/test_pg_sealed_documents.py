@@ -17,16 +17,16 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import content_keys, idempotency, key_rewrite, pg, write_deadline
+from server.core import content_keys, idempotency, pg, write_deadline
 from server.core.errors import RequestDeadlineError
 from server.core.seal import SEALED, unseal_content
-from server.erasure.store import mutations, pg_ledger, steps_pg
+from server.erasure.store import key_tables, mutations, pg_ledger, steps_pg
 from server.knowledge.domain import sealed_documents
 from server.knowledge.domain.sealed_documents import name_key_id
 from server.knowledge.store import pg_documents, source_documents
 from server.settings import settings
 from tests.integration._pg_database import own_database
-from tests.integration.test_pg_content_keys import _key_partition, _pages_holding, allow_repack
+from tests.integration.test_pg_content_keys import _pages_holding
 from tests.integration.test_pg_content_keys import admin as admin  # the fixture
 
 pytestmark = pytest.mark.asyncio
@@ -318,9 +318,9 @@ async def test_a_namespace_erasure_deletes_its_sources_keys_and_spares_a_copys(
     saga = await _saga(conn)
     with mutations.saga_scope(saga):
         await steps_pg._erase_knowledge_once("o", ["n"], None)
-    # Marked and counted, so the saga's rewrite runs.
-    assert await pg_ledger.keys_deleted("o", saga)
-    assert (await conn.fetchrow(key_rewrite._COUNTS, "o"))[1:] == (1, 0)
+    # The org owed a retirement, and the saga's receipt waits for the generation it retires.
+    assert await _owed(conn)
+    assert await conn.fetchval("SELECT key_generation FROM loom.erasure_ledger") == 1
     assert ("copy", name_key_id("kb://a")) in await _keys(conn)
     assert ("n", name_key_id("kb://a")) not in await _keys(conn)
     assert ("n", name_key_id("kb://b")) not in await _keys(conn)
@@ -346,22 +346,29 @@ async def test_a_dropped_last_row_takes_its_sources_key(conn: Any) -> None:
     assert ("n", name_key_id("kb://b")) in await _keys(conn)
 
 
-async def test_a_purge_of_a_sources_last_rows_counts_its_key_delete_for_the_rewrite(
-    conn: Any, admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
+async def _owed(conn: Any) -> bool:
+    """Whether the org is owed a retirement of its wrap."""
+    return bool(
+        await conn.fetchval(
+            "SELECT owed_since IS NOT NULL FROM loom.content_key_retirements WHERE org = 'o'"
+        )
+    )
+
+
+async def test_a_purge_of_a_sources_last_rows_marks_its_org_owed_a_retirement(
+    conn: Any,
 ) -> None:
-    """The purge's transaction deletes the key of a source it leaves no row of and counts
-    the delete on the org's key partition, so the rewrite a purge runs before it reports
-    the document done (`document_purge.purge_documents`) leaves no page holding the key."""
-    await allow_repack(admin, dsn, monkeypatch)
+    """The purge's transaction deletes the key of a source it leaves no row of and marks the
+    org owed a retirement, which makes the dead key unreadable once it deletes the wrap the
+    key sits under. The receipt of each saga the purge names waits for that retirement."""
     await _seal(conn)
     key_id = name_key_id("kb://a")
-    key = await conn.fetchval(
-        "SELECT key FROM loom.content_keys WHERE namespace = 'n' AND key_id = $1", key_id
-    )
     await conn.execute(
         "UPDATE loom.knowledge_heads SET deleted = true WHERE namespace = 'n' "
         "AND source_uri = 'kb://a'"
     )
+    sagas = [await _saga(conn) for _ in range(3)]
+    assert not await _owed(conn)
     await pg_documents.delete_pg_knowledge_by_uris(
         "o",
         "n",
@@ -371,14 +378,13 @@ async def test_a_purge_of_a_sources_last_rows_counts_its_key_delete_for_the_rewr
         floor_versions=[4],
         whole=[False],
         removed_at=[None],
+        sagas=sagas[:2],
     )
     assert await _keys(conn) == {("n", name_key_id("kb://b")), ("copy", key_id)}
-    part, _ = await _key_partition(conn)
-    assert await _pages_holding(admin, part, bytes(key)) == 1
-    assert (await conn.fetchrow(key_rewrite._COUNTS, "o"))[1:] == (1, 0)
-    await key_rewrite.rewrite("o")
-    assert await _pages_holding(admin, part, bytes(key)) == 0
-    assert (await conn.fetchrow(key_rewrite._COUNTS, "o"))[1:] == (1, 1)
+    assert await _owed(conn)
+    rows = await conn.fetch("SELECT id::text AS id, key_generation FROM loom.erasure_ledger")
+    marked = {r["id"]: r["key_generation"] for r in rows}
+    assert [marked[s] for s in sagas] == [1, 1, None]
 
 
 @pytest.fixture
@@ -751,13 +757,24 @@ async def test_the_expiry_sweep_deletes_the_key_of_a_day_whose_answers_all_expir
     assert await _replayed("k0") == ANSWER
 
 
-async def test_an_answers_erasure_deletes_its_orgs_key_and_rewrites_the_table(
-    conn: Any, admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
+async def _answer_key_counts(conn: Any) -> tuple[int, int, bool]:
+    """The answer keys' count of deletes, the count their last rewrite covered, and whether
+    a rewrite is owed."""
+    row = await conn.fetchrow(
+        "SELECT deletes, covered, owed_since IS NOT NULL AS owed FROM loom.content_key_rewrites "
+        "WHERE relation = $1",
+        key_tables.ANSWER_KEYS,
+    )
+    return (row["deletes"], row["covered"], row["owed"]) if row else (0, 0, False)
+
+
+async def test_an_answers_erasure_deletes_its_orgs_key_and_owes_the_tables_rewrite(
+    conn: Any, admin: Any
 ) -> None:
     """The expiry sweep leaves the key of a day whose answers may be live. The erasure
-    deletes the org's key, and the table's rewrite leaves no page holding it; a claim made
-    after the erasure stores its answer under a key of its own, which replays."""
-    await allow_repack(admin, dsn, monkeypatch)
+    deletes the org's key and counts the delete, so the table owes a rewrite, which leaves
+    no page holding the key; a claim made after the erasure stores its answer under a key of
+    its own, which replays."""
     await _claim(conn, "k")
     await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, None, "", {})
     await _seal(conn)  # the plain answer too, under the same key
@@ -766,16 +783,23 @@ async def test_an_answers_erasure_deletes_its_orgs_key_and_rewrites_the_table(
     await conn.execute("UPDATE loom.idempotency SET expires_at = now() WHERE key_hash = 'k'")
     assert (await idempotency.sweep_expired(10))[0] == 1
     assert await _answer_key(conn) == key
-    assert await _pages_holding(admin, "loom.answer_keys", key) == 1
-    assert await steps_pg.delete_pg_idempotency("o") == 1  # the plain one, sealed
+    saga = await _saga(conn)
+    with mutations.saga_scope(saga):
+        assert await steps_pg.delete_pg_idempotency("o") == 1  # the plain one, sealed
     assert await _answer_key(conn) is None
+    assert await _answer_key_counts(conn) == (1, 0, True)
+    assert await _pages_holding(admin, "loom.answer_keys", key) == 1
+    # The saga's receipt waits for a rewrite that covers its count.
+    assert not await pg_ledger.keys_retired("o", saga)
+    assert await key_tables.owed() == [key_tables.ANSWER_KEYS]
+    assert await key_tables.rewrite(key_tables.ANSWER_KEYS) == "rewritten"
     assert await _pages_holding(admin, "loom.answer_keys", key) == 0
-    # The fence counted its delete and the rewrite covered it: a run again rewrites nothing.
-    counts = await conn.fetchrow(key_rewrite._ANSWER_KEY_COUNTS)
-    assert tuple(counts) == ("loom.answer_keys", 1, 1)
-    swapped = await conn.fetchval(key_rewrite._FILENODE, "loom.answer_keys")
+    assert await _answer_key_counts(conn) == (1, 1, False)
+    assert await pg_ledger.keys_retired("o", saga)
+    # A run that deletes no key counts nothing, and the table owes no rewrite.
     assert await steps_pg.delete_pg_idempotency("o") == 0
-    assert await conn.fetchval(key_rewrite._FILENODE, "loom.answer_keys") == swapped
+    assert await _answer_key_counts(conn) == (1, 1, False)
+    assert await key_tables.owed() == []
     await _claim(conn, "after")
     await idempotency._pg_store("o", "after", "memory.set", 200, ANSWER, None, "", {})
     assert await _answer_key(conn) not in (None, key)
@@ -877,15 +901,13 @@ async def _held(conn: Any) -> bool:
 
 
 async def test_an_answers_erasure_waits_for_a_store_and_deletes_the_key_it_made(
-    conn: Any, admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
+    conn: Any, dsn: str
 ) -> None:
     """A claim a commit marked `committed` is not fenced, so its answer's store goes on. The
     store holds the org's claim lock shared, so the fence waits for it, and the key the
     store made for the org's first answer goes with the fence: the erasure leaves no answer
     and no key."""
     import asyncpg
-
-    await allow_repack(admin, dsn, monkeypatch)
 
     await conn.execute("DELETE FROM loom.idempotency")  # the org's first answer is this one
     await conn.execute(
