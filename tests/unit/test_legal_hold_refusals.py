@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import leases, pg
+from server.core import ch_params, leases, pg
 from server.core.errors import HoldsUnreadableError, LegalHoldError, error_class
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
@@ -357,6 +357,50 @@ def test_a_hold_that_names_no_source_reads_no_head(
     uris = ["docs://contract.pdf", "docs://free"]
     assert asyncio.run(legal_holds.held_documents(ORG, NS, uris)) == {"docs://contract.pdf": (9,)}
     assert asked == [] and "source_tags_of" not in world.statements
+
+
+def test_under_postgres_a_read_in_a_mirror_reads_the_committed_heads_of_the_mirror(
+    held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a mirror the names are those of the mirror's own heads and the holds are the
+    source targets of its namespace: the head committed in Postgres at
+    `doc://made-up/one` in the mirror carries `source:a`, and the document target on
+    `docs://contract.pdf` covers nothing there."""
+    mirror = "acl-" + "a1" * 12
+    held.mirrors[mirror] = NS
+    uris = ["doc://made-up/one", "docs://contract.pdf"]
+    asked = _committed(
+        monkeypatch, {"doc://made-up/one": ["source:a"], "docs://contract.pdf": ["team"]}
+    )
+    assert asyncio.run(legal_holds.held_documents(ORG, mirror, uris)) == {"doc://made-up/one": (7,)}
+    assert asked == [(ORG, mirror, uris, ("source_uri", "version", "tags"))]
+
+
+def test_under_postgres_a_refusal_by_address_is_worded_by_the_title_clickhouse_stores(
+    world: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held set that names no source reads no committed head, for the title of its
+    refusal too: the title is that of the head ClickHouse stores."""
+    world.doc("docs://contract.pdf", title="Acme MSA")
+    world.seed(9, ("document", "docs://contract.pdf"), reason="Matter 2026-15")
+    asked = _committed(monkeypatch, None)  # a read would fail the case
+    e = refuse(["docs://contract.pdf"], admin=True)
+    assert e.message.startswith("'Acme MSA' is on legal hold H-9 (Matter 2026-15)")
+    assert asked == [] and world.statements.count("source_tags_of") == 1
+
+
+def test_under_postgres_the_committed_heads_of_a_long_list_are_read_a_slice_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list of addresses longer than one bound parameter is read in the slices the read
+    of the heads ClickHouse stores is cut in, in order, and every address is answered."""
+    uris = [f"doc://made-up/{n:05d}" for n in range(5000)]
+    asked = _committed(monkeypatch, {u: ["source:a"] for u in uris})
+    names = asyncio.run(legal_holds.store.committed_names_of(ORG, NS, uris))
+    assert names == {u: frozenset({"a"}) for u in uris}
+    slices = [part for _, _, part, _ in asked]
+    assert len(slices) > 1 and all(ch_params.fits(part) for part in slices)
+    assert [u for part in slices for u in part] == uris
 
 
 # ---- the funnel's backstop ----
@@ -918,7 +962,7 @@ async def test_an_unread_hold_state_where_the_move_writes_moves_nothing(
 ) -> None:
     read = legal_holds.store.active_rows
 
-    async def dst_down(org: str, ns: str) -> list[dict[str, Any]]:
+    async def dst_down(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         if ns == "dst":
             raise ConnectionError("clickhouse is down")
         return await read(org, ns)

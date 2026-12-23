@@ -26,7 +26,8 @@ from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census, speaker_items
-from server.knowledge.app import legal_holds
+from server.knowledge.app import document_state, legal_holds, suppression
+from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import PLACEHOLDER
@@ -366,7 +367,7 @@ def _hold_on_plans(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds.store, "source_tags_of", no_row)
-    monkeypatch.setattr(legal_holds.store, "committed_names_of", committed, raising=False)
+    monkeypatch.setattr(legal_holds.store, "committed_names_of", committed)
 
 
 async def test_a_document_held_through_its_committed_head_is_listed_and_left(
@@ -556,6 +557,42 @@ async def test_a_hold_through_the_committed_head_placed_since_the_rewrite_wins_o
     assert set(world.recorded("held", NS)) == {PLANNING}
     assert [w["docs"] for w in world.waits] == [{PLANNING: (7,)}]
     assert run.counts["documents_rewritten"] == 0
+
+
+async def test_a_decision_mined_from_a_document_held_through_its_committed_head_is_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`after_mined` reads the document as held through the head committed in Postgres:
+    the mined decision that quotes the person an entry keeps out is written by its key
+    on the document's wait row, then purged."""
+    world.add(_planning(source="plans"))
+    _hold_on_plans(world, monkeypatch)
+    decision = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [decision]
+    world.stored_keys.add(decision.key)
+    se = sw.entry_of(sw.stored(sw.request()))
+
+    async def suppressor(org: str, ns: str) -> suppression.Suppressor:
+        return suppression.Suppressor.of(org, [se])
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return se if entry_id == se.entry_id else None
+
+    async def head_facts(org: str, ns: str, uris: list[str]) -> dict[str, HeadFacts]:
+        meeting = {"ingested_format": "transcript"}
+        return {PLANNING: HeadFacts(1, False, None, "-", "d1", 1, meeting, ())}
+
+    monkeypatch.setattr(suppression, "suppressor", suppressor)
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    assert await speaker_saga.after_mined(sw.ORG, NS, PLANNING) == 1
+    [wait] = world.waits
+    assert wait["docs"] == {PLANNING: (7,)}
+    assert wait["decision_keys"] == {PLANNING: [speaker_items.key_text(decision.key)]}
+    assert wait["source_names"] == {PLANNING: "plans"}
+    assert world.calls.index("waits") < world.calls.index("purge_decisions")
+    assert world.purged_keys == [[decision.key]]
+    assert not world.stored_keys
 
 
 # ---- verify.residue ----

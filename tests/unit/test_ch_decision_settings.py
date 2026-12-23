@@ -442,15 +442,23 @@ async def _held_originals(client: _SettingsRecorder) -> None:
 
 async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
     """A document purge's hold read under the Postgres authority, for a hash the originals
-    statement leaves: after the count and the originals, the addresses whose stored
-    versions name the hash, sent and then answered as one address, and the namespace's
-    hold rows, which decide whether the head committed in Postgres at that address is
-    held. All four statements read at sequential consistency."""
+    statement leaves: after the count and the originals, the namespace's hold rows, sent
+    and then answered as one hold on a source, and the addresses whose stored versions
+    name the hash, sent and then answered as one address, whose head committed in
+    Postgres the hold may cover. All four statements read at sequential consistency."""
     addresses_naming = legal_holds.addresses_naming
 
     async def one_hold(org: str, namespace: str, *, ch: Any = None) -> int:
         await _active_count(org, namespace, ch=ch)
         return 1
+
+    async def hold_on_a_source(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        await _active_rows(org, namespace, ch=ch)
+        at, by = datetime(2026, 12, 3, 9, 30), "human:ana@acme.com"
+        row = {"org": org, "namespace": namespace, "hold_no": 1, "state": "active"}
+        row |= {"reason": "M", "targets": [("source", "plans", "")], "version": 1}
+        row |= {"placed_by": by, "placed_at": at, "updated_by": by, "updated_at": at}
+        return [row | {"released_by": "", "released_at": None, "erased_at": None}]
 
     async def one_address(
         org: str, namespace: str, shas: list[str], *, ch: Any = None
@@ -466,13 +474,13 @@ async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
         patch.setattr(legal_holds, "active_count", one_hold)
         patch.setattr(legal_holds, "addresses_naming", one_address)
         patch.setattr(legal_holds.pg_documents, "heads", no_head)
-        patch.setattr(legal_holds, "active_rows", _active_rows)
+        patch.setattr(legal_holds, "active_rows", hold_on_a_source)
         await legal_holds.held_originals("acme", "docs", ["a" * 64], ch=client)  # type: ignore[arg-type]
-    count, originals, addresses, holds = (sql for sql, _ in client.sent)
+    count, originals, holds, addresses = (sql for sql, _ in client.sent)
     assert "count() AS n FROM loom.legal_holds" in count
     assert "arrayJoin([blob_path, artifact_sha256])" in originals
-    assert addresses.startswith("SELECT source_uri, groupUniqArray(sha) AS shas")
     assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
+    assert addresses.startswith("SELECT source_uri, groupUniqArray(sha) AS shas")
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 

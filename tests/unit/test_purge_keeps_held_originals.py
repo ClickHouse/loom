@@ -210,6 +210,7 @@ class _Postgres:
         self.tags = tags
         self.down = False  # the read of the committed heads fails
         self.asked: list[tuple[str, list[str], tuple[str, ...]]] = []
+        self.registry: list[list[tuple[str, str]]] = []  # each read of the mirrors' registry
         self.handed: list[str] = []
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_documents, "heads", self.heads)
@@ -235,6 +236,7 @@ class _Postgres:
         return set()
 
     async def owners_of(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        self.registry.append(list(keys))
         return {k: "team" for k in keys if k == (ORG, MIRROR)}
 
     async def delete(self, org: str, namespace: str, shas: list[str], **_: Any) -> blobs.Deleted:
@@ -349,3 +351,59 @@ def test_under_postgres_a_purge_with_no_hash_left_reads_no_committed_head(
     assert _purge_originals(ch, "team", ["docs://a4"]) == [U]
     assert postgres.handed == []
     assert len(postgres.asked) == 1 and postgres.of_the_originals_step() == []
+    assert not any("groupUniqArray(sha)" in sql for sql in ch.reads)
+
+
+def test_under_postgres_an_unread_list_of_the_addresses_stops_the_originals_step(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold(ch, "active", 1)
+    _older_version_names(ch, "team", "docs://f", V)
+    postgres = _Postgres(monkeypatch, {"docs://f": ["source:plans"]})
+
+    async def unread(*_: Any, **__: Any) -> dict[str, list[str]]:
+        raise ConnectionError("clickhouse is down")
+
+    async def purge() -> None:
+        plan = await document_purge._plan(ORG, "team", ["docs://a"], {"docs://a": 2}, None, ch)  # type: ignore[arg-type]
+        monkeypatch.setattr(legal_holds, "addresses_naming", unread)
+        await document_purge._delete_originals(ORG, "team", plan.shas, ch)  # type: ignore[arg-type]
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(purge())
+    assert postgres.handed == []
+
+
+def test_under_postgres_holds_that_name_no_source_read_no_address_and_no_committed_head(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H-2 names the document `docs://b` alone. The statement over the held documents
+    ClickHouse lists keeps X for it, and V goes after one read of the hold rows: no
+    statement lists the addresses that name V and no head is read for the originals."""
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, reason, targets,"
+            " placed_by, placed_at, version) VALUES ('acme', 'team', 2, 'active', 'M',"
+            " [('document', 'docs://b', '')], 'human:ana@acme.com', '2026-12-03 09:30:00', 1)"
+        )
+    )
+    _older_version_names(ch, "team", "docs://f", V)
+    postgres = _Postgres(monkeypatch, {"docs://f": ["source:plans"]})
+    assert _purge_originals(ch, "team", ["docs://a"]) == sorted([V, X])
+    assert postgres.handed == [V]
+    assert not any("groupUniqArray(sha)" in sql for sql in ch.reads)
+    assert postgres.of_the_originals_step() == []
+    assert len([sql for sql in ch.reads if sql.startswith(f"SELECT {legal_holds.COLS} ")]) == 1
+
+
+def test_under_postgres_a_mirror_s_hold_read_reads_the_registry_once(
+    ch: _Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold read of a mirror reads the mirror's registry row once, for the namespace
+    whose holds it reads: the hold rows are read by that namespace's name."""
+    _hold(ch, "active", 1)
+    _older_version_names(ch, MIRROR, "drive://o", M3)
+    postgres = _Postgres(monkeypatch, {"drive://o": ["source:plans"]})
+    assert asyncio.run(legal_holds.held_originals(ORG, MIRROR, [M3], ch=ch)) == {M3}  # type: ignore[arg-type]
+    assert postgres.registry == [[(ORG, MIRROR)]]
+    assert postgres.of_the_originals_step() == [(MIRROR, ["drive://o"])]

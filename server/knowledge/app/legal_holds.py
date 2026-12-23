@@ -194,14 +194,23 @@ async def held_set(org: str, namespace: str) -> HeldSet:
     return held_set_in(namespace, await _active_holds(org, namespace))
 
 
+async def _stored_heads(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
+    """The head names and titles of `uris` as ClickHouse stores them. HoldsUnreadable on a
+    failed read."""
+    try:
+        with sequential_reads():
+            return await store.source_tags_of(org, namespace, list(uris))
+    except Exception as e:  # an unread head means the document is held
+        raise HoldsUnreadable(type(e).__name__) from e
+
+
 async def _presence(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
     """The head names and titles of `uris`: those of the head ClickHouse stores and, under
     the Postgres authority, the source names of the head committed in Postgres at the
-    address too, which ClickHouse may not store yet (`store.committed_names_of`, one keyed
-    read). HoldsUnreadable on a failed read of either."""
+    address too, which ClickHouse may not store yet (`store.committed_names_of`, a keyed
+    read, one statement per slice of `uris`). HoldsUnreadable on a failed read of either."""
+    stored = await _stored_heads(org, namespace, uris)
     try:
-        with sequential_reads():
-            stored = await store.source_tags_of(org, namespace, list(uris))
         return _with_names(stored, await store.committed_names_of(org, namespace, uris))
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
@@ -224,8 +233,8 @@ async def held_documents(
     """The held ones of `uris`, with the numbers of the holds covering each: one held set
     (unless `held` is given), and when it names a source one read of the heads ClickHouse
     stores and, under the Postgres authority, one of the heads committed in Postgres
-    (`_presence`): a source target covers a document when either head carries its tag.
-    HoldsUnreadable."""
+    (`_presence`, each a statement per slice of `uris`): a source target covers a document
+    when either head carries its tag. HoldsUnreadable."""
     held = held if held is not None else await held_set(org, namespace)
     if held.empty() or not uris:
         return {}
@@ -337,10 +346,11 @@ def _with_names(presence: store.Presence, names: Mapping[str, frozenset[str]]) -
 
 
 async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
-    """The heads of `uris` for a refusal's wording; {} on a failed read, which words the
-    refusal by address."""
+    """The heads of `uris` as ClickHouse stores them, for a refusal's wording: the head
+    committed in Postgres adds no title, so it is not read. {} on a failed read, which
+    words the refusal by address."""
     try:
-        return await _presence(org, namespace, uris)
+        return await _stored_heads(org, namespace, uris)
     except HoldsUnreadable:
         return {}
 

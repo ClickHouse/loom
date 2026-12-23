@@ -16026,15 +16026,25 @@ in ClickHouse as before.
      in Postgres there, published or not, so a delete, a move, a retirement and a person's
      erasure take such a document as held, and a document purge keeps the originals that
      the versions stored at its address name. A server of N-1 reads the head ClickHouse
-     stores alone. Each step of a person's erasure reads the holds itself and is
+     stores alone, and its purge slice keeps an original by that head alone, until every
+     server runs N. Each step of a person's erasure reads the holds itself and is
      checkpointed: a document N listed as held has its wait row, which a server of N-1
      that resumes the erasure skips as any listed document and whose release erases it,
-     and a document a server of N-1 reads as not held is rewritten by that server. Under
+     and a document a server of N-1 reads as not held is rewritten by that server. A
+     release pass of either build lists a wait row as free by the head ClickHouse stores,
+     the address and the source the row recorded; the runner of N then reads both heads
+     and leaves a document either covers, and the runner of a server of N-1 reads the head
+     ClickHouse stores alone, until every server runs N. Under
      the Postgres authority, start a person's erasure in a namespace with an active hold
      on a source once every server runs N. A preview of a release or of a target removal
      counts such a document under each other hold that keeps it on N, so a confirm
      computed by one build and sent to the other can answer `preview_stale` with the
-     receiving build's preview: confirm that one. Both builds store rows of one form, so a
+     receiving build's preview: confirm that one. The preview of an attribution opt-out
+     change on N leaves the meeting map of such a document out of the maps it would
+     rewrite and counts it as held, and a server of N-1 takes the map as free: a confirm
+     computed by one build and sent to the other answers `preview_changed`, and the client
+     sends the dry run again. Change the opt-out list of such a namespace once every
+     server runs N. Both builds store rows of one form, so a
      rollback needs no step of its own. `tests/unit/test_legal_hold_refusals.py`,
      `tests/unit/test_speaker_saga_steps.py`,
      `tests/unit/test_purge_keeps_held_originals.py` and
