@@ -172,9 +172,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "finishes a delete's checks on rows that keep their label columns",
         ),
         "observe_extract": (
-            "skips_shadow",
-            "extracts memories from a session's observations, read in the namespace and "
-            "never in its derived shadow",
+            "unlabelled",
+            "extracts memories from a session's observations, which observe.record stores "
+            "with no label yet, into the namespace with no label",
         ),
         "extraction_queue": (
             "unlabelled",

@@ -404,9 +404,10 @@ call-level declaration: each entry sends its own.
 
 - **Refused alone.** An entry whose label a write of it alone would refuse is answered
   with that refusal's reason and is not written; the other entries are. `memory.bulk_set`
-  answers it as the entry's `conflict_verdict` with `version: 0`, `memory.import` as a
-  `refused` result with the reason, and `knowledge.bulk_add` as a `refused` outcome with
-  the code, reason and message. Over MCP the entry's `next` is the refusal's MCP text. A
+  answers it as the entry's `conflict_verdict` with `version: 0` and the refusal's text
+  in `next`, `memory.import` as a `refused` result with the reason and that text in
+  `message`, and `knowledge.bulk_add` as a `refused` outcome with the code, reason and
+  message. Over MCP the entry's `next` is the refusal's MCP text. A
   record or label state that cannot be read refuses the whole call 503
   `derivation_pending` before any entry is written.
 - **Written apart.** An entry whose label names no namespace and drops none, over a key
@@ -421,28 +422,35 @@ call-level declaration: each entry sends its own.
   of its key, `labelled_entries_over_limit` on its own result, which another call
   writes. A memory entry written alone stores no extraction-only field (`topics`,
   `concepts`, `derived`, `question_topic`, `temporal_anchor`, `temporal_confidence`),
-  and its result's `next` names any it sent.
+  and runs neither of the call's `contextualize` and value-update detection
+  (`detect_updates`, or `LOOM_MEMORY_EXTRACT_VALUE_UPDATES` when the call leaves it
+  unset): its result's `next` names each field it sent and each option the batch would
+  have run.
 - **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a
   code the batch answers per entry as the batch answers it, listed where the batch lists
   it (`skipped_pinned`, `rejected_pinned`, `skipped_locked`, `skipped_blacklisted`,
   `skipped_checks_required`, `skipped_review_required`), any other on `memory.bulk_set`
   as `write_refused` with the code in `next`, on `memory.import` as a `refused` result
-  with reason `write_refused`, and on `knowledge.bulk_add` as a `refused` outcome with its
-  code and message. An entry body the single write rejects answers the same way, naming
+  with reason `write_refused` and the code in `message`, and on `knowledge.bulk_add` as a
+  `refused` outcome with its code and message. An entry body the single write rejects answers the same way, naming
   the field. A stored entry is listed as the batch lists its verdict (`proposed`,
   `merged`, `duplicates`, `conflicted`, `retyped`). A 5xx fails the call after the batch
   and the entries before it were stored; a retry with the same entries restates them.
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, and each op
-  answers `labels_applied`, the entries whose `labels` were applied (on `memory.import`'s
-  dry run too), which `APPLIED_FIELDS` names as the proof of `entries[].labels`: a server
-  a release behind drops the entries' `labels` unnamed and answers none.
+  answers `labels_applied`, how many entries sent `labels` and had their label computed
+  from them (an entry then refused for its write or past the bound included; on
+  `memory.import`, the first entry of each text alone, and on its dry run too), which
+  `APPLIED_FIELDS` names as the proof of `entries[].labels`: a server a release behind
+  drops the entries' `labels` unnamed and answers none.
   `knowledge.bulk_add`'s `sources_linked`, `replaces_linked` and `unchanged` count the
   entries written alone too.
 - **Coalesced sets.** The Python SDK sends a burst of `memory.set` calls as one
   `memory.bulk_set`. A coalesced set whose entry wrote nothing under a verdict the SDK
   neither raises nor answers from the row (a refusal for its label, `write_refused`,
   `labelled_entries_over_limit`) goes out again as a `memory.set` of its own, in order,
-  and its caller gets that answer.
+  and its caller gets that answer. A Python SDK a release behind reads such a row as a
+  write that changed nothing, with no error, so a bot whose runs read another namespace
+  needs this release's SDK, or `coalesce_sets=False`, before its sets are coalesced.
 - **Unchecked.** On the stable ops, `memory.bulk_set` and `knowledge.bulk_add`, a bot's
   entry that declares nothing after its runs read nothing is stored with
   `label_checked: false`, as a `memory.set` is; `memory.import` refuses it.
@@ -490,10 +498,14 @@ account of its label:
   imported from another server module (`tests/unit/_insert_sites.py`, which the chunk
   insert census shares). A client insert whose table is passed in a variable is listed in
   `_insert_sites.UNRESOLVED` with the tables it may write, and an unlisted one fails.
-- **Ops.** An op that writes and takes content (`content_fields`) is marked
-  `stores_content` (it computes a label per write or per entry, takes `labels` and answers
-  `label_checked`) or `ingest` (it takes `labels`), or is listed with why: it stores no row
-  of such a table, or it stores content without a computed label yet. An op that takes no
+- **Ops.** An op that writes and may take content is marked `stores_content` (it
+  computes a label per write or per entry, takes `labels` and answers `label_checked`) or
+  `ingest` (it takes `labels`), or is listed with why: it stores no row of such a table,
+  it rewrites or tombstones rows it read with their label columns, or it stores content
+  without a computed label yet. An op may take content when its input has a field a tag
+  or name rule calls content (`content_fields`), a string field no rule classifies
+  (`unclassified`: input models need not classify their fields, so a text field under any
+  other name counts), or when a hook sends it session text (`session_content`). An op that takes no
   content and stores rows built from rows it read (a copy, a merge, a promotion) is listed
   in `DERIVES` with whether its rows carry their sources' labels or are stored unlabelled;
   no check finds such an op, so the list is kept by review. An op sets at most one mark,

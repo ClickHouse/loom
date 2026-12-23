@@ -498,6 +498,18 @@ async def test_a_text_repeated_in_one_request_is_written_once(harness) -> None:
     assert [(r["memory_key"], r["category_id"]) for r in links] == [(out.results[0].key, "cat-1")]
 
 
+@pytest.mark.asyncio
+async def test_a_repeat_counts_once_among_the_labels_applied(harness) -> None:
+    """Fails when `labels_applied` counts a repeat, whose label is never computed: only
+    the first entry of a text is labelled."""
+    ch = _StoreCH()
+    harness(ch)
+    item = {"value": "Dog is Biscuit.", "labels": []}
+    out = await handle_memory_import(_input(item, item, {"value": "Cat is Tom."}))
+    assert _outcomes(out) == [("written", ""), ("skipped", "repeated"), ("written", "")]
+    assert out.labels_applied == 1
+
+
 def test_a_repeat_with_other_labels_is_refused() -> None:
     """A repeat is not written again, so labels it adds would be dropped."""
     with pytest.raises(pydantic.ValidationError, match="entries 0 and 1"):
@@ -511,6 +523,7 @@ async def test_a_repeat_of_a_refused_entry_is_refused_as_it_was(harness) -> None
     harness(ch, blacklist="launch code")
     out = await handle_memory_import(_input({"value": secret}, {"value": secret}))
     assert _outcomes(out) == [("refused", "blacklist"), ("refused", "blacklist")]
+    assert out.results[0].message == out.results[1].message
     assert out.totals.refused == 2 and ch.rows_for("loom.memory") == []
 
 
@@ -1376,6 +1389,20 @@ async def test_a_key_is_judged_against_the_version_its_writer_is_served(
     ]
 
 
-def test_an_entry_its_write_alone_refused_is_refused() -> None:
-    result = _BulkSetResult(memory_key="k", version=0, conflict_verdict="write_refused")
-    assert _import_mod._entry_outcome("k", result, None) == ("refused", "write_refused", "")
+def test_a_refused_entry_says_why_as_its_write_does() -> None:
+    """Fails when a refused import entry answers its reason alone, dropping the code or
+    the text the bulk result carries (a quota, the namespaces a label names)."""
+    said = "QUOTA_EXCEEDED: the org holds its most memories"
+    result = _BulkSetResult(memory_key="k", version=0, conflict_verdict="write_refused", next=said)
+    assert _import_mod._entry_outcome("k", result, None) == (
+        "refused",
+        "write_refused",
+        "",
+        said,
+    )
+    wide = _BulkSetResult(
+        memory_key="k", version=0, conflict_verdict="label_too_wide", next="names 9: r1, r2"
+    )
+    assert _import_mod._entry_outcome("k", wide, None).message == "names 9: r1, r2"
+    written = _BulkSetResult(memory_key="k", version=3, next="stored")
+    assert _import_mod._entry_outcome("k", written, None).message == ""

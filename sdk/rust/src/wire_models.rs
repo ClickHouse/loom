@@ -77001,6 +77001,8 @@ pub struct MemoryImportResult {
     pub held_by: String,
     #[serde(default = "default_memory_import_result_content_sha256")]
     pub content_sha256: String,
+    #[serde(default = "default_memory_import_result_message")]
+    pub message: String,
     #[serde(default = "default_memory_import_result_note")]
     pub note: MemoryImportResultNote,
 }
@@ -132234,6 +132236,9 @@ fn default_memory_import_result_held_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_result_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_import_result_message() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_result_note() -> MemoryImportResultNote {

@@ -594,7 +594,8 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
   call writes the first 100 of them: each one past them is refused
   `labelled_entries_over_limit`, and is written when sent again in another call. Each
   result carries `label_checked` and `input_namespaces`, and `labels_applied` counts the
-  entries whose `labels` were applied, on a dry run too. A server that does not read
+  entries that sent `labels` and had their label computed from them (the first entry of
+  each text), on a dry run too. A server that does not read
   per-entry `labels` answers no `labels_applied`, and the SDKs then raise
   `NotAppliedError`.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
@@ -605,7 +606,8 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
   may land without the flag or the retirement if its peers change first.
 
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
-not plainly written, a `reason`:
+not plainly written, a `reason`. A `refused` result also carries `message`, why the write
+refused it: a label refusal's text, or for `write_refused` the refusal's code and text.
 
 | `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -43,7 +43,7 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import labels
-from server.memory.app.bulk_set import handle_memory_bulk_set
+from server.memory.app.bulk_set import handle_memory_bulk_set, value_updates_enabled
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.store import Identity
@@ -136,14 +136,25 @@ async def write_labelled(
         )
         for i, r in zip(plain, out.written, strict=True):
             results[i] = r.model_copy(update=labels.reply_fields(_label(found[i])))
+    skipped = _call_options_skipped(input)
     for i, body in bodies.items():
-        results[i] = await _write_alone(input, body, input.entries[i], _label(found[i]), out)
+        results[i] = await _write_alone(
+            body, input.entries[i], _label(found[i]), out, skipped=skipped
+        )
     out.written = [r for r in results if r is not None]
     out.labels_applied = sum(
         e.labels is not None and isinstance(f, LabelSet)
         for e, f in zip(input.entries, found, strict=True)
     )
     return out, [f if isinstance(f, LabelSet) else None for f in found]
+
+
+def _call_options_skipped(input: MemoryBulkSetInput) -> tuple[str, ...]:
+    """The options of the call that the batch would run and a write alone does not: the
+    model-written context line, and value-update detection when it is on for the call."""
+    on = {"contextualize": input.contextualize}
+    on["detect_updates"] = value_updates_enabled(input.detect_updates)
+    return tuple(name for name, enabled in on.items() if enabled)
 
 
 def _declared(entry: _BulkSetEntry) -> labels.Declared:
@@ -198,16 +209,18 @@ def _alone_body(
 
 
 async def _write_alone(
-    input: MemoryBulkSetInput,
     body: MemorySetInput,
     entry: _BulkSetEntry,
     label: LabelSet,
     out: MemoryBulkSetOutput,
+    *,
+    skipped: tuple[str, ...],
 ) -> _BulkSetResult:
     """`entry` written as memory.set writes a labelled write, its label stored first
     unless the call is a dry run (`write.store_label`), and listed where the batch lists
     its verdict; a 4xx refusal of the write answers as the batch answers it, a 5xx fails
-    the call."""
+    the call. Its `next` names the call options (`skipped`) and the entry fields the
+    write alone did not apply."""
     from server.memory.app import write
 
     try:
@@ -221,7 +234,7 @@ async def _write_alone(
             raise
         return _write_refused(entry.memory_key, e, out, label)
     _list(out, entry.memory_key, written)
-    dropped = [f for f in _BATCH_ONLY if f in entry.model_fields_set]
+    dropped = [*skipped, *(f for f in _BATCH_ONLY if f in entry.model_fields_set)]
     note = f"stored alone for its label, without {', '.join(dropped)}" if dropped else ""
     return _BulkSetResult(
         memory_key=entry.memory_key,

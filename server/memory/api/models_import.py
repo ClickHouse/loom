@@ -107,6 +107,10 @@ class _MemoryImportResult(LabelReply):
     # namespace records passing results under with knowledge.suites.submit_results,
     # after which the same entry is written; '' otherwise.
     content_sha256: str = ""
+    # Why a refused entry was refused, as its write words it: the label refusal's text,
+    # or for `write_refused` the code and why (an invalid field named first, as `field:
+    # message`); '' for any other outcome.
+    message: str = ""
     # Why the entry's category is not linked to its key, listed in the same section;
     # '' when it is linked.
     note: Note = ""

@@ -364,6 +364,33 @@ async def test_a_field_the_write_alone_drops_is_named(calls: Calls) -> None:
     assert out.written[0].next == "stored alone for its label, without topics"
 
 
+@pytest.mark.parametrize(
+    ("call", "setting", "said"),
+    [
+        ({"contextualize": True}, False, "contextualize, topics"),
+        ({}, True, "detect_updates, topics"),
+        ({"detect_updates": True}, False, "detect_updates, topics"),
+        ({"detect_updates": False}, True, "topics"),
+    ],
+)
+async def test_a_call_option_the_write_alone_skips_is_named(
+    calls: Calls,
+    monkeypatch: pytest.MonkeyPatch,
+    call: dict[str, Any],
+    setting: bool,
+    said: str,
+) -> None:
+    """Fails when an entry written alone drops the call's context line or value-update
+    detection, which the batch would run, without saying so."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_extract_value_updates", setting)
+    entry = {"memory_key": "labelled", "value": "two", "labels": ["r1"], "topics": ["x"]}
+    body = MemoryBulkSetInput(org="acme", namespace="c", agent="a", entries=[entry], **call)
+    out, _ = await bulk_labels.write_labelled(body, op="memory.bulk_set")
+    assert out.written[0].next == f"stored alone for its label, without {said}"
+
+
 async def test_the_pair_read_takes_each_key_under_both_names_and_no_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

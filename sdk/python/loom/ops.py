@@ -29422,6 +29422,7 @@ class MemoryImportResult(TypedDict, total=False):
     ]
     held_by: NotRequired[str]
     content_sha256: NotRequired[str]
+    message: NotRequired[str]
     note: NotRequired[
         Literal[
             "",

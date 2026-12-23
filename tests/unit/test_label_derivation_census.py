@@ -1,10 +1,13 @@
 """Every way content reaches a labelled or dependent table is accounted for: each op that
-takes content computes a label per write or per entry, or is listed with the reason it
+may take content computes a label per write or per entry, or is listed with the reason it
 does not yet; each op listed in `DERIVES` that stores rows built from rows it read says
 whether they carry those rows' labels; each statement that inserts into such a table,
 its table named or listed in `_insert_sites.UNRESOLVED`, is listed with what labels or
 carries its rows; and each background worker states how it treats labels
-(`server.workers.derivation_census`). An op that takes no content and stores rows it
+(`server.workers.derivation_census`). An op may take content when its input has a field a
+tag or name rule calls content, or a string field no rule classifies (an input model need
+not classify its fields, so a text field under any other name counts), or when a hook
+sends it session text (`session_content`). An op that takes no content and stores rows it
 read is found by review, not by this test: `DERIVES` is its list.
 
 A defect this fails on: a new op, worker or insert that stores content built from
@@ -23,7 +26,8 @@ from typing import Any, get_args
 from pydantic import BaseModel
 
 from server.core import label_scope
-from server.operations.content import content_fields
+from server.operations.base import Operation, Role
+from server.operations.content import content_fields, unclassified
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.workers import registry
 from server.workers.derivation_census import DERIVATION_CENSUS
@@ -40,8 +44,9 @@ CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 # under the name it is assigned to.
 SITES: dict[tuple[str, str], str] = {
     ("server/identity/store/skills.py", "insert_rows"): (
-        "store:the skill rows of skill.save, skill.delete and skill.decide; skill.save is "
-        "listed in UNLABELLED, and the others rewrite a row they read with its columns"
+        "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
+        "first three are listed in UNLABELLED, and skill.delete rewrites a row it read with "
+        "its columns"
     ),
     ("server/knowledge/store/chunks.py", "insert_chunks"): (
         "store:the chunks of a document write, each with its document row's label set"
@@ -121,30 +126,240 @@ SITES: dict[tuple[str, str], str] = {
     ("server/memory/store/session_briefs.py", "insert_committed"): "op:session.brief_save",
 }
 
-# Ops whose input carries content but which store no row of a labelled or dependent
-# table, with why.
+# The reasons several ops share below.
+_READS = "reads and answers; stores no row of a labelled table"
+_TASK = "changes a task in loom.tasks and its events, which hold no labelled row"
+_CODE = "writes code index or repository registry tables, which hold no labelled row"
+_SOURCE = "stores a source's registration, settings or sync state, no labelled table"
+_WORKER_SETUP = "registers, approves or links a source worker, no labelled table"
+_LIVE = "stores a live source's registration or spec, no labelled table"
+_TRACKER = "stores a tracker source's registration, no labelled table"
+_ORG = "stores an org's settings, issuers, domains or admins, no labelled table"
+_GRANTS = "stores a grant or an invitation in the namespace registry, no labelled table"
+_TRANSFER = "stores an instance transfer's state; its worker copies rows with their label columns"
+_SCHEMA = "stores a record schema in loom.memory_schemas, which holds no memory content"
+_SUITE = "stores a regression suite's drafts or results, which the table census lists unlabelled"
+_CORRECTION = (
+    "stores a correction's state in loom.corrections, which the table census lists unlabelled"
+)
+_TOMBSTONES = "tombstones rows it read; each tombstone keeps its row's label columns"
+_REWRITES = "rewrites rows it read with their label columns; adds no text of its own"
+
+# Ops whose input may carry content but which store none in a labelled or dependent table:
+# they write elsewhere, or rewrite or tombstone rows they read with those rows' label
+# columns, with why.
 NOT_STORING: dict[str, str] = {
+    "admin.users": _READS,
     "assistant.ask": "answers from reads and stores no row of a labelled table",
+    "blacklist.add": "stores a pattern; the rows holding it are tombstoned with their columns",
+    "blacklist.remove": "removes a pattern from loom.blacklist, no labelled table",
+    "code.calibrate": _CODE,
+    "code.coverage.unwatch": _CODE,
+    "code.coverage.watch": _CODE,
+    "code.draft_doc": (
+        "writes a document draft in loom.document_drafts, which the table census lists "
+        "unlabelled; knowledge.draft_decide publishes it"
+    ),
+    "code.hook_events": "records hook events in loom.code_hook_events, no labelled table",
+    "code.outcome": "records a code search's outcome in loom.code_search_outcome",
+    "code.refresh": (
+        "indexes a repository into the code tables and follows its memory links and "
+        "document anchors in side tables, as the code_ingest worker does"
+    ),
+    "code.reindex": _CODE,
+    "code.repo.add": _CODE,
+    "code.repo.remove": "erases a repository's index and copies, keeping no new text",
+    "code.repo.remove_all": "erases every repository's index and copies, keeping no new text",
+    "code.repo.set_access": _CODE,
+    "code.repo.set_documents": _CODE,
+    "code.repo_group.delete": _CODE,
+    "code.repo_group.set": _CODE,
+    "code.scip_ingest": _CODE,
+    "collection.budget_set": "stores a collection's budget in the namespace registry",
     "collection.create": "names a collection in its registry, an unlabelled table",
+    "collection.document_rules_set": "stores a collection's document rules, no labelled table",
+    "collection.move": "moves a collection in loom.collections, no labelled table",
+    "collection.settings_set": "stores a collection's settings in the namespace registry",
+    "conflicts.allowlist_remove": "removes a pair from loom.conflict_allowlist",
+    "conflicts.resolve": "allows a pair or tombstones the losing side with its row's columns",
     "context.offload": "stores a blob in loom.context_blobs, an unlabelled table",
     "conversation.create": "opens a thread in loom.conversation_threads, an unlabelled table",
     "conversation.update": "renames a thread in loom.conversation_threads",
+    "cost.record_turns": "records a session's token use in loom.agent_turn_usage",
+    "curator.status": _READS,
+    "delegation.consent_link": "mints a consent link; stores no row of a labelled table",
+    "entity.decide": "stores an identity decision in loom.entity_decisions, unlabelled",
+    "erasure.export": "exports a person's rows to the caller; stores none",
+    "erasure.request": "erases rows in place; adds no text",
+    "erasure.speaker_preview": "previews a speaker erasure's items, which name rows",
+    "erasure.suppressions_list": _READS,
+    "erasure.suppressions_remove": "removes a speaker suppression, no labelled table",
+    "extraction_policy.set": "stores an extraction policy, no labelled table",
+    "grants.accept_invite": _GRANTS,
+    "grants.create": _GRANTS,
+    "grants.invite": _GRANTS,
+    "grants.list_invites": _READS,
+    "grants.share_agent": _GRANTS,
+    "grants.unshare_agent": _GRANTS,
+    "inbox.policy_set": "stores an inbox's poster policy, no labelled table",
+    "inbox.principals": _READS,
+    "inbox.register": "registers an inbox in loom.task_inboxes, no labelled table",
+    "instance.bundle.get_part": _TRANSFER,
+    "instance.bundle.put_part": _TRANSFER,
+    "instance.export": _TRANSFER,
+    "instance.import": _TRANSFER,
+    "knowledge.access.explain": _READS,
+    "knowledge.bulk_delete": _TOMBSTONES,
+    "knowledge.corrections.cancel": _CORRECTION,
+    "knowledge.corrections.checkpoint": _CORRECTION,
     "knowledge.corrections.close": "closes a correction in loom.corrections, unlabelled",
+    "knowledge.corrections.get": _READS,
+    "knowledge.corrections.list": _READS,
+    "knowledge.corrections.open": _CORRECTION,
+    "knowledge.dataset_approve": "approves a dataset's columns, a document's stored form",
+    "knowledge.dedup_list": _READS,
+    "knowledge.delete": _TOMBSTONES,
+    "knowledge.gaps.list": _READS,
     "knowledge.legal_hold.get": "previews a hold; writes nothing",
+    "knowledge.legal_hold.list": _READS,
     "knowledge.legal_hold.place": "stores a hold's targets, which name rows, no content",
+    "knowledge.legal_hold.release": "releases a hold in loom.legal_holds, no labelled table",
     "knowledge.legal_hold.update": "stores a hold's targets, which name rows, no content",
+    "knowledge.move": "moves documents and their chunks to new addresses, columns kept",
+    "knowledge.query_history.add": "registers a query history source, no labelled table",
+    "knowledge.query_history.list": _READS,
+    "knowledge.reports.evidence": (
+        "adds item references to a report's row, rewritten with its label columns"
+    ),
+    "knowledge.schema_checks.set": "stores schema checks, which the table census lists unlabelled",
     "knowledge.source.add": "registers a source and its rules, an unlabelled table",
+    "knowledge.source.check": _SOURCE,
+    "knowledge.source.exclude": "excludes items of a source; their copies are tombstoned",
+    "knowledge.source.held": (
+        "puts a held span back into the source copy it was cut from, rewritten with its "
+        "columns, or purges the copy"
+    ),
+    "knowledge.source.import_archive": (
+        "queues an archive import; the sync turn writes its documents under live sync's label"
+    ),
+    "knowledge.source.push_confirm": _SOURCE,
+    "knowledge.source.remove": "removes a source; its copies are tombstoned with their columns",
+    "knowledge.source.rotate": _SOURCE,
+    "knowledge.source.set_retention": _SOURCE,
     "knowledge.source.set_rules": "stores a source's rules, an unlabelled table",
     "knowledge.source.update": "stores a source's settings, an unlabelled table",
+    "knowledge.source.worker.claim": (
+        "opens a worker turn; copies it overtakes are retired with their columns"
+    ),
+    "knowledge.source.worker.commit": (
+        "ends a worker turn; copies the turn did not keep are retired with their columns"
+    ),
+    "knowledge.source.worker.renew": "renews a worker turn's claim, no labelled table",
+    "knowledge.source.worker.stored": _READS,
+    "knowledge.source.worker_approve": _WORKER_SETUP,
+    "knowledge.source.worker_assign": _WORKER_SETUP,
+    "knowledge.source.worker_assign_preview": _READS,
+    "knowledge.source.worker_enroll": _WORKER_SETUP,
+    "knowledge.source.worker_register": _WORKER_SETUP,
+    "knowledge.source.worker_resources": _READS,
+    "knowledge.source.worker_unlink": _WORKER_SETUP,
+    "knowledge.suites.add_draft": _SUITE,
+    "knowledge.suites.dismiss_drafts": _SUITE,
+    "knowledge.suites.get": _READS,
     "knowledge.suites.publish": "stores a regression suite, an unlabelled table",
+    "knowledge.suites.submit_results": _SUITE,
+    "knowledge.synthesize": "answers a synthesis of documents it reads; stores none",
+    "live.source.add": _LIVE,
+    "live.source.approve": _LIVE,
+    "live.source.check": _LIVE,
+    "live.source.rotate": _LIVE,
+    "live.source.set_spec": _LIVE,
+    "memory.apply": "deletes, expires, locks, labels or demotes rows it read, columns kept",
+    "memory.copy_rule.set": "stores a copy rule in loom.memory_copy_rules, no labelled table",
+    "memory.dedup_collapse": _TOMBSTONES,
+    "memory.definitions.list": _READS,
+    "memory.delete_version": _TOMBSTONES,
+    "memory.demote": "retires a memory's shared copy; its own row keeps its columns",
+    "memory.instructions_sync": "records which instruction files mark which keys, by key",
+    "memory.link": "stores an edge in loom.operator_edges, which the table census lists unlabelled",
+    "memory.lock": _REWRITES,
+    "memory.outcome": "counts an outcome; a quarantine rewrites the row with its columns",
+    "memory.outcome_run": "counts a run's outcomes in loom.memory_usage_events",
+    "memory.redact": "scrubs text out of stored versions in place; adds no text",
+    "memory.reindex": "embeds stored rows again; each vector row takes its row's label set",
+    "memory.restore": "writes a version back with every column it had, label columns included",
+    "memory.suggestion_decide": (
+        "decides link suggestions; an accepted supersede tombstones rows with their columns"
+    ),
+    "memory.unlock": _REWRITES,
+    "memory_schema.approve": _SCHEMA,
+    "memory_schema.propose": _SCHEMA,
+    "memory_schema.register": _SCHEMA,
+    "namespace.confirm_ontology": "confirms an ontology's code references, no labelled table",
     "namespace.guide_set": "stores the namespace guide, an unlabelled table",
+    "namespace.list": _READS,
+    "namespace.register": "registers a namespace or its settings in loom.namespaces",
     "namespace.register_category": "registers a category, an unlabelled table",
+    "namespace.register_ontology": "stores a namespace's ontology, no labelled table",
+    "namespace.snapshot": "snapshots rows in loom.namespace_snapshots, columns kept",
+    "observe.crystallize": (
+        "marks a session's observations ready, each rewritten with its label columns"
+    ),
+    "ops.projection_failures.list": _READS,
+    "ops.projection_failures.retry": (
+        "runs failed projections of stored rows again; what they write takes each row's "
+        "label columns"
+    ),
+    "org.domain.add": _ORG,
+    "org.domain.remove": _ORG,
+    "org.domain.verify": _ORG,
+    "org.issuers.delete": _ORG,
+    "org.issuers.set": _ORG,
+    "org.list": _READS,
+    "org.model_calls": _READS,
+    "org.set_model_calls": _ORG,
+    "org.sso.set": _ORG,
+    "org.update": _ORG,
+    "person.alias_add": "stores a person's alias in loom.person_aliases, no content",
+    "person.alias_remove": "removes a person's alias from loom.person_aliases",
+    "policy.delete": "removes a history policy, no labelled table",
+    "policy.set": "stores a history policy in loom.namespace_policies",
+    "procedure.record_run": "records a procedure's run in loom.procedure_runs, unlabelled",
+    "profile_schema.set": "stores a profile schema, no labelled table",
+    "question.ask": "stores a question as a task in loom.tasks, an unlabelled table",
     "run.begin": "opens a run in the run tables, which hold no labelled row",
     "run.complete": "closes a run in the run tables",
+    "run.grade": (
+        "grades runs in loom.agent_runs; the proposal policy then rewrites the proposals "
+        "they used with their label columns"
+    ),
     "run.intent": "records a run's intent in the run tables",
     "run.progress": "records a run's progress in the run tables",
+    "stewardship.assign": "records a steward in loom.stewardship_events, unlabelled",
+    "stewardship.review": "records a steward's review in loom.stewardship_events",
+    "task.accept": _TASK,
+    "task.block": _TASK,
+    "task.cancel": _TASK,
+    "task.claim": _TASK,
+    "task.complete": _TASK,
     "task.create": "stores a task, an unlabelled table",
+    "task.defer": _TASK,
+    "task.fail": _TASK,
+    "task.heartbeat": _TASK,
+    "task.progress": _TASK,
+    "task.pull": _TASK,
+    "task.reassign": _TASK,
+    "task.reopen": _TASK,
+    "task.resume": _TASK,
+    "task.unblock": _TASK,
     "task.update": "stores a task, an unlabelled table",
+    "task.wont_do": _TASK,
+    "tracker.source.add": _TRACKER,
+    "tracker.source.remove": _TRACKER,
+    "tracker.source.rotate": _TRACKER,
+    "tracker.source.set_mapping": _TRACKER,
+    "ui.vitals": "counts dashboard timings; stores no row of a labelled table",
+    "usage.month": _READS,
 }
 
 # Ops that store content in a labelled table with no label computed from the writer's
@@ -153,8 +368,20 @@ UNLABELLED: dict[str, str] = {
     "conversation.append": "stores a turn in the thread's namespace",
     "conversation.import": "stores imported turns in the thread's namespace",
     "conversation.save_message": "stores a turn in the thread's namespace",
+    "decision.outcome": "rewrites a decision with the outcome it sends, under its row's label",
+    "decision.record": (
+        "stores a decision's scenario, reasoning and alternatives as a record and a memory "
+        "in the namespace"
+    ),
+    "decision.review": "rewrites a decision's fields from a person's correction",
+    "experiment.record": "stores an experiment's record and memory in the namespace",
+    "hypothesis.record": "stores a hypothesis's record and memory in the namespace",
     "knowledge.add": "stores a document in the namespace; knowledge.upsert labels it",
+    "knowledge.corrections.apply": "stores a correction's outputs as memories in the namespace",
+    "knowledge.draft_decide": "publishes a draft's text as a document in the namespace",
     "knowledge.ingest": "stores an upload's extraction in the namespace",
+    "knowledge.reports.request_removal": "stores a removal request and its note as a report",
+    "knowledge.reports.submit": "stores a report and its text in the namespace",
     "knowledge.reports.update": "stores a report's resolution under the report's own row",
     "knowledge.update_metadata": "rewrites a document's title and tags in place",
     "learnings.review": "stores an accepted learning as a memory in the namespace",
@@ -164,13 +391,25 @@ UNLABELLED: dict[str, str] = {
     "memory.import_evidence": "stores raw evidence and digests in the namespace",
     "memory.move": "moves a memory to a new key in the namespace",
     "memory.record.write": "stores a record in the namespace",
+    "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
     "memory.set_from_messages": "stores extracted memories in the namespace",
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": "restores a snapshot's memories in the namespace",
+    "observe.record": (
+        "stores a tool call's input and output as an episodic memory in the namespace"
+    ),
+    "procedure.add": "stores a procedure as a memory in the namespace",
+    "procedure.evolve": "stores a procedure's next revision, folded from its runs",
+    "procedure.revise": "stores a procedure's revised graph as a memory in the namespace",
+    "profile.append": "stores a profile section as a memory in the namespace",
+    "profile.replace": "stores a profile section as a memory in the namespace",
     "profile.set": "stores a profile section as a memory in the namespace",
     "question.answer": "stores the answer's decision record in the namespace",
+    "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
+    "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",
+    "skill.fork": "copies a skill of another namespace into the namespace with no label",
     "skill.save": "stores a skill in the namespace",
 }
 
@@ -212,6 +451,25 @@ def _server_sites() -> set[tuple[str, str]]:
 def _marked(name: str) -> bool:
     op = OPERATIONS_BY_NAME[name]
     return op.stores_content or op.ingest
+
+
+def _takes_content(op: Operation) -> bool:
+    """Whether an op's input may carry content: a field a tag or name rule calls content,
+    a string-like field no rule classifies, or session text a hook sends."""
+    model = op.input_model
+    return op.session_content or bool(content_fields(model) or unclassified(model))
+
+
+def _unaccounted(ops: Iterable[Operation], listed: Collection[str]) -> list[str]:
+    """The ops that write, may take content, and are neither marked nor listed."""
+    return [
+        op.name
+        for op in ops
+        if not op.read_only
+        and _takes_content(op)
+        and not (op.stores_content or op.ingest)
+        and op.name not in listed
+    ]
 
 
 def _census_gaps(workers: Collection[str], census: Mapping[str, tuple[str, str]]) -> list[str]:
@@ -271,20 +529,39 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    missing = [
-        op.name
-        for op in ALL_OPERATIONS
-        if not op.read_only
-        and content_fields(op.input_model)
-        and not (op.stores_content or op.ingest)
-        and op.name not in NOT_STORING
-        and op.name not in UNLABELLED
-    ]
-    assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     listed = {**NOT_STORING, **UNLABELLED, **DERIVES}
+    missing = _unaccounted(ALL_OPERATIONS, listed)
+    assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
     assert len(listed) == len(NOT_STORING) + len(UNLABELLED) + len(DERIVES), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
+
+
+def test_an_unlisted_op_with_text_under_an_unregistered_name_fails() -> None:
+    """An input model need not classify its fields: an op whose text field has a name no
+    rule knows still counts as taking content, and one that is neither marked nor listed
+    fails with its name."""
+
+    class _NoteInput(BaseModel):
+        org: str
+        scenario: str
+
+    class _Out(BaseModel):
+        ok: bool
+
+    async def handle(_: Any) -> Any:
+        return _Out(ok=True)
+
+    op = Operation(
+        name="note.record",
+        input_model=_NoteInput,
+        output_model=_Out,
+        handler=handle,
+        idempotent=False,
+        required_role=Role.WRITER,
+    )
+    assert content_fields(_NoteInput) == []
+    assert _unaccounted([op], {**NOT_STORING, **UNLABELLED}) == ["note.record"]
 
 
 def test_each_op_that_stores_rows_it_read_says_what_labels_them() -> None:

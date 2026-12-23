@@ -78,11 +78,13 @@ _STORED_AS: dict[str, Reason] = {
 
 
 class _Answer(NamedTuple):
-    """An entry's outcome, its reason and, for an identity_duplicate, the key holding it."""
+    """An entry's outcome, its reason, for an identity_duplicate the key holding it, and
+    for a refused entry why, as its bulk result's `next` says it."""
 
     outcome: Outcome
     reason: Reason
     held_by: str = ""
+    message: str = ""
 
 
 async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
@@ -120,7 +122,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     answers, labelled = await _write(input, keys, first, skip)
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
-        outcome, reason, held_by = answers[key]
+        outcome, reason, held_by, message = answers[key]
         label = labelled.get(key) if first[key] == i else None
         if first[key] != i:
             outcome, reason = repeat_outcome(outcome, reason)
@@ -133,13 +135,13 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
                 held_by=held_by,
                 # The hash results are recorded under, for an entry a required suite holds.
                 content_sha256=content_shas[key] if reason == "checks_required" else "",
+                message=message,
                 **(labels.reply_fields(label) if label is not None else {}),
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
-    applied = sum(
-        e.labels is not None and k in labelled for e, k in zip(input.entries, keys, strict=True)
-    )
+    # Only the first entry of a key is labelled; a repeat is answered as it was.
+    applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
     return _output(input, results, labels_applied=applied)
 
 
@@ -242,9 +244,9 @@ def _entry_outcome(
     if result.version:
         return _Answer("written", "proposed" if proposed else _STORED_AS.get(verdict, ""))
     if verdict in REFUSED:
-        return _Answer("refused", _CHECK_OF[verdict])
+        return _Answer("refused", _CHECK_OF[verdict], message=result.next)
     if verdict in LABEL_REFUSALS:
-        return _Answer("refused", cast("Reason", verdict))
+        return _Answer("refused", cast("Reason", verdict), message=result.next)
     if verdict == "merge":
         return _Answer("held", "merge")
     if held_by is not None and held_by != key:

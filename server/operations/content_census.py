@@ -1310,6 +1310,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_graph:_LineageCandidate.decided_by": "id",
     "server.memory.api.models_identity:IdentityEntry.asked": "not_content:the name the caller asked, canonicalised",
     "server.memory.api.models_import:_MemoryImportResult.held_by": "id",
+    "server.memory.api.models_import:_MemoryImportResult.message": "error",
     "server.memory.api.models_inspect:InspectActivity.gap": "server_text",
     "server.memory.api.models_inspect:InspectCall.operation": "enum",
     "server.memory.api.models_inspect:InspectRow.sensitivity": "enum",

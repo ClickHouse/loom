@@ -15217,6 +15217,7 @@ type MemoryImportResult struct {
 	Reason               *string        `json:"reason,omitempty"`
 	HeldBy               *string        `json:"held_by,omitempty"`
 	ContentSHA256        *string        `json:"content_sha256,omitempty"`
+	Message              *string        `json:"message,omitempty"`
 	Note                 *string        `json:"note,omitempty"`
 }
 
