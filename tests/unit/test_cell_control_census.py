@@ -313,8 +313,8 @@ GENERIC_SQL_EXCLUSIONS = {
     # there that the restore created and drops.
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
-        ("_take_backup_ttls", "ALTER TABLE", "{table}"): 1,
-        ("_take_backup_ttls", "DROP TABLE IF EXISTS", "{copy}"): 1,
+        ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
+        ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
     },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,

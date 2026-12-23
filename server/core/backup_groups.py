@@ -200,8 +200,8 @@ def structure_copies(tables: Iterable[str], run: str) -> dict[str, str]:
 
 def structure_statement(copies: Mapping[str, str], dest: str, *, restore_id: str) -> str:
     """A `RESTORE` of the definitions alone of the backup's tables, each into the new table
-    `copies` names for it, sent async and polled by id: the TTL each table carried at the
-    backup is read from its copy."""
+    `copies` names for it, sent async and polled by id: a table takes its TTL at the backup
+    from its copy, or is exchanged for the copy where its layout differs there."""
     tables = ", ".join(f"TABLE {t} AS {copy}" for t, copy in copies.items())
     return f"RESTORE {tables} FROM {dest} SETTINGS id = '{restore_id}', structure_only = 1 ASYNC"
 
@@ -209,9 +209,10 @@ def structure_statement(copies: Mapping[str, str], dest: str, *, restore_id: str
 def restore_statement(tables: list[str], dest: str, *, restore_id: str) -> str:
     """One group's `RESTORE` into the emptied tables of a fresh database, sent async and
     polled by id. `allow_different_table_def` stays 0: ClickHouse refuses a table whose
-    definition differs from the backup's, such as a vector index of another width or a
-    part layout the backup's parts lack. The TTLs the retention settings put on a running
-    deployment's tables are copied from the backup before it (`structure_statement`)."""
+    definition differs from the backup's, such as a vector index of another width. What a
+    running deployment changes apart from the migrations, the TTLs the retention settings
+    set and a layout kept without the block-number columns, is taken from the backup before
+    it (`structure_statement`)."""
     return f"RESTORE {_table_list(tables)} FROM {dest} SETTINGS id = '{restore_id}' ASYNC"
 
 

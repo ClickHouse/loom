@@ -90,6 +90,14 @@ SERIAL_SCHEDULE: Final = (
     "long one puts them past their 1-hour recovery point. Turn allow_concurrent_backups on"
 )
 _NOT_IN_BACKUP = re.compile(r"Table (\S+) not found in backup")
+_DIFFERENT_TABLE = re.compile(r"While checking table (\S+)\. ")
+_NO_VOLUME = re.compile(r"No such volume `([^`]+)`")
+# The settings the migrations shape a table's definition from. A restore's migrate reads
+# them from its own environment, and `RESTORE` refuses a table whose definition differs.
+DEFINITION_SETTINGS: Final = (
+    "LOOM_EMBEDDING_DIM (the width of the vector tables), LOOM_KNOWLEDGE_TEXT_INDEX_MERGES "
+    "(the merge settings of loom.chunks) and LOOM_CH_REPLICATED_MERGETREE (the table engine)"
+)
 
 
 def _add_backup_parser(sub: Any) -> None:
@@ -869,13 +877,15 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
         dest = destination(settings.backup_destination, p.path)
         for table in tables:
             print(f"would send: {truncate_statement(table)}")
-        if copies := structure_copies(_ttl_tables(tables), "<id>"):
-            restore_id = f"loom-restore-{group}-<id>-ttl"
+        if copies := structure_copies(_reshaped(tables)[0], "<id>"):
+            restore_id = f"loom-restore-{group}-<id>-structure"
             print(
                 f"would send: {structure_statement(copies, dest, restore_id=restore_id)}, {codecs}"
             )
             print(
-                "would give each table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
+                "would exchange each table a migration sets the block-number columns on for "
+                "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
+                "each other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
                 "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
         restore_id = f"loom-restore-{group}-<id>"
@@ -1054,43 +1064,51 @@ async def _restore_group(
     ch: Any, cluster: str, group: Group, p: BackupPath, tables: list[str], coded: dict[str, int]
 ) -> int:
     """`RESTORE` one group's tables and wait for it on the replicas of `cluster`, once each
-    table took the TTL it carried in the backup (`_take_backup_ttls`). A coded vector table
-    restores only with the codec settings the target allows, `coded`, which go with both
-    `RESTORE` statements."""
+    table a running deployment reshapes took its definition in the backup
+    (`_take_backup_definitions`). A coded vector table restores only with the codec
+    settings the target allows, `coded`, which go with both `RESTORE` statements."""
     dest = destination(settings.backup_destination, p.path)
     run = uuid.uuid4().hex[:12]
     step = time.monotonic()
-    error = await _take_backup_ttls(ch, cluster, group, run, tables, dest, coded)
+    error = await _take_backup_definitions(ch, cluster, group, run, tables, dest, coded)
     if not error:
         restore_id = f"loom-restore-{group}-{run}"
         statement = restore_statement(tables, dest, restore_id=restore_id)
-        error = await _restored(ch, cluster, statement, restore_id, coded)
+        error = await _restore_error(ch, cluster, statement, restore_id, coded)
     if not error:
         log.info("restore %s: RESTORE took %.1f s", group, time.monotonic() - step)
         return 0
-    db = database()
-    if (m := _NOT_IN_BACKUP.search(error)) is not None:
-        print(
-            f"loom backup restore: {group}: the backup holds no table {m[1]}: set "
-            f"LOOM_CH_DATABASE to the database the backup was taken from, DROP DATABASE {db} "
-            "SYNC, and run the restore again",
-            file=sys.stderr,
-        )
-    elif "different definition" in error:
-        print(
-            f"loom backup restore: {group}: {error}: a table's definition in the backup "
-            f"differs from the one this build's migrations create at head {p.head}. They size "
-            "the vector tables from LOOM_EMBEDDING_DIM: set it to the width of the embedding "
-            f"model the source served, DROP DATABASE {db} SYNC, and run the restore again. "
-            "Otherwise restore with the Loom build that took the backup",
-            file=sys.stderr,
-        )
-    else:
-        print(f"loom backup restore: {group}: {error}", file=sys.stderr)
+    print(f"loom backup restore: {group}: {_restore_failure(error, p.head)}", file=sys.stderr)
     return 1
 
 
-async def _take_backup_ttls(
+def _restore_failure(error: str, head: int) -> str:
+    """What a group's failed `RESTORE` prints: ClickHouse's `error` and, where it names
+    something the target can change, what lets the next run restore."""
+    again = f"DROP DATABASE {database()} SYNC, and run the restore again"
+    if (m := _NOT_IN_BACKUP.search(error)) is not None:
+        return (
+            f"the backup holds no table {m[1]}: set LOOM_CH_DATABASE to the database the "
+            f"backup was taken from, {again}"
+        )
+    if (m := _NO_VOLUME.search(error)) is not None:
+        return (
+            f"{error}: a table's TTL in the backup moves rows to volume {m[1]}, which the "
+            f"storage policy of this server's tables lacks: give the policy that volume, as "
+            f"on the source, {again}"
+        )
+    if "different definition" in error:
+        m = _DIFFERENT_TABLE.search(error)
+        return (
+            f"{error}: the definition of {m[1] if m else 'a table'} in the backup differs "
+            f"from the one this build's migrations create at head {head}. They shape it from "
+            f"{DEFINITION_SETTINGS}: set each as the source had it, {again}. Otherwise restore "
+            "with the Loom build that took the backup"
+        )
+    return error
+
+
+async def _take_backup_definitions(
     ch: Any,
     cluster: str,
     group: Group,
@@ -1099,23 +1117,33 @@ async def _take_backup_ttls(
     dest: str,
     coded: dict[str, int],
 ) -> str:
-    """Give each of `tables` that the retention settings manage the TTL it carried in the
-    backup: '' once done, else why not. No migration gives those tables a TTL and a running
-    deployment's retention pass does, while `RESTORE` refuses a table whose definition
-    differs from the backup's in anything. So their definitions alone are restored into
-    copies, each table takes its copy's TTL, and the copies are dropped."""
+    """Give each of `tables` that a running deployment reshapes apart from the migrations
+    (`_reshaped`) what it carried in the backup, since `RESTORE` refuses a table whose
+    definition differs from the backup's in anything: the error that stopped it, '' when
+    none did. Their definitions alone are restored into copies. A table the source kept
+    without the block-number columns, which the restore's migrate created with them, is
+    exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
+    the source did (`retention_state.lightweight_tables`). Every other table takes its
+    copy's TTL. The copies are dropped."""
+    from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
 
-    copies = structure_copies(_ttl_tables(tables), run)
+    reshaped, layouts = _reshaped(tables)
+    copies = structure_copies(reshaped, run)
     if not copies:
         return ""
-    restore_id = f"loom-restore-{group}-{run}-ttl"
+    restore_id = f"loom-restore-{group}-{run}-structure"
     try:
         statement = structure_statement(copies, dest, restore_id=restore_id)
-        if error := await _restored(ch, cluster, statement, restore_id, coded):
+        if error := await _restore_error(ch, cluster, statement, restore_id, coded):
             return error
+        names = [copies[t].removeprefix("loom.") for t in layouts]
+        params = {"db": database(), "tables": names}
+        lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
         for table, copy in copies.items():
-            if ttl := await retention_overrides.current_ttl(ch, copy):
+            if copy in lacking:
+                await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
+            elif ttl := await retention_overrides.current_ttl(ch, copy):
                 alter = f"ALTER TABLE {table} MODIFY TTL {ttl}"
                 await ch.execute(
                     retention_overrides.alter_statement(alter), settings={"alter_sync": 2}
@@ -1126,18 +1154,24 @@ async def _take_backup_ttls(
             await ch.execute(f"DROP TABLE IF EXISTS {copy} SYNC")
 
 
-def _ttl_tables(tables: list[str]) -> list[str]:
-    """The tables of `tables` whose TTL the retention settings set."""
+def _reshaped(tables: list[str]) -> tuple[list[str], list[str]]:
+    """The tables of `tables` whose definition a running deployment may change apart from
+    the migrations, then those of them a migration sets the block-number columns on, which
+    a table that held rows keeps its layout without (`server/core/schema/block_columns.py`).
+    The others are those whose TTL the retention settings set."""
+    from server.core.schema.block_columns import declared_tables
     from server.storage.retention_overrides import TARGETS
 
-    managed = {t.table for t in TARGETS}
-    return [t for t in tables if t in managed]
+    layouts = {f"loom.{t}" for t in declared_tables()}
+    ttls = {t.table for t in TARGETS}
+    return [t for t in tables if t in layouts or t in ttls], [t for t in tables if t in layouts]
 
 
-async def _restored(
+async def _restore_error(
     ch: Any, cluster: str, statement: str, restore_id: str, coded: dict[str, int]
 ) -> str:
-    """Send a `RESTORE … ASYNC` and wait for it: '' once restored, else why not."""
+    """Send a `RESTORE … ASYNC` and wait for it: the error it ended with, '' when it
+    restored."""
     await ch.execute(statement, settings=coded)
     status, error, _ = await _poll(restore_id, RESTORE_ENDS, cluster, ch)
     return "" if status == "RESTORED" else error or status

@@ -224,16 +224,21 @@ content backup takes hours.
 `loom doctor` names. It is a dry run without `--apply`, which prints each statement it
 would send, with the tables this build's migrations create through the backup's head. Run
 it with every server and worker of the deployment stopped, `LOOM_CH_DATABASE` set to the
-source's database (a backup holds each table under the name it was taken under), and
-`LOOM_EMBEDDING_DIM` set to the width of the embedding model the source served: the
-migration sizes the vector tables from it, and the restore refuses a table whose
-definition differs from the one in the backup. The target
+source's database (a backup holds each table under the name it was taken under), and the
+settings the migrations shape a table's definition from set as the source had them:
+`LOOM_EMBEDDING_DIM` (the width of the embedding model the source served, which sizes the
+vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`)
+and `LOOM_CH_REPLICATED_MERGETREE` (the table engine). The restore refuses a table whose
+definition differs from the one in the backup, and its message names the table. The target
 is a fresh database, either on another ClickHouse whose Keeper or `keeper_map_path_prefix`
 is its own, or on the same server after `RENAME DATABASE <db> TO <db>_damaged` (where the
 database engine allows it) and a `DROP TABLE` of each KeeperMap table of the renamed copy,
 whose Keeper paths the restored database takes. Keep the damaged copy until the reconcile
 and the census pass. The target server needs the named collection or backup disk that
-`backup_destination` names, defined as on the server the backups were taken on.
+`backup_destination` names, defined as on the server the backups were taken on, and,
+where the source tiered its rows, a storage policy with the warm volume its TTLs move rows
+to (`LOOM_TIERING_WARM_VOLUME_NAME`): ClickHouse refuses to create a table whose TTL
+names a volume its policy lacks, and the restore names that volume.
 
 With `--apply` it:
 
@@ -248,16 +253,21 @@ With `--apply` it:
 5. empties each group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
    tables under), then records every `running` backup row the governance group brought
-   back as failed. No migration gives a TTL to the tables the retention settings manage,
-   so each of them first takes the TTL it carried in the backup: their definitions alone
-   are restored into `loom._restore_<id>_<table>` copies, each table is altered to its
-   copy's TTL, and the copies are dropped. `RESTORE` then refuses any other difference
-   between a table's definition in the backup and the one the migration gave it, such as
-   a vector index of another width. The retention ledgers (`loom.retention_restamps`,
-   `loom.retention_backfills`, `loom.retention_tables`) come back with the content group
-   but describe the rows of every group, whose points may be older: each ledger entry
-   written after the point of its table's group is reset, so the restamp, backfill and
-   recalculation workers apply it again over the restored rows;
+   back as failed. Two differences come from the running deployment, not the migrations,
+   so each table they may touch first takes what it carried in the backup, from a copy of
+   its definition alone there (`loom._restore_<id>_<table>`, dropped once read). A table
+   the retention settings manage takes its copy's TTL, which no migration gives it. A
+   table that held rows when a ClickHouse that sets the block-number columns only at
+   creation refused its migration kept its layout without them, while the restore's
+   migrate created it empty with them: it is exchanged for its copy, and the restored
+   deployment rewrites its parts on a retention restamp, as the source did. `RESTORE`
+   then refuses any other difference between a table's definition in the backup and the
+   one the migration gave it, such as a vector index of another width. The retention
+   ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
+   `loom.retention_tables`) come back with the content group but describe the rows of
+   every group, whose points may be older: each ledger entry written after the point of
+   its table's group is reset, so the restamp, backfill and recalculation workers apply it
+   again over the restored rows;
 6. starts the views again and prints the next step from the earliest replay start of the
    paths: the `loom reconcile` command under the Postgres authority, else the time after
    which removals are issued again;

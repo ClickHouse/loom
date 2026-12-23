@@ -18,7 +18,7 @@ The retention pass of a running deployment puts a TTL on tables no migration giv
 `loom.read_receipts` among them: each such table takes the TTL it carried in the backup
 before its rows are restored. Any other difference between a table's definition in the
 backup and the one the restore's migrate created refuses the restore: a vector index
-re-declared at another width than LOOM_EMBEDDING_DIM's names that setting."""
+re-declared at another width than LOOM_EMBEDDING_DIM's names the table and that setting."""
 
 from __future__ import annotations
 
@@ -264,4 +264,5 @@ async def test_a_vector_index_of_another_width_refuses_the_restore_and_names_the
     )
     assert refused.returncode == 1, refused.stdout + refused.stderr
     assert "different definition" in refused.stderr
-    assert "LOOM_EMBEDDING_DIM: set it to the width of the embedding model" in refused.stderr
+    assert ".memory_vectors in the backup differs" in refused.stderr
+    assert "LOOM_EMBEDDING_DIM (the width of the vector tables)" in refused.stderr

@@ -44,7 +44,7 @@ from server.core.past_time import CLOCK_MARGIN_S
 from server.core.patch_parts import Mutation, Unfolded
 from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import EPOCH
-from server.core.schema import preflight
+from server.core.schema import block_columns, preflight
 from server.core.schema.journal import live_tables, migration_number, through_target
 from server.knowledge.app import connected_restore
 from server.observability import otel_probes
@@ -90,6 +90,8 @@ class _CH:
             "STRUCTURE": ("RESTORED", ""),
         }
         self.ttls: dict[str, str] = {}  # the TTL of each table in the backup, by name
+        self.lacking: set[str] = set()  # tables the backup holds without block-number columns
+        self.layout_reads: list[list[str]] = []  # the copies each read of their layout names
         self.ops: dict[str, tuple[str, str]] = {}
         self.tables: int | None = 0  # tables of the target database; None: no database
         self.views: list[str] = []
@@ -129,6 +131,14 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> list[Any]:
         self._in_session()
         self.reads.append(sql)
+        if sql == block_columns.LACKING_SQL:
+            # A copy of a table's definition in the backup has the backup's layout.
+            self.layout_reads.append(list(params["tables"]))
+            return [
+                {"name": name}
+                for name in params["tables"]
+                if re.sub(r"^_restore_[0-9a-f]{12}_", "", name) in self.lacking
+            ]
         if "FROM system.view_refreshes" in sql:
             return [{"view": v} for v in self.views]
         if "FROM system.settings" in sql:
@@ -1165,9 +1175,8 @@ def test_a_named_collection_the_user_may_not_show_names_the_grant(
 def test_a_backup_from_another_database_names_the_setting_to_change(
     offline: _World, capsys: pytest.CaptureFixture[str], failing: str
 ) -> None:
-    """The RESTORE of the definitions the TTLs are read from meets the missing table first;
-    a group with no table the retention settings manage meets it at the RESTORE of its
-    rows."""
+    """The RESTORE of the definitions alone meets the missing table first; a group with no
+    table a running deployment reshapes meets it at the RESTORE of its rows."""
     offline.ch.ends[failing] = (
         "RESTORE_FAILED",
         "Code: 605. DB::Exception: Table acme.memory not found in backup. "
@@ -1185,12 +1194,13 @@ def test_a_backup_from_another_database_names_the_setting_to_change(
     ]
 
 
-def test_a_table_that_differs_from_its_definition_in_the_backup_names_the_vector_width(
+def test_a_table_that_differs_from_its_definition_in_the_backup_names_it_and_the_settings(
     offline: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A model chosen in the dashboard re-declares the vector index at its own width, while
-    the restore's migrate sizes it from LOOM_EMBEDDING_DIM. ClickHouse refuses the table,
-    and the message names the setting."""
+    the restore's migrate sizes it from LOOM_EMBEDDING_DIM; other settings shape other
+    definitions. ClickHouse refuses the table, and the message names it and those
+    settings."""
     offline.ch.ends["RESTORE"] = (
         "RESTORE_FAILED",
         "Code: 608. DB::Exception: The table has a different definition: CREATE TABLE "
@@ -1201,12 +1211,70 @@ def test_a_table_that_differs_from_its_definition_in_the_backup_names_the_vector
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 1
     err = capsys.readouterr().err
     assert (
-        f"(CANNOT_RESTORE_TABLE): a table's definition in the backup differs from the one this "
-        f"build's migrations create at head {HEAD}. They size the vector tables from "
-        "LOOM_EMBEDDING_DIM: set it to the width of the embedding model the source served, "
-        f"DROP DATABASE {database()} SYNC, and run the restore again"
+        f"(CANNOT_RESTORE_TABLE): the definition of loom.memory_vectors in the backup differs "
+        f"from the one this build's migrations create at head {HEAD}. They shape it from "
+        "LOOM_EMBEDDING_DIM (the width of the vector tables), LOOM_KNOWLEDGE_TEXT_INDEX_MERGES "
+        "(the merge settings of loom.chunks) and LOOM_CH_REPLICATED_MERGETREE (the table "
+        f"engine): set each as the source had it, DROP DATABASE {database()} SYNC, and run "
+        "the restore again. Otherwise restore with the Loom build that took the backup"
     ) in err
     assert "migrate None" not in offline.ch.sent
+
+
+def test_a_ttl_that_moves_rows_to_a_volume_the_server_lacks_names_the_volume(
+    offline: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tiered source's TTL moves rows to its warm volume, and ClickHouse refuses to create
+    the copy of that definition where the storage policy lacks the volume."""
+    offline.ch.ends["STRUCTURE"] = (
+        "RESTORE_FAILED",
+        "Code: 450. DB::Exception: No such volume `cold_s3` for given storage policy. "
+        "(BAD_TTL_EXPRESSION)",
+    )
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 1
+    assert (
+        "(BAD_TTL_EXPRESSION): a table's TTL in the backup moves rows to volume cold_s3, which "
+        "the storage policy of this server's tables lacks: give the policy that volume, as on "
+        f"the source, DROP DATABASE {database()} SYNC, and run the restore again"
+    ) in capsys.readouterr().err
+    assert not [s for s in offline.ch.sent if s.startswith("RESTORE TABLE loom.memory,")]
+
+
+def test_a_table_kept_without_the_block_number_columns_restores_under_its_backup_definition(
+    offline: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A table that held rows when a ClickHouse that sets the block-number columns only at
+    creation refused its migration kept its layout without them, while the restore's
+    migrate created it empty with them. It is exchanged for the copy of its definition in
+    the backup, which brings its TTL too, so the RESTORE finds no difference. A copy is
+    read for its layout only where a migration sets the columns: loom.read_receipts takes
+    its TTL however its copy reads."""
+    ch = offline.ch
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.read_receipts": "MergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    ch.lacking = {"memory", "read_receipts"}
+    ch.ttls = {"memory": "created_at + toIntervalDay(30)", "read_receipts": "ts + toIntervalDay(7)"}
+    memory = _path("memory", 5)
+    assert backup.restore_groups([("memory", memory)], apply=True) == 0
+    tables = ("memory", "memory_versions", "read_receipts")
+    copies = {t: f"loom._restore_<id>_{t}" for t in tables}
+    dest = f"Disk('backups', '{memory}/')"
+    assert _shown(ch.sent) == [
+        f"migrate {HEAD}",
+        *(f"TRUNCATE TABLE loom.{t}" for t in tables),
+        "RESTORE " + ", ".join(f"TABLE loom.{t} AS {copies[t]}" for t in tables) + f" FROM {dest}",
+        f"EXCHANGE TABLES loom.memory AND {copies['memory']}",
+        f"ALTER TABLE loom.read_receipts MODIFY TTL {ch.ttls['read_receipts']}",
+        *(f"DROP TABLE IF EXISTS {copy} SYNC" for copy in copies.values()),
+        "RESTORE " + ", ".join(f"TABLE loom.{t}" for t in tables) + f" FROM {dest}",
+        *(sql.split(" SETTINGS")[0] for sql in retention_state.RESTORE_RESETS),
+        "migrate None",
+    ]
+    (names,) = ch.layout_reads
+    assert _shown(names) == ["_restore_<id>_memory", "_restore_<id>_memory_versions"]
 
 
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
@@ -1227,15 +1295,21 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "with enable_quantized_codec = 1 and allow_suspicious_codecs = 1 where this user may "
         "turn them on"
     )
-    managed = {t.table for t in retention_overrides.TARGETS}
+    # The tables a running deployment reshapes: those the retention settings give a TTL,
+    # and those a migration sets the block-number columns on.
+    reshaped = {t.table for t in retention_overrides.TARGETS} | {
+        f"loom.{t}" for t in block_columns.declared_tables()
+    }
     restores = [
         [
             "would send: RESTORE "
-            + ", ".join(f"TABLE {t} AS loom._restore_<id>_{t[5:]}" for t in tables if t in managed)
-            + f" FROM Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>-ttl', "
-            f"structure_only = 1 ASYNC, {coded}",
-            "would give each table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
-            "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy",
+            + ", ".join(f"TABLE {t} AS loom._restore_<id>_{t[5:]}" for t in tables if t in reshaped)
+            + f" FROM Disk('backups', '{path}/') SETTINGS id = "
+            f"'loom-restore-{group}-<id>-structure', structure_only = 1 ASYNC, {coded}",
+            "would exchange each table a migration sets the block-number columns on for its "
+            "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
+            "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
+            "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
             f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",
         ]
