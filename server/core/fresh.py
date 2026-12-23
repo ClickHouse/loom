@@ -32,6 +32,10 @@ FreshState = Literal["present", "gone", "moved", "no_access", "unknown"]
 FreshUnavailableReason = Literal[
     "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
 ]
+# What a search's live recheck of the caller's access to one hit found
+# (`permission_recheck.recheck`): the caller may read the item now, may not, or the
+# source gave no answer.
+RecheckOutcome = Literal["admits", "denies", "unavailable"]
 
 # The longest value of each field; a longer upstream value is cut to it, never refused.
 REVISION_MAX: Final = 256  # not a setting: a bound of the reply's shape

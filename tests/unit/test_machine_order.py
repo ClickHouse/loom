@@ -90,7 +90,7 @@ def _served(
         document_fields=True,
         fusion=DEFAULT_FUSION,
     )
-    top, cursor, no_created_at = renderer._served_page(hits, PageEdge(), {}, None, frozenset())
+    top, _, cursor, no_created_at = renderer._served_page(hits, PageEdge(), {}, None, frozenset())
     assert cursor is None
     return top, no_created_at
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2814,7 +2815,7 @@ def test_phrase_is_checked_as_the_base_build_declares_it(
             return _PHRASE_OFFERED if build == "N" else phrase_answer
         return _FILTERS_SKIP if build == "N" else filters_answer
 
-    async def not_applied(body: dict[str, object], field: str) -> bool:
+    async def not_applied(field: str, _send: object) -> bool:
         return field == "contains"
 
     scenario.call = call  # type: ignore[method-assign]
@@ -2908,7 +2909,7 @@ def test_the_search_filters_are_checked_as_the_base_build_declares_them(
         out = answered(build, op, body)
         return out if isinstance(out, tuple) else (200, {})
 
-    async def not_applied(body: dict[str, object], field: str) -> bool:
+    async def not_applied(field: str, _send: object) -> bool:
         return field == "sources"
 
     scenario.call = call  # type: ignore[method-assign]
@@ -2954,13 +2955,89 @@ def test_a_named_set_is_checked_as_the_base_build_declares_it(
         assert op == "search.query" and body["namespaces"][0] == "mixed"  # type: ignore[index]
         return _NAMED_READ if build == "N" else base_answer
 
-    async def not_applied(body: dict[str, object], field: str) -> bool:
+    async def not_applied(field: str, _send: object) -> bool:
         return field == "namespaces"
 
     scenario.call = call  # type: ignore[method-assign]
     scenario.not_applied = not_applied  # type: ignore[method-assign]
     scenario.named_namespaces_across()
     assert len(scenario.failures) == failures, scenario.failures
+
+
+_RECHECK_IGNORED = {"ignored_args": ["recheck_permissions"]}
+
+
+@pytest.mark.parametrize(
+    ("declared", "old", "sdk_raises", "failures"),
+    [
+        pytest.param("", _RECHECK_IGNORED, True, 0, id="older"),
+        # Silent on both ops, over HTTP and loom_op.
+        pytest.param("", {}, True, 4, id="silent"),
+        pytest.param("", _RECHECK_IGNORED, False, 1, id="sdk-takes-the-answer"),
+        pytest.param("    recheck_permissions: int = 0\n", {}, False, 0, id="base-knows-the-field"),
+    ],
+)
+def test_each_build_applies_a_recheck_or_names_it_in_ignored_args(
+    tmp_path, declared: str, old: dict[str, object], sdk_raises: bool, failures: int
+) -> None:
+    """Fails when a base build that serves `recheck_permissions` unread on either search
+    op, over HTTP or MCP's `loom_op`, without naming it passes the gate, or when the
+    Python SDK takes such an answer as a recheck."""
+    models = tmp_path / "server" / "memory" / "api" / "models_loom_search.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(declared)
+    sent: list[tuple[str, str, dict[str, object]]] = []
+
+    def answer(build: str) -> dict[str, object]:
+        return {"results": [], **(old if build == "N-1" else {})}
+
+    def replica(build: str) -> SimpleNamespace:
+        def mcp(_token: str, method: str, params: dict) -> dict[str, object]:
+            assert (method, params["name"]) == ("tools/call", "loom_op")
+            sent.append((build, params["arguments"]["op"], params["arguments"]["arguments"]))
+            return {"isError": False, "structuredContent": answer(build)}
+
+        return SimpleNamespace(tree=tmp_path, mcp=mcp)
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent.append((build, op, body))
+        return answer(build)
+
+    # Each op the Python SDK is asked for, with the recheck it sends.
+    sdk: list[tuple[str, object]] = []
+
+    async def record(op: str, recheck: object) -> None:
+        sdk.append((op, recheck))
+
+    agent = SimpleNamespace(
+        client=SimpleNamespace(
+            search=SimpleNamespace(
+                query=lambda body: record("search.query", body["recheck_permissions"])
+            )
+        ),
+        knowledge=SimpleNamespace(
+            search=lambda _query, **kw: record("knowledge.search", kw["recheck_permissions"])
+        ),
+    )
+
+    async def not_applied(field: str, send: Callable[[Any], Awaitable[object]]) -> bool:
+        assert field == "recheck_permissions"
+        await send(agent)
+        return sdk_raises
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": replica("N-1"), "N": replica("N")}  # type: ignore[dict-item]
+    scenario.org, scenario.token, scenario.failures = "org", "token", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.recheck_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert sorted({op for _, op, _ in sent}) == ["knowledge.search", "search.query"]
+    assert len(sent) == 8 and all(body["recheck_permissions"] == 3 for *_, body in sent)
+    # The SDK is asked for both ops, the second only once the first raised.
+    asked = [] if declared else ["search.query", "knowledge.search"][: 2 if sdk_raises else 1]
+    assert sdk == [(op, 3) for op in asked]
 
 
 _ADD_WITH_OUTCOME = "    outcome: Outcome | None = None\n"

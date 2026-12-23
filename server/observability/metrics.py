@@ -1069,7 +1069,8 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Requests refused for their bearer token (none, one that failed"
             " verification, or one that could not be checked yet), by reason, transport"
-            " (http, mcp, or scim for the SCIM provider's token) and loom.surface (op|other)"
+            " (http, mcp, or scim for a refusal a SCIM route answers itself) and"
+            " loom.surface (op|other)"
         ),
         unit="1",
     )
@@ -1437,9 +1438,11 @@ def _init_assistant_instruments(meter: Any) -> None:
 # `dpop_proof_required`: a token bound to a proof key sent without `Authorization: DPoP` and
 # a proof; `dpop_proof_invalid`: its proof refused, or a bearer token sent under DPoP.
 # `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
-# grants-only bot's op or route; `grants_only_read`: its content read, answered as a
-# missing namespace (server/auth/bot_flags.py). `delegation_inactive`: a delegation token
-# while delegation is off or its bot or person is no longer active (server/auth/consent.py);
+# grants-only bot's op or route, the person erasure's preview and export included;
+# `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
+# included, answered as a missing namespace (server/auth/bot_flags.py).
+# `delegation_inactive`: a delegation token while delegation is off or its bot or person is
+# no longer active (server/auth/consent.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
