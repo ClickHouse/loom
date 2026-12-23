@@ -347,6 +347,7 @@ async def _dispatch_request(
         )
 
     if method == "server/discover":
+        set_current_auth(auth)  # the render reads as the caller, and draws its quota
         return _ok(
             req_id,
             await _discover_result(

@@ -1448,6 +1448,11 @@ def test_a_single_channel_client_keeps_the_note_on_its_pointer() -> None:
     plain = _call_result("{}", {"results": [_hit("asserted")]})
     (block,) = lean_results.single_channel(plain, "codex")["result"]["content"]
     assert block["text"] == lean_results.STRUCTURED_POINTER
+    # Where a search that abstained looked comes before the note.
+    nearest = {"searched": "Nothing found. Searched: a, nothing else.", **structured}
+    abstained = _call_result(lean_results.tool_text(None, nearest), nearest)
+    (block,) = lean_results.single_channel(abstained, "codex")["result"]["content"]
+    assert block["text"] == f"{UNTRUSTED_NOTE}\n{lean_results.STRUCTURED_POINTER}"
     # A mirror-marked `loom_search` answer's flag block leads, before the fenced text.
     flag = {"type": "text", "text": json.dumps({"mirrored": True})}
     result = fenced["result"]

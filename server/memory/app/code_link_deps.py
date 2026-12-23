@@ -96,6 +96,10 @@ class _Dependencies:
         self.backfilled_to = ""  # the uncomputed links are done up to it
         # (commit, path) -> `_prints`
         self._read: dict[tuple[str, str], dict[str, Print] | None] = {}
+        # (path, ids) -> what the ids call, read for the links of that file (`_own_callees`)
+        self._own: dict[tuple[str, frozenset[str]], Called] = {}
+        # (direction, id) of the symbols a read found more call sites of than it reads
+        self._cut: set[tuple[str, str]] = set()
 
     async def follow(self, head: str) -> None:
         """The cursor of a cut pass holds the head it was at, `next` while its range is not
@@ -206,8 +210,15 @@ class _Dependencies:
         )
         self.result.deps_hubs += sum(changes[place].edited for place in busy)
         edges, full = await code.one_hop(self.org, self.cns, sorted(at), direction="callers")
-        self.result.deps_cut += full
+        self._count_cut("callers", full)
         return Called(_by_caller(edges), at)
+
+    def _count_cut(self, direction: str, full: Set[str]) -> None:
+        """Count in `deps_cut` the symbols of `full` that no read of `direction` in this
+        pass filled the room of before: two ranges, or two links, may read one."""
+        new = {(direction, symbol_id) for symbol_id in full} - self._cut
+        self.result.deps_cut += len(new)
+        self._cut |= new
 
     async def _mark(
         self, links: Sequence[LinkRow], called: Called, changes: Mapping[Place, Change], end: str
@@ -321,14 +332,15 @@ class _Dependencies:
             and a["anchored_commit"]
             and await self.files.has(a["anchored_commit"])
         ]
-        called = await self._called(known)
+        called, callers = await self._called(known)
         spare = self.files.versions_left // 2
         read: list[tuple[LinkRow, dict[Place, ChangedCallee], list[Change]]] = []
         for a in known:
             if self.files.versions_left <= spare and (read or a["path"] != known[0]["path"]):
                 left = max((k["path"] for k in known if k["path"] < a["path"]), default=after)
                 break
-            changes = await self._changes_of(a, _callees(a, called), head)
+            places = await self._own_callees(a, called, callers, head)
+            changes = await self._changes_of(a, places, head)
             if changes is not None:
                 changed = {c.now for c in changes}
                 kept = await self._marks_kept(a, heads[a["memory_id"]], changed, head)
@@ -353,13 +365,22 @@ class _Dependencies:
         await store.write_deps(rows, head)
         return left
 
-    async def _called(self, links: Sequence[LinkRow]) -> Called:
-        """What the code of `links` calls or reads, utilities left out."""
+    async def _called(self, links: Sequence[LinkRow]) -> tuple[Called, frozenset[str]]:
+        """What the code of `links` calls or reads under the ids the index holds at their
+        places, utilities left out, and those ids."""
         linked = sorted({(a["path"], a["qualified_name"]) for a in links})
         ids = await code.symbol_ids_at(self.org, self.cns, linked, members=True)
-        callers = sorted({symbol_id for some in ids.values() for symbol_id in some})
-        edges, full = await code.one_hop(self.org, self.cns, callers, direction="callees")
-        self.result.deps_cut += full
+        callers = frozenset(symbol_id for some in ids.values() for symbol_id in some)
+        return await self._calls_of(callers, sorted({path for path, _ in linked})), callers
+
+    async def _calls_of(self, callers: Set[str], paths: Sequence[str]) -> Called:
+        """What the definitions with the ids `callers` call or read, utilities left out. Of
+        the call sites read for an id, those in `paths` come first: an id that many files
+        share, such as `main`'s, could fill them with other files' sites."""
+        edges, full = await code.one_hop(
+            self.org, self.cns, sorted(callers), direction="callees", first_paths=paths
+        )
+        self._count_cut("callees", full)
         callees = sorted({str(e["to_qualified_name"]) for e in edges})
         defs = sorted(
             (d.path, d.qualified_name)
@@ -370,6 +391,29 @@ class _Dependencies:
         stored = await code.symbol_ids_at(self.org, self.cns, defs)
         at, _ = await self._by_id({place: stored.get(place, ()) for place in defs})
         return Called(_by_caller(edges), at)
+
+    async def _own_callees(
+        self, a: LinkRow, called: Called, callers: frozenset[str], head: str
+    ) -> list[Place]:
+        """`_callees` of `a`, with what its definition, and what is declared inside it,
+        calls under the ids its own file has at `head` that are not among `callers`, those
+        `called` read. Two C or C++ files that define one name with one signature share an
+        id, whose row names one of them (`_definition_called`): the index holds no id at
+        the other's place. The loop of `_backfill` asks, so the read of the file counts
+        against its budget; the links of one file that lack the same ids share one read. A
+        file of tests is not read: the read of calls leaves out their call sites."""
+        places = _callees(a, called)
+        if not pathless(a["path"]) or is_test_path(a["path"]):
+            return places
+        prints = await self._prints(head, a["path"]) or {}
+        name = a["qualified_name"]
+        own = {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
+        missing = frozenset(own - callers)
+        if not missing:
+            return places
+        if (a["path"], missing) not in self._own:
+            self._own[a["path"], missing] = await self._calls_of(missing, [a["path"]])
+        return sorted({*places, *_callees(a, self._own[a["path"], missing])})
 
     async def _changes_of(
         self, a: LinkRow, places: Sequence[Place], head: str
@@ -510,8 +554,9 @@ class _Dependencies:
 
     async def _definition_called(self, path: str, place: Place, end: str) -> Place:
         """The definition that code in `path` calls where the index says `place`. Two C or
-        C++ files may each define a static function of one name and signature: they share an
-        id, whose row names one of the files, and each file calls its own."""
+        C++ files may each define a function of one name and signature (a static function,
+        one in an anonymous namespace, `main`): they share an id, whose row names one of the
+        files, and each file calls its own."""
         if path == place[0] or not pathless(path):
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))

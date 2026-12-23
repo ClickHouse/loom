@@ -21,7 +21,7 @@ from server.memory.app.search import (
     supplemental,
     vector_legs,
 )
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_types import Looked, SearchHit
 
 
 class _Calls:
@@ -77,6 +77,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         namespace_order_authoritative=False,
         entity_boost_by_key={},
         sub_queries=[],
+        looked=Looked(),
     )
 
 

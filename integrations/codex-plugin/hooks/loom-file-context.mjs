@@ -15,7 +15,7 @@
 // (team file rules and design decisions, marked "Team rule (by …)" or
 // "Decision (by …)") when the checkout's cached repo entry names one (a
 // fresh cache: the primer and the shunt write it, and a read or an edit
-// renews one that has lapsed).
+// renews one that has lapsed or whose lookup was cut short).
 //
 // One lookup per session, agent context and file. Seen files are kept in
 // $TMPDIR (sessionStatePath "file-context") by their path on disk, keyed
@@ -304,8 +304,9 @@ function diskPath(abs) {
   return link ? path.join(realPath(path.dirname(abs)), path.basename(abs)) : realPath(abs);
 }
 
-/** Renew the checkout's repository entry when it has lapsed, where the mode
- *  runs the code index it comes from. Under Claude Code only a shell read,
+/** Renew the checkout's repository entry, where the mode runs the code index
+ *  it comes from, when it has lapsed or its lookup went unanswered in less
+ *  time than this one has (`standsFor`). Under Claude Code only a shell read,
  *  search or issue search the code hook judges looks the checkout up before a
  *  shell command, so a session that works through other shell commands lets
  *  the shared entry lapse, and with it the team namespace of this request. The
@@ -322,7 +323,7 @@ function diskPath(abs) {
  *  entry is unresolved after it too. */
 async function renewRepoEntry(root, deadline = Infinity) {
   const leftMs = () => deadline - Date.now();
-  if (!CODE || !root || leftMs() < READ_LEAST_MS || readCache(root)) return false;
+  if (!CODE || !root || leftMs() < READ_LEAST_MS) return false;
   const ends = [];
   const notSent = new Error("no time left for the repository lookup");
   const post = async (op, body, bound) => {
@@ -338,7 +339,8 @@ async function renewRepoEntry(root, deadline = Infinity) {
   };
   const timeoutMs = Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs());
   try {
-    const { unresolved } = await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs, post });
+    const asked = { consumer: "claude-code-file-context", timeoutMs, until: deadline, post };
+    const { unresolved } = await resolveIndexedRepo(root, asked);
     return Boolean(unresolved) && answeredCall(...ends) === false;
   } catch (e) {
     if (e !== notSent) throw e;

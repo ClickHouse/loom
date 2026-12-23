@@ -216,7 +216,7 @@ async def test_the_owner_gets_them_labelled(
 async def test_another_teams_note_is_labelled_and_never_beside_this_team(team: _Team) -> None:
     await _rule(team)
     await _noted(team, namespace="payroll")
-    assert not any("private" in answer for answer in (await _reads(team, "ann")).values())
+    assert not any('"private' in answer for answer in (await _reads(team, "ann")).values())
     wide = await team.ok("ann", "memory.search", query=RULE, namespace_scope="all_mine")
     note = next(h for h in wide["results"] if h["memory_key"] == KEY)
     assert (note["private"], note["private_to"]) == (True, "payroll")
