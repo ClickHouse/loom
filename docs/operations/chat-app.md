@@ -1,9 +1,9 @@
 # Chat app
 
 This guide runs the chat app on its first chat platform: creating the platform app,
-giving the chat app its credentials, installing it on Kubernetes, choosing whom it
-answers and how much, checking what it posts, reading its readiness and alerts, and
-answering an erasure request. The chat app answers direct messages
+giving the chat app its credentials, installing it on Kubernetes, serving its consent
+callback, choosing whom it answers and how much, checking what it posts, reading its
+readiness and alerts, and answering an erasure request. The chat app answers direct messages
 with Loom's assistant, acting for the person who asked. How it works is in the
 [chat app architecture](../architecture/chat-app.md); every configuration key is in its
 [README](../../chat_app/README.md).
@@ -44,7 +44,7 @@ error line naming the check.
    `im:history`, `im:read`, `mpim:read`, `reactions:write`, `users:read` and
    `users:read.email`. It subscribes to direct messages (`message.im`) and mentions of
    the app (`app_mention`), and turns on socket mode, so the chat app opens an outbound
-   connection and takes no inbound traffic. An installed app gets a scope the manifest
+   connection and takes no inbound traffic from the platform. An installed app gets a scope the manifest
    adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
@@ -126,11 +126,87 @@ The [chart](../../chat_app/chart/README.md) in `chat_app/chart` runs the image
        email_domains: [example.com]
    ```
 
-   `chat_app/chart/examples/` holds one values file per store mode.
+   `chat_app/chart/examples/` holds one values file per store mode, and one with
+   [consented delegation](#consented-delegation).
 
 5. As a platform admin, open the dashboard's Users → Bots: the bot shows each namespace
    of its ceiling at `viewer` and acts for a person strictly. The Pod turns ready once
    every [readiness](#readiness) check passes.
+
+## Consented delegation
+
+A person can let the app's bot read as them. They approve the bot on Loom's consent page,
+which sends their browser to the bot's redirect URI with a code and the state the app
+signed for the link. With `delegation.enabled` the app serves that URI: the callback
+checks the state, redeems the code with the bot's key and keeps the person's refresh
+grant in the store, where every replica finds it and a restart keeps it. A grant reads
+nothing on its own: each exchange also proves the bot's key.
+
+1. Register the bot with `--delegation consented` and the callback's address as a
+   redirect URI ([bots that read as a person](sso.md#bots-that-read-as-a-person)). For a
+   bot already registered, `loom bot create --replace` takes the full flag set, so keep
+   every flag of its registration, `--acting-for strict` included.
+2. Create the key that signs each consent link's state, 32 bytes or more:
+
+   ```bash
+   openssl rand -base64 48 > state-key
+   kubectl -n chat create secret generic chat-app-state-key --from-file=state-key=state-key
+   ```
+
+3. Turn delegation on in the values. The bot signs in with its key (`secrets.loomKey`):
+
+   ```yaml
+   config:
+     delegation:
+       return_url: https://chat.example.com/delegation/callback
+   secrets:
+     loomKey: { name: chat-app-loom-key, key: key.pem }
+     stateKey: { name: chat-app-state-key, key: state-key }
+   delegation:
+     enabled: true
+     ingressFrom:
+       - namespaceSelector:
+           matchLabels: { kubernetes.io/metadata.name: ingress }
+     ingress:
+       enabled: true
+       className: nginx
+       host: chat.example.com
+       tls: [{ hosts: [chat.example.com], secretName: chat-app-tls }]
+   ```
+
+The chart then sets `delegation.enabled` and `delegation.state_key_file` in the config,
+opens the container's `callback` port (`delegation.callback.port`, 8080 by default),
+puts a Service (`delegation.service`) in front of it and, with
+`delegation.ingress.enabled`, an Ingress that routes the callback's path alone. Its
+NetworkPolicy admits TCP to that port from the `delegation.ingressFrom` peers and to no
+other. `chat_app/chart/examples/delegation-values.yaml` holds a whole values file.
+
+`delegation.return_url` is one of the bot's redirect URIs exactly as registered: https,
+at most 512 characters, with no fragment, no user name and no white space. Loom compares
+the two as text. Its path is `delegation.callback.path` (`/delegation/callback` by
+default), and the config refuses any other with `invalid_value` at
+`delegation.callback.path`. The config is refused with `delegation_needs_key` under
+`loom.token_file`, and with `delegation_return_url_required` or
+`delegation_state_key_required` when either key is missing. The state key is read at
+use, so a rotated key ends the links signed with the old one; `serve` reads it once
+before it binds the callback, and refuses one it cannot read (`unreadable`) or one
+under 32 bytes (`invalid_value`) at `delegation.state_key_file`.
+
+The callback answers `GET` on its path alone, and 404 to any other method or path. Each
+answer is a static page of one sentence, never cached or sent on as a referrer:
+
+| The person reads                                                                                           | When                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| "Done. The app can now read as you in your direct messages with it. You can close this tab and ask again." | Loom redeemed the code, and the grant is stored                                                                  |
+| "This link has expired."                                                                                   | the state is not one the app signed within the hour, no link is pending for the person, or Loom refused the code |
+| "Permission was not given. The app still cannot read as you."                                              | the person denied the bot, or the address carries no code                                                        |
+| "Loom is not reachable; try the link again in a minute."                                                   | Loom's token endpoint did not answer                                                                             |
+| "The app could not finish this; try the link again in a minute."                                           | the store or the state key could not be read                                                                     |
+
+Each answer logs `delegation_callback` with its outcome, `granted`, `expired`,
+`not_given`, `unreachable` or `unavailable`, and for the last two the error class. No log
+line holds the address's query, the code, the state or the grant. The daily sweep deletes
+a PKCE verifier no consent link has used for a day: each link lives an hour at most.
 
 ## Whom it answers
 
@@ -296,14 +372,18 @@ the slots are. A question asked outside a direct conversation counts in neither
 
 ## Erasure requests
 
-`chat-app forget --person ID` deletes a person's turns and feedback rows, by their
-platform member id. To find the member id from an email, open the person's profile in
-the platform's client and copy the member id, or call the platform's look-up-by-email
+`chat-app forget --person ID` deletes a person's turns, feedback rows, delegation rows
+(grants and PKCE verifiers) and the record of the private lines the app sent them, by
+their platform member id. To find the member id from an email, open the person's profile
+in the platform's client and copy the member id, or call the platform's look-up-by-email
 method with an admin's token. Then run:
 
 ```bash
 chat-app --config /etc/loom-chat-app/config.yaml forget --person U0123456789
 ```
 
-The chat app keeps no question, answer or email, so its own rows are all there is to
-delete. Erasing what Loom holds for the person is a separate request to Loom.
+It prints what it deleted, such as `forgot 3 turns, 0 feedback rows, 1 grant row and
+0 prompt rows`. The chat app keeps no question or answer. A delegation row names the
+person by email, and is stored under the member id that asked, which `forget` deletes it
+by, so its own rows are all there is to delete. Erasing what Loom holds for the person is
+a separate request to Loom.

@@ -932,6 +932,10 @@ def render_journalled_fields() -> str:
             notes.append(
                 "an added item restricts" if rule.added_restricts else "an added item widens"
             )
+            if rule.empty_widest:
+                notes.append(
+                    "empty is the widest: the first item restricts, the last removed widens"
+                )
 
         def held(value: Any) -> str:
             if value is None:

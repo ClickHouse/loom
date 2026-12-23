@@ -13,6 +13,7 @@ dependencies = [
   "opentelemetry-sdk>=1.45.2",
   "pydantic>=2.9",
   "pyyaml>=6.0",
+  "uvicorn>=0.34,<1",
   "websockets>=15,<16",
 ]
 
@@ -27,7 +28,6 @@ test = [
   "ruff==0.16.9",
   "starlette>=0.52",
   "types-PyYAML",
-  "uvicorn>=0.34,<1",
 ]
 
 [tool.uv.sources]
