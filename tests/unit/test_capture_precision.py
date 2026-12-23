@@ -1823,9 +1823,8 @@ async def test_capture_timeout_s_bounds_a_deferred_batch(
     polls: list[float] = []
 
     def status(body: dict[str, Any]) -> dict[str, Any]:
-        if "-task-" in body["namespace"]:
-            polls.append(clock.t)
-            clock.advance(100.0)
+        polls.append(clock.t)
+        clock.advance(100.0)  # on every poll, so no batch is polled forever
         return {"batches": [{"status": "pending"}]}
 
     server = StubServer()

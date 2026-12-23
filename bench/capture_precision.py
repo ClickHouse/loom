@@ -1491,8 +1491,8 @@ def _si(n: int) -> str:
 @dataclass
 class CostMeter:
     """What the run has spent, and whether one more capture fits under --max-usd. A reply is
-    priced from the server's price table under the name `billed` gives the model it names,
-    else `model`."""
+    priced from the server's price table under `billed` of the model it names, or of `model`
+    when it names none."""
 
     max_usd: float
     model: str
