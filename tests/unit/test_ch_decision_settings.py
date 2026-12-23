@@ -1014,7 +1014,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "purge held originals": _held_originals,
     "purge held originals under postgres": _held_originals_under_postgres,
     # The hold store's reads every deleting path asks, each a decision statement in the
-    # store function that sends it, and the check under a tombstone write, which calls them.
+    # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
     "tombstone hold check": _tombstone_hold_check,
     "erasure catalog walk": _catalog_walk,
