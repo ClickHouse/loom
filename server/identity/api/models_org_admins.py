@@ -32,5 +32,5 @@ class OrgAdminChangeOutput(BaseModel):
     changed: bool | None = Field(
         default=None,
         description="Whether this call changed the account's standing as org admin, false "
-        "for a repeat that found it already so; null from a server a release behind.",
+        "for a repeat that found it already so; null when the server did not say.",
     )

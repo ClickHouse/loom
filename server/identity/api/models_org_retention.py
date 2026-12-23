@@ -41,6 +41,6 @@ class OrgRetentionOutput(BaseModel):
     changed: bool | None = Field(
         default=None,
         description="Whether org.set_retention changed the stored default, false when it "
-        "sent the days already stored; null from org.retention and from a server a release "
-        "behind.",
+        "sent the days already stored; null from org.retention, and when the server did "
+        "not say.",
     )

@@ -1483,6 +1483,62 @@ async def test_an_org_admin_change_answers_and_records_whether_it_changed_anythi
         }
 
 
+async def test_a_removal_ends_the_tokens_before_it_records_a_revocation_that_answered(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cutoff is written before the record, which waits on the audit store. A removal
+    whose revocation answered is recorded also when ending the tokens raised; a revoke that
+    raised ends the tokens and records nothing, and a refused last org admin does neither."""
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.identity.app import org_admin_changes as changes
+
+    cutoff_fails: list[Exception] = []
+
+    async def _cutoff(org: str, subject: str, actor: str) -> None:
+        cell_writes.events.append(("cutoff", {"subject": subject}))
+        if cutoff_fails:
+            raise cutoff_fails.pop()
+
+    def steps() -> list[str]:
+        made = [e for e, _ in cell_writes.events if e in ("cutoff", "org_admin.revoked")]
+        cell_writes.events.clear()
+        return made
+
+    def remove(subject: str) -> Any:
+        return changes.handle_remove(OrgAdminChangeInput(org="acme", subject=subject))
+
+    monkeypatch.setattr(changes, "end_tokens", _cutoff)
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    for subject in ("ann", "bob", "cy"):
+        await cell_writes.grant("acme", subject)
+    with acting_as(_org_admin()):
+        await remove("bob")
+        assert steps() == ["cutoff", "org_admin.revoked"]
+        # Ending the tokens raised: the row is revoked, so the removal is recorded.
+        cutoff_fails.append(RuntimeError("the revocation store is away"))
+        with pytest.raises(RuntimeError, match="revocation store"):
+            await remove("cy")
+        assert not cell_writes.admins[("acme", "cy")]
+        assert steps() == ["cutoff", "org_admin.revoked"]
+        # The revoke raised: it may have landed, so the tokens end, and nothing says it did.
+        await cell_writes.grant("acme", "bob")
+        cell_writes.fail_revoke = True
+        with pytest.raises(RuntimeError, match="the store is away"):
+            await remove("bob")
+        assert steps() == ["cutoff"]
+        cell_writes.fail_revoke = False
+        assert (await remove("bob")).changed is True
+        assert steps() == ["cutoff", "org_admin.revoked"]
+        # The org's last org admin is refused: nothing is revoked, ended or recorded.
+        with pytest.raises(PreconditionFailedError):
+            await remove("ann")
+        assert steps() == []
+
+
 @pytest.mark.parametrize(
     "caller",
     ["another org", "every org", "third-party session", "scoped", "namespace admin"],

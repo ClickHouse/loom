@@ -49,12 +49,12 @@ async def add(org: str, subject: str, actor: str) -> bool:
 
 
 async def remove(org: str, subject: str, actor: str, *, keep_one: bool) -> bool:
-    """Revoke `subject`'s org admin row of `org`, record who did, and end the tokens carrying
-    org_admin in it that were issued to the subject before, also when the revoke raised (it
-    may have landed). Whether this call revoked the row: False when an earlier call had,
-    which the record says too, and the tokens end again. `keep_one`: refuse removing the
-    org's last org admin, which revokes nothing, nor does a lease refused before any read
-    or write."""
+    """Revoke `subject`'s org admin row of `org`, end the tokens carrying org_admin in it
+    that were issued to the subject before, then record who did. Whether this call revoked
+    the row: False when an earlier call had, which the record says too, and the tokens end
+    again. A revoke that raised may have landed: its tokens end and no record is written,
+    the retry writes it. `keep_one`: refuse removing the org's last org admin, which revokes
+    nothing, nor does a lease refused before any read or write."""
     try:
         revoked = await org_admins.revoke(org, subject, keep_one=keep_one)
     except (PreconditionFailedError, org_admins.LeaseRefused):
@@ -66,14 +66,19 @@ async def remove(org: str, subject: str, actor: str, *, keep_one: bool) -> bool:
         raise
     if revoked is None:
         raise NotFoundError(f"{subject!r} is not an org admin of org {org!r}")
-    await audit.emit(
-        "org_admin.revoked",
-        org=org,
-        namespace="-",
-        actor=actor,
-        subject={"subject": subject, "changed": revoked},
-    )
-    await end_tokens(org, subject, actor)
+    try:
+        # The cutoff comes first: the record waits on the audit store, and the revoked
+        # account's tokens stay in force until the cutoff is written.
+        await end_tokens(org, subject, actor)
+    finally:
+        # Recorded also when ending the tokens raised: the row is revoked either way.
+        await audit.emit(
+            "org_admin.revoked",
+            org=org,
+            namespace="-",
+            actor=actor,
+            subject={"subject": subject, "changed": revoked},
+        )
     return revoked
 
 

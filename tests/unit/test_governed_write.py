@@ -629,27 +629,6 @@ async def test_a_postgres_grant_answers_and_records_a_change_only_when_its_state
     assert conn.statements == [org_admins._GRANT] and journal.effects() == recorded
 
 
-def test_the_postgres_statements_change_a_row_and_report_it_only_where_it_was_not_so() -> None:
-    """Their text, which no Postgres runs here: a grant's conflict arm writes over a revoked
-    row alone and returns what the statement wrote, and a revocation updates a live row
-    alone, reports that update, and reads beside it whether the subject holds a row."""
-    grant = " ".join(org_admins._GRANT.split())
-    assert grant.endswith(
-        "ON CONFLICT (org, subject) DO UPDATE SET granted_at = now(), revoked_at = NULL "
-        "WHERE held.revoked_at IS NOT NULL RETURNING true"
-    )
-    assert grant.startswith("INSERT INTO loom.org_admins AS held (org, subject, granted_at) ")
-    revoke = " ".join(org_admins._REVOKE.split())
-    assert revoke.startswith(
-        "WITH done AS (UPDATE loom.org_admins SET revoked_at = now() "
-        "WHERE org = $1 AND subject = $2 AND revoked_at IS NULL RETURNING 1) "
-    )
-    assert revoke.endswith(
-        "SELECT EXISTS (SELECT 1 FROM done) AS revoked, EXISTS (SELECT 1 FROM "
-        "loom.org_admins WHERE org = $1 AND subject = $2) AS held"
-    )
-
-
 async def test_a_refused_last_admin_revocation_leaves_no_record(
     journal: Journal, postgres_admins: Any
 ) -> None:

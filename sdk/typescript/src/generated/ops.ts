@@ -22040,7 +22040,7 @@ export interface OrgAdminChangeOutput {
   subject: string;
   /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it, on every server process  */
   is_org_admin: boolean;
-  /** Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null from a server a release behind. */
+  /** Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. */
   changed?: boolean | null;
 }
 
@@ -22310,7 +22310,7 @@ export interface OrgRetentionOutput {
   updated_by?: string;
   retention_changed_at?: string | null;
   retention_applies_by?: string | null;
-  /** Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention and from a server a release behind. */
+  /** Whether org.set_retention changed the stored default, false when it sent the days already stored; null from org.retention, and when the server did not say. */
   changed?: boolean | null;
 }
 

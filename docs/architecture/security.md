@@ -832,7 +832,9 @@ their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they 
 every token. It also ends the stored approval of a source that one of those tokens
 registered: each crawl turn and each read of the source's indexed copy reads the cutoff from
 the store (`source_registration.Approval.validate`), so the crawl stops and the indexed copy
-reads as refused at once on every process. `org.admin.remove` refuses the org's last org
+reads as refused at once on every process. The cutoff is written straight after the
+revocation and before the `org_admin.revoked` row, so an audit store that answers slowly
+does not keep those tokens in force. `org.admin.remove` refuses the org's last org
 admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org's
 rows locked on Postgres and under the org's lease in ClickHouse, so two org admins removing
 each other cannot leave none; a platform admin's `remove_org_admin` can.

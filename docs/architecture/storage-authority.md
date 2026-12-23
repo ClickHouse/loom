@@ -3324,11 +3324,7 @@ written outside its change's transaction, a namespace's vector search method, a 
 invite, a namespace's mirrors, a source's registration, exclusions, push registration and
 crawl approvals, and a record schema. The op behind one answers a lost commit with 503
 `POSTGRES_UNAVAILABLE` and `outcome_unknown: true`. Read what the op writes and send the call
-again: most of them write the same row in place, or find it and write nothing. An
-`org.admin.add` or `org.admin.remove` sent again where the first send landed finds the row
-as that send left it and answers `changed: false`, which its audit row records: the send
-whose answer was lost made the change and wrote no row. Where the first send did not land,
-the call sent again makes the change and answers `changed: true`. These do not:
+again: most of them write the same row in place, or find it and write nothing. These do not:
 
 - `loom signing-key rotate` and `POST /v1/admin/cell.signing_keys_rotate` make a new key at
   each run, so a rotation whose first run landed leaves two. `loom signing-key list` shows
@@ -3342,6 +3338,13 @@ the call sent again makes the change and answers `changed: true`. These do not:
   `knowledge.source.push_confirm` answers 422 once the setup it confirms is active.
 - `/oauth/register` makes a new client at each call. The first one, which no sign-in used,
   is deleted once `LOOM_OAUTH_UNUSED_CLIENT_SECONDS` have passed since its registration.
+
+An `org.admin.add` or `org.admin.remove` sent again where the first send landed finds the
+row as that send left it and answers `changed: false`, which its audit row records. The send
+whose answer was lost made the change and wrote no `org.admin.add` or `org.admin.remove`
+row, and no `org_admin.granted` or `org_admin.revoked` row: of the two, only the removal
+wrote one, the `token.revoked` row of the tokens it ended. Where the first send did not
+land, the call sent again makes the change and answers `changed: true`.
 
 These answer in a form of their own, which carries no `outcome_unknown: true`:
 
