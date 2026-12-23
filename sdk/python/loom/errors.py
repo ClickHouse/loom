@@ -313,10 +313,16 @@ class PreconditionFailed(LoomError):
     the current text again and attest or approve that: never resend
     `.current_sha256` unseen. Any 409 the SDK has no class for (such as
     `DEFINITION_NAME_TAKEN`) arrives as this class, with no hash: check `.code`.
+
+    A write under a pinned key (`PINNED_CONFLICT`) has `.next` and `.rejected_on` as
+    `Locked` has them for a protected memory: the call that asks a person for the change,
+    or the day a person rejected it. Neither is set when nothing can be asked.
     """
 
     code = "PRECONDITION_FAILED"
     current_sha256: str = ""
+    next: dict[str, Any] | None = None
+    rejected_on: str = ""
 
     def __init__(self, message: str = "", current_sha256: str = "") -> None:
         super().__init__(message)
@@ -352,7 +358,7 @@ class Locked(LoomError):
     rejected_on: str = ""
 
 
-#: The `detail` fields a `Locked` error carries as attributes of text.
+#: The `detail` fields only a `Locked` error carries as attributes of text.
 _LOCKED_FIELDS = (
     "reason",
     "protected_by",
@@ -362,7 +368,6 @@ _LOCKED_FIELDS = (
     "repo",
     "repo_path",
     "memory_key",
-    "rejected_on",
 )
 
 
@@ -491,6 +496,8 @@ def from_response(
         for name in _LOCKED_FIELDS:
             setattr(err, name, str(err.detail.get(name) or ""))
         err.version = int(err.detail.get("version") or 0)
+    if isinstance(err, Locked | PreconditionFailed):
+        err.rejected_on = str(err.detail.get("rejected_on") or "")
         following = err.detail.get("next")
         err.next = following if isinstance(following, dict) else None
     return err

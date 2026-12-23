@@ -1032,6 +1032,13 @@ Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land i
 `PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`,
 `LLM_DISABLED`) are not fixed by resending; match on `.code`.
 
+A write that a pinned key (`PreconditionFailed`, code `PINNED_CONFLICT`) or a protected
+memory (`Locked`, `.reason == "memory_protected"`) refuses has `.next`, the
+`memory.suggest_change` call (`op` and `arguments`) that
+[asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change),
+or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejected_on` is
+`''` when the refusal carries neither.
+
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
 `AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
