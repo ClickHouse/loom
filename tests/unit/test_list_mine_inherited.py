@@ -403,7 +403,7 @@ async def test_a_scoped_tokens_rows_name_the_role_its_map_gives_there(wired, mon
 
 @pytest.mark.asyncio
 @pytest.mark.claim_cap
-@pytest.mark.parametrize("tree_read", ["answers", "fails"])
+@pytest.mark.parametrize("tree_read", ["answers", "noted-before", "fails"])
 async def test_a_scoped_tokens_collection_role_a_failed_read_refused_is_not_said_none(
     wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tree_read: str
 ) -> None:
@@ -411,7 +411,8 @@ async def test_a_scoped_tokens_collection_role_a_failed_read_refused_is_not_said
     read, the gate refuses it there at every role and notes why. The answer then says the
     roles were not read (`token_roles_read` false, `token_roles_unread` in `degraded`), so
     no client reads the null on that row as no role. Fails when it answers
-    `token_roles_read` true, which an MCP client renders as `none`."""
+    `token_roles_read` true, which an MCP client renders as `none`. A failure another check
+    noted earlier in the request (`noted-before`) neither cuts the roles nor is forgotten."""
     from contextvars import ContextVar
 
     from server.auth import fail_closed, sharing
@@ -441,13 +442,16 @@ async def test_a_scoped_tokens_collection_role_a_failed_read_refused_is_not_said
     )
     grants = [_grant("team", "ben", "admin"), _grant("col-q3", "ben", "writer", "collection")]
     _install(monkeypatch, _FakeCH(grants, None), auth)
+    if tree_read == "noted-before":
+        fail_closed.note_unreadable()
     with degradations.scoped():
         mine = await membership.handle_namespace_list_mine(
             NamespaceListMineInput(org=ORG, subject="ben")
         )
         degraded = degradations.current()
     roles = sorted((r.namespace, r.token_role) for r in mine.rows)
-    if tree_read == "answers":
+    assert fail_closed.unreadable() is (tree_read != "answers")
+    if tree_read in ("answers", "noted-before"):
         assert roles == [("col-q3", "writer"), ("team", "viewer")]
         assert (mine.token_roles_read, degraded) == (True, [])
     else:
