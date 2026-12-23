@@ -13,8 +13,12 @@ from typing import Any
 import pytest
 
 from server.core.ch import sequential_reads_active
+from server.core.errors import ChangeRequestLimitError
 from server.core.hashing import sha256_value
-from server.memory.api.models_change_requests import ChangeRequestDecideInput
+from server.memory.api.models_change_requests import (
+    ChangeRequestDecideInput,
+    SuggestChangeInput,
+)
 from server.memory.app import change_requests as app
 from server.memory.app import pin_guard
 from server.memory.domain import change_requests as domain
@@ -444,6 +448,48 @@ async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) ->
     for close in later:
         await close
     assert [(r["fingerprint"], r["state"]) for r in put] == [("f2", "closed")]
+
+
+@pytest.mark.usefixtures("asked")
+async def test_the_limit_counts_a_change_filed_a_moment_ago(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count made before a change was filed judges the next one, or when each
+    request to a full queue counts it again."""
+    waiting = [_group(_MID, f"f{n}", _AT) for n in range(domain.MAX_OPEN - 1)]
+    counts: list[bool] = []
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def head(*_: Any) -> MemoryRow:
+        return _head()
+
+    async def open_changes(*_: Any) -> Any:
+        counts.append(sequential_reads_active())
+        return list(waiting), {}
+
+    async def keep(rows: Any) -> None:
+        waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
+
+    monkeypatch.setattr(app, "require_fleet_cached", passes)
+    monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
+    monkeypatch.setattr(app, "_head", head)
+    monkeypatch.setattr(app, "_open_changes", open_changes)
+    monkeypatch.setattr(store, "put", keep)
+
+    async def ask(value: str) -> bool:
+        asks = SuggestChangeInput(
+            org="o", namespace="n", memory_id=_MID, action="text", value=value
+        )
+        return (await app.suggest(asks)).recorded
+
+    assert await ask("the last that fits")
+    for value in ("one too many", "another"):
+        with pytest.raises(ChangeRequestLimitError):
+            await ask(value)
+    assert len(waiting) == domain.MAX_OPEN
+    assert counts == [True, True]  # the second refusal is answered from memory
 
 
 @pytest.mark.parametrize(

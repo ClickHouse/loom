@@ -309,7 +309,8 @@ text, its pin and its protection until a person decides.
   refuses is refused here too. So is one that was deleted or erased for the memory's user
   (422, `reason: "forgotten"`), and one that reads as a secret or that would replace the
   text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
-  requests, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`.
+  changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
+  same moment can pass the limit together.
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
   are one change with `asked` (sessions) and `agents`. A session that asks twice counts
   once.

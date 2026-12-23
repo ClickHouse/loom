@@ -92,7 +92,8 @@ from server.operations.base import Role
 
 log = logging.getLogger(__name__)
 
-# not a setting: a full queue empties at a person's pace, so a count this old still holds
+# not a setting: a full queue empties at a person's pace, so a count of one this old still
+# holds. A count below the limit is never kept: the next change filed makes it wrong.
 _TOTAL_TTL_S: Final = 10.0
 _TOTALS: TtlCache[tuple[str, str], int] = TtlCache(_TOTAL_TTL_S, name="change_request_totals")
 
@@ -318,7 +319,8 @@ async def open_total(org: str, namespace: str) -> int:
     if (held := _TOTALS.get((org, namespace))) is not None:
         return held
     waiting, _ = await _open_changes(org, namespace)
-    _TOTALS.put((org, namespace), len(waiting))
+    if len(waiting) >= MAX_OPEN:
+        _TOTALS.put((org, namespace), len(waiting))
     return len(waiting)
 
 
@@ -354,10 +356,11 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
         past = History.of(
             await store.for_change(input.org, input.namespace, str(head.memory_id), fp)
         )
-    if past.rejected_on is not None:
-        return SuggestChangeOutput(recorded=False, rejected_on=past.rejected_on)
-    if not past.open and await open_total(input.org, input.namespace) >= MAX_OPEN:
-        raise ChangeRequestLimitError(f"{MAX_OPEN} changes wait for a person already.")
+        if past.rejected_on is not None:
+            return SuggestChangeOutput(recorded=False, rejected_on=past.rejected_on)
+        # Requests under way at once do not count each other and may pass the limit together.
+        if not past.open and await open_total(input.org, input.namespace) >= MAX_OPEN:
+            raise ChangeRequestLimitError(f"{MAX_OPEN} changes wait for a person already.")
     actor, agent = writer_actor(), named(input.agent) or ""
     asker = requester(actor, input.session_id, input.run_id, request_id_var.get() or "")
     await store.put(
