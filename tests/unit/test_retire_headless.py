@@ -124,6 +124,29 @@ async def test_a_delete_version_keeps_the_chunks_of_every_live_head_of_the_key(
     assert copy["unserved"] == [checked]
 
 
+@pytest.mark.parametrize("apply", [False, True])
+async def test_deletes_that_were_all_clears_retire_the_search_rows_alone(
+    copy: dict[str, Any], apply: bool
+) -> None:
+    """A clear tombstones the rows of its scope and their search rows, and leaves their
+    chunks, a kind's records and the key's procedure runs, another writer's included: a
+    key only clears removed keeps them, as the store does."""
+    copy |= {"versions": [3], "chunks": 2, "records": 1, "runs": 1, "summaries": 1}
+    found = await handlers.retire_headless(
+        KEY,
+        {},
+        version=10,
+        before=BEFORE,
+        checked=False,
+        apply=apply,
+        summaries=True,
+        cleared=True,
+    )
+    assert found == 2
+    assert copy["asked"] == ([("vectors", 10)] if apply else [])
+    assert copy["summarized"] == [apply]
+
+
 async def test_a_later_write_s_search_row_stays(copy: dict[str, Any]) -> None:
     copy["versions"] = [10, 12]
     assert not await _retire(("semantic",), apply=True)

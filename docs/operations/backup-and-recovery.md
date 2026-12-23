@@ -1226,7 +1226,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the one below. A clear tombstones only the heads it read at its start, each at its own
   version or one above, and with its start's second: a tombstone of a value written after
   it started, an expiry while it ran among them, is no tombstone of its own, and a clear's
-  row an older build wrote, which names neither, proves none. A clear that failed partway
+  row an older build wrote, which names neither, proves none. A clear tombstones the rows
+  and their search rows alone: a tombstone only a clear proves is carried so, and a
+  procedure's runs, which are its key's, another writer's too, stay. A clear that failed partway
   writes no row, and its retry's row names the retry's own second and version: the
   tombstones the failed attempt wrote are unproven. A delete call removes one row at
   most, its own identity's or, failing that, one of the user's, and its audit row names the version, agent and session of the

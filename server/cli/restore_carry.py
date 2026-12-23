@@ -1212,7 +1212,9 @@ def _redaction_entry(
     return entry, key
 
 
-def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
+def _delete_entry(
+    org: str, r: dict[str, Any], proven: bool, *, cleared: bool = False
+) -> dict[str, Any]:
     """A tombstone's `memory_delete` entry. A memory.delete_version names the version it
     checked, and removed no later one: a write it did not see is written again above its
     tombstone (`write_fence`). An apply's tombstone stands for the delete it carried, at
@@ -1220,8 +1222,10 @@ def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     the rows those deletes removed, each with the version and time of the last that
     removed one of it (`removed_types`), which its trace names: a copy's head of a later
     one is a rewrite the delete never removed, a row written after the delete and before
-    the apply is one too, and the tombstone keeps the type of the copy's head. One that is
-    not `proven` says so (`_proofs`)."""
+    the apply is one too, and the tombstone keeps the type of the copy's head. One only a
+    `memory.clear` proves (`cleared`) removed no type: a clear tombstones the row and its
+    search rows alone (`bulk_tombstone_scope`), and a procedure's runs, which are the
+    key's, stay. One that is not `proven` says so (`_proofs`)."""
     from server.memory.domain.delete_marks import (
         delete_version_checked,
         restore_carry_delete,
@@ -1233,8 +1237,11 @@ def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
     if (removed := restore_carry_removed(trace)) is not None:
-        at = max(d.at for d in removed.values())
+        if removed:
+            at = max(d.at for d in removed.values())
         r["removed_types"] = [[t, d.version, _when(d.at)] for t, d in sorted(removed.items())]
+    elif cleared:
+        r["removed_types"] = []  # a clear removes no type's derived rows (`_removed_types`)
     entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
     return entry if proven else entry | {"unproven": True}
 
@@ -1308,23 +1315,26 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
             made = (_Clear(_at(ts), int(at), int(v)) for ts, at, v in c["calls"])
             cleared.setdefault(scope, []).extend(made)
 
-    def called(r: dict[str, Any], named_only: bool) -> bool:
+    def called(r: dict[str, Any], named_only: bool) -> str:
+        """The op whose call asked for the tombstone, "memory.delete" or "memory.clear";
+        '' for none."""
         at = _at(r["tombstoned_at"])
         ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
         key: _UserKey = (ns, user, str(r["memory_key"]))
         if _called(r, at, deletes.get(key, []), named_only=named_only):
-            return True
+            return "memory.delete"
         calls = [c for u in ("*", user) for a in ("*", agent) for c in cleared.get((ns, u, a), [])]
-        return not named_only and any(_cleared(r, at, c) for c in calls)
+        return "memory.clear" if not named_only and any(_cleared(r, at, c) for c in calls) else ""
 
     # A redacted tombstone of a hashed value that no refusal holds (`_unhashed`) is a
     # delete only when a call's row names it: any other is left out, not named unproven.
     entries = []
     for r in page:
         named_only = bool(r.pop("named_only", False))
-        proven = _marked(r) or called(r, named_only)
+        op = "" if _marked(r) else called(r, named_only)
+        proven = _marked(r) or bool(op)
         if proven or not named_only:
-            entries.append(_delete_entry(org, r, proven))
+            entries.append(_delete_entry(org, r, proven, cleared=op == "memory.clear"))
         elif called(r, False):
             print(
                 f"loom restore-carry: left out the tombstone of {org}/{r['namespace']} "
@@ -2858,12 +2868,14 @@ class _Bound(NamedTuple):
     holds no live row of is bounded by (`retire_headless`): the version of the tombstone
     they go below, whether it is a memory.delete_version's, the time (naive UTC, to the
     second) they were made by, and the types of the rows removed, each with the last delete
-    that removed one of it, which bounds a kind's records and a procedure's runs."""
+    that removed one of it, which bounds a kind's records and a procedure's runs; and
+    whether only clears removed them, which retire the search rows alone (`_cleared_only`)."""
 
     version: int
     checked: bool
     before: datetime
     types: dict[str, Removed]
+    cleared: bool = False
 
 
 def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
@@ -2877,11 +2889,9 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
+    types = _removed_types(e)
     own = _Bound(
-        int(e["version"]),
-        e["checked"] is not None,
-        to_naive_utc(_at(e["at"])),
-        _removed_types(e),
+        int(e["version"]), e["checked"] is not None, to_naive_utc(_at(e["at"])), types, not types
     )
     later = head is not None and head.tombstoned_at is None and int(head.version) > _removed(e)
     if later:
@@ -2898,8 +2908,15 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
         return own if proven else None
     if _unheaded(run, e, head):
         version, checked = run.newest[key]
-        return _Bound(version, checked is not None, *run.deleted[key])
+        return _Bound(version, checked is not None, *run.deleted[key], _cleared_only(run, key))
     return own if later else None
+
+
+def _cleared_only(run: _Apply, key: tuple[str, ...]) -> bool:
+    """Whether every delete of `key` the record proves is a `memory.clear`'s, which
+    tombstoned the row and its search rows alone: none removed a type (`_removed_types`),
+    so their carry retires no chunk, record, run or summary built from the key."""
+    return not run.deleted[key][1]
 
 
 def _as_entry(newest: tuple[int, int | None]) -> dict[str, Any]:
@@ -2920,7 +2937,9 @@ def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
         return None
     before, proven = run.deleted[key]
     types = {t: proven[t] for t in derived.types if t in proven}  # of what `derived` counts
-    return derived._replace(version=run.newest[key][0], before=before, types=types)
+    return derived._replace(
+        version=run.newest[key][0], before=before, types=types, cleared=_cleared_only(run, key)
+    )
 
 
 def _entry_at(e: dict[str, Any]) -> tuple[Any, ...]:
@@ -2999,7 +3018,9 @@ async def _derived_held(
             ns, user, memory_key = key[1], key[3], key[5]
             below = key in lowest and lowest[key] < b.version
             made = (chunked.get((ns, memory_key, u)) for u in ("-", user or "-"))
-            chunks = any(first is not None and first <= b.before for first in made)
+            chunks = not b.cleared and any(
+                first is not None and first <= b.before for first in made
+            )
             records = any(
                 recorded.get(key, d.version) < d.version
                 for t, d in b.types.items()
@@ -3063,7 +3084,8 @@ def _removed_types(e: dict[str, Any]) -> dict[str, Removed]:
     """The types of the rows a delete entry removed, each with the last delete that removed
     one of it: its tombstone's, at its own version and time, or those an apply's tombstone
     names, which keeps the type of the copy's head, a row no delete of the store removed
-    (`_delete_entry`)."""
+    (`_delete_entry`). None for a clear's, which removed the row and its search rows
+    alone, nor for an apply's tombstone of a key only clears removed."""
     from server.memory.domain.delete_marks import Removed
 
     if "removed_types" in e:
@@ -3123,7 +3145,12 @@ def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[s
             continue
         at, kinds = to_naive_utc(_at(e["at"])), _removed_types(e)
         if (held := deleted.get(key := identity_key(e))) is not None:
-            at = max(at, held[0])
+            # A clear removed no type, and its time bounds no chunk (`_cleared_only`): it
+            # is the key's time only when every delete of the key is one.
+            if bool(kinds) == bool(held[1]):
+                at = max(at, held[0])
+            elif not kinds:
+                at = held[0]
             kinds = {t: _later(kinds.get(t), held[1].get(t)) for t in kinds.keys() | held[1]}
         deleted[key] = (at, kinds)
     return deleted
@@ -3294,6 +3321,7 @@ async def _headless(
             checked=derived.checked,
             apply=run.apply,
             summaries=summarized,
+            cleared=derived.cleared,
         )
     run.tombstoned.add(key)
     if not found:
@@ -3360,6 +3388,7 @@ async def _unproven_rows(
             apply=False,
             head=head,
             summaries=False,
+            cleared=bound.cleared,
         )
 
     found = await count(derived)
@@ -3419,6 +3448,7 @@ async def _later_head(
             apply=run.apply,
             head=head,
             summaries=summarized,
+            cleared=derived.cleared,
         )
     if not found:
         return later
@@ -3442,9 +3472,10 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     # types of the rows they removed, each by its own last delete: a copy's head older than
     # them may be of another type.
     before, types = run.deleted[identity_key(e)]
+    cleared = _cleared_only(run, identity_key(e))
     async with _removing(run, e, "memory.delete"):
         if finish:
-            await handlers.retire_tombstoned(head, before=before, types=types)
+            await handlers.retire_tombstoned(head, before=before, types=types, cleared=cleared)
         else:
             # The head's history row first, which a backup may lack (`keep_history_row`): a
             # redaction of its version the record carries reaches it there, and the
@@ -3454,7 +3485,7 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
             trace = _trace(run, e, int(head.version))
             swept = str(e["swept"])
             await handlers.carry_tombstone(
-                head, expire_reason=swept, trace=trace, before=before, types=types
+                head, expire_reason=swept, trace=trace, before=before, types=types, cleared=cleared
             )
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:

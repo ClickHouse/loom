@@ -176,7 +176,7 @@ def _carried_parts(trace: str | None) -> _Carried | None:
     if colon and not checked.isdigit():
         return None
     types: dict[str, Removed] = {}
-    for item in named.split(","):
+    for item in named.split(",") if named else ():  # none: clears alone removed the key
         name, _, last = item.partition(":")
         removed, _, at = last.partition(":")
         if not (removed.isdigit() and at.isdigit()) or unquote(name) in types:

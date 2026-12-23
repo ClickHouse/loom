@@ -1961,7 +1961,7 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     # strictly, by the sweep's time).
     marked = {"expire_reason": "blacklist.sweep:p-1", "trace": TRACE}
     semantic = {"semantic": Removed(10, AFTER.replace(tzinfo=None))}
-    bound = {"before": AFTER.replace(tzinfo=None), "types": semantic}
+    bound = {"before": AFTER.replace(tzinfo=None), "types": semantic, "cleared": False}
     assert calls == [marked | bound] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
@@ -2043,6 +2043,11 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     assert empty == f"restore-carry:{_iso(NOW)}@10/0/:10:{DELETED_AT}"
     assert delete_marks.restore_carry_removed(empty) == {"": Removed(10, deleted)}
     unnamed = f"restore-carry:{_iso(NOW)}"
+    # None: the key's deletes were all clears, which removed no type's derived rows.
+    cleared = delete_marks.restore_carry_trace(_iso(NOW), 10, None, 1, {})
+    assert cleared == f"{unnamed}@10/1/"
+    assert delete_marks.restore_carry_delete(cleared) == (10, None)
+    assert delete_marks.restore_carry_removed(cleared) == {}
     for malformed in (
         unnamed,
         f"{unnamed}@10",
@@ -2051,7 +2056,7 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
         f"{unnamed}@10/",
         f"{unnamed}@10:/3",
         f"{unnamed}@10/1",
-        f"{unnamed}@10/1/",
+        f"{unnamed}@10/1/,",
         f"{unnamed}@10/1/semantic",
         f"{unnamed}@10/1/semantic:10",
         f"{unnamed}@10/1/semantic:x:{DELETED_AT}",
@@ -6330,6 +6335,57 @@ def test_a_redacted_tombstone_no_refusal_holds_is_a_delete_only_when_a_call_name
     assert "named_only" not in entries[0]
     told = capsys.readouterr().err
     assert all(f"o/n m-{k} v7: " in told for k in ("unanswered", "another", "cleared"))
+
+
+def test_a_tombstone_only_a_clear_asked_for_removed_no_type(tmp_path: Path) -> None:
+    """A clear tombstones the rows of its scope and their search rows alone
+    (`bulk_tombstone_scope`): a tombstone a clear's row proves names no type it removed,
+    so its carry retires no chunk, record, run or summary, while one a delete call proves
+    names its own type. An apply's tombstone of a key only clears removed names none in
+    its trace, and an export of the applied copy reads it back so."""
+    from server.memory.domain import delete_marks
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    later = at + timedelta(seconds=1)
+
+    def tombstone(key: str, agent: str) -> dict[str, Any]:
+        return {
+            "namespace": "n",
+            "agent": agent,
+            "user_id": "u",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_id": f"m-{key}",
+            "version": 7,
+            "swept": "",
+            "tombstoned_at": at,
+            "source_trace": "",
+            "memory_type": "procedural",
+        }
+
+    who = {"namespace": "n", "user_id": "u", "agent": "b", "session_id": "-"}
+    ch = RecordingCH()
+    ch.on(
+        "event_type = 'memory.delete'",
+        [who | {"memory_key": "deleted", "calls": [(later, True, True, "7", "b", "-")]}],
+    )
+    clear = {"namespace": "n", "user_id": "*", "agent": "a"}
+    ch.on("event_type = 'memory.clear'", [clear | {"calls": [(later, int(at.timestamp()), 7)]}])
+    page = [tombstone("cleared", "a"), tombstone("deleted", "b")]
+    entries = asyncio.run(restore_carry._proved(ch, "o", page))
+    assert [(e["memory_key"], e.get("removed_types")) for e in entries] == [
+        ("cleared", []),
+        ("deleted", None),
+    ]
+    assert [restore_carry._removed_types(e) for e in entries] == [
+        {},
+        {"procedural": Removed(7, at.replace(tzinfo=None))},
+    ]
+    trace = delete_marks.restore_carry_trace(_iso(NOW), 7, None, 3, {})
+    again = tombstone("cleared", "a") | {"source_trace": trace}
+    (entry,) = asyncio.run(restore_carry._proved(RecordingCH(), "o", [again]))
+    assert entry["removed_types"] == [] and entry["at"] == _iso(at)
+    assert "unproven" not in entry
 
 
 @pytest.mark.skipif(
