@@ -5804,13 +5804,18 @@ def test_sources_moved_takes_a_config_the_rewrite_patches_as_patched(tmp_path: P
 
 _NODE_NEXT = {"module": "NodeNext", "moduleResolution": "NodeNext"}
 _NODE_NEXT_NATIVE = {**_NODE_NEXT, "moduleSuffixes": [".native", ""]}
+_OUT_DIR = {"outDir": "${configDir}/dist", "rootDir": "${configDir}/src"}
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("moves", [True, False], ids=["in-the-named-config", "beside-it"])
 @pytest.mark.parametrize(
-    ("named", "beside", "moves"),
-    [(_NODE_NEXT_NATIVE, None, True), (_NODE_NEXT, _NODE_NEXT_NATIVE, False)],
-    ids=["suffixes-in-the-named-config", "suffixes-beside-it"],
+    ("options", "target", "adds"),
+    [
+        ({"moduleSuffixes": [".native", ""]}, "./src/api.js", "src/api.native.ts"),
+        (_OUT_DIR, "./dist/feature.js", "src/feature.ts"),
+    ],
+    ids=["suffixes", "out-dir"],
 )
 @pytest.mark.parametrize(
     ("field", "spec", "found"),
@@ -5827,8 +5832,9 @@ def test_a_config_extending_a_package_reads_the_options_of_the_config_the_packag
     field: dict[str, Any],
     spec: str,
     found: str,
-    named: dict[str, Any],
-    beside: dict[str, Any] | None,
+    options: dict[str, Any],
+    target: str,
+    adds: str,
     moves: bool,
     rewrite: bool,
 ) -> None:
@@ -5836,10 +5842,15 @@ def test_a_config_extending_a_package_reads_the_options_of_the_config_the_packag
     `package.json` names `settings.json` in its `tsconfig` field, in its `exports` for `.`
     or `./base`, or in its `typesVersions` for `base` under `*`, beside the `tsconfig.json`
     or `base.json` a lookup by the entry's path finds: the compiler reads `settings.json`
-    alone, as `_extended_place` finds it. `lib` maps `#feature` to `./src/api.js`, which
-    `src/use.ts` imports: adding `src/api.native.ts` moves the import where
-    `settings.json` sets NodeNext and `[".native", ""]` beside an empty config, and not
-    where only the config beside it sets those suffixes (tsc 5.9.3)."""
+    alone, as `_extended_place` finds it. `src/use.ts` imports `#feature`, which `lib`
+    maps to `./src/api.js`, or to `./dist/feature.js`: adding `src/api.native.ts` moves
+    the import where `settings.json` sets NodeNext and `[".native", ""]` beside an empty
+    config, and adding `src/feature.ts` where it sets NodeNext and an `outDir` and a
+    `rootDir` below `${configDir}`, under which the compiler reads `src/feature.ts` as the
+    source of `dist/feature.js` (`_emitted`); neither moves it where only the config
+    beside `settings.json` sets those options (tsc 5.9.3)."""
+    with_options = {**_NODE_NEXT, **options}
+    named, beside = (with_options, None) if moves else (_NODE_NEXT, with_options)
     settings = {"name": "@x/settings", **field}
     _write(tmp_path, "node_modules/@x/settings/package.json", json.dumps(settings))
     named_config = json.dumps({"compilerOptions": named})
@@ -5847,19 +5858,59 @@ def test_a_config_extending_a_package_reads_the_options_of_the_config_the_packag
     beside_config = json.dumps({"compilerOptions": beside} if beside else {})
     _write(tmp_path, f"node_modules/@x/settings/{found}", beside_config)
     _write(tmp_path, ".gitignore", "node_modules/\n")
-    lib = {"name": "@x/lib", "imports": {"#feature": "./src/api.js"}}
+    lib = {"name": "@x/lib", "imports": {"#feature": target}}
     _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
     _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"extends": spec}))
     _write(tmp_path, "packages/lib/src/api.ts", "export const f = 1;\n")
     _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "#feature";\nexport { f };\n')
     base = _commit(tmp_path, "base")
-    _write(tmp_path, "packages/lib/src/api.native.ts", "export const f = 2;\n")
-    _commit(tmp_path, "native")
-    added = ["packages/lib/src/api.native.ts"]
+    added = [f"packages/lib/{adds}"]
+    _write(tmp_path, added[0], "export const f = 2;\n")
+    _commit(tmp_path, "head")
     moved = _MOD.sources_moved_for(tmp_path, base, added, [], ["packages/lib"], paths=rewrite)
     assert moved == (False, frozenset({"packages/lib"} if moves else ()))
     paths = ["--workspace-paths"] if rewrite else []
     out = _run("has-config", tmp_path, added[0], "--base", base, "--discovered", *paths)
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
+@pytest.mark.parametrize("moves", [True, False], ids=["in-the-named-config", "beside-it"])
+def test_a_config_the_rewrite_patches_tries_the_suffixes_of_the_config_a_package_names_on_aliases(
+    tmp_path: Path, moves: bool
+) -> None:
+    """`app` extends `@x/settings`, installed, whose `exports` names `settings.json` for
+    `.` beside the `tsconfig.json` a lookup by the entry's path finds, which the rewrite
+    reads to patch `app` with the alias of `@x/lib`, `src/index.ts`, while the compiler
+    reads `settings.json` alone and tries its suffixes on the alias. Where `settings.json`
+    sets NodeNext and `[".native"]`, with no empty entry, beside a config that sets
+    NodeNext alone, no file takes the import of `@x/lib` at the base, and the
+    `src/index.native.tsx` the window adds does, as the compiler tries each extension it
+    adds after the suffix; where only `tsconfig.json` sets those suffixes, the import
+    takes `src/index.ts` at both ends (tsc 5.9.3)."""
+    with_suffixes = {**_NODE_NEXT, "moduleSuffixes": [".native"]}
+    named, beside = (with_suffixes, _NODE_NEXT) if moves else (_NODE_NEXT, with_suffixes)
+    settings = {"name": "@x/settings", "exports": {".": "./settings.json"}}
+    _write(tmp_path, "node_modules/@x/settings/package.json", json.dumps(settings))
+    named_config = json.dumps({"compilerOptions": named})
+    _write(tmp_path, "node_modules/@x/settings/settings.json", named_config)
+    beside_config = json.dumps({"compilerOptions": beside})
+    _write(tmp_path, "node_modules/@x/settings/tsconfig.json", beside_config)
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "packages/lib/package.json", json.dumps(_LIB_INDEX))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    app = {"extends": "@x/settings", "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(app))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    added = ["packages/lib/src/index.native.tsx"]
+    _write(tmp_path, added[0], "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, added, [], ["packages/app"], paths=True)
+    assert moved == (moves, frozenset())
+    out = _run(
+        "has-config", tmp_path, added[0], "--base", base, "--workspace-paths", "packages/app"
+    )
     assert out.returncode == (0 if moves else 1), out.stderr
 
 
