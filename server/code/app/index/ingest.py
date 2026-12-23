@@ -539,7 +539,9 @@ async def _chunk_stage(
     # rows — vector included, a mirrored version must carry every column — are fetched
     # afterwards for just the chunks it rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
-    ids = content_store.chunk_ids(org, ns, chunks, function_signatures(pf.symbols))
+    ids = content_store.chunk_ids(
+        org, ns, chunks, function_signatures(pf.symbols), structural_prefixes
+    )
     diff = diff_chunks(
         existing,
         [

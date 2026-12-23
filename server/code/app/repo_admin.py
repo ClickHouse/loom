@@ -1573,13 +1573,15 @@ async def _content_store(
     org: str, repo: str, *, shared: bool, embed_exclude: Sequence[str] = ()
 ) -> str:
     """The store a new branch of `repo` reads its chunk content from: its repository's when it
-    `shared` and embeds its chunks as the branches there do (`repos.embeds_as_store`), only
-    once every live server reads the shared form; "" for rows of its own."""
-    from server.code.domain.index.repos import embeds_as_store
+    `shared`, only once every live server reads the shared form; "" for rows of its own. A
+    branch whose settings differ from the store's is refused (`repos.store_settings_differ`)."""
+    from server.code.domain.index.repos import store_settings_differ
 
-    store = content_stores.store_namespace(org, repo)
-    if not shared or not embeds_as_store(org, store, embed_exclude):
+    if not shared:
         return ""
+    store = content_stores.store_namespace(org, repo)
+    if why := store_settings_differ(org, store, embed_exclude):
+        raise ValidationError(f"{quoted_name(repo)}: {why}", code="STORE_SETTINGS_DIFFER")
     from server.core.ch import get_client
 
     await machines.require_fleet(get_client(), content_stores.CONTENT_STORE_MIGRATION)

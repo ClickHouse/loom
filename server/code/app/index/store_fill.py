@@ -68,13 +68,21 @@ _ORDINALS = 1000  # the repeats of one chunk in one file whose ordinal is looked
 
 def store_of(cfg: Any) -> str:
     """The store `cfg` is held in: its repository's, when `cfg` has rows of its own, is not
-    pinned or restricted and the repository has a shared branch (a registry row's or an operator
-    entry's); "" otherwise."""
+    pinned or restricted, the repository has a shared branch (a registry row's or an operator
+    entry's) and `cfg` is indexed with the settings of its branches (`settings_refusal`); ""
+    otherwise."""
     if cfg.content_store or cfg.pinned or cfg.classification == "restricted":
         return ""
-    if not repos.shares_store(cfg.org, cfg.repo):
+    if not repos.shares_store(cfg.org, cfg.repo) or settings_refusal(cfg):
         return ""
     return content_stores.store_namespace(cfg.org, cfg.repo)
+
+
+def settings_refusal(cfg: Any) -> str:
+    """Why `cfg` is not copied into its repository's store, "" when it may be: its settings
+    differ from those of the store's branches (`repos.store_settings_differ`)."""
+    store = content_stores.store_namespace(cfg.org, cfg.repo)
+    return repos.store_settings_differ(cfg.org, store, cfg.embed_exclude, cfg.namespace)
 
 
 async def _newest(repo: Any, org: str, ns: str, tables: list[str]) -> int:
@@ -94,6 +102,8 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
     """The copy, when rows are newer than its marker, until the pass budget is spent. Never
     raises: the pass goes on."""
     if not store_of(cfg):
+        if why := repos.shares_store(cfg.org, cfg.repo) and settings_refusal(cfg):
+            logger.info("%s is not copied into its store: %s", cfg.label, why)
         return
     org, ns = cfg.org, cfg.namespace
     twins = [label for label in mapping() if is_prefix_twin(label)]
@@ -129,12 +139,13 @@ class _Conditions:
 
     marker: int
     claimable: bool
+    settings: str = ""  # why its settings keep it out of the store, "" when they do not
 
 
 async def _conditions(cfg: Any, repo: Any) -> _Conditions:
     """With the index claimed: the marker, and whether the index is active, with rows of its
-    own, not pinned, restricted or being erased, and its repository still has a shared branch
-    (the registry, read again now)."""
+    own, not pinned, restricted or being erased, its repository still has a shared branch and
+    its settings are those of the store's branches (the registry, read again now)."""
     org, ns = cfg.org, cfg.namespace
     live = await reg.live_row(cfg, repo._ch) or {}
     await reg.refresh_db_repos(force=True, strict=True)
@@ -147,10 +158,13 @@ async def _conditions(cfg: Any, repo: Any) -> _Conditions:
             or live.get("classification") == "restricted"
             or await erasing.being_erased(org, ns)
         ),
+        settings_refusal(cfg),
     )
 
 
 def _refusal(found: _Conditions) -> str:
+    if found.settings:
+        return found.settings
     return "" if found.claimable else "pinned, restricted, shared, alone or being erased"
 
 
@@ -230,49 +244,29 @@ async def _next_batch(
 
 
 def _store_ids(
-    store: str,
-    ns: str,
-    rows: list[dict[str, Any]],
-    signatures: dict[tuple[str, str], str],
+    store: str, ns: str, rows: list[dict[str, Any]]
 ) -> dict[tuple[str, str, str], str | None]:
     """The id in the store of each of `rows`, by (model, path, own id). The row's own id was
     made from its namespace, path, scope, content hash and an ordinal that is no column: the
     ordinal that gives it is searched for, and the store's id is made the same way from the
-    store's name and the chunk's signature (`signatures`, as the ingest of a shared branch
-    makes it); None when none does.
+    store's name and the head the row was embedded with (`content_stores.row_head`), as the
+    ingest of a shared branch makes it from the file; None when none does. A row embedded
+    with an older signature than the file's now gets an id of its own.
     The ordinal is looked for from 0 up to `_ORDINALS`: the rows of a file may have a gap in
     them (a repeat that is gone), so it is not bounded by their number."""
     out: dict[tuple[str, str, str], str | None] = {}
     for r in rows:
         key = (r["path"], r["scope"], str(r["content_hash"]))
-        signature = content_stores.chunk_signature(signatures, r["scope"], r["symbol_ids"])
+        head = content_stores.row_head(r)
         out[(str(r["embedding_model"]), r["path"], str(r["chunk_id"]))] = next(
             (
-                content_stores.chunk_id_in(store, *key, n, signature)
+                content_stores.chunk_id_in(store, *key, n, *head)
                 for n in range(_ORDINALS)
                 if content_stores.chunk_id_in(ns, *key, n) == str(r["chunk_id"])
             ),
             None,
         )
     return out
-
-
-async def _signatures(
-    ch: Any, org: str, ns: str, rows: list[dict[str, Any]]
-) -> dict[tuple[str, str], str]:
-    """The signatures of the functions `rows` name, by qualified name and symbol id, from the
-    index's own tree-sitter symbols: what the ingest of a shared branch reads from the file."""
-    sids = sorted({str(s) for r in rows for s in r["symbol_ids"]})
-    if not sids:
-        return {}
-    found = await ch.query_all(
-        "SELECT qualified_name, symbol_id, signature FROM loom.code_symbols FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'"
-        " AND kind = 'function' AND symbol_id IN {sids:Array(String)}"
-        " AND tombstoned_at IS NULL",
-        {"org": org, "ns": ns, "sids": sids},
-    )
-    return {(str(r["qualified_name"]), str(r["symbol_id"])): str(r["signature"]) for r in found}
 
 
 async def _page(
@@ -287,13 +281,14 @@ async def _page(
         rows = await ch.query_all(
             "SELECT embedding_model, path, chunk_id, scope, toString(content_hash) AS content_hash,"
             " kind, start_line, end_line, doc_lines, symbol_ids,"
-            " toString(indexed_commit) AS indexed_commit, embedding_dim, embed_last_error"
+            " toString(indexed_commit) AS indexed_commit, embedding_dim, embed_last_error,"
+            " context_text, context_description, context_source"
             f" FROM {table} FINAL WHERE org = {{org:String}}"
             " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
             " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL",
             {"org": org, "ns": ns, "paths": paths, "twins": content_store.twin_labels()},
         )
-        ids = _store_ids(store, ns, rows, await _signatures(ch, org, ns, rows))
+        ids = _store_ids(store, ns, rows)
         for r in rows:
             model, own = str(r["embedding_model"]), str(r["chunk_id"])
             if (sid := ids[(model, r["path"], own)]) is None:

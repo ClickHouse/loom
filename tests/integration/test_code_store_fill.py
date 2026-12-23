@@ -318,6 +318,73 @@ async def test_a_copied_chunk_has_the_id_the_shared_branch_gives_it_signature_an
     assert int(rows["n"]) == len(written), "each chunk once"
 
 
+async def test_an_index_whose_embedding_exclusions_differ_from_the_store_is_not_copied(
+    env: Any,
+) -> None:
+    """A shared branch leaves `pkg/test_x.py` unembedded, an index with rows of its own embeds
+    it: the store holds one set of settings, so the index is not copied and the shared branch
+    keeps reading the chunk unembedded."""
+    from dataclasses import replace
+
+    repo, org, store, own, entries = env
+    entries[1] = replace(entries[1], embed_exclude=("test_*.py",))
+    digest = hashlib.sha256(b"x").hexdigest()
+    excluded = {
+        **_own(org, "pkg/test_x.py", "f", "x", stub=True),
+        "namespace": "shared",
+        "chunk_id": content_stores.chunk_id_in(store, "pkg/test_x.py", "f", digest, 0),
+    }
+    await write_chunk_rows(repo, org, "shared", new=[excluded])
+    await repo.insert_rows("code_chunks", [_own(org, "pkg/test_x.py", "f", "x")])
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert await _store_rows(repo, org, store) == {"x": 0}
+    assert await _members(repo, org, "own") == set()
+
+
+async def test_a_row_embedded_with_an_older_signature_leaves_the_shared_branchs_chunks_alone(
+    env: Any,
+) -> None:
+    """An index with rows of its own keeps the continuations of a function whose default changed
+    from `third=1` to `third=2`, embedded with the old signature; a shared branch indexes the
+    new one. The copy makes a row's id from the signature the row was embedded with, so the
+    shared branch keeps reading its own."""
+    from tests.integration.store_writes import ingest_file
+
+    repo, org, _store, own, _entries = env
+    body = "".join(f"    total += compute_{i}(value) * {i}\n" for i in range(40))
+
+    def source(third: int) -> bytes:
+        return (
+            f"def long_function(first,\n                  second,\n                  third={third}):\n"
+            f"    total = 0\n{body}    return total\n"
+        ).encode()
+
+    for ns, third, sha in (("own", 1, "1"), ("own", 2, "2"), ("shared", 2, "3")):
+        await ingest_file(
+            repo,
+            org,
+            ns,
+            path="a.py",
+            source=source(third),
+            commit_sha=sha * 40,
+            embedding_model=MODEL,
+            max_chunk_chars=600,
+        )
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    rows = await repo.chunk_query_all(
+        org,
+        "shared",
+        "SELECT context_text FROM loom.code_chunks FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND path = 'a.py' AND tombstoned_at IS NULL",
+        {"org": org, "ns": "shared"},
+    )
+    assert len(rows) > 2
+    assert all("third=2" in r["context_text"] for r in rows)
+
+
 async def _member_ids(repo: Any, org: str, ns: str) -> list[tuple[str]]:
     rows = await repo._ch.query_all(
         "SELECT toString(chunk_id) AS id FROM loom.code_chunk_members FINAL"

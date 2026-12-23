@@ -40,26 +40,33 @@ async def _ready(*_: Any) -> bool:
 @pytest.fixture
 def configured(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A deployment whose entries are listed, whose registry is read, and whose namespaces in
-    `own` hold chunk rows of their own; `settle` decides the routes."""
+    `own` hold chunk rows of their own, and in `member` member rows; `settle` decides the
+    routes."""
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", "code-api")
     monkeypatch.setattr(settings, "code_repo", REPO)
     monkeypatch.setattr(settings, "code_git_dir", "var/code_repos/api.git")
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    state: dict[str, Any] = {"own": set(), "asked": [], "monkeypatch": monkeypatch}
+    state: dict[str, Any] = {"own": set(), "member": set(), "asked": [], "monkeypatch": monkeypatch}
 
     async def holds(_ch: Any, org: str, ns: str) -> bool:
         state["asked"].append(ns)
         return ns in state["own"]
 
+    async def holds_members(_ch: Any, org: str, ns: str) -> bool:
+        return ns in state["member"]
+
     monkeypatch.setattr(content_store, "holds_own_rows", holds)
+    monkeypatch.setattr(content_store, "holds_member_rows", holds_members, raising=False)
     monkeypatch.setattr("server.auth.machines.fleet_at", _ready)
 
-    async def configure(*entries: dict[str, Any], own: tuple[str, ...] = ()) -> dict[str, Any]:
+    async def configure(
+        *entries: dict[str, Any], own: tuple[str, ...] = (), member: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
         monkeypatch.setattr(settings, "code_repos_json", json.dumps(list(entries)))
         repos.reset_for_tests()
         repos.set_registry_repos([], frozenset())  # the registry is read
-        state["own"] = set(own)
+        state["own"], state["member"] = set(own), set(member)
         await reg.settle_operator_routes(object())
         return {c.namespace: c for c in repos.configured_repos()}
 
@@ -323,20 +330,51 @@ async def test_a_new_entry_shares_only_once_every_live_server_reads_the_shared_f
     assert repos.content_store_of(ORG, "code-api-main") == STORE
 
 
-async def test_an_entry_whose_embedding_exclusions_differ_from_the_store_keeps_rows_of_its_own(
+async def test_an_entry_whose_embedding_exclusions_differ_from_the_store_is_refused(
     configured,
 ) -> None:
-    """The store holds one row of a chunk: an entry that leaves other chunks unembedded than
-    the branches the store holds do keeps rows of its own, as a restricted one does."""
+    """A store holds one set of settings: an entry that leaves other chunks unembedded than
+    the store's branches do is not given rows of its own; it is refused and waits."""
     await configured["configure"](
         _entry("code-api-main"), _entry("code-api-dev", embed_exclude=["test_*.py"])
     )
 
     assert repos.content_store_of(ORG, "code-api-main") == STORE
-    assert repos.content_store_of(ORG, "code-api-dev") == ""
+    assert repos.route_undecided(ORG, "code-api-dev")
 
 
-async def test_a_branch_added_with_other_embedding_exclusions_keeps_rows_of_its_own(
+async def test_the_stores_first_branch_keeps_it_whatever_the_order_of_the_entries(
+    configured,
+) -> None:
+    """`main` holds member rows; `dev`, listed before it, has other exclusions and nothing
+    written yet. `main` reads the store and `dev` is refused, also when `main`'s read failed
+    first: `dev` waits for it, since it may be the store's first branch."""
+    from server.code.app.index import grants
+
+    dev, main = _entry("code-api-dev", embed_exclude=["test_*.py"]), _entry("code-api-main")
+    await configured["configure"](dev, main, member=("code-api-main",))
+    assert repos.content_store_of(ORG, "code-api-main") == STORE
+    assert repos.route_undecided(ORG, "code-api-dev")
+
+    down = {"code-api-main"}
+
+    async def holds(_ch: Any, org: str, ns: str) -> bool:
+        if ns in down:
+            raise RuntimeError("ClickHouse is down")
+        return False
+
+    configured["monkeypatch"].setattr(content_store, "holds_own_rows", holds)
+    await configured["configure"](dev, main, member=("code-api-main",))
+    assert repos.route_undecided(ORG, "code-api-main")
+    assert repos.route_undecided(ORG, "code-api-dev"), "it waits for the entry not read"
+
+    down.clear()
+    assert await grants.route_decided(ORG, "code-api-main")
+    assert repos.content_store_of(ORG, "code-api-main") == STORE
+    assert repos.route_undecided(ORG, "code-api-dev")
+
+
+async def test_a_branch_added_with_other_embedding_exclusions_is_refused(
     configured, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.code.app import repo_admin
@@ -352,7 +390,10 @@ async def test_a_branch_added_with_other_embedding_exclusions_keeps_rows_of_its_
     repos.set_registry_repos([sibling], frozenset())
     monkeypatch.setattr(repo_admin.machines, "require_fleet", _nothing)
 
-    assert await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=[]) == ""
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=[])
+    assert refused.value.to_detail()["code"] == "STORE_SETTINGS_DIFFER"
+    assert "embed_exclude" in str(refused.value) and "separate repository" in str(refused.value)
     assert (
         await repo_admin._content_store(ORG, REPO, shared=True, embed_exclude=["test_*.py"])
         == STORE

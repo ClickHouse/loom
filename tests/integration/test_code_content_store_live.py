@@ -463,6 +463,44 @@ async def test_two_branches_whose_signatures_differ_read_their_own_signature_and
     assert set(c) == set(a), "the same signature and text: the same chunks"
 
 
+async def test_two_branches_whose_statement_headers_differ_read_their_own_context(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same statement under another `-- Tags:` header on two shared branches: the header is
+    in the text a statement is embedded from, so each branch reads its own."""
+    from server.settings import settings
+    from tests.integration.store_writes import ingest_file
+
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    store = "crs-" + "e" * 24
+    for ns in ("tags-a", "tags-b"):
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    for ns, tag, sha in (("tags-a", "alpha", "1"), ("tags-b", "beta", "2")):
+        await ingest_file(
+            repo,
+            ORG,
+            ns,
+            path="a.sql",
+            source=f"-- Tags: {tag}\n\nSELECT 1;\n".encode(),
+            commit_sha=sha * 40,
+            embedding_model=MODEL,
+        )
+
+    def context(ns: str) -> Any:
+        return repo.chunk_query_all(
+            ORG,
+            ns,
+            "SELECT context_text FROM loom.code_chunks FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND path = 'a.sql' AND tombstoned_at IS NULL",
+            {"org": ORG, "ns": ns},
+        )
+
+    a, b = await context("tags-a"), await context("tags-b")
+    assert a and b
+    assert all("alpha" in r["context_text"] and "beta" not in r["context_text"] for r in a)
+    assert all("beta" in r["context_text"] and "alpha" not in r["context_text"] for r in b)
+
+
 async def test_a_stub_never_replaces_a_vector_of_the_same_chunk_whatever_the_order(
     repo: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -77,6 +77,30 @@ def test_the_id_the_copy_makes_is_the_id_the_extractor_makes_repeated_chunks_inc
             ) == chunk.chunk_id(namespace)
 
 
+def test_the_copy_reads_the_head_a_row_was_embedded_with() -> None:
+    """The signature (here over three lines) and the structural description the copy hashes
+    are the ones the row's text was built with; an LLM's description is no structural one."""
+    from server.code.domain.extract.context_text import build_context_text
+    from server.code.domain.index import content_stores
+
+    signature = "(first,\n    second,\n    third=2)"
+    text = build_context_text(
+        path="a.sql",
+        scope="mod.f",
+        signature=signature,
+        description="-- Tags: alpha",
+        content="SELECT 1",
+        calls=["g"],
+    )
+    row = {"context_text": text, "scope": "mod.f", "context_description": "-- Tags: alpha"}
+    assert content_stores.row_head({**row, "context_source": "structural"}) == (
+        signature,
+        "-- Tags: alpha",
+    )
+    assert content_stores.row_head({**row, "context_source": "llm"}) == (signature, "")
+    assert content_stores.row_head({**row, "context_text": ""}) == ("", "")
+
+
 async def test_an_older_read_never_replaces_what_a_strict_read_put_in_the_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

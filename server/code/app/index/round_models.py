@@ -122,7 +122,7 @@ async def _plans(
         from server.code.domain.index.content_stores import function_signatures
         from server.code.store.index import content_store
 
-        ids = content_store.chunk_ids(org, ns, chunks, function_signatures(pf.symbols))
+        ids = content_store.chunk_ids(org, ns, chunks, function_signatures(pf.symbols), prefixes)
         plans.append(
             _Plan(
                 path,

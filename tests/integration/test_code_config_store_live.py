@@ -230,6 +230,38 @@ async def test_a_second_entry_takes_its_vectors_from_the_first_and_the_store_hol
     ), "the two branches name one chunk"
 
 
+async def test_an_entry_listed_first_with_other_settings_leaves_the_store_to_its_branch(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`main` is built into the store alone; after a restart `near`, listed before it, says
+    other embedding exclusions. `main` keeps reading the store, and `near` is refused."""
+    from server.embedding.embedder import get_embedder
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    _git(e.work, "checkout", "-q", "-b", "near")
+    _commit(e.work, _NEAR)
+    main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+    await _backfill(e, main)
+    model = get_embedder().model_name
+
+    async def read() -> list[str]:
+        rows = await repo.chunks_for_paths(e.org, main.namespace, model, ["src/a.py"])
+        return [r["path"] for r in rows]
+
+    assert await read() == ["src/a.py"]
+
+    cfgs = await e.configure(
+        monkeypatch,
+        e.entry("near", "near", embed_exclude=["src/a.py"]),
+        e.entry("main", "main"),
+    )
+
+    assert cfgs["main"].content_store == e.store
+    assert await read() == ["src/a.py"]
+    assert repos.route_undecided(e.org, cfgs["near"].namespace)
+
+
 async def test_a_fork_entry_from_another_remote_shares_the_store(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

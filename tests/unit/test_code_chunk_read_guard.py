@@ -69,6 +69,9 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/content_store.py:holds_own_rows": (
         "asks whether a configuration entry holds rows of its own, which decides its route"
     ),
+    "server/code/store/index/content_store.py:holds_member_rows": (
+        "asks whether a configuration entry holds member rows, which decides its route"
+    ),
     "server/insights/app/provider_rebuild_snapshot.py:snapshot_rebuild_manifest": (
         "counts every live member row: each names its chunk under the model it was written by"
     ),

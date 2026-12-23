@@ -184,13 +184,17 @@ def granted_route(org: str, namespace: str) -> str | None:
 
 
 def chunk_ids(
-    org: str, namespace: str, chunks: Sequence[Any], signatures: Mapping[tuple[str, str], str]
+    org: str,
+    namespace: str,
+    chunks: Sequence[Any],
+    signatures: Mapping[tuple[str, str], str],
+    prefixes: Mapping[int, str],
 ) -> list[str]:
     """The id of each of `chunks` as `namespace` writes it (`content_stores.chunk_id_in`): for a
-    shared branch made from the store's name and the chunk's signature (`signatures`, the
-    file's functions), so that two branches give a chunk one id when they embed it from the
-    same text; from the branch's own name otherwise (the claim's route, else the registry
-    snapshot; no I/O)."""
+    shared branch made from the store's name, the chunk's signature (`signatures`, the file's
+    functions) and its structural prefix (`prefixes`, by position), so that two branches give a
+    chunk one id when they embed it from the same text; from the branch's own name otherwise
+    (the claim's route, else the registry snapshot; no I/O)."""
     store = chunk_source(org, namespace).store
     if not store:
         return [c.chunk_id(namespace) for c in chunks]
@@ -202,8 +206,9 @@ def chunk_ids(
             c.content_hash,
             c.ordinal,
             content_stores.chunk_signature(signatures, c.scope, c.symbol_ids),
+            prefixes.get(i, ""),
         )
-        for c in chunks
+        for i, c in enumerate(chunks)
     ]
 
 
@@ -231,6 +236,16 @@ async def holds_own_rows(ch: Any, org: str, ns: str) -> bool:
         if row:
             return True
     return False
+
+
+async def holds_member_rows(ch: Any, org: str, ns: str) -> bool:
+    """Whether `ns` holds a member row, live or not: a branch its repository's store holds."""
+    row = await ch.query_one(
+        "SELECT 1 AS found FROM loom.code_chunk_members WHERE org = {org:String}"
+        " AND namespace = {ns:String} LIMIT 1",
+        {"org": org, "ns": ns},
+    )
+    return bool(row)
 
 
 def twin_labels() -> list[str]:

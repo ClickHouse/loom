@@ -490,12 +490,15 @@ def shares_store(org: str, repo: str) -> bool:
     )
 
 
-def embeds_as_store(org: str, store: str, embed_exclude: Iterable[str]) -> bool:
-    """Whether a branch with the embedding exclusions `embed_exclude` embeds its chunks as the
-    branches `store` holds do (a registry row's, an operator entry's; no I/O). The store holds
-    one row of a chunk, so a branch whose exclusions differ keeps rows of its own, as a
-    restricted one does: a chunk one of them leaves unembedded, the other embeds."""
-    rules = sorted(embed_exclude)
+def store_settings_differ(
+    org: str, store: str, embed_exclude: Iterable[str], namespace: str = ""
+) -> str:
+    """Why a branch indexed with `embed_exclude` may not join `store`, "" when it may: the
+    branches a store holds share one set of chunking and embedding settings, which its first
+    branch fixed (no I/O; `namespace`, a branch of it, is not held against itself). The others
+    (the chunk size, the chunker, the embedding model) are the deployment's, the same for
+    every branch; `embed_exclude` is an entry's own."""
+    mine = sorted(set(embed_exclude))
     held = [c for c in registry_repos() if c.org == org and c.content_store == store]
     routed = {k for k, route in _operator_routes.items() if route == store}
     held += [
@@ -503,7 +506,15 @@ def embeds_as_store(org: str, store: str, embed_exclude: Iterable[str]) -> bool:
         for c in _configured_entries()
         if (c.org, c.namespace) in routed and (c.org, c.namespace) not in _page_namespaces
     ]
-    return all(sorted(c.embed_exclude) == rules for c in held)
+    for c in held:
+        if c.namespace != namespace and sorted(set(c.embed_exclude)) != mine:
+            return (
+                f"its embed_exclude {mine} differs from {sorted(set(c.embed_exclude))}, which"
+                " the branches of the repository's store index with;"
+                " a store holds one set of chunking and embedding settings: add the branch as"
+                " a separate repository to index it with other settings"
+            )
+    return ""
 
 
 def page_namespaces() -> frozenset[tuple[str, str]]:

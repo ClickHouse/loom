@@ -1410,6 +1410,11 @@ module ClickHouse
       CODE = "SOURCE_WORKER_SELF_ASSIGNED"
     end
 
+    # `STORE_SETTINGS_DIFFER`: Server code
+    class StoreSettingsDiffer < Error
+      CODE = "STORE_SETTINGS_DIFFER"
+    end
+
     # `SUBSTRING_NOT_FOUND`: Server code
     class SubstringNotFound < Error
       CODE = "SUBSTRING_NOT_FOUND"
@@ -1873,6 +1878,7 @@ module ClickHouse
       "SOURCE_WORKER_NAMESPACE_SHARED" => SourceWorkerNamespaceShared,
       "SOURCE_WORKER_OWNED" => SourceWorkerOwned,
       "SOURCE_WORKER_SELF_ASSIGNED" => SourceWorkerSelfAssigned,
+      "STORE_SETTINGS_DIFFER" => StoreSettingsDiffer,
       "SUBSTRING_NOT_FOUND" => SubstringNotFound,
       "TASK_ALREADY_CLAIMED" => TaskAlreadyClaimed,
       "TASK_FENCE_STALE" => TaskFenceStale,
