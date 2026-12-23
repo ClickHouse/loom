@@ -541,6 +541,48 @@ def test_a_presence_grep_compiles_its_pattern_once_for_every_namespace(
     assert compiled == [pattern]
 
 
+def test_a_continuation_compiles_no_program_and_its_rerun_compiles_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page served from the pool searches no line, so it takes RE2's kept verdict: one
+    compile while the verdict is not held, none after. A continuation whose pool row is
+    gone runs the grep again, and the program is compiled there, once."""
+    from server.code.app import search_cursor
+
+    compiled: list[str] = []
+    pool: dict[str, Any] = {}
+
+    def counted(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_caller_regex(pattern, **options)
+
+    async def read_pool(*_: Any) -> dict[str, Any] | None:
+        return {"payload": json.loads(json.dumps(pool))} if pool else None
+
+    for module in (search_scope, grep_app, mg):
+        monkeypatch.setattr(module, "compile_caller_regex", counted)
+    monkeypatch.setattr(grep_app, "_read_pool_settling", read_pool)
+    monkeypatch.setattr(search_cursor, "enabled", lambda: True)
+    monkeypatch.setattr(search_cursor, "put_pool", lambda *args, **_: pool.update(args[3]))
+    # A pattern no other test's verdict holds.
+    pattern = rf"isAlias_{uuid.uuid4().hex}|ALIAS|return"
+    asked = {"pattern": pattern, "regex": True, "include_body": False, "limit": 1}
+    repo = _Repo(literal=[], regex=[LINE_CHUNK])
+    first = _grep(repo, **asked)
+    assert [m["line"] for m in first.matches] == [11] and first.next_cursor
+    assert compiled == [pattern]  # the program the lines are searched with
+    page = _grep(repo, cursor=first.next_cursor, **asked)
+    assert [m["line"] for m in page.matches] == [12]
+    assert compiled == [pattern] * 2  # the verdict, which the first call did not ask
+    again = _grep(repo, cursor=first.next_cursor, **asked)
+    assert again.matches == page.matches and compiled == [pattern] * 2
+    pool.clear()
+    rerun = _grep(repo, cursor=first.next_cursor, **asked)
+    assert [m["line"] for m in rerun.matches] == [12]
+    assert compiled == [pattern] * 3  # the grep run again: its program, the verdict is held
+    assert repo.calls == [("chunks", True), ("chunks", True)]
+
+
 def test_message_mode_returns_verdict_template_code_and_ranked_statements() -> None:
     repo = _Repo(literal=[], regex=[], message=SOURCE, admitted=2)
     out = _grep(

@@ -192,12 +192,13 @@ async def _code_grep(
 
 def _line_matcher(input: CodeGrepInput) -> Any:
     """The compiled regex each line of mode matches is searched with; None for a literal.
-    Files and message search no line with it, so they take the kept verdict
-    (`check_regex`), which a presence call asks once for each namespace."""
+    Files, message and a continuation search no line with it, so they take the kept verdict
+    (`check_regex`), which a presence call asks once for each namespace. A continuation
+    whose pool row is gone runs the grep again without its cursor, and compiles there."""
     pattern = input.pattern
     if not (input.regex and isinstance(pattern, str)):
         return None
-    if input.mode != "matches":
+    if input.mode != "matches" or input.cursor:
         check_regex(pattern, input.case_sensitive)
         return None
     # RE2, as ClickHouse's match() reads it, and case-folded the way the SQL step's `(?i)` is
