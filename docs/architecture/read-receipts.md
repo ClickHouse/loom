@@ -1130,9 +1130,9 @@ as `reported_version`, and no content hash.
 
 The run's `misled` and `likely_used` lists only mark the items that hold their keys. The
 first is the agent's word. The second is the client's: the coding agent plugins compare
-the memories served with the commands the agent then ran, on the agent's machine, and send
-the keys that match. A match is no report, so it never makes an item
-`reported_and_served`.
+the memories served with the commands the agent then ran and the files it opened, on the
+agent's machine, and send the keys that match. A match is no report, so it never makes an
+item `reported_and_served`.
 
 - **The named namespaces are checked before anything is read.** The handler passes the
   run's namespace and every name to `readable_namespaces`, the check a document search

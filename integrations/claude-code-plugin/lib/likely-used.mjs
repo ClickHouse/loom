@@ -1,16 +1,16 @@
 // The memories a session likely used. What Loom put in the agent's context is compared, on
 // this machine, with the calls the agent makes after it: a memory is likely used when a
 // call holds a command, flag, variable or path of it that nobody in the session had
-// mentioned before. So what the person typed and what the agent had already used say
-// nothing, and nor does the call that brings a memory: the note about a file comes because
-// the agent opens that file.
+// mentioned before. So what the person typed, what a subagent's task names and what the
+// agent had already used say nothing, and nor does the call that brings a memory: the note
+// about a file comes because the agent opens that file.
 //
 // The run's close sends the keys (hooks/loom-run.mjs). The log (lib/session-log.mjs) holds
 // keys and hashes, never text. A line is one of:
 //   {t, e: "served", a, k: [key], h: [hash]}  a memory put in the context of the agent `a`,
 //                                             "" for the main thread
 //   {t, e: "call", a, h}                      a tool call of the agent `a`, at its start
-//   {t, e: "said", h}                         a prompt
+//   {t, e: "said", h}                         a prompt, or the task a subagent was given
 //
 // Loaded by likelyUsedLib (lib/recall-gate.mjs), which reads the switch.
 
@@ -29,7 +29,7 @@ const LOG = "likely-used";
 const LOG_MAX = 1024 * 1024;
 /** The keys a run's close takes (`memories_likely_used`, server/tasks/api/models_run.py). */
 export const LIKELY_KEYS_MAX = 100;
-/** The pieces kept of one memory, and of one call or prompt. */
+/** The pieces kept of one memory, and of one call, prompt or task. */
 const SERVED_PIECES = 8;
 const CALL_PIECES = 40;
 /** The characters read of a prompt or a command: either can hold a pasted file. */
@@ -127,7 +127,7 @@ export function noteServed(sessionId, agentId, records, { call } = {}) {
   for (const line of lines) note(sessionId, { t, e: "served", a: agentId || "", ...line });
 }
 
-/** Note what a prompt mentions. */
+/** Note what a prompt, or the task a subagent was given, mentions. */
 export function noteSpoken(sessionId, prompt) {
   const text = String(prompt || "").slice(0, TEXT_MAX);
   const h = piecesOf(text, commandsNamed(text), CALL_PIECES);

@@ -58,8 +58,8 @@ first sentence of the reply that ended the turn), the checks the session's shell
 ran (name, result, summary line and the redacted command), the commits and pull request
 numbers the session made, the paths of the files the run changes and the outlines of their
 diffs (`run.intent`), at the run's end the keys of the memories the session likely used
-(compared on this machine with the commands the agent ran; `LOOM_LIKELY_USED=off` stops
-it), session summaries and outlines of
+(compared on this machine with the commands the agent ran and the files it opened;
+`LOOM_LIKELY_USED=off` stops it), session summaries and outlines of
 uncommitted diffs to the configured Loom server. With `LOOM_WORKING_TREE=send` in your
 own environment, and only then, the text of the source files you changed goes with each
 code question they affect ([code answers and your

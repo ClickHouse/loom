@@ -1708,10 +1708,11 @@ the run open for the hook to close ([one close a run](../runs.md#one-close-a-run
 
 **Memories the session likely used.** The close also names, in `memories_likely_used`, the
 memories that held a command, a flag, a variable or a path which the agent first used
-after Loom served them. A piece that you typed, or that the agent had already used, does
-not count, and neither does the note about a file that came as the agent opened it. These
-keys rank no memory: a match shows that the agent did what a memory says, not that the
-memory was the reason. `LOOM_LIKELY_USED=off` turns the comparison off.
+after Loom served them. A piece that you typed, that the task of a subagent names or that
+the agent had already used does not count, and neither does the note about a file that
+came as the agent opened it. These keys rank no memory: a match shows that the agent did
+what a memory says, not that the memory was the reason. `LOOM_LIKELY_USED=off` turns the
+comparison off.
 
 **A session that never ends.** A closed terminal or a killed host fires no SessionEnd,
 so the hook sends no `run.complete`. The server closes that run once no request has

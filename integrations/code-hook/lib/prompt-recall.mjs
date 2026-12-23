@@ -1094,13 +1094,12 @@ export function recallPayload(text, event = "UserPromptSubmit") {
   };
 }
 
-/** The search text of a subagent's recall: the prompts of the parent's Agent
- *  (or Task) calls of `agentType` that have no result yet, in the parent
- *  transcript's `objs`. The host starts a subagent after its call is written
- *  and writes the result after the start. Calls started together share the
- *  query, each redacted and cut to an equal part of the QUERY_CHARS
- *  characters the recall sends: the event does not say which call the subagent runs. "" for none. */
-export function subagentQuery(objs, agentType) {
+/** The tasks that a starting subagent of `agentType` can have: the prompts of
+ *  the parent's Agent (or Task) calls of that type that have no result yet, in
+ *  the parent transcript's `objs`. The host starts a subagent after its call is
+ *  written and writes the result after the start. More than one for calls started
+ *  together: the event does not say which of them the subagent runs. */
+export function pendingTasks(objs, agentType) {
   const pending = new Map();
   for (const obj of objs) {
     const content = obj?.message?.content;
@@ -1111,7 +1110,13 @@ export function subagentQuery(objs, agentType) {
       } else if (b?.type === "tool_result") pending.delete(b.tool_use_id);
     }
   }
+  return [...pending.values()];
+}
+
+/** The search text of a subagent's recall: its `tasks` (pendingTasks), each redacted
+ *  and cut to an equal part of the QUERY_CHARS characters the recall sends. "" for none. */
+export function subagentQuery(tasks) {
   // Redacted before the cut, so a secret the cut splits is still matched whole.
-  const each = Math.floor((QUERY_CHARS - Math.max(0, pending.size - 1)) / Math.max(1, pending.size));
-  return [...pending.values()].map((prompt) => redactHead(prompt, each).slice(0, each)).join("\n");
+  const each = Math.floor((QUERY_CHARS - Math.max(0, tasks.length - 1)) / Math.max(1, tasks.length));
+  return tasks.map((task) => redactHead(task, each).slice(0, each)).join("\n");
 }

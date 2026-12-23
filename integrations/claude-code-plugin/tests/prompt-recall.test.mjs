@@ -19,6 +19,7 @@ import {
   loadRecallKey,
   MEMORY_SECTIONS,
   neutraliseTagName,
+  pendingTasks,
   recalledDataBlock,
   replaceBadKey,
   recallBody,
@@ -2031,13 +2032,14 @@ test("subagentQuery: the pending calls of the subagent's type, sharing 2000 char
     call("a4", "Agent", "review the diff", "loom-reviewer"),
     call("a5", "Read", "not a subagent"),
   ];
-  assert.equal(subagentQuery(objs, "general-purpose"), `${"x".repeat(999)}\n${"y".repeat(999)}`);
-  assert.equal(subagentQuery(objs, "loom-reviewer"), "review the diff");
-  assert.equal(subagentQuery(objs, "Explore"), "");
-  assert.equal(subagentQuery([null, { message: { content: "text" } }], "general-purpose"), "");
+  const queryOf = (lines, type) => subagentQuery(pendingTasks(lines, type));
+  assert.equal(queryOf(objs, "general-purpose"), `${"x".repeat(999)}\n${"y".repeat(999)}`);
+  assert.equal(queryOf(objs, "loom-reviewer"), "review the diff");
+  assert.equal(queryOf(objs, "Explore"), "");
+  assert.equal(queryOf([null, { message: { content: "text" } }], "general-purpose"), "");
   // A secret the cut would split is redacted whole first.
   const secret = `ghp_${"a".repeat(36)}`;
-  const query = subagentQuery([call("a6", "Agent", `${"x".repeat(1990)} ${secret}`)], "general-purpose");
+  const query = queryOf([call("a6", "Agent", `${"x".repeat(1990)} ${secret}`)], "general-purpose");
   assert.equal(query.length, 2000);
   assert.doesNotMatch(query, /ghp_/);
 });
