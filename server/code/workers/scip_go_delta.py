@@ -135,6 +135,7 @@ from server.code.domain.index.tier_health import (
 )
 from server.core.ch import own_write_reads
 from server.core.datetimes import utc_now
+from server.core.listed_names import quoted_name
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -607,7 +608,7 @@ async def _changed_paths(
     out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_fetch_timeout_s)
     if proc.returncode != 0:
         if not await _has_commit(repo_dir, base):
-            raise BaseUnknown(f"base commit {base[:12]} not in {repo_dir}")
+            raise BaseUnknown(f"base commit {base[:12]} not in {quoted_name(str(repo_dir))}")
         raise RuntimeError(f"git diff {base[:12]}..{head[:12]} exit {proc.returncode}")
     paths: list[str] = []
     for raw in filter(None, out.split(b"\0")):

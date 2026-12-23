@@ -39,6 +39,7 @@ from server.core.ch_errors import (
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, caller_text
+from server.core.listed_names import quoted_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.sources import STATE_KEY_PREFIX
@@ -188,7 +189,7 @@ class CodeRepoBase:
         from server.core.leases import LeaseUnavailable
 
         fenced = sorted({(str(r["org"]), str(r["namespace"])) for r in rows if _is_fenced(r)})
-        names = ", ".join(f"{org}/{ns}" for org, ns in fenced)
+        names = ", ".join(quoted_scope(org, ns) for org, ns in fenced)
         if (check := write_fence.get()) is not None:
             check()  # a pass that lost its entry lease takes no fence: it writes nothing
         try:

@@ -60,6 +60,7 @@ from server.code.store.index import CodeRepo, build_row
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
 from server.core.errors import caller_text
+from server.core.listed_names import quoted_scope
 from server.workers import pass_context
 
 logger = logging.getLogger(__name__)
@@ -1700,7 +1701,9 @@ async def settle_file_rows(org: str, ns: str) -> None:
             pass
     except (FenceUnavailableError, LeaseUnavailable) as e:
         logger.warning("compiler tier: %s waits for its file-rows fence: %s", ns, e)
-        raise FileRowsHeld(f"the file-rows fence of {org}/{ns} is held: {caller_text(e)}") from e
+        raise FileRowsHeld(
+            f"the file-rows fence of {quoted_scope(org, ns)} is held: {caller_text(e)}"
+        ) from e
 
 
 async def mark_uncovered(

@@ -3668,7 +3668,7 @@ of <org>/<namespace> is held`), or when an insert the fence admitted fails as a 
 may not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
 dropped connection, the client giving up on one after its reconnect, or a proxy's own
 status counts only while ClickHouse does not answer a probe), or on a server state that
-clears by itself (it logs `code_files: the file-row insert of <org>/<namespace> is held`).
+clears by itself (it logs `code_files: the file-row insert of '<org>/<namespace>' is held`).
 The round writes nothing more (the rows of an insert ClickHouse did not answer may still
 land), and a bootstrap slice keeps its cursor and indexes the slice again. ClickHouse
 refusing the rows fails the files.

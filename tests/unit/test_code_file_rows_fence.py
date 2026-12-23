@@ -313,7 +313,7 @@ async def test_an_admitted_file_row_insert_that_a_later_one_may_land_is_held(
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     if held:
         assert "o/n" in str(raised.value) and raised.value.__cause__ is error
-        assert "the file-row insert of o/n is held" in caplog.text
+        assert "the file-row insert of 'o/n' is held" in caplog.text
     else:
         assert raised.value is error
 
@@ -417,7 +417,7 @@ async def test_a_file_row_insert_that_cannot_take_its_fence_is_held(
     with pytest.raises(store_base.FileRowsHeld):
         await CodeRepo(client).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     assert client.inserts == []
-    assert "the file-rows fence of o/n is held" in caplog.text
+    assert "the file-rows fence of 'o/n' is held" in caplog.text
 
 
 def test_the_ingest_pass_holds_an_entry_whose_file_rows_fence_is_held(
@@ -729,7 +729,7 @@ async def test_a_move_that_cannot_take_the_fence_is_held_with_its_watermark_unmo
 
     repo = _Moves(held=refusal)
     monkeypatch.setattr(store_base, "file_rows_fence", repo.fence)
-    with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of o/n is held"):
+    with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of 'o/n' is held"):
         await scip_delta.move_watermark(repo, "o", "n", "python", "c" * 40)  # type: ignore[arg-type]
     assert repo.calls == []
     assert "n waits for its file-rows fence" in caplog.text

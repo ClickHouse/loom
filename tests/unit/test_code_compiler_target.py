@@ -348,7 +348,7 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
     cfg = repo_config(org="org", namespace="n")
     before = ["stamp"] if fence_first else ["stamp", "target"]
     if held:
-        with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of org/n"):
+        with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of 'org/n'"):
             await w._run_repo(repo, cfg, getattr(w, result)())
         assert steps == before
         return

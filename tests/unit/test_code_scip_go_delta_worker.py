@@ -3855,7 +3855,7 @@ async def test_a_pass_settles_the_file_rows_fence_and_ties_the_rows_before_the_w
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
     result = w.CodeScipGoDeltaResult()
     if held:
-        with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of org/code-go"):
+        with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of 'org/code-go'"):
             await w._run_repo(repo, _Cfg(git_branch=""), result)
         assert state[w.WATERMARK] == _B and repo.writes == [] and calls == []
     else:
