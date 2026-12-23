@@ -298,15 +298,25 @@ A raw chunk or a session digest that holds the deleted text is left out the same
 ones it left out: a chunk in `forgotten_chunks` as `session_id:chunk_index`, a digest
 in `forgotten_digests` as its `session_id`. The import prints the file of each, as it
 does for a concept, and counts them on its evidence line, apart from the skipped and
-the failed. It fails no run:
+the failed. An item left out fails no run:
 
 ```text
   skipped evidence/sess-a/00000.md: refused by a previous deletion
   evidence: 1/2 raw chunks (1 links), 0/0 session digests re-embedded by the server, 1 refused by a previous deletion
 ```
 
+The id names a session and an index, not a file. Where two files of the bundle hold one
+id and the target left out the chunk of one, the line names both:
+`skipped one of <file>, <file>: refused by a previous deletion`.
+
 A chunk left out gets no vector, no row and no link. Each run sends it again, until
 the file the import names leaves the bundle or `--no-evidence` leaves the evidence out.
+
+The target finds the refused items of a call with a few reads for each one, so a call
+answers more slowly the more of its items are refused, and one where many are can pass
+the import's request timeout of 60 seconds: the import then counts every item of that
+call as failed and exits 1. Take the files that hold the deleted text out of the source
+(a call that answers names them), which also ends the cost.
 
 ### Links that left the bundle
 

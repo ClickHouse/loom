@@ -655,12 +655,15 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
         assert "FAILED" not in again and "import_evidence batch" not in again
         assert served()["sess-keep"] == (quotes["keep"], ["keep"])
 
-    # The call itself: the chunk that quotes the deleted text is named, the other written.
-    target = {"namespace": ns, "agent": "follow", "chunks": chunks}
+    # The call itself: the chunk and the digest that quote the deleted text are named,
+    # each in its field, and the other chunk is written.
+    digest = {"session_id": "sess-deleted", "summary_text": quotes["deleted"]}
+    target = {**who, "chunks": chunks, "digests": [digest]}
     answer = _op(url, writer, DST_ORG, "memory.import_evidence", target)
-    counts = ("chunks_written", "links_written", "skipped")
-    assert [answer[count] for count in counts] == [1, 1, 1]
-    assert (answer["forgotten_chunks"], answer["forgotten_digests"]) == (["sess-deleted:0"], [])
+    counts = ("chunks_written", "links_written", "digests_written", "skipped")
+    assert [answer[count] for count in counts] == [1, 1, 0, 2]
+    named = (answer["forgotten_chunks"], answer["forgotten_digests"])
+    assert named == (["sess-deleted:0"], ["sess-deleted"])
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

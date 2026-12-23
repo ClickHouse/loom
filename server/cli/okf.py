@@ -1078,7 +1078,8 @@ async def _import_evidence(
     """memory.import_evidence in batches; the server re-embeds. Of the `skipped`,
     `forgotten` counts the chunks and digests the target left out for a text deleted
     there: a decision of the target, not a failure. Each is printed with its file, as a
-    concept the target refuses for a deleted text is."""
+    concept the target refuses for a deleted text is; where the target left out fewer
+    items than the files that hold their id, the line names those files."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
@@ -1123,9 +1124,14 @@ async def _import_evidence(
         "user_id": args.user_id or SENTINEL,
         "source_trace": "okf-import",
     }
-    # The bundle file of each item, by the id the target names it with.
-    chunk_files = {f"{c.session_id}:{c.chunk_index}": c.file or c.path for c in chunks}
-    digest_files = {d.session_id: d.file or d.path for d in digests}
+    # The bundle files of each item, by the id the target names it with: the id names a
+    # session, and for a chunk an index, so two files can hold one.
+    chunk_files: dict[str, list[str]] = {}
+    digest_files: dict[str, list[str]] = {}
+    for c in chunks:
+        chunk_files.setdefault(f"{c.session_id}:{c.chunk_index}", []).append(c.file)
+    for d in digests:
+        digest_files.setdefault(d.session_id, []).append(d.file)
     batches: list[dict[str, Any]] = []
     for group in _session_batches(chunks):
         batches.append({**payload_base, "chunks": [_chunk(c) for c in group]})
@@ -1146,9 +1152,14 @@ async def _import_evidence(
             ("forgotten_chunks", chunk_files),
             ("forgotten_digests", digest_files),
         ):
-            for item in res.get(named) or []:
-                totals["forgotten"] += 1
-                print(f"  skipped {files.get(item, item)}: refused by a previous deletion")
+            for item, times in Counter(res.get(named) or []).items():
+                totals["forgotten"] += times
+                held = files.get(item) or [item]
+                # The answer names an id, not a file: one line a file when every file
+                # that holds the id is left out, else one a left-out item naming them all.
+                names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
+                for name in names:
+                    print(f"  skipped {name}: refused by a previous deletion")
     return totals
 
 

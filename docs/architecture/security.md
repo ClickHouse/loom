@@ -3657,13 +3657,14 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   `memory.import_evidence` applies the same rule to each session's text rebuilt from its
   imported chunks: the chunks in `chunk_index` order, each one's overlap with the chunk
   before it dropped (a repeat of at least 50 characters; chunks with no overlap are
-  joined whole), and a gap in `chunk_index` starts a new text. The text is rebuilt from
+  joined whole), and a gap in `chunk_index` starts a new text. The hold is read over
   every chunk of the call that has content and a session id, before the call drops a
   chunk for a blacklist pattern or leaves one out for a text a previous deletion
-  refuses, so the chunk beside a dropped one is still held for the key they share.
-  After a drop the text is rebuilt again from the chunks that are left, and a chunk
-  held in either text is written without a vector: a dropped chunk that shared its
-  index with another text leaves one text where the session had two.
+  refuses, and again over the chunks that are left after each of those two steps that
+  drops one. A chunk held in any of these reads is written without a vector: a chunk the
+  first read joins with a dropped one keeps the hold for the key they share, and a
+  dropped chunk that shared its index with another text leaves one text where the
+  session had two.
   Imported chunks have no
   minimum length, so a key can run through a whole chunk; every chunk a key in the
   rebuilt text touches is held, and a private-key block with no closing line holds every
@@ -3671,7 +3672,10 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   index, which leaves no single text to rebuild, so each chunk of such a session is held
   when its own text reads as high, or when it and a chunk at the next index that
   it overlaps (a repeat of at least 50 characters) make a text where a key touches it;
-  two chunks with no overlap are not joined. The check reads one call's chunks only (at
+  two chunks with no overlap are not joined. Each read takes such a session this way, so
+  a key cut between two of its chunks that do not overlap is held only by a read after a
+  drop has left one text at every index and both chunks in the call. The check reads one
+  call's chunks only (at
   most 256), so a key cut at the boundary between the last chunk of one call and the
   first chunk of the next reads as high in neither, and both chunks are
   embedded. `loom import` sends each session's chunks whole in one call, so only a

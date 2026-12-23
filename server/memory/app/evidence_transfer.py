@@ -385,7 +385,7 @@ async def _held_by_either(
     no overlap is not joined. The read after the drop alone misses a key the dropped
     chunk shared with its neighbour: the gap it leaves ends the rebuilt text."""
     again = await _read_hold([c for c, _ in chunks])
-    return [(c, held or now) for (c, held), now in zip(chunks, again, strict=True)]
+    return [(c, held or held_after) for (c, held), held_after in zip(chunks, again, strict=True)]
 
 
 async def _chunks_with_hold(
@@ -529,9 +529,7 @@ async def handle_memory_import_evidence(
             )
             for d in digests
         ]
-        # A digest whose summary or key facts hold a text a previous deletion refuses is
-        # left out as a chunk is, before the embedding: one with complete source proof
-        # reaches the insert's check, which refuses the whole call for it.
+        # Left out here: the insert's check refuses the whole call for a proven digest.
         drows = await _without_forgotten(
             input,
             "digests",

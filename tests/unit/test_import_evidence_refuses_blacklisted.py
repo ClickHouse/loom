@@ -384,6 +384,24 @@ async def test_a_chunk_beside_a_refused_one_keeps_the_hold_for_a_key_they_share(
 
 
 @pytest.mark.deleted_value_check
+async def test_a_chunk_between_two_refused_ones_keeps_the_hold_for_a_key_it_shares(
+    target: tuple[_Target, _Embedder],
+) -> None:
+    """Fails when two refused chunks of a session, left out in one step, take with them
+    the hold of the chunk between them: it ends with the head of a key whose tail the
+    chunk after it holds, and read without that chunk it is plain."""
+    ch, embedder = target
+    head = "the staging account uses " + AWS_KEY_ID[:10]
+    tail = AWS_KEY_ID[10:] + f" for uploads. {DELETED}"
+    chunks = [_chunk("s1", 0, QUOTED), _chunk("s1", 1, head), _chunk("s1", 2, tail)]
+    out = await _import(chunks=chunks)
+    assert (out.chunks_written, out.skipped, out.forgotten_chunks) == (1, 2, ["s1:0", "s1:2"])
+    assert embedder.seen == [] and out.embedding_dim == 0
+    written = ch.inserts["loom.memory_chunks"]
+    assert [(r["content"], r["embedding"], r["embedding_dim"]) for r in written] == [(head, [], 0)]
+
+
+@pytest.mark.deleted_value_check
 async def test_a_chunk_beside_a_blacklisted_one_keeps_the_hold_for_a_key_they_share(
     wired: tuple[_CH, list[str]], target: tuple[_Target, _Embedder]
 ) -> None:

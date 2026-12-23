@@ -2103,6 +2103,54 @@ def test_a_refused_chunk_is_printed_with_the_file_the_bundle_holds(
     assert not any("evidence/s1/" in line for line in lines)
 
 
+@pytest.mark.parametrize(
+    ("quotes", "named", "written", "counted"),
+    [
+        pytest.param(
+            False,
+            ["one of evidence/s1/00000.md, evidence/s1/copy.md"],
+            [("s1", 0), ("s2", 0)],
+            "2/3 raw chunks (0 links), 0/1 session digests re-embedded by the server, 2",
+            id="one of the two refused",
+        ),
+        pytest.param(
+            True,
+            ["evidence/s1/00000.md", "evidence/s1/copy.md"],
+            [("s2", 0)],
+            "1/3 raw chunks (0 links), 0/1 session digests re-embedded by the server, 3",
+            id="both refused",
+        ),
+    ],
+)
+def test_a_refused_chunk_at_an_index_two_files_hold_is_printed_with_no_file_the_target_wrote(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    capsys: pytest.CaptureFixture[str],
+    quotes: bool,
+    named: list[str],
+    written: list[tuple[str, int]],
+    counted: str,
+) -> None:
+    """Fails when two files of the bundle hold one session and index and the import
+    prints one of them alone as skipped where the target left out one chunk and wrote
+    the other (the answer names the index, not the file), prints fewer or more lines
+    than the target left out, or does not print each file where it left out both."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    refused = (root / "evidence/s1/00000.md").read_text()
+    plain = okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content="Another text.")
+    (root / "evidence/s1/copy.md").write_text(refused if quotes else okf_ev.chunk_to_file(plain))
+    capsys.readouterr()
+    assert _run(root) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("  skipped ")] == [
+        _SKIPPED_A,
+        *(f"  skipped {name}: refused by a previous deletion" for name in named),
+        "  skipped digests/s1.md: refused by a previous deletion",
+    ]
+    assert loom.evidence_written == written
+    assert f"  evidence: {counted} refused by a previous deletion" in lines
+
+
 def test_the_evidence_line_names_a_refused_item_once() -> None:
     """Fails when an item the target left out for a deleted text is counted twice on the
     evidence line: the target counts it among its `skipped` and names it apart."""
