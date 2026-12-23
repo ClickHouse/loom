@@ -1432,8 +1432,11 @@ An operator entry may set the list itself, which its maintainers can then not ch
 
 The entry's value is narrowed at once on the process that reads it, and stored once per
 configuration change, at the first registry read: one process at a time, only when
-`LOOM_CONFIG_GENERATION` is newer than the generation stored, and audited with the actor
-`config:code_repos`. An equal generation with another value stores only what both values
+`LOOM_CONFIG_GENERATION` is newer than the generation stored, audited with the actor
+`config:code_repos`, and journalled with that generation, so a restore that lacks the
+change reports it as re-applied from configuration
+([widening changes after a restore](../../operations/backup-and-recovery.md#widening-changes-after-a-restore)).
+An equal generation with another value stores only what both values
 allow, and the `code_audience_config_unversioned` health problem, the
 `code_audience_config` readiness check and `loom doctor` say so: raise the generation
 with every change ([upgrades](../../operations/upgrades.md#repository-audience-grants)),

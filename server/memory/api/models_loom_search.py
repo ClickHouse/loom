@@ -81,6 +81,7 @@ from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain import cards
 from server.live.domain.model import LegResult, ProbeState
+from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_search import (
     SEARCH_BODY_BUDGET_MAX,
     SEARCH_BODY_BUDGET_MIN,
@@ -666,7 +667,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(AudienceEcho):
+class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
@@ -678,6 +679,8 @@ class SearchOutput(AudienceEcho):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # The same for `memory.private_results`.
+    _private_hits: list[Any] = PrivateAttr(default_factory=list)
     # The live legs of the `live` section, as served: its read receipts. Private, never on
     # the wire.
     _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
@@ -743,7 +746,8 @@ class SearchOutput(AudienceEcho):
     set_changed: bool | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
-    # (unless every hit is flagged).
+    # (unless every hit is flagged). Its `private_results` are the caller's own private
+    # notes about the namespace, as `memory.search` answers them.
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # The `knowledge.search` result plus the scoped repository's documents, less the hits
     # under the similarity floor (`min_similarity`), which keeps a literal match and, under

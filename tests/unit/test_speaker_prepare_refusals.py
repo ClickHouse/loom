@@ -1,17 +1,17 @@
 """A speaker erasure's confirmation refuses in a fixed order and erases nothing when it
 does: a namespace at its keep-out cap, a hash that is not the record's, a mirror the
 preview did not list, a passage of the person changed or moved since the preview, and a
-fleet in which a replica cannot yet read the scope's namespaces past the listed documents
-by every stored version, which every request waits for. A passage the source removed
-refuses nothing once the fleet can, whether a copy still holds it or none does, and an
-entry holds the person's upstream ids only once every replica reads them.
+fleet in which a replica cannot yet read the versions below the heads of the scope's
+namespaces, which every request waits for. A passage the source removed refuses nothing
+once the fleet can, whether a copy still holds it or none does, and an entry holds the
+person's upstream ids only once every replica reads them.
 
 A defect these fail on: a refusal answered after a write, a closed fleet gate that lets a
 request through or writes an upstream id hash, a request accepted while a replica behind
-would read a scope namespace or an included mirror by its heads alone, a scope stored
-without the key such a replica refuses, or with the mirror key and no mirror included, a
-moved passage erased without a new preview, a removed one refused, and a gate number that
-no longer names its migration.
+would judge a decision, or read a scope namespace or an included mirror, by the heads
+alone, a scope stored without the key such a replica refuses, or with the mirror key and
+no mirror included, a moved passage erased without a new preview, a removed one refused,
+and a gate number that no longer names its migration.
 """
 
 from __future__ import annotations
@@ -149,10 +149,10 @@ def _removed(world: World) -> None:
 
 @pytest.mark.parametrize("case", ["email", "upstream_id", "include", "leave", "removed_passage"])
 async def test_the_fleet_gate_closed_answers_503_for_every_request(world: World, case: str) -> None:
-    """A fleet at the release before reads a scope namespace past the listed documents by
-    its heads alone and parses no scope stored with `scope_versions`, so a request by email
-    alone with every passage in place waits as one naming an upstream id, a mirror line or
-    a removed passage does."""
+    """A fleet at the release before judges a decision against the head alone, reads a
+    scope namespace past the listed documents by its heads, and parses no scope stored
+    with `scope_versions`, so a request by email alone with every passage in place waits
+    as one naming an upstream id, a mirror line or a removed passage does."""
     _previewed(world)
     world.fleet_runs = SCOPE_VERSIONS_MIGRATION - 1
     if case == "removed_passage":
@@ -175,10 +175,10 @@ async def test_the_fleet_gate_closed_answers_503_for_every_request(world: World,
 async def test_a_stored_scope_holds_the_keys_a_replica_behind_refuses(
     world: World, choice: str | None
 ) -> None:
-    """A fleet that reads a mirror by every version but a scope namespace by its heads
-    alone refuses every request; once every replica reads the scope by every stored
-    version, every scope holds `scope_versions`, and one that includes a mirror
-    `mirror_versions` too, keys a replica behind refuses."""
+    """A fleet that reads a mirror by every version but judges a decision against the head
+    alone refuses every request; once every replica reads the versions below the heads,
+    every scope holds `scope_versions`, and one that includes a mirror `mirror_versions`
+    too, keys a replica behind refuses."""
     _previewed(world)
     world.fleet_runs = MIRROR_VERSIONS_MIGRATION
     body = _body(world, mirrors={MIRROR: choice} if choice else None)

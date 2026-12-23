@@ -1645,106 +1645,133 @@ export async function searchKnowledgeLive(
   return { ...found, live: found.live ?? null };
 }
 
-/** A namespace's document vector search method. */
-export type VectorSearchMethod = "brute_force" | "hnsw";
+/** A vector search method: a full-precision scan, a scan of compressed codes rescored at
+ *  full precision, a graph index, or clusters of the compressed copy. */
+export type VectorSearchMethod = "exact" | "codes_first" | "hnsw" | "ivf";
+/** What a set may ask for besides a method: `brute_force`, the class's scan, and
+ *  `default`, which clears the scope's override so it follows the class default. */
+export type VectorSearchRequest = VectorSearchMethod | "brute_force" | "default";
+/** The kinds of vectors a namespace holds, each with its own default method. */
+export type VectorClass = "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
 
-/** The clusters of a namespace whose method row says `ivf`, read through its coded copy. */
-export interface VectorIvfStatus {
-  /** The serving centroid generation; 0 while the copy is read as one cluster. */
-  generation: number;
-  /** The serving generation's clusters; null at generation 0. */
-  clusters: number | null;
-  /** Why there are fewer clusters than the rows ask for: `router` (the router's cap) or
-   *  `sample_memory` (the training sample's memory); "" when nothing capped them. */
-  clusters_capped_by: string;
-  /** Clusters a search probes besides the fresh tier, and the codes it rescores as a
-   *  multiple of its candidates. */
-  probes: number;
-  codes_multiplier: number;
-  /** Rows in the fresh tier, which every search reads: the last hourly count taken since
-   *  the generation was served, or the count at its serve before the first one. */
-  fresh_rows: number;
-  /** Whether upkeep of the clusters is under way or due: a split not finished, a cluster
-   *  past twice the target rows at the last count, a cluster a purge took rows from not
-   *  re-centred yet, or a generation older than the serving one not deleted yet. */
-  recentre_due?: boolean;
-  /** recall@10 of the clusters against the exact scan of the copy, counting ties and
-   *  strictly by key, from the check of the serving generation or of a build under way
-   *  or failed; null before one, and while a ready build serves no generation. */
-  checked_recall: number | null;
-  checked_recall_strict: number | null;
-  /** `clustering`, `verifying`, `ready`, `failed`, `queued`, or "" before the build begins. */
-  phase: string;
-  /** One sentence on why the copy is read as one cluster, why the build failed or what it
-   *  waits for; "" otherwise. */
-  detail: string;
+/** A fact of a scope's state worth reading, in one sentence. */
+export interface VectorScopeWarning {
+  code: string;
+  text: string;
 }
 
-/** What `knowledge.vector_search_status` answers: the method chosen, the state of the
- *  index, and what an index of the namespace costs. */
-export interface VectorSearchStatus {
-  /** What was chosen; `brute_force` for a namespace that never set it. */
-  method: VectorSearchMethod;
-  /** `off` (no index), `building` (a queued or held build among them), `ready` or
-   *  `failed`. */
-  state: string;
-  /** Whether a search that sets only its query uses the index now. */
-  serving: boolean;
-  /** The word for why such a search does not use the index (`building`, `merging`,
-   *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
-   *  `recall_check_failed`, `queued`, `held`, `disabled`); "" when it does. The control
-   *  shows `detail`, the sentence for it. */
+/** The clusters of a scope configured or serving `ivf`. */
+export interface VectorIvfStatus {
+  clusters_capped_by: string;
+  probes: number;
+  codes_multiplier: number;
+  checked_recall_strict?: number | null;
+  band: number;
+  band_held_by: string;
+}
+
+/** One scope's method and state: `""` is the whole namespace. A viewer reads its sizes
+ *  on the documents whole-namespace scope only, and each agent scope as `agent#<n>`. */
+export interface VectorScopeStatus {
+  scope: string;
+  label?: string;
+  /** The method set (or the class default), and the one searches read now. */
+  configured: VectorSearchMethod;
+  serving: VectorSearchMethod;
+  /** `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`,
+   *  `clustering`, `warming` or `below_minimum`. */
+  phase: string;
+  source: "default" | "override" | "upgrade";
+  /** Why `serving` is not `configured`, as a word, and as the sentence the control shows. */
   reason?: string;
-  /** One sentence on why such a search does not use the index; "" when it does. */
   detail?: string;
-  /** The embedding model and the vector width, in dimensions, the build is of, or would be. */
-  embedding_model?: string;
-  embedding_dim?: number;
-  /** The namespace's live chunks, and the rows the index holds. */
-  chunks_live: number;
-  chunks_indexed?: number;
+  /** Whole percent of the build or the copy; null where nothing is under way. */
+  progress?: number | null;
+  /** recall@10 the build checked on the scope's own vectors; null before a check. */
+  recall?: number | null;
+  clusters?: number | null;
+  generation?: number | null;
+  fresh_rows?: number | null;
+  recentre_due?: boolean;
+  rows?: number | null;
+  indexed_rows?: number | null;
   /** The share, 0 to 1, of the index's rows whose chunk is no longer live. */
-  dead_share?: number;
-  /** The parts the index is stored in. */
-  parts?: number;
-  /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
-   *  null before a build checked it. */
-  checked_recall?: number | null;
-  /** When the build was first ready; null before that. */
-  built_at?: string | null;
-  /** When the index build last verified the index; null unless the state is `ready`. */
-  verified_at?: string | null;
-  /** The index's bytes on disk, and the bytes its graphs take loaded in ClickHouse's
-   *  vector index cache. */
-  index_bytes?: number;
-  memory_bytes?: number;
-  /** How `memory_bytes` was counted: `observed` (the cache's growth when the build loaded
-   *  the graphs) or `block_capacity` (the allocator's block model of their parts). A
-   *  server one release behind answers neither. */
-  memory_counted_by?: "observed" | "block_capacity";
+  dead_share?: number | null;
+  parts?: number | null;
+  partitions?: number | null;
+  /** Bytes the index takes loaded in ClickHouse memory, and how they were counted. */
+  memory_bytes?: number | null;
+  memory_counted_by?: "observed" | "block_capacity" | null;
+  storage_bytes?: number | null;
   /** The setting that queues or holds the build; "" when none does. */
   budget_limit?: string;
-  /** What an index of the namespace's live chunks would take. */
-  estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
-  /** The benchmark row nearest the namespace's size at the deployment's vector width, for
-   *  the default search on synthetic vectors; null when the benchmark has none. */
-  reference?: {
-    chunks: number;
-    recall_hnsw: number;
-    recall_brute_force: number;
-    p95_hnsw_ms: number;
-    p95_brute_force_ms: number;
-  } | null;
-  /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
-  eligible: boolean;
-  refusal?: string;
-  /** For a namespace whose method row says `ivf`: its clusters; null otherwise, and absent
-   *  from a server one release behind. */
+  built_at?: string | null;
+  verified_at?: string | null;
   ivf?: VectorIvfStatus | null;
-  /** The namespace's coded copy of its vectors, which searches rescore from once it is
-   *  ready; null for a namespace with no documents and no copy, absent from a server one
-   *  release behind. */
+  /** The sentence each method is refused with now; an admin's only. */
+  refused?: Partial<Record<VectorSearchMethod, string>>;
+  warnings?: VectorScopeWarning[];
+}
+
+/** One vector class of the namespace: its default, the vector its search embeds, its
+ *  coded copy, and its scopes where the namespace holds its vectors or a state of them. */
+export interface VectorClassStatus {
+  vector_class: VectorClass;
+  default: VectorSearchMethod;
+  exact_tables: string[];
+  embedding_model: string;
+  embedding_dim: number;
+  /** The class's coded copy of its vectors; null where there is none to fill. */
   vector_copy?: VectorCopyStatus | null;
+  scopes: VectorScopeStatus[];
+}
+
+/** What `knowledge.vector_search_status` answers: every class with its default and its
+ *  scopes, whether the caller may change the class defaults (a platform admin, in
+ *  Deployment settings), and the org's use of the memory budget for a namespace admin. */
+export interface VectorSearchStatus {
+  classes: VectorClassStatus[];
+  can_change_defaults: boolean;
+  org_budget?: { memory_share: number | null; parts_share: number | null } | null;
+}
+
+/** One warning of a dry run, with the setting that bounds it. */
+export interface VectorDryRunWarning {
+  code: string;
+  setting?: string | null;
+  text: string;
+}
+
+/** What a set would cost, as its dry run states it. */
+export interface VectorDryRun {
+  method: VectorSearchMethod;
+  partitions: number;
+  parts: number;
+  table_parts: number;
+  part_budget: number;
+  memory_bytes: number;
+  storage_bytes: number;
+  build_seconds: number;
+  rebuild_seconds: number;
+  cold_load_seconds: number;
+  dead_row_rebuild_seconds?: number | null;
+  p95_ms?: number | null;
+  cpu_ms_per_search?: number | null;
+  org_share?: number | null;
+  deployment_share?: number | null;
+  clusters?: number | null;
+  warnings: VectorDryRunWarning[];
+}
+
+/** What `knowledge.vector_search_set` answers: the status after the call (of the class
+ *  set alone on a dry run), the dry run's figures, and whether anything changed. */
+export interface VectorSearchSetAnswer extends VectorSearchStatus {
+  /** Answered by every call; absent only from an older server, which states no costs. */
+  dry_run?: VectorDryRun;
+  changed: boolean;
+  applied?: { field: string; requested: string; served: string }[];
+  /** The fields of the call the server did not apply. */
+  ignored_args?: string[];
 }
 
 /** The back-fill of a namespace's coded copy of its document vectors. */
@@ -1764,32 +1791,43 @@ export interface VectorCopyStatus {
   reason?: string;
 }
 
-/** A namespace's document vector search method and the status of its index
+/** A namespace's vector search methods per class and scope
  *  (`knowledge.vector_search_status`). */
 export async function vectorSearchStatus(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},
 ): Promise<VectorSearchStatus> {
-  return post<VectorSearchStatus>(
+  const out = await post<VectorSearchStatus>(
     "/v1/knowledge.vector_search_status",
     { org: id.org, namespace: id.namespace },
     opts.signal,
   );
+  // An older server answers without the class blocks: read as no class to choose for.
+  return { ...out, classes: out.classes ?? [] };
 }
 
-/** Set a namespace's document vector search method (`knowledge.vector_search_set`); the
- *  answer is the status after the call. A dry run changes nothing. */
+/** Set the method of one class and scope (`knowledge.vector_search_set`); the documents
+ *  whole namespace unless `vectorClass` or `scope` say otherwise, which the body names
+ *  only away from those defaults. A dry run changes nothing and states what the change
+ *  would cost; the answer is the status after the call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
-  method: VectorSearchMethod,
-  dryRun = false,
-): Promise<VectorSearchStatus> {
-  return post<VectorSearchStatus>("/v1/knowledge.vector_search_set", {
+  method: VectorSearchRequest,
+  {
+    dryRun = false,
+    vectorClass = "documents",
+    scope = "",
+  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string } = {},
+): Promise<VectorSearchSetAnswer> {
+  const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
     org: id.org,
     namespace: id.namespace,
     method,
+    ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
+    ...(scope ? { scope } : {}),
     dry_run: dryRun,
   });
+  return { ...out, classes: out.classes ?? [] };
 }
 
 /** One format `knowledge.formats` lists: the names that select it, and whether a

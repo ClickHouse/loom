@@ -113,7 +113,7 @@ from server.knowledge.domain.discussion import (
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.sources import TURN_LEASE_TTL_S
 from server.memory.app import speaker_decisions
-from server.memory.domain.lineage import MemoryKey, pr_citation
+from server.memory.domain.lineage import LineageEdge, MemoryKey, pr_citation
 from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import KEEP_OUT_MAX_SETTING, settings
@@ -501,8 +501,9 @@ async def prepare(
     person the preview showed in a selected document may have changed (`_narrowed`). Each
     namespace's record is read once, and its selected documents loaded, before those
     checks answer in that order. Last, every request waits for every replica to run
-    SCOPE_VERSIONS_MIGRATION: a build before it reads the scope's namespaces past the
-    listed documents by their heads alone, and parses no scope stored with
+    SCOPE_VERSIONS_MIGRATION: a build before it judges a decision against the head alone,
+    not the version below it the decision was mined from, reads the scope's namespaces
+    past the listed documents by their heads alone, and parses no scope stored with
     `scope_versions`. It implies MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION,
     whose builds read a mirror by every version, the upstream ids and the mirror lines,
     and accept a passage its source removed since the preview.
@@ -1104,7 +1105,7 @@ async def _found_for_page(
     person's turns, labels and words at each loaded head, and by their turns in the map of
     each version below it (or of every version of a document in `headless`, which has
     none) that a decision cites (`_turns_below`), whether or not the head still holds
-    them."""
+    them. One edge read for the page."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
     turn_ids: dict[tuple[str, int], frozenset[int]] = {}
@@ -1117,7 +1118,8 @@ async def _found_for_page(
         _matched(runs, labels, turn_ids, d, p.m)
     heads: dict[str, int | None] = {u: d.row.revision for u, d in loaded.items()}
     heads.update(dict.fromkeys(headless))
-    for at, mine in (await _turns_below(run, ns, sel, heads)).items():
+    edges = await speaker_decisions.served_edges(run.org, ns, list(heads))
+    for at, mine in (await _turns_below(run, ns, sel, heads, edges)).items():
         turn_ids[at] = mine
         runs.setdefault(at[0], set())
     if not runs:
@@ -1130,6 +1132,7 @@ async def _found_for_page(
         person_turn_ids=turn_ids,
         needles=run.person.needles,
         include_naming=run.scope.include_naming_decisions,
+        edges=edges,
     )
 
 
@@ -1148,20 +1151,24 @@ def _matched(
 
 
 async def _turns_below(
-    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], heads: Mapping[str, int | None]
+    run: SpeakerRun,
+    ns: str,
+    sel: Mapping[str, tuple[str, ...]],
+    heads: Mapping[str, int | None],
+    edges: Sequence[LineageEdge],
 ) -> dict[tuple[str, int], frozenset[int]]:
     """(address, revision) -> the person's turns in the stored map of each revision below
     the head of `heads` (address -> its head's revision; None for an address with no head,
-    every revision of which is below) that a served decision edge cites. Matched as
-    `plan_document` matches a head, but by every name matched unless the request narrows
-    the document, since a revision below may spell the person otherwise than the head the
-    preview read; and a document found past the preview whose map there names them by a
-    name alone has none, since another person may share it. The text is not read: a quote
-    names the turn it was said in. Read before `speaker.purge_versions` takes those
+    every revision of which is below) that one of `edges` (the served edges of `heads`)
+    cites. A revision below may label the person otherwise than the head the preview read,
+    and another person by a name the request gives, so a turn there is theirs under a label
+    the selection keeps or, unless the request narrows the document, tied to their email,
+    upstream id or Slack id: never by a name alone the preview did not show, and in a
+    document found past the preview never by a name alone at all. The text is not read: a
+    quote names the turn it was said in. Read before `speaker.purge_versions` takes those
     versions, PAGE maps at a time."""
     pairs: list[tuple[str, int]] = []
-    cited = await speaker_decisions.cited_revisions(run.org, ns, sorted(heads))
-    for uri, revs in sorted(cited.items()):
+    for uri, revs in sorted(speaker_decisions.cited_revisions(edges).items()):
         head = heads[uri]
         pairs += [(uri, rev) for rev in sorted(revs) if head is None or rev < head]
     edits = run.scope.selection.get(ns, {})
@@ -1169,10 +1176,15 @@ async def _turns_below(
     for start in range(0, len(pairs), PAGE):
         maps = await speaker_documents.turn_maps(run.org, ns, pairs[start : start + PAGE])
         for (uri, rev), turn_map in maps.items():
-            selected = frozenset(edits[uri]) if uri in edits else None
-            m = match_turn_map(run.person, turn_map, "", selected=selected)
-            if m.turn_ids and not (uri not in sel and m.basis == "name_only"):
-                out[(uri, rev)] = frozenset(m.turn_ids)
+            kept, keyed = frozenset(sel.get(uri, ())), uri not in edits
+            mine = frozenset(
+                t.turn_id
+                for t, basis in sm.turn_bases(run.person, turn_map)
+                if run.person.selection_key(t.speaker) in kept
+                or (keyed and basis in sm.STRONG_BASES)
+            )
+            if mine:
+                out[(uri, rev)] = mine
     return out
 
 
@@ -2622,21 +2634,10 @@ async def _erase_released(
                 left.add(uri)
                 continue
             if m.turn_ids or m.participants or retitle_at is not None:
-                keys = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
-                r = await speaker_documents.rewrite_document(
-                    org,
-                    namespace,
-                    d,
-                    m,
-                    retitle_at,
-                    erasure_id=erasure_id,
-                    actor=speaker_text.SPEAKER_ERASURE_ACTOR,
+                keys = await _release_rewrite(
+                    org, namespace, uri, se, d, m, retitle_at, erasure_id=erasure_id, mirror=mirror
                 )
-                if r.conflict:
-                    r, keys = await _release_again(
-                        org, namespace, uri, se, erasure_id, mirror=mirror
-                    )
-                if r.conflict or r.leaked:
+                if keys is None:
                     left.add(uri)
                     continue
                 # The turns the written head left out: one back after it is residue.
@@ -2756,6 +2757,39 @@ async def _release_headless(
     )
     residue = await speaker_documents.erased_residue(org, namespace, uris)
     return set(uris) if res.left or any(residue.values()) else set()
+
+
+async def _release_rewrite(
+    org: str,
+    namespace: str,
+    uri: str,
+    se: SuppressionEntry,
+    d: LoadedDoc,
+    m: DocMatch,
+    retitle_at: datetime | None,
+    *,
+    erasure_id: str,
+    mirror: bool,
+) -> frozenset[str] | None:
+    """The release's rewrite of the live head `d` as `_release_plan` judged it (`m`,
+    `retitle_at`), and once more over the head written since its load on a conflict
+    (`_release_again`): the keys of the turns the written head left out, or None when it
+    conflicted twice or leaked."""
+    keys = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
+    r = await speaker_documents.rewrite_document(
+        org,
+        namespace,
+        d,
+        m,
+        retitle_at,
+        erasure_id=erasure_id,
+        actor=speaker_text.SPEAKER_ERASURE_ACTOR,
+    )
+    if r.conflict:
+        r, keys = await _release_again(org, namespace, uri, se, erasure_id, mirror=mirror)
+    if r.conflict or r.leaked:
+        return None
+    return keys
 
 
 async def _release_again(

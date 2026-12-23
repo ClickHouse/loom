@@ -199,8 +199,8 @@ _CALLERS = {
     "server/memory/store/pg_publish.py": "the policy generations a commit holds, which it "
     "rechecks; a writer's wait reads its own deliveries and sends nothing",
     "server/memory/store/private_notes.py": "the heads a private save and a move are judged on: "
-    "a refusal before the commit, or the write, which commits; a move sent again is answered "
-    "from them and sends nothing",
+    "a refusal before the commit, or the write, which commits; a move sent again and a get of "
+    "a note are answered from them and send nothing",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
     "served version and hash, never content, and may name a revision a failover loses; "
     "the heads read for use guidance filter what a search, a file lookup and a stack "

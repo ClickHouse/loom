@@ -1140,6 +1140,100 @@ async def test_a_decision_from_a_version_below_a_head_that_still_holds_the_perso
     assert world.decisions() == {hers.key}
 
 
+# Fails when a version below a listed head is read by every name the request gives: there
+# a speaker labelled "Ana" with no participant, whom the head the preview read shows as
+# another person, is under a label the preview never showed, so a decision quoting that
+# turn stays. One quoting the person's own label there goes.
+async def test_a_version_below_a_listed_head_is_judged_by_the_labels_the_preview_showed(
+    world: World,
+) -> None:
+    names = ["Ana Ruiz", "Ana"]
+    world.below_head(
+        sw.timed(
+            PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ana", DEMO, 5_000), ("Ben Ode", DEMO, 9_000)]
+        )
+    )
+    gomez = Participant("Ana Gomez", "gomez@acme.com", "")
+    head = sw.timed(
+        PLANNING,
+        [("Ana Ruiz", SHIP, 1_000), ("Ana Gomez", DEMO, 5_000), ("Ben Ode", DEMO, 9_000)],
+        (sw.ANA, gomez, BEN),
+        revision=3,
+    )
+    world.add(head)
+    world.preview(head, names=names)
+    hers, namesakes = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1), (namesakes, 2, 2)]
+    run = _from_preview(world, names=names)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == {hers.key}
+
+
+# Fails when a document found past the preview is followed by a name alone in a version
+# below its head, alone there or beside a turn tied to the person's email: another person
+# may share the name, so a decision quoting that turn stays. One quoting the turn tied to
+# the email goes.
+@pytest.mark.parametrize("beside", [False, True], ids=["name-alone", "beside-the-email"])
+async def test_a_version_below_an_unlisted_head_is_never_followed_by_a_name_alone(
+    world: World, beside: bool
+) -> None:
+    turns = [("Ana", DEMO, 5_000), ("Ben Ode", DEMO, 9_000)]
+    if beside:
+        world.below_head(sw.timed(STANDUP, [("Ana Ruiz", SHIP, 1_000), *turns], revision=1))
+    else:
+        world.below_head(sw.timed(STANDUP, turns, (BEN,), revision=1))
+    world.add(sw.timed(STANDUP, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
+    world.preview(names=["Ana"])
+    hers, namesakes = sw.decision("k1", STANDUP), sw.decision("k2", STANDUP)
+    world.mined[(NS, STANDUP)] = [(namesakes, 1, 2 if beside else 1)]
+    if beside:
+        world.mined[(NS, STANDUP)].append((hers, 1, 1))
+    run = _from_preview(world, names=["Ana"])
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == ({hers.key} if beside else set())
+    assert f"turn_maps:{STANDUP}@1" in world.calls
+
+
+# Fails when the deleted pages of a scope namespace judge a listed document by its head
+# alone: one whose head the source deleted, or which has no head left at all, keeps the
+# version below that the person spoke in, and a decision quoting them there stays.
+@pytest.mark.parametrize("head", ["deleted", "none"])
+async def test_a_decision_quoting_the_person_below_a_deleted_or_missing_head_is_purged(
+    world: World, head: str
+) -> None:
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)])
+    world.preview(said)
+    world.below_head(said)
+    if head == "deleted":
+        world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=3), deleted=True)
+    hers, his = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1), (his, 2, 2)]
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == {hers.key}
+
+
+# Fails when a document whose head no longer holds the person is left out of the naming
+# judgement although a version below it holds their turns: asked to, the erasure also
+# purges the decisions mined from it that name them without quoting.
+@pytest.mark.parametrize("include", [False, True], ids=["quoting", "naming-too"])
+async def test_a_document_the_person_left_has_its_naming_decisions_judged_by_the_request(
+    world: World, include: bool
+) -> None:
+    _said_below(world)
+    hers = sw.decision("k1", PLANNING)
+    naming = sw.decision("k2", PLANNING, naming=True)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1)]
+    world.quoting[PLANNING] = [naming]
+    run = _from_preview(world, include_naming=include)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == ({hers.key, naming.key} if include else {hers.key})
+
+
 # Fails when the rewrite loads a listed document again to judge it gone, or a resume judges
 # a document the saga rewrote, whose head no longer holds the person, as erased.
 async def test_the_rewrite_judges_a_removed_passage_from_the_head_it_loaded(

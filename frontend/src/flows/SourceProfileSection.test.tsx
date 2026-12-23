@@ -480,6 +480,23 @@ describe("SourceProfileSection", () => {
     expect(screen.getByText("More items, links or keys than listed.")).toBeInTheDocument();
   });
 
+  // Fails when the dry run does not say how many stored items the apply's backfill would
+  // re-derive, or says it for a change that re-derives none.
+  it("says how many items the apply would re-derive", async () => {
+    server(
+      STORED,
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 30, classes: ["links"] } } },
+      { name: "tickets", preview: { ...PREVIEW, backfill: { items: 0, classes: [] } } },
+    );
+    await open();
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    expect(await screen.findByText("30 items will be re-derived")).toBeInTheDocument();
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(screen.queryByText(/will be re-derived$/)).not.toBeInTheDocument());
+    expect(await screen.findByText("Previewed 200 items")).toBeInTheDocument();
+  });
+
   it("shows no key list for an item without keys", async () => {
     server(EXTRACTING, { name: "tickets", preview: PREVIEW });
     await open(EXTRACTING);

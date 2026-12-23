@@ -139,6 +139,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
+            # an agent asks a person for a change; a person makes it on the memory itself
+            "memory.suggest_change",
             "memory.timeline",
             # the agent asks the user and answers an offer; `loom memory user-corrections
             # undecline` reopens one, and the Health page lists and dismisses corrections

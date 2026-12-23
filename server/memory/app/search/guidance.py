@@ -280,8 +280,8 @@ async def _no_marks() -> dict[int, Mark]:
 
 
 def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
-    """Set the hit's `said_by`, `stage`, `kind_state` and scope (`fact_scope`,
-    `fact_branch`, and the tags they were read from, `_scope_tags`) from the head read
+    """Set the hit's `said_by`, `stage`, `kind_state`, scope (`fact_scope`, `fact_branch`,
+    and the tags they were read from, `_scope_tags`) and private mark from the head read
     (`row`), or, when no head was read, from the tags the hit's leg read, and the head's
     writer (`_row_actor`). The type is the head's too: a hit made from a chunk of a long
     value shows the chunk's (`_chunk_typed`). Without a head the pin, the attestation and
@@ -300,6 +300,7 @@ def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
     hit.kind_state = kind_state(head_type or hit.memory_type, tags)
     hit._scope_tags = tuple(tags)
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
+    hit.mark_private(tags)
 
 
 # The trust fields a search hit serves; no quote, so no cited document is read.

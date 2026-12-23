@@ -95,15 +95,16 @@ PERSON_SOURCES_MIGRATION = 327
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 MIRROR_VERSIONS_MIGRATION = 371
 
-# The migration whose build reads each of the scope's namespaces past the documents the
-# preview listed by every stored version, not by heads alone: a document whose head
-# stopped naming the person before the preview is not listed, and the versions below it
-# that still name them by email, Slack id or upstream id are purged. Every confirmation
-# waits until every live replica runs it, and every stored scope holds `scope_versions`,
-# which an older build's parser refuses: such a build would run the saga with those
-# versions left and its census blind to them. tests/unit/test_speaker_prepare_refusals.py
-# ties it to the file. Not a setting.
-SCOPE_VERSIONS_MIGRATION = 375
+# The migration whose build reads the versions below the heads of the scope's namespaces:
+# `speaker.decisions` judges a decision by the person's turns in the map of the revision
+# its edge cites, not by the head alone, and past the documents the preview listed the
+# saga reads every document any stored version of which names the person by email, Slack
+# id or upstream id, purging the versions below a head that no longer does. Every
+# confirmation waits until every live replica runs it, and every stored scope holds
+# `scope_versions`, which an older build's parser refuses: such a build would leave those
+# decisions and versions, and its census would count neither.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
+SCOPE_VERSIONS_MIGRATION = 376
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
@@ -130,6 +131,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.memory_suggestion_jobs": "session_id",
     "loom.memory_suggestions": "session_id",
     "loom.memory_suggestion_rejections": "session_id",
+    "loom.memory_change_requests": "session_id",
     "loom.run_state": "session_id",
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",
@@ -139,7 +141,17 @@ SESSION_TABLES: dict[str, str] = {
 # The column that names a session's namespace where `namespace` names another: a run's
 # reads hold the namespace read there, and the namespace the request named as its own.
 SESSION_NAMESPACE_COLUMNS: dict[str, str] = {"loom.run_reads": "session_namespace"}
+# The second session a row of a table above names, by the same rule: a request's asker,
+# where `session_id` is the memory's.
+_SECOND_SESSION: dict[str, str] = {"loom.memory_change_requests": "asked_session"}
 _SESSION_KEYS = frozenset({"namespace", "session_id"})
+
+
+def session_columns(table: str) -> tuple[str, ...]:
+    """The columns that name a session in `table`, any of which puts a row in its erasure;
+    () for a table no session saga empties."""
+    named = (SESSION_TABLES.get(table), _SECOND_SESSION.get(table))
+    return tuple(column for column in named if column is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,9 +448,9 @@ IGNORED_REQUEST_KEYS = frozenset({"preview_turns"})
 # by every stored version (MIRROR_VERSIONS_MIGRATION), and a build before it refuses the
 # scope whole, as its parser refuses any key it does not know.
 _MIRROR_VERSIONS = "mirror_versions"
-# Stored in every scope, always `true`: the saga reads the scope's namespaces past the
-# preview's documents by every stored version (SCOPE_VERSIONS_MIGRATION), and a build
-# before it refuses the scope whole.
+# Stored in every scope, always `true`: the saga reads the versions below the heads of the
+# scope's namespaces (SCOPE_VERSIONS_MIGRATION), and a build before it refuses the scope
+# whole.
 _SCOPE_VERSIONS = "scope_versions"
 _STORED_KEYS = _REQUEST_KEYS | {
     "v",

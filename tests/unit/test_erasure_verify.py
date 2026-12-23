@@ -144,7 +144,8 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # the spelling counts, the org's instance transfers, the lineage edges of mined
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
-    # suggestions and rejections, the sources' exclusion rules, the speaker suppression
+    # suggestions and rejections, what agents asked to change on memories, the stored code
+    # registrations, the sources' exclusion rules, the speaker suppression
     # entries, the live sources' approved operations, the pages of cut live results, the
     # catalogue's counts and clocks of each source, the links, aliases, facet values,
     # derivation records and audit samples derived from its items, the catalogue's index
@@ -153,7 +154,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # removal entries of the namespace and its derived shadow, the consents that let a bot
     # read the namespace as a person, the centroids of its clustered copies, and the runs'
     # reads of the namespace
-    assert len(out) == 174 and sum(out.values()) == 0
+    assert len(out) == 176 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -243,6 +244,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.memory_suggestion_jobs",
         "loom.memory_suggestions",
         "loom.memory_suggestion_rejections",
+        # what agents asked to change on the user's memories, what the user asked for, and
+        # the requests the user decided
+        "loom.memory_change_requests",
         # the parse records, anchors and marks of documents the user wrote, by whole key
         "loom.document_parses",
         "loom.document_anchors",
@@ -289,7 +293,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.delegation_consents" in out
     # the runs' reads the user made or that were made for them
     assert "loom.run_reads" in out
-    assert len(out) == 119
+    assert len(out) == 120
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

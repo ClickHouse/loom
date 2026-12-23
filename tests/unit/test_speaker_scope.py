@@ -179,7 +179,7 @@ def test_a_stored_scope_says_it_reads_an_included_mirror_by_every_version() -> N
         scopes.parse_speaker_scope(_with(_stored(mirrors={MIRROR: "include"}), mirror_versions=1))
 
 
-def test_every_stored_scope_says_it_reads_the_scopes_namespaces_by_every_version() -> None:
+def test_every_stored_scope_says_it_reads_the_versions_below_the_heads() -> None:
     """Fails when a scope is stored without the key a build before SCOPE_VERSIONS_MIGRATION
     refuses, when one an earlier build stored without it no longer parses, or when the key
     parses with any value but true or in a request."""

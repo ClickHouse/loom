@@ -279,10 +279,7 @@ async def turn_maps(
     """The stored map of each (address, revision) of `pairs` that has one, turns included:
     a version below a head, whose map a speaker erasure judges the decisions mined from it
     by. One statement a form field of pairs."""
-    # person-only: an admin's speaker erasure reads the person's turns in the map
-    if not pairs:
-        return {}
-    return await discussion_reads.turn_maps(org, ns, list(pairs))
+    return await discussion_reads.turn_maps(org, ns, pairs)
 
 
 async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:

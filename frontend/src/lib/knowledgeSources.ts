@@ -14,6 +14,7 @@ import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { SourceProfile } from "./sourceProfile";
+import type { SourceDerivation } from "./sourceDerivation";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -756,6 +757,8 @@ export interface KnowledgeSource {
   /** The reference extractors its link profile runs, on list alone; absent from an older
    *  server. */
   extractors?: SourceExtractor[];
+  /** The re-derivation of its stored items after a change of its link profile. */
+  derivation?: SourceDerivation | null;
 }
 
 /** One reference extractor a source's link profile runs, with what it did since this

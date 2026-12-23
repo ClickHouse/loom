@@ -1,7 +1,0 @@
--- No statement: this file raises the build's schema version past the first build whose
--- person erasure reads each scope namespace past the documents the preview listed by
--- every stored version, not by heads alone, and purges the versions below a head that no
--- longer names the person. Every confirmation waits until every live replica runs this
--- version (`SCOPE_VERSIONS_MIGRATION` in server/erasure/domain/scopes.py), and every
--- stored scope holds `scope_versions`, which an older build's parser refuses: such a
--- build would leave those versions and its census would not count them.
