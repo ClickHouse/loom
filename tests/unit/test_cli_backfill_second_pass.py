@@ -511,8 +511,8 @@ def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
             return ""
         return await get_state(org, ns, key)
 
-    async def _contains(*_a: object) -> bool:
-        return True
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool:
+        return (ancestor, head) == (pinned, tip)
 
     indexed: list[tuple[str, str, str]] = []
     batch = code_backfill._held_batch
@@ -599,6 +599,8 @@ def test_a_later_full_run_stopped_in_its_index_resumes_only_on_its_commit(
     """A full run beside an earlier watermark pins its commit before its first batch, so
     its cursor names the tree it counted: a rerun at that commit resumes it, and a rerun
     at another commit drops it and indexes every file."""
+    from server.code.app.index import gitrepo
+
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     store.state["git_head"] = "e" * 40
     run = {"head": "a" * 40}
@@ -606,7 +608,11 @@ def test_a_later_full_run_stopped_in_its_index_resumes_only_on_its_commit(
     async def _head(*_a: object) -> str:
         return run["head"]
 
+    async def _contains(*_a: object) -> bool:
+        return False  # the pinned commit is not behind the earlier watermark
+
     monkeypatch.setattr(code_backfill, "_backfill_head", _head)
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
     plan["fail_batch"] = "f226.py"
     with pytest.raises(_Interrupted):
         _backfill()
@@ -622,14 +628,31 @@ def test_a_later_full_run_stopped_in_its_index_resumes_only_on_its_commit(
     assert store.state["backfill_cursor:index"] == ""
 
 
-@pytest.mark.parametrize("watermark", ["c" * 40, "f" * 40], ids=["moved-on", "at-the-pin"])
-def test_a_run_given_the_pin_beside_a_watermark_resumes_at_the_end(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, watermark: str
+@pytest.mark.parametrize(
+    ("watermark", "passed", "code", "batches"),
+    [
+        ("c" * 40, True, 0, _ALL),
+        ("f" * 40, None, 0, []),
+        ("c" * 40, None, 1, None),
+    ],
+    ids=["moved-on", "at-the-pin", "git-cannot-answer"],
+)
+def test_a_run_given_the_pin_beside_a_watermark_resumes_until_the_walk_passes_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    watermark: str,
+    passed: bool | None,
+    code: int,
+    batches: list[str] | None,
 ) -> None:
-    """A full run stopped in its cleanup left the pin and its total cursor, and the commit
-    walk may have moved the watermark past the pin since. The cursor counted the pinned
-    tree's files, so a run given the pinned commit resumes it at the end, publishes the
-    commit and drops the pin and the cursor."""
+    """A full run stopped in its cleanup left the pin and its total cursor, which counted
+    the pinned tree's files: a run given the pinned commit resumes it at the end,
+    publishes the commit and drops the pin and the cursor. Once the commit walk has moved
+    the watermark past the pin, the cursor belongs to a finished run and the files added
+    since are indexed, so the run indexes every file. A run git cannot answer for is
+    refused and indexes nothing."""
+    from server.code.app.index import gitrepo
+
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     pinned = "f" * 40  # the commit the run is given
     store.state |= {
@@ -637,8 +660,22 @@ def test_a_run_given_the_pin_beside_a_watermark_resumes_at_the_end(
         "backfill_head:index": pinned,
         "backfill_cursor:index": "450",
     }
-    assert _backfill(commit=pinned) == 0
-    assert plan["batches"] == []
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool | None:
+        assert (ancestor, head) == (pinned, watermark)
+        return passed
+
+    async def _held(*_a: object) -> bool:
+        return True
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    monkeypatch.setattr(gitrepo, "has_commit", _held)
+    assert _backfill(commit=pinned) == code
+    if batches is None:
+        assert plan["batches"] == [] and store.state["git_head"] == watermark
+        assert store.state["backfill_cursor:index"] == "450"
+        return
+    assert plan["batches"] == batches
     assert store.state["backfill_head:index"] == ""
     assert store.state["backfill_cursor:index"] == ""
     assert store.state["git_head"] == pinned

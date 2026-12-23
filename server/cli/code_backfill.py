@@ -1259,15 +1259,29 @@ async def _first_index_commit(
     `head` beside a watermark) is dropped and the run starts over at `head`. A pin with
     no cursor beside it counts no file. A finished index stopped before it cleared its
     pin and cursor leaves both: a rerun at that commit resumes at the end and publishes
-    again. The watermark is read with the pin and the cursor. A run git cannot answer
-    for, about the pin's place on the branch, prints why and returns "": it indexes
-    nothing."""
+    again, unless the commit walk has since moved the watermark past the pin. That
+    cursor belongs to a finished run, and resuming it would index nothing and retire the
+    files added since, so it is dropped and the run indexes every file of `head`. The
+    watermark is read with the pin and the cursor. A run git cannot answer for, about
+    the pin's place on the branch or behind the watermark, prints why and returns "":
+    it indexes nothing."""
+    from server.code.app.index import gitrepo
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
     with sequential_reads():
-        indexed = await repo.get_state(org, ns, "git_head")
+        indexed = str(await repo.get_state(org, ns, "git_head") or "")
         pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    if pinned == head and cursor and indexed and indexed != head:
+        passed = await gitrepo.is_ancestor(cfg.git_dir, head, indexed)
+        if passed is None and await gitrepo.has_commit(cfg.git_dir, indexed):
+            print(
+                f"backfill refused: cannot tell whether {indexed[:12]} contains {head[:12]}",
+                file=sys.stderr,
+            )
+            return ""
+        if passed is not False:  # the walk passed the pin, or a force-push dropped the watermark
+            await repo.set_state(org, ns, CURSOR_KEY, "")
     if pinned != head and cursor:
         if pinned and not chosen and not indexed:
             # the run's own namespace, which a fallback entry's config does not name

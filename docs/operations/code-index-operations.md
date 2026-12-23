@@ -666,9 +666,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `loom code backfill` does. A run beside a watermark drops a cursor pinned at another
   commit, or at none, and indexes every file of its own commit. A run stopped after
   its watermark but before it cleared its pin and cursor leaves both: a rerun at the
-  pinned commit resumes at the end and publishes again. The worker tries a
-  file that fails in the pass once more, then reports it in the errors of the
-  `code_ingest` pass.
+  pinned commit resumes at the end and publishes again. A rerun at a pin the commit walk
+  has since passed indexes every file instead. The worker tries a file that fails in
+  the pass once more, then reports it in the errors of the `code_ingest` pass.
   `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect their
   directory agrees on.
 - A failed insert of rows the index phase buffered, for example one that ran past

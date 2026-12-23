@@ -185,19 +185,20 @@ async def ingest_file(
     finds nothing to write in any stage writes no file row either and reports
     `identical=True`; registration facts, written with the symbol stage, do not count.
 
-    `context_callees` (default "off") adds the
-    callee outline to a function chunk's context text and lexemes: "calls" names what
-    the unit calls, "calls_callers" also who calls it, read from `callers_namespace`
-    (default: this namespace) BEFORE this file's own edges are reconciled — the outline
-    is a retrieval aid derived from the index as it stands, never a reason to re-embed a
-    kept row (caller churn would re-embed the corpus). `callee_stoplist` is a df cap the
-    caller computed over its corpus.
+    `context_callees` (default "off") adds the callee outline to a function chunk's
+    context text and lexemes: "calls" names what the unit calls, "calls_callers" also
+    who calls it, read from `callers_namespace` (default: this namespace) BEFORE this
+    file's own edges are reconciled — the outline is a retrieval aid derived from the
+    index as it stands, never a reason to re-embed a kept row (caller churn would
+    re-embed the corpus). `callee_stoplist` is a df cap the caller computed over its
+    corpus.
 
     `edges_only` is the dependents path: the file's CONTENT did not change this commit,
     only the name table it resolves against, so chunks, symbols and the file row are
     left alone (no reads, no embedding, no description) and just edges + declined sites
-    are re-derived and key-diffed. A degraded parse writes nothing here, and is `skipped`
-    when it ran (even past its limit: the source fails again), else retried and counted."""
+    are re-derived and key-diffed. A degraded parse writes nothing here, so a parser
+    fault never retires the edges the last full ingest derived; it is `skipped` when it
+    ran (even past its limit: the source fails again), else retried and counted."""
     stats = FileIngestStats(path=path, edges_only=edges_only)
     rules = denylist if denylist is not None else default_denylist()
     refused, declared_only = await _refused(
