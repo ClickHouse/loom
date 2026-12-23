@@ -15687,7 +15687,7 @@ in ClickHouse as before.
      `tests/integration/test_erasure_memory_principals.py` check N's side; the
      mixed-version gate does not check this rule.
 
-685. **An org's evidence pack is exported once every process knows its table**
+686. **An org's evidence pack is exported once every process knows its table**
      (`358_compliance_exports.sql`, a new table; `COMPLIANCE_EXPORTS_MIGRATION` in
      `server/insights/domain/compliance.py`). N adds `compliance.export` and its stream
      route `POST /v1/compliance/pack`; N-1 serves neither, so a call that reaches an N-1
