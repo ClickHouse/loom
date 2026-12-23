@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.memory.api.models_common import version_number
-from server.memory.domain.change_requests import MAX_REASON
+from server.memory.domain.change_requests import MAX_REASON, encodes
 from server.memory.domain.protection import Action
 from server.operations.base import MCP_HIDDEN
 
@@ -64,6 +64,8 @@ class SuggestChangeInput(BaseModel):
             raise ValueError("action `text` needs the new text as `value`")
         if self.action != "text" and self.value is not None:
             raise ValueError("`value` goes with action `text` alone")
+        if not encodes(self.value):
+            raise ValueError("`value` holds half of a surrogate pair, which UTF-8 cannot encode")
         return self
 
 
@@ -114,9 +116,11 @@ class ChangeSuggestion(BaseModel):
     fingerprint: str
     # What the agent asks: as `memory.suggest_change` takes it.
     action: str
-    # The suggested text, for action `text`; None for any other.
+    # The suggested text, for action `text`; None for any other, and where the memory's own
+    # is `withheld`.
     value: Annotated[_Value | None, CONTENT] = None
-    # Why, in the words of the last agent that asked; "" for none.
+    # Why, in the words of the last agent that asked; "" for none, and where the memory's
+    # text is `withheld`.
     reason: Annotated[str, CONTENT] = ""
     # How many sessions asked for it, and how many agents did.
     asked: int
@@ -163,7 +167,7 @@ class ChangeRequestDecideInput(BaseModel):
     memory_id: str = Field(min_length=1, max_length=64)
     # The suggestion's `fingerprint`.
     fingerprint: Annotated[str, _FINGERPRINT]
-    # `accept`, for a new text alone, or `reject`.
+    # `accept`, for a new text that is not `withheld`, or `reject`.
     decision: Literal["accept", "reject"]
     # The memory's version on the card you read (`current.version_text`), as an integer or
     # decimal text. Nothing is written when the memory changed since (409 `MEMORY_MOVED`).

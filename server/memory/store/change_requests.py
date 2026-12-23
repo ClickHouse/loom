@@ -1,24 +1,29 @@
 """Every statement on `loom.memory_change_requests`: what agents asked a person to change on
 a memory, one row an asking session, and what was decided, one row a change. A change is
 open or not by its rows together (`change_requests.is_open`), so the page and the count group
-them. The erasure statements are `server/erasure/store/steps_memory.py`'s."""
+them. Every row is inserted under the refusal policy (`put`), so none holds a text that was
+deleted and none lands after an erasure of its scope. The erasure statements are
+`server/erasure/store/steps_memory.py`'s."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+import json
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.change_requests import DECISION, TABLE, Group, State
 from server.memory.domain.protection import RefusedChange
+from server.memory.store import refusals
 from server.memory.store.rows import next_version
 
 # not a setting: the groups one statement of the open page reads
 PAGE: Final = 400
-# not a setting: the rows one memory's read answers
-_MEMORY_ROWS: Final = 1_000
+# not a setting: the rows one change's read answers
+_CHANGE_ROWS: Final = 1_000
 
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
 _ASKED: Final = "requester != ''"
@@ -133,27 +138,41 @@ def decision_row(
 
 
 async def put(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """The table's one write path. 422 `forgotten` when a row holds a text that was deleted
+    or erased for the memory's user, and 503 while an erasure that may reach a row is
+    unfinished."""
     if rows:
-        await (ch or _default_client()).insert(TABLE, list(rows))
+        ch = ch or _default_client()
+        policy = [p for row in rows for p in _policy_rows(row)]
+        async with refusals.publication(ch, policy, content=True):
+            await ch.insert(TABLE, list(rows), settings=committed_insert_settings())
 
 
-async def for_memory(
-    org: str, namespace: str, memory_id: str, *, ch: _CHClient | None = None
+def _policy_rows(row: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """What the refusal policy judges of `row`: its text and its reason, in the memory's
+    session and in the asker's, since an erasure of either takes the row."""
+    values = [json.loads(row["suggested_value"])] if row["suggested_value"] else []
+    if row["reason"]:
+        values.append(row["reason"])
+    for session_id in {row["session_id"], row["asked_session"] or row["session_id"]}:
+        yield refusals.content_policy_row({**row, "session_id": session_id}, values)
+
+
+async def for_change(
+    org: str, namespace: str, memory_id: str, fingerprint: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Every request and decision on one memory, without their texts, newest first."""
-    rows = await (ch or _default_client()).query_all(
+    """The decision on one change of one memory, first, and its newest requests, without
+    their texts."""
+    return await (ch or _default_client()).query_all(
         f"""
-        SELECT fingerprint, requester, memory_key, action, asked_agent, asked_by, asked_at,
-          state, decided_at
+        SELECT requester, asked_agent, asked_at, state, decided_at
         FROM loom.memory_change_requests FINAL
-        WHERE {_NS} AND memory_id = {{mid:UUID}}
-        ORDER BY version DESC
-        LIMIT {_MEMORY_ROWS}
+        WHERE {_NS} AND memory_id = {{mid:UUID}} AND fingerprint = {{fp:FixedString(64)}}
+        ORDER BY {_ASKED}, version DESC
+        LIMIT {_CHANGE_ROWS}
         """,
-        params={"org": org, "ns": namespace, "mid": memory_id},
+        params={"org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint},
     )
-    # As read, a FixedString is bytes.
-    return [{**r, "fingerprint": hash_text(r["fingerprint"])} for r in rows]
 
 
 def _group(r: Mapping[str, Any]) -> Group:

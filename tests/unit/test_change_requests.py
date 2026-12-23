@@ -5,14 +5,18 @@ of an asked change, and when one waits or is settled (`server.memory.domain.chan
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.hashing import sha256_value
+from server.memory.api.models_change_requests import ChangeRequestDecideInput
 from server.memory.app import change_requests as app
+from server.memory.app import pin_guard
 from server.memory.domain import change_requests as domain
 from server.memory.domain import protection
 from server.memory.domain.protection import (
@@ -23,6 +27,7 @@ from server.memory.domain.protection import (
 )
 from server.memory.store import build_memory_version_row, protection_gate
 from server.memory.store import change_requests as store
+from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.rows import MemoryRow, identity_key
 from server.observability import invocation
 from tests.unit.schema_ddl import columns
@@ -77,18 +82,21 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     async def ready(_migration: int) -> bool:
         return True
 
-    async def for_memory(*_: Any, **__: Any) -> list[dict[str, Any]]:
+    async def for_change(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return rows
 
+    async def none_deleted(*_: Any, **__: Any) -> bool:
+        return False
+
     monkeypatch.setattr(app, "fleet_at_cached", ready)
-    monkeypatch.setattr(store, "for_memory", for_memory)
+    monkeypatch.setattr(store, "for_change", for_change)
+    monkeypatch.setattr(app.refusals, "refused_values", none_deleted)
     monkeypatch.setattr(invocation, "call_transport", lambda: "mcp")
     return rows
 
 
-def _ask(fingerprint: str, requester: str = "r1", **over: Any) -> dict[str, Any]:
+def _ask(requester: str = "r1", **over: Any) -> dict[str, Any]:
     return {
-        "fingerprint": fingerprint,
         "requester": requester,
         "asked_agent": "bot",
         "asked_at": _AT,
@@ -98,8 +106,8 @@ def _ask(fingerprint: str, requester: str = "r1", **over: Any) -> dict[str, Any]
     }
 
 
-def _decided(fingerprint: str, state: str, at: datetime = _AT) -> dict[str, Any]:
-    return _ask(fingerprint, "", state=state, decided_at=at)
+def _decided(state: str, at: datetime = _AT) -> dict[str, Any]:
+    return _ask("", state=state, decided_at=at)
 
 
 # ---- the call a refusal offers --------------------------------------------------------
@@ -170,7 +178,7 @@ async def test_a_long_text_is_added_by_the_agent(asked: list[dict[str, Any]]) ->
 async def test_rejected_answer_has_no_next(
     asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked.append(_decided(domain.fingerprint("text", _NEW), "rejected"))
+    asked.append(_decided("rejected"))
     monkeypatch.setattr(app, "naive_utc_now", lambda: _AT + timedelta(days=20))
     refusal = _refused(_head(), f" {_NEW}\n")
     await app.explain(refusal)
@@ -182,7 +190,20 @@ async def test_rejected_answer_has_no_next(
     assert "on 3 December 2026." in again.message
 
 
-@pytest.mark.parametrize("why", ["rollout", "worker", "person", "secret", "store", "one of many"])
+@pytest.mark.parametrize(
+    "why",
+    [
+        "rollout",
+        "worker",
+        "person",
+        "secret",
+        "labelled",
+        "deleted",
+        "surrogate",
+        "store",
+        "one of many",
+    ],
+)
 async def test_nothing_is_offered_that_could_not_be_filed(
     asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
@@ -192,7 +213,10 @@ async def test_nothing_is_offered_that_could_not_be_filed(
     async def down(*_: Any, **__: Any) -> list[dict[str, Any]]:
         raise ConnectionError("the store is unreachable")
 
-    text = _NEW
+    async def deleted(_ch: Any, key: Any, values: Any, *, erasure_only: bool) -> bool:
+        return key == ("o", "n", "-") and values == [_NEW] and not erasure_only
+
+    text, head = _NEW, _head()
     if why == "rollout":
         monkeypatch.setattr(app, "fleet_at_cached", rolling_out)
     elif why == "worker":
@@ -200,14 +224,32 @@ async def test_nothing_is_offered_that_could_not_be_filed(
     elif why == "person":
         monkeypatch.setattr(app.reviewers, "own_call", lambda: True)
     elif why == "store":
-        monkeypatch.setattr(store, "for_memory", down)
+        monkeypatch.setattr(store, "for_change", down)
     elif why == "secret":
         text = "the card is 4111 1111 1111 1111"
-    refusal = _refused(_head(), text)
+    elif why == "labelled":
+        head = _head(sensitivity="high")
+    elif why == "surrogate":
+        text = f"{_NEW} \ud800"
+    elif why == "deleted":
+        monkeypatch.setattr(app.refusals, "refused_values", deleted)
+    refusal = _refused(head, text)
     before = refusal.to_detail()
     with protection.unanswered() if why == "one of many" else nullcontext():
         await app.explain(refusal)
     assert refusal.to_detail() == before and "next" not in before
+
+
+@pytest.mark.parametrize("labelled", ["", "holder", "written"])
+def test_a_text_refused_beside_a_pin_keeps_its_label_and_whose_it_is(labelled: str) -> None:
+    """A restore or a copy: the text is the row's own, and its user may have deleted it."""
+    holder = PinnedHolder(
+        "everywhere", _MID, "-", "-", sha256_value(_HELD), False, high=labelled == "holder"
+    )
+    row = _head(user_id="u1", value=_NEW, sensitivity="high" if labelled == "written" else "")
+    change = pin_guard.held_change(holder, dict(row), _NEW)
+    assert change is not None
+    assert (change.users, change.high) == ({"-", "u1"}, bool(labelled))
 
 
 # ---- one asked change -----------------------------------------------------------------
@@ -235,20 +277,17 @@ def test_one_session_is_one_asker() -> None:
 
 
 def test_open_after_accept_and_a_later_ask() -> None:
-    fp = domain.fingerprint("text", _NEW)
-    later = _AT + timedelta(hours=1)
-    ask = _ask(fp)
-    assert domain.History.of([ask], fp).open
+    later = _ask("r2", asked_at=_AT + timedelta(hours=1))
+    assert domain.History.of([_ask()]).open
     for state in ("accepted", "closed"):
-        rows = [ask, _decided(fp, state)]
-        assert not domain.History.of(rows, fp).open
-        assert domain.History.of([*rows, _ask(fp, "r2", asked_at=later)], fp).open
-    rejected = domain.History.of(
-        [ask, _decided(fp, "rejected"), _ask(fp, "r2", asked_at=later)], fp
-    )
+        rows = [_decided(state), _ask()]
+        assert not domain.History.of(rows).open
+        assert domain.History.of([*rows, later]).open
+    rejected = domain.History.of([_decided("rejected"), later, _ask()])
     assert not rejected.open and rejected.rejected_on == _AT.date()
     assert len(rejected.askers) == 2
-    assert domain.History.of([ask], domain.fingerprint("delete")).askers == {}
+    never = domain.History.of([])
+    assert (never.open, never.state, never.askers) == (False, "", {})
 
 
 _LATER = _AT + timedelta(days=30)
@@ -312,6 +351,8 @@ def test_one_card_a_memory_the_last_asked_first() -> None:
     # A pin or a tag writes a version and keeps the text.
     kept = _group(_MID, "f", _AT, base_version=1, base_sha256=sha256_value(_HELD))
     assert not domain.moved_since(kept, _head())
+    # The version the asker read is no longer stored: nobody knows that the text is the same.
+    assert domain.moved_since(_group(_MID, "f", _AT, base_version=1, base_sha256=""), _head())
 
 
 def test_each_row_sets_every_column() -> None:
@@ -340,3 +381,114 @@ def test_a_closed_row_stands_below_a_persons_decision() -> None:
                                 decided_at=_LATER)  # fmt: skip
     assert person["version"] > closed["version"] and person["requester"] == ""
     assert person["suggested_value"] == person["reason"] == ""
+
+
+async def test_a_row_is_judged_in_the_memorys_session_and_in_the_askers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unfinished erasure of either session holds the row back, and a deletion the text."""
+    judged: list[Any] = []
+
+    @asynccontextmanager
+    async def publication(_ch: Any, rows: Any, *, content: bool) -> AsyncIterator[None]:
+        assert content
+        judged.extend((r["user_id"], r["session_id"], json.loads(r["value"])) for r in rows)
+        yield
+
+    class Sent:
+        async def insert(self, table: str, rows: Any, **_: Any) -> None:
+            assert (table, len(rows)) == (domain.TABLE, 2)
+
+    monkeypatch.setattr(store.refusals, "publication", publication)
+    ask = store.ask_row(
+        RefusedChange("o", "n", _MID, "deploy/freeze", _VERSION, "text", {"day": _NEW}),
+        fingerprint="f" * 64,
+        requester="r1",
+        identity={"agent": "ann", "user_id": "u1", "session_id": "s-1"},
+        reason="it moved",
+        base_sha256="",
+        asked_by="process:bot",
+        asked_agent="bot",
+        asked_session="s-2",
+        now=_AT,
+    )
+    decision = store.decision_row("o", "n", _group(_MID, "f" * 64, _AT), "closed")
+    await store.put([ask, decision], ch=Sent())
+    said = [{"day": _NEW}, "it moved"]
+    assert sorted(judged[:2]) == [("u1", "s-1", said), ("u1", "s-2", said)]
+    assert judged[2:] == [("-", "-", [])]
+
+
+async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replica that holds the ask and not yet the pin lists the change as settled; the
+    close reads the head again with sequential consistency."""
+    unpin = _group(_MID, "f1", _AT, action="unpin")
+    gone = _group("8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a11", "f2", _AT)
+    put: list[dict[str, Any]] = []
+    later: list[Any] = []
+
+    async def heads(_org: str, _ns: str, ids: Any, **_: Any) -> dict[str, MemoryRow]:
+        return {i: _head(pinned=sequential_reads_active()) for i in ids if i == _MID}
+
+    async def page(*_: Any, **__: Any) -> list[domain.Group]:
+        return [unpin, gone]
+
+    async def keep(rows: Any) -> None:
+        put.extend(rows)
+
+    monkeypatch.setattr(app.reads, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "put", keep)
+    monkeypatch.setattr(app, "create_deferred_task", lambda coro, name: later.append(coro))
+    waiting, _ = await app._open_changes("o", "n")
+    assert waiting == []
+    for close in later:
+        await close
+    assert [(r["fingerprint"], r["state"]) for r in put] == [("f2", "closed")]
+
+
+@pytest.mark.parametrize(
+    ("listed", "rows", "state"),
+    [
+        (False, [_ask()], "closed"),  # settled just now, its row not yet written
+        (False, [_decided("rejected"), _ask()], "rejected"),
+        (False, [], ""),
+        (True, [], ""),  # erased after it was listed
+    ],
+)
+async def test_a_decision_on_a_change_that_does_not_wait(
+    asked: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    listed: bool,
+    rows: list[dict[str, Any]],
+    state: str,
+) -> None:
+    async def ready(_migration: int) -> None:
+        return None
+
+    async def head(*_: Any) -> MemoryRow:
+        return _head()
+
+    async def waiting(*_: Any, **__: Any) -> Any:
+        return [_group(_MID, "f" * 64, _AT)] if listed else [], {}
+
+    async def no_texts(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    asked.extend(rows)
+    monkeypatch.setattr(app, "_decides", lambda: True)
+    monkeypatch.setattr(app, "require_fleet_cached", ready)
+    monkeypatch.setattr(app, "_head", head)
+    monkeypatch.setattr(app, "_open_changes", waiting)
+    monkeypatch.setattr(store, "texts", no_texts)
+    said = await app.decide(
+        ChangeRequestDecideInput(
+            org="o",
+            namespace="n",
+            memory_id=_MID,
+            fingerprint="f" * 64,
+            decision="accept",
+            if_version=_VERSION,
+        )
+    )
+    assert (said.decided, said.state) == (False, state)

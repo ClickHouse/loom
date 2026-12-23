@@ -224,9 +224,7 @@ async def _guard_existing_row(
         if holder is not None and not pin_guard.pin_stands(
             existing, holder.scope_id, restated=restated
         ):
-            over = await pin_guard.pin_refusal(
-                input.memory_key, holder, input.value, org=input.org, namespace=input.namespace
-            )
+            over = await pin_guard.pin_refusal(holder, input, input.value)
         if over is None:
             input.pinned = True
             return restated, None
@@ -239,7 +237,9 @@ async def _guard_existing_row(
     change: protection.RefusedChange | None
     if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
-        change = None if hidden else protection.change_of(existing, "text", input.value)
+        change = (
+            None if hidden else protection.change_of(existing, "text", input.value, written=input)
+        )
     elif (
         holder is None
         # A create over the writer's own row is told that the row exists.
@@ -249,9 +249,7 @@ async def _guard_existing_row(
         return restated, None
     else:
         blocker = pin_guard.blocker_id(holder)
-        change = pin_guard.held_change(
-            input.memory_key, holder, input.value, org=input.org, namespace=input.namespace
-        )
+        change = pin_guard.held_change(holder, input, input.value)
     if input.dry_run:
         return restated, _pinned_dry_run_output(
             input, blocker, retyped_from, pinned_key_text(input.memory_key)

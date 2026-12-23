@@ -1276,7 +1276,7 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, memory_id=_REF_MID, ch=ch)
     else:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
-    await change_requests.for_memory(ORG, NS, _REF_MID, ch=ch)
+    await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
     await change_requests.purge_memory(ORG, NS, [_REF_MID], ch=ch)
 

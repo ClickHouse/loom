@@ -15,6 +15,7 @@ from server.memory.app.set_commit import _peer_in_read_scope
 from server.memory.domain import fact_scope, protection
 from server.memory.domain.conflicts import pinned_key_text
 from server.memory.domain.protection import AGENT, MemoryProtectedError, RefusedChange
+from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import conflict_candidates, protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
@@ -49,14 +50,21 @@ async def offered_refusal(
     return pinned_refusal(memory_key, blocker_id, advice=advice, fields=fields)
 
 
-def held_change(
-    memory_key: str, holder: PinnedHolder, value: Any, *, org: str, namespace: str
-) -> RefusedChange | None:
-    """The new text `value` refused beside `holder`; None for one the writer may not read."""
+def held_change(holder: PinnedHolder, written: Any, value: Any) -> RefusedChange | None:
+    """The new text `value` of `written`, a version row or a call's input, refused beside
+    `holder`; None for one the writer may not read."""
     if not _readable(holder):
         return None
     return RefusedChange(
-        org, namespace, holder.memory_id, memory_key, holder.version, "text", value
+        org=str(row_field(written, "org")),
+        namespace=str(row_field(written, "namespace")),
+        memory_id=holder.memory_id,
+        memory_key=str(row_field(written, "memory_key")),
+        version=holder.version,
+        action="text",
+        value=value,
+        users=frozenset({holder.user_id, str(row_field(written, "user_id"))}),
+        high=holder.high or row_field(written, "sensitivity") == HIGH,
     )
 
 
@@ -97,20 +105,25 @@ def pin_stands(
 
 
 async def pin_refusal(
-    memory_key: str, holder: PinnedHolder | None, value: Any, *, org: str, namespace: str
+    holder: PinnedHolder | None, written: Any, value: Any
 ) -> MemoryProtectedError | None:
-    """The 423 of an agent's new pin or pinned text, `value`, beside `holder` (`outranked`),
-    where only people change protected memories; None where it may stand."""
-    if holder is None or not outranked(holder) or not await protection_gate.of(org, namespace):
+    """The 423 of an agent's new pin or pinned text, the `value` of `written` (`held_change`),
+    beside `holder` (`outranked`), where only people change protected memories; None where it
+    may stand."""
+    if holder is None or not outranked(holder):
+        return None
+    if not await protection_gate.of(
+        str(row_field(written, "org")), str(row_field(written, "namespace"))
+    ):
         return None
     named = _readable(holder)
     return MemoryProtectedError(
-        memory_key,
+        str(row_field(written, "memory_key")),
         holder.held_by,
         "text",
         memory_id=holder.memory_id if named else "",
         version=holder.version if named else 0,
-        change=held_change(memory_key, holder, value, org=org, namespace=namespace),
+        change=held_change(holder, written, value),
     )
 
 
@@ -136,14 +149,12 @@ async def refuse_beside_pin(
     )
     holder = holders.get((key, scope_id))
     text = served_row_value(row) if value is None else value
-    where = {"org": writer.org, "namespace": writer.namespace}
     if pins:
-        if over := await pin_refusal(key, holder, text, **where):
+        if over := await pin_refusal(holder, row, text):
             await change_requests.explain(over)
             raise over
     elif holder is not None and refuses(holder, sha):
-        change = held_change(key, holder, text, **where)
-        raise await offered_refusal(key, blocker_id(holder), change)
+        raise await offered_refusal(key, blocker_id(holder), held_change(holder, row, text))
 
 
 async def refuse_new_text(

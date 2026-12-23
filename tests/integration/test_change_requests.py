@@ -179,6 +179,88 @@ def test_a_rejected_change_is_not_filed_again(team: _Asked) -> None:
     assert team.ask(mid, THIRD)["recorded"]
 
 
+def test_a_rejection_outlives_a_thousand_later_asks(team: _Asked) -> None:
+    mid = team.set("ann", pinned=True)["memory_id"]
+    team.ask(mid)
+    [card] = team.cards()["cards"]
+    assert team.decide("ann", card, "reject").json()["decided"]
+    fingerprint = card["suggestions"][0]["fingerprint"]
+    _put([_row(team.org, mid, 0, fingerprint=fingerprint, requester=f"r-{n}") for n in range(1001)])
+    refused = _detail(team.post("bot", "memory.update", memory_key=KEY, value=OTHER))
+    assert "next" not in refused and refused["rejected_on"], refused
+    assert not team.ask(mid)["recorded"]
+
+
+@pytest.mark.parametrize("said", ["value", "reason"])
+def test_a_deleted_text_is_not_filed(team: _Asked, said: str) -> None:
+    mid = team.set("ann", pinned=True)["memory_id"]
+    team.set("bot", THIRD, memory_key="fortnight")
+    team.call("bot", "memory.delete", agent="notes", memory_key="fortnight")
+    sent = {"value": OTHER} | {said: THIRD}
+    r = team.post("bot", "memory.suggest_change", memory_id=mid, **sent)
+    assert (r.status_code, _detail(r)["reason"]) == (422, "forgotten"), r.text[:400]
+    assert _stored(team.ch, team.org) == []
+
+
+def test_a_restore_beside_a_pin_does_not_hand_back_the_deleted_text(team: _Asked) -> None:
+    other = {"namespace": "open"}
+    team.set("bot", OTHER, agent="bot", **other)
+    team.call("bot", "memory.delete", agent="bot", memory_key=KEY, **other)
+    team.set("ann", pinned=True, **other)
+    r = team.post("bot", "memory.restore", agent="bot", memory_key=KEY, **other)
+    refused = _detail(r)
+    assert (r.status_code, refused["code"]) == (409, "PINNED_CONFLICT"), r.text[:400]
+    assert "next" not in refused and OTHER not in r.text
+
+
+def test_no_text_of_a_high_memory_is_filed_or_shown(team: _Asked) -> None:
+    """Its reads are audited, whatever its text looks like."""
+    high = team.set("ann", memory_key="high", pinned=True, sensitivity="high")["memory_id"]
+    refused = _detail(team.post("bot", "memory.update", memory_key="high", value=OTHER))
+    assert refused["code"] == "LOCKED" and "next" not in refused, refused
+    r = team.post("bot", "memory.suggest_change", memory_id=high, value=OTHER)
+    assert (r.status_code, _detail(r)["reason"]) == (422, "high_sensitivity"), r.text[:400]
+    # A text its writer labels, refused beside a pin that is not `high`.
+    mid = team.set("ann", pinned=True)["memory_id"]
+    beside = _note(OTHER, agent="other", sensitivity="high")
+    refused = _detail(team.post("bot", "memory.set", **beside))
+    assert refused["pinned_blocker_id"] == mid and "next" not in refused, refused
+
+    # A memory labelled after the ask.
+    team.ask(mid, reason="the bank wrote it")
+    team.set("ann", pinned=True, sensitivity="high")
+    [card] = team.cards()["cards"]
+    [change] = card["suggestions"]
+    assert card["current"]["withheld"] and (change["value"], change["reason"]) == (None, "")
+    r = team.decide("ann", card, "accept")
+    assert (r.status_code, _detail(r)["reason"]) == (422, "high_sensitivity"), r.text[:400]
+    assert team.decide("ann", card, "reject").json()["decided"]
+
+
+def test_a_text_utf8_cannot_encode_is_refused(team: _Asked) -> None:
+    """JSON writes half of a surrogate pair as an escape. A refusal that repeated it, and a
+    list that showed it, would fail as they are written."""
+    mid = team.set("ann", pinned=True)["memory_id"]
+
+    def sent(op: str, **body: Any) -> Any:
+        token = {"Authorization": f"Bearer {team.tokens['bot']}"}
+        content = json.dumps({**team.base, **body, "value": "ten \ud800 days"})
+        return team.http.post(f"/v1/{op}", content=content, headers=token)
+
+    refused = sent("memory.update", memory_key=KEY)
+    assert refused.status_code == 423 and "next" not in _detail(refused), refused.text[:400]
+    r = sent("memory.suggest_change", memory_id=mid)
+    assert r.status_code == 422 and "surrogate" in r.text, r.text[:400]
+    assert _stored(team.ch, team.org) == []
+
+
+def test_a_person_is_told_when_the_version_read_is_gone(team: _Asked) -> None:
+    mid = team.set("ann", pinned=True)["memory_id"]
+    team.ask(mid, if_version="1")
+    [change] = team.cards()["cards"][0]["suggestions"]
+    assert change["changed_by"] == f"human:{ANN}"
+
+
 def test_a_pin_without_the_rule_offers_the_request_too(team: _Asked) -> None:
     """A write beside a pinned row (409), in a namespace that protects nothing."""
     other = {"namespace": "open"}

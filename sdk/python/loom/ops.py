@@ -6043,7 +6043,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        400,
+        600,
         True,
         False,
     ),

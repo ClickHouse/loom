@@ -576,7 +576,7 @@ Accept or reject what an agent asked for.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_id` | `str` | required |  |
 | `fingerprint` | `str` | required | The suggestion's `fingerprint`. |
-| `decision` | `Literal['accept', 'reject']` | required | `accept`, for a new text alone, or `reject`. |
+| `decision` | `Literal['accept', 'reject']` | required | `accept`, for a new text that is not `withheld`, or `reject`. |
 | `if_version` | `int \| str` | required | The memory's version on the card you read (`current.version_text`), as an integer or decimal text. |
 
 | Output field | Type | Meaning |

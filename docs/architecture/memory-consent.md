@@ -86,10 +86,10 @@ scope's gate; its row count does not change what it takes. Under Postgres a deli
 takes none: its delivery lease bounds it, and the erasure waits that lease out. A verified
 session digest's send takes none either: the transaction that checks it commits delivery
 rows of its own, whose lease the erasure waits out before capturing the digests. Nor does a
-content send (evidence, chunks, a user correction, a search document no delivery owes): it
-commits a content delivery row before its checked transaction and deletes it once its send
-answered, and an erasure waits until that row is gone or past its lease and the insert
-bound. A deletion takes the gate of each scope it covers, then every stripe of it, in one
+content send (evidence, chunks, a user correction, a change request, a search document no
+delivery owes): it commits a content delivery row before its checked transaction and deletes
+it once its send answered, and an erasure waits until that row is gone or past its lease and
+the insert bound. A deletion takes the gate of each scope it covers, then every stripe of it, in one
 order shared by all deletions, holding what it has while it waits for the rest: a successful
 delete covers its user's scope, or its namespace's when the user id is `'-'`, the default
 shared across namespaces, records refusal under the exact head's write fence, and takes one

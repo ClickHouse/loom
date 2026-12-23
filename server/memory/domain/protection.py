@@ -97,6 +97,11 @@ class RefusedChange:
     # The row the change was refused on, for whether its writer may read it; None when
     # that was checked.
     head: Any = field(default=None, repr=False)
+    # The users of the memory and of the write that held the new text: what either deleted
+    # is not repeated.
+    users: frozenset[str] = frozenset()
+    # Whether the memory, or the write that held the new text, is labelled `high`.
+    high: bool = False
 
 
 class MemoryProtectedError(LoomServerError):
@@ -308,7 +313,7 @@ def refusal(
     """The refusal of `action` on the protected `head`; `row` is the version refused, whose
     text a `text` change asks for."""
     text = served_row_value(row) if action == "text" and row is not None else None
-    change = change_of(head, action, text)
+    change = change_of(head, action, text, written=row)
     return MemoryProtectedError(
         change.memory_key,
         held,
@@ -319,8 +324,12 @@ def refusal(
     )
 
 
-def change_of(head: Any, action: Action, value: Any = None) -> RefusedChange:
-    """The change `action`, to `value` for a new text, refused on `head`."""
+def change_of(
+    head: Any, action: Action, value: Any = None, *, written: Any = None
+) -> RefusedChange:
+    """The change `action`, to `value` for a new text, refused on `head`. `written` is the
+    write that held the text: a version row or a call's input."""
+    held = [head] if written is None else [head, written]
     return RefusedChange(
         org=str(row_field(head, "org")),
         namespace=str(row_field(head, "namespace")),
@@ -330,6 +339,8 @@ def change_of(head: Any, action: Action, value: Any = None) -> RefusedChange:
         action=action,
         value=value,
         head=head,
+        users=frozenset(str(row_field(row, "user_id") or "-") for row in held),
+        high=any(row_field(row, "sensitivity") == HIGH for row in held),
     )
 
 

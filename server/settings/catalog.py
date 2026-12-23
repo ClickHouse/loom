@@ -10124,16 +10124,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL scan filtered by array predicates;
     # it sits on the PreToolUse path, so the hook bounds it at 3 s anyway.
     "memory.for_file": 150,
-    # One aggregation over the versions of a page's keys, and one over the whole window
-    # on the first page of a read (measured by tests/integration/test_memory_changes.py).
     # The head by id (two statements), the memory's open changes and their heads (three),
     # the accepted text, then the revision as memory.update_by_id prices it, the decision
-    # row and two audit rows: nine statements beside the revision, at a 40 ms statement p99.
+    # row with its fence and policy reads (six) and two audit rows: fourteen statements
+    # beside the revision, at a 40 ms statement p99.
     "memory.change_request_decide": 800,
     # One grouped FINAL read of the open changes (at most 200 wait), their memories' heads
     # (two statements), the versions three kinds of change are compared with, and the texts
     # of one page.
     "memory.change_requests": 300,
+    # One aggregation over the versions of a page's keys, and one over the whole window
+    # on the first page of a read (measured by tests/integration/test_memory_changes.py).
     "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
@@ -10228,8 +10229,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.statuses": 80,
     # The memory by id or by key (three statements), the version the agent read, the
     # memory's own requests, the count of the open ones when it is over 10 s old (a grouped
-    # read and two for the heads), one insert and the audit row.
-    "memory.suggest_change": 400,
+    # read and two for the heads), one insert with its fence and policy reads (six) and the
+    # audit row: fifteen statements at a 40 ms statement p99.
+    "memory.suggest_change": 600,
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,

@@ -4,14 +4,15 @@ the rows are read and written by `server/memory/store/change_requests.py`."""
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Final, Literal
 
-from server.core.hashing import canonical_json, sha256_text
+from server.core.hashing import canonical_json, sha256_text, valid_unicode
 from server.core.naming import named
 from server.memory.domain import protection
 from server.memory.domain.proposal_review import row_field
@@ -55,6 +56,12 @@ LABELS: Final[Mapping[str, str]] = {
     "reject": "reject it",
     "expire": "expire it sooner",
 }
+
+
+def encodes(value: Any) -> bool:
+    """Whether a new text can be answered: JSON carries half of a surrogate pair, and UTF-8,
+    which a refusal and the list are written in, does not."""
+    return valid_unicode(json.dumps(value, ensure_ascii=False))
 
 
 def fingerprint(action: str, value: Any = None) -> str:
@@ -132,11 +139,10 @@ class History:
         return self.decided_at.date()
 
     @classmethod
-    def of(cls, rows: Iterable[Mapping[str, Any]], fingerprint: str) -> History:
-        """The change `fingerprint` in `rows`, one memory's."""
-        own = [r for r in rows if r["fingerprint"] == fingerprint]
-        asks = [r for r in own if r["requester"] != DECISION]
-        decision = next((r for r in own if r["requester"] == DECISION), None)
+    def of(cls, rows: Sequence[Mapping[str, Any]]) -> History:
+        """The change whose requests and decision are `rows`."""
+        asks = [r for r in rows if r["requester"] != DECISION]
+        decision = next((r for r in rows if r["requester"] == DECISION), None)
         state = str(decision["state"]) if decision else ""
         decided_at = decision["decided_at"] if decision else None
         last = max((r["asked_at"] for r in asks), default=None)
