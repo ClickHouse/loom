@@ -3490,7 +3490,7 @@ async def _unproven_rows(
     found = await count(derived)
     if found and (floor := _floor(run, e, derived)) is not None:
         found -= await count(floor)
-    retired = False
+    retired = 0
     if summarized:
         async with _removing(run, e, "memory.delete"):
             retired = await memory_repo.retire_tombstoned_dependents(
