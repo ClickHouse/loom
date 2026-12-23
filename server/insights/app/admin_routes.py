@@ -136,7 +136,7 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
         acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:  # a subject no trusted caller may act for
         raise refused_acting_for(e) from e
-    # effective_auth returns the bearer itself unless its header names a subject to act for.
+    # effective_auth returns the bearer itself unless a trusted caller's header names a subject.
     if acting is not info:
         raise HTTPException(
             status_code=403,
