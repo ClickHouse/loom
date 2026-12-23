@@ -1225,6 +1225,11 @@ module ClickHouse
       CODE = "SCOPE_TOO_LARGE"
     end
 
+    # `SCOPE_UNKNOWN`: HTTP 422. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` `session` or `branch` and the call names none: a session is the `X-Loom-Lineage` header or the `session_id`, a branch the…
+    class ScopeUnknown < Error
+      CODE = "SCOPE_UNKNOWN"
+    end
+
     # `SECRET_REFUSED`: HTTP 422. 422 — a document write's text holds a credential-shaped value and the secret policy that applies to it (its source's, else `knowledge_secret_policy_default`) is `refuse`; nothing was stored.
     class SecretRefused < Error
       CODE = "SECRET_REFUSED"
@@ -1821,6 +1826,7 @@ module ClickHouse
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
+      "SCOPE_UNKNOWN" => ScopeUnknown,
       "SECRET_REFUSED" => SecretRefused,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,

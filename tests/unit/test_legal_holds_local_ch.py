@@ -931,7 +931,8 @@ def _owed_world(
     ch = clickhouse_local.KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
-        *map(clickhouse_local.ddl, (*tables, *kept_tables)),
+        # A census reads the memories that name its user from their versions: none here.
+        *map(clickhouse_local.ddl, (*tables, *kept_tables, "memory_versions")),
     )
     for rows in (_OWED_DOCUMENTS, _OWED_UPLOADS, _SOURCE_HOLD):
         asyncio.run(ch.execute(rows))

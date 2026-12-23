@@ -3901,19 +3901,15 @@ async def _set_native_paused(
             f"paused is set in its own call: send it without {', '.join(other)}",
             reason="paused_alone",
         )
-    from server.knowledge.app.crawl_sources import require_operator as crawl_operator
-
     if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
         await crawl_operator(src)
     await _require_source_admin(input.org, input.namespace, refused=_PAUSE_ADMIN)
     if paused:
         await source_gates.require_fleet(domain.SOURCE_PAUSE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
-        if fresh.credential_mode == "crawl":
-            # A crawl update since the read above may have moved the source to another
-            # operator.
-            await crawl_operator(fresh)
         if fresh.paused != paused:
             await store.insert_source(dataclasses.replace(fresh, paused=paused))
             if not paused:
