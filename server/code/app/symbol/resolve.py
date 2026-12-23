@@ -55,16 +55,21 @@ async def _file_symbol_rows(
     repo: CodeRepo, org: str, ns: str, *, path: str, local: str, written: str
 ) -> list[dict[str, Any]]:
     rows = await repo.symbols_by_name(org, ns, local, path=path)
-    anchored = written.strip().replace("\\", "/").startswith(("/", "./"))
-    if rows or anchored or "/" not in path or not _safe_path(path):
+    if rows or not await is_partial_path(repo, org, ns, path, written=written):
         return rows
-    # A live exact path still constrains the lookup when it lacks the symbol.
-    if await repo.file_rows_for_paths(org, ns, [path]):
-        return []
     matches = (await repo.paths_by_suffix(org, ns, [path], limit=2)).get(path, [])
     if len(matches) != 1:
         return []
     return await repo.symbols_by_name(org, ns, local, path=matches[0])
+
+
+async def is_partial_path(repo: CodeRepo, org: str, ns: str, path: str, *, written: str) -> bool:
+    """Whether the `path` of the name `written` can be the end of a longer one."""
+    anchored = written.strip().replace("\\", "/").startswith(("/", "./"))
+    if anchored or "/" not in path or not _safe_path(path):
+        return False
+    # A live exact path still constrains the lookup when it lacks the symbol.
+    return not await repo.file_rows_for_paths(org, ns, [path])
 
 
 def _parse_location(name: str) -> tuple[str, int] | None:

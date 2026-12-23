@@ -732,10 +732,15 @@ the request's `PostImage`, of kind `working`, and take the path of the section a
   still found, and those reads get the index row itself. In another file only a row of the
   very same name does, since a file-local name can be another function's there. A move is
   measured from the line the index row starts at, which for a compiler row is the line of
-  the name. A definition the index has and the text does not is left out of the answer. One
-  that only the compiler tier has, such as a function a macro defines, is in no parse, so its
-  loss is not reported and the changes are unknown. `code.outline` lists the parse, and
-  reads the index's outline only to name the changes.
+  the name. A definition the index has and the text does not is left out of the answer.
+  `code.outline` lists the parse, and reads the index's outline beside it, only to name the
+  changes.
+- **Definitions with unknown changes.** Two kinds of index row do not say what the edits
+  did, so the answer lists no change for them and leaves `overlay_changes_known` out. One is
+  a row only the compiler tier has, when the text has no such definition or has it on
+  another line: a macro can define it, or the row is of an older file than the parser's. The
+  other is a row of the same id in another file (`ids_defined_outside`): a C or C++ `main` or
+  `static` has one id in every file that defines it, and the index keeps one row for them.
 - **Citations.** `replace_sent` (`server/code/app/citations.py`) takes the rows of each sent
   or deleted file out of what every namespace's read found and puts the sent text's own in
   their place, so a file the edits delete is not found in the base namespace either. A

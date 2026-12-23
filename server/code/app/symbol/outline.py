@@ -170,22 +170,28 @@ def _member_outline(
 
 
 async def _sent_outline(
-    repo: CodeRepo, org: str, ns: str, tree: SentTree, path: str, kinds: tuple[str, ...]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tree: SentTree,
+    path: str,
+    kinds: tuple[str, ...],
+    indexed: list[dict[str, Any]] | BaseException,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(rows, the overlay fields) of a file whose text or deletion the request sent. The
-    index's outline is read only to say what the edits changed."""
+    """(rows, the overlay fields) of a file whose text or deletion the request sent. `indexed`,
+    the index's outline or why it is unread, only says what the edits changed."""
     file = tree.files.get(path)
     rows = [file.row(s) for s in file.symbols if s.kind in kinds] if file else []
     rows = collapse_outline_rows(rows)
     try:
-        indexed = await repo.outline_for_path(org, ns, path, kinds=kinds)
+        if isinstance(indexed, BaseException):
+            raise indexed
+        changes, known = await outline_changes(repo, org, ns, tree, indexed, rows)
     except Exception as e:  # the text answers without the comparison
         logger.warning("code.outline: the index rows of a sent file are unread", exc_info=True)
         degradations.partial("code_index", "overlay_index_rows_unread", e)
-        fields = tree.disclosure((), known=False)
-    else:
-        changes, known = outline_changes(tree, indexed, rows)
-        fields = tree.disclosure(changes, known=known)
+        changes, known = (), False
+    fields = tree.disclosure(changes, known=known)
     return rows, fields if file else {**fields, "overlay_note": DELETED_NOTE}
 
 
@@ -205,17 +211,26 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
     if not path or not kinds:
         raise ValidationError("code.outline needs a repo-relative path and at least one kind")
     across = await as_of_watch(repo, org, ns)
-    tree = await sent_tree(org, ns)
-    edited = tree if tree is not None and tree.replaces(path) else None
 
     overlay: dict[str, Any] = {}
     with code_span("outline.symbols", paths=1) as sp:
+        # side by side: the parse of the sent files can take most of the op's budget
+        tree, indexed = await asyncio.gather(
+            sent_tree(org, ns),
+            repo.outline_for_path(org, ns, path, kinds=kinds),
+            return_exceptions=True,
+        )
+        if isinstance(tree, BaseException):  # files of another repository
+            raise tree
+        edited = tree if tree is not None and tree.replaces(path) else None
         if edited is not None:
-            rows, overlay = await _sent_outline(repo, org, ns, edited, path, kinds)
+            rows, overlay = await _sent_outline(repo, org, ns, edited, path, kinds, indexed)
+        elif isinstance(indexed, BaseException):
+            raise indexed
         else:
-            rows = await repo.outline_for_path(org, ns, path, kinds=kinds)
+            rows = indexed
             if tree is not None:
-                overlay = tree.disclosure((), known=path not in tree.unused)
+                overlay = tree.disclosure((), known=tree.compared(path))
         span_attrs(sp, rows=len(rows))
     with code_span("outline.budget"):
         entries, tokens, nxt = budget_outline(rows, input.token_budget)

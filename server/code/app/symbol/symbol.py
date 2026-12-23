@@ -209,6 +209,7 @@ async def _pinned_leads(
     head: list[dict[str, Any]],
     input: CodeSymbolInput,
     *,
+    indexed: list[dict[str, Any]],
     started: float,
     shape: str,
 ) -> code_lead.Block:
@@ -228,6 +229,7 @@ async def _pinned_leads(
         org,
         ns,
         head,
+        indexed=indexed,
         agent=input.agent,
         user_id=input.user_id,
         started=started,
@@ -307,6 +309,7 @@ class _SymbolLegs:
                         ns,
                         served,
                         input,
+                        indexed=head,
                         started=started,
                         shape=self.shape,
                     ),
@@ -1604,8 +1607,8 @@ def _overlay_fields(
     sent: SentLookup | None, callers: Any = None, *, led: bool = False
 ) -> dict[str, Any]:
     """The answer's overlay fields: what the edits changed among its definitions, then among
-    the `callers` its `lead` block read. A block that leads with a definition (`led`) and did
-    not read them leaves the changes unknown."""
+    the `callers` its `lead` block read, and the files either did not use. A block that leads
+    with a definition (`led`) and did not read them leaves the changes unknown."""
     if sent is None:
         return {}
     if callers is None:
@@ -1613,6 +1616,9 @@ def _overlay_fields(
     changes = [*sent.changes, *(OverlayChange(**dict(c)) for c in callers.overlay_changes)]
     fields = sent.tree.disclosure(changes, known=sent.known and callers.overlay_changes_known)
     fields["overlay_changes_more"] += callers.overlay_changes_more
+    # a file whose definitions were read, but not its calls
+    more = (u for u in callers.overlay_unused if u.path not in sent.tree.unused)
+    fields["overlay_unused"] += more
     return fields
 
 

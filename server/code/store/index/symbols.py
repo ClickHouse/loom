@@ -45,6 +45,9 @@ ENCLOSING_KINDS: tuple[str, ...] = (
     "model",
     "macro",
 )
+# not a setting: the rows of both tiers one `symbols_by_name` read takes, before it joins the
+# two tiers' rows of one definition
+NAME_ROWS = 50
 # not a setting: how long one `type_candidates` read may run, which `namespace.tune`'s
 # latency budget counts
 TYPE_READ_S = 10
@@ -412,7 +415,7 @@ class SymbolsMixin(CodeRepoBase):
         return calls, reads
 
     async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int = 50, path: str = ""
+        self, org: str, ns: str, name: str, *, limit: int = NAME_ROWS, path: str = ""
     ) -> list[dict[str, Any]]:
         """Exact/suffix symbol lookup, both tiers. `name` may be bare
         (`insert`), qualified (`DB::IColumn::insert`), or partially

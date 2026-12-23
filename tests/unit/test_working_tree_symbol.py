@@ -14,6 +14,8 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.index import pr_overlay as po
 from server.code.domain.index.overlay_merge import Definition, definition_changes
 from server.code.store.index import collapse_outline_rows
+from server.code.store.index.symbol_rank import _prefer_scip
+from server.code.store.index.symbols import FUNCTION_KINDS
 from server.settings import settings
 from tests.unit.test_pr_post_image import APP, APP_WAS, OTHER, OTHER_WAS, UTIL, UTIL_WAS
 from tests.unit.test_working_tree_input import (
@@ -32,12 +34,15 @@ __all__ = ["_checkout"]  # an autouse fixture: the namespace and its settings
 
 CPP, CPP_NEW = "src/a.cpp", "src/b.cpp"
 CPP_WAS = "namespace db\n{\n\nint size(int n)\n{\n    return n;\n}\n\n}\n"
+# Two tools: the index has one row for the `main` of both, at the second's path
+TOOL, TOOL_2 = "src/a.c", "src/b.c"
+MAIN = "int main(int argc, char **argv)\n{\n    return 0;\n}\n"
 HASH = "hash-of-the-indexed-chunk"
 
 
 class _Repo(_Graph):
-    """An index of `FILES` with the reads of a lookup and of an outline. `lines` names the
-    files whose chunks were read."""
+    """An index of `FILES` with the reads of a lookup and of an outline, which join the two
+    tiers' rows in `symbols`. `lines` names the files whose chunks were read."""
 
     FILES: dict[str, str] = {UTIL: UTIL_WAS, APP: APP_WAS, OTHER: OTHER_WAS, CPP: CPP_WAS}
     NAMES_MAX = 50
@@ -54,15 +59,31 @@ class _Repo(_Graph):
         self, org: str, ns: str, name: str, *, path: str = "", **kw: Any
     ) -> Any:
         rows = await super().symbols_by_name(org, ns, name)
-        return [r for r in rows if path in ("", r["path"])][: self.NAMES_MAX]
+        return self._joined([r for r in rows if path in ("", r["path"])][: self.NAMES_MAX])
 
     async def symbols_by_ids(self, org: str, ns: str, ids: list[str]) -> Any:
-        return [r for r in self.symbols if r["symbol_id"] in ids]
+        return self._joined([r for r in self.symbols if r["symbol_id"] in ids])
+
+    async def functions_for_paths(self, org: str, ns: str, paths: list[str], **kw: Any) -> Any:
+        rows = self._joined([r for r in self.symbols if r["path"] in paths])
+        return [{"extent_commit": "a", **r} for r in rows]
+
+    def _joined(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return _prefer_scip([dict(r) for r in rows])
+
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        return {r["path"]: {} for r in self.symbols if r["path"] in paths}
+
+    async def paths_by_suffix(self, org: str, ns: str, ends: list[str], **kw: Any) -> Any:
+        paths = {r["path"] for r in self.symbols}
+        return {end: [p for p in paths if p.endswith(f"/{end}")] for end in ends}
 
     async def symbols_fuzzy(self, org: str, ns: str, needle: str, **kw: Any) -> Any:
         return [r for r in self.symbols if needle in r["name"]]
 
-    async def outline_for_path(self, org: str, ns: str, path: str, *, kinds: Any) -> Any:
+    async def outline_for_path(
+        self, org: str, ns: str, path: str, *, kinds: Any = FUNCTION_KINDS
+    ) -> Any:
         self.reads.append("outline_for_path")
         rows = [r for r in self.symbols if r["path"] == path and r["kind"] in kinds]
         return collapse_outline_rows(rows)
@@ -71,7 +92,7 @@ class _Repo(_Graph):
         self, org: str, ns: str, path: str, start: int, end: int, *a: Any, **kw: Any
     ) -> Any:
         self.lines.append(path)
-        text = "".join(self.FILES[path].splitlines(keepends=True)[start - 1 : end])
+        text = "".join(self.FILES.get(path, MAIN).splitlines(keepends=True)[start - 1 : end])
         return [{"content": text, "start_line": start, "end_line": end, "kind": "function"}]
 
     async def chunk_hashes_for_symbols(self, org: str, ns: str, ids: list[str], **kw: Any) -> Any:
@@ -101,6 +122,15 @@ def _found(answer: dict[str, Any]) -> list[tuple[str, str, int, int]]:
 
 def _row(repo: _Repo, name: str) -> dict[str, Any]:
     return next(r for r in repo.symbols if r["qualified_name"] == name)
+
+
+def _compiled(row: dict[str, Any], start: int, **kw: Any) -> dict[str, Any]:
+    """The compiler tier's row of the definition `row`, at the line `start` of its name."""
+    return {**row, "tier": "scip", "symbol_id": "c1", "start_line": start, "end_line": start, **kw}
+
+
+def _known(answer: dict[str, Any]) -> bool:
+    return bool(answer.get("overlay_changes_known"))
 
 
 # ---- a definition --------------------------------------------------------------
@@ -233,12 +263,113 @@ def test_a_move_is_measured_from_the_line_the_index_row_gives(
         assert out["overlay_changes_known"] is True
 
 
-def test_a_definition_past_the_cut_of_a_common_name_is_not_an_added_one(
-    monkeypatch: pytest.MonkeyPatch, repo: _Repo
+def test_a_definition_past_the_cut_of_a_common_name_is_compared(repo: _Repo) -> None:
+    """The read of the name stops before the row of the sent file. Its id does not find the
+    row either once the signature is another."""
+    row = _row(repo, STORE)
+    common = [
+        {
+            **row,
+            "qualified_name": f"tests.m{i}::store",
+            "path": f"tests/m{i}.py",
+            "symbol_id": f"{i}",
+        }
+        for i in range(repo.NAMES_MAX)
+    ]
+    repo.symbols = [*common, *repo.symbols]
+    for now in (UTIL_WAS, UTIL_WAS.replace("store()", "store(key)")):
+        out = _symbol("store", working_files={UTIL: "\n" + now})
+        assert _found(out)[0] == (STORE, UTIL, 6, 7)
+        assert out["definitions"][0]["unit_id"] == row["symbol_id"]
+        assert _changes(out) == [("moved", UTIL, 5, 6, STORE)] and _known(out)
+    out = _symbol("store", working_files={UTIL: UTIL_WAS.replace("store", "persist")})
+    assert _changes(out) == [("removed", UTIL, 5, 5, STORE)] and _known(out)
+
+
+def test_a_new_member_is_not_joined_by_a_looser_match_of_its_name(repo: _Repo) -> None:
+    """The index has no `Box`, so there the name binds the module's own `load`."""
+    now = UTIL_WAS + "\n\nclass Box:\n    def load(self):\n        return 3\n"
+    was = _symbol("pkg.util::Box::load")
+    assert (_found(was), was["resolved_by"]) == ([(LOAD, UTIL, 1, 2)], "tail")
+    out = _symbol("pkg.util::Box::load", working_files={UTIL: "\n" + now})
+    assert _found(out) == [("pkg.util::Box::load", UTIL, 11, 12)]
+    assert not out["ambiguous"] and "resolved_by" not in out
+    assert _changes(out) == [("added", UTIL, 0, 11, "pkg.util::Box::load")]
+
+
+def test_a_part_of_a_path_finds_a_definition_only_the_text_has(repo: _Repo) -> None:
+    path = "pkg/deep/store.py"
+    sent = {path: "def persist():\n    return 1\n"}
+    for _ in range(2):  # a new file, then one the index has without the function
+        out = _symbol("deep/store.py:persist", working_files=sent)
+        assert _found(out) == [("pkg.deep.store::persist", path, 1, 2)]
+        repo.symbols.append({**_row(repo, STORE), "path": path, "qualified_name": "pkg.deep::x"})
+    # a whole path constrains the lookup, also to a file that lacks the function
+    repo.symbols.append({**_row(repo, STORE), "path": "deep/store.py"})
+    assert _symbol("deep/store.py:persist", working_files=sent)["definitions"] == []
+
+
+def test_the_second_of_two_equal_definitions_is_no_added_one(repo: _Repo) -> None:
+    """The index keeps the first."""
+    text = "try:\n    import a\n\n    def load():\n        return a\n"
+    text += "except ImportError:\n\n    def load():\n        return None\n"
+    repo.symbols = [{**_row(repo, LOAD), "start_line": 4, "end_line": 5}]
+    out = _symbol(f"{UTIL}:9", working_files={UTIL: text})
+    assert _found(out) == [(LOAD, UTIL, 8, 9)]
+    assert _changes(out) == [] and _known(out)
+
+
+def test_each_overload_is_measured_from_its_own_line(repo: _Repo) -> None:
+    """The compiler tier has one of them, which starts at its name; the other starts at its
+    type."""
+    text = "static int\nused(int n)\n{\n    return n;\n}\n\n"
+    text += "static long\nused(long n)\n{\n    return n;\n}\n"
+    parser = {**_row(repo, "db::size"), "qualified_name": "used", "name": "used"}
+    first = {**parser, "symbol_id": "p1", "start_line": 1, "end_line": 5}
+    second = {**parser, "symbol_id": "p2", "start_line": 7, "end_line": 11}
+    repo.symbols = [_compiled(first, 2, qualified_name=f"{CPP}::used"), first, second]
+    out = _symbol("used", working_files={CPP: text})
+    assert len(out["definitions"]) == 2
+    assert _changes(out) == [] and _known(out)
+
+
+@pytest.mark.parametrize("asked", ["main", f"{TOOL}:main", f"{TOOL}:3", ""], ids=str)
+def test_a_name_the_index_has_in_another_file_alone_is_not_said_to_be_added(
+    repo: _Repo, asked: str
 ) -> None:
-    monkeypatch.setattr(repo, "NAMES_MAX", 0)
-    out = _symbol("store", working_files={UTIL: UTIL_WAS + "\n"})
-    assert _found(out) == [(STORE, UTIL, 5, 6)] and "overlay_changes" not in out
+    """A C name holds no file, so one row stands for the `main` of every tool."""
+    row = {**_row(repo, "db::size"), "qualified_name": "main", "name": "main", "path": TOOL_2}
+    [sent_id] = {d["unit_id"] for d in _symbol("main", working_files={TOOL: MAIN})["definitions"]}
+    repo.symbols.append({**row, "symbol_id": sent_id, "start_line": 1, "end_line": 4})
+
+    def ask(files: dict[str, str]) -> dict[str, Any]:
+        ask_of = {"working_files": files}
+        return _symbol(asked, **ask_of) if asked else _outline(path=TOOL, **ask_of)
+
+    for files in ({TOOL: "\n" + MAIN}, {TOOL: "\n" + MAIN, TOOL_2: MAIN}):
+        out = ask(files)
+        assert out["overlay"] is True and _changes(out) == [] and not _known(out)
+    # it left the other file
+    if not asked:
+        assert _changes(ask({TOOL: MAIN, TOOL_2: "\n"})) == [("added", TOOL, 0, 1, "main")]
+
+
+@pytest.mark.parametrize("at", [3, 40], ids=["same_run", "older_run"])
+def test_a_static_function_is_known_by_its_compiler_row(repo: _Repo, at: int) -> None:
+    """Its parser row is another file's. The compiler's can be of an older file, so a line it
+    does not agree on says nothing."""
+    text = "\nstatic void\nusage(void)\n{\n}\n\nint size(int n)\n{\n    return n;\n}\n"
+    size = {**_row(repo, "db::size"), "qualified_name": "size", "start_line": 7, "end_line": 10}
+    usage = _compiled({**size, "name": "usage"}, at, qualified_name=f"{CPP}::usage")
+    repo.symbols = [size, usage]
+    for out in (
+        _symbol("usage", working_files={CPP: text}),
+        _symbol(f"{CPP}:4", working_files={CPP: text}),
+        _outline(path=CPP, working_files={CPP: text}),
+    ):
+        assert _changes(out) == [] and _known(out) is (at == 3)
+        for d in out.get("definitions", []):
+            assert (d["unit_id"], d["start_line"]) == ("c1", 2)
 
 
 def test_a_renamed_function_abstains_and_names_the_new_one(repo: _Repo) -> None:
@@ -255,10 +386,35 @@ def test_a_renamed_function_abstains_and_names_the_new_one(repo: _Repo) -> None:
 
 def test_a_line_of_a_sent_file_in_no_function_names_the_nearest_sent_ones(repo: _Repo) -> None:
     out = _symbol(f"{UTIL}:1", working_files={UTIL: "import os\n\n\n" + UTIL_WAS})
+    assert not _known(out)  # no definition was compared
     assert [(c["qualified_name"], c["start_line"]) for c in out["candidates"]] == [
         (LOAD, 4),
         (STORE, 8),
     ]
+
+
+def test_a_renamed_function_is_named_for_the_id_of_either_tier(repo: _Repo) -> None:
+    """The id of the compiler tier, which the answer gives, finds that tier's row alone."""
+    row = _row(repo, STORE)
+    repo.symbols.append(_compiled(row, 5))
+    assert _symbol("store")["definitions"][0]["unit_id"] == "c1"
+    for symbol_id in ("c1", row["symbol_id"]):
+        now = UTIL_WAS.replace("def store", "def persist")
+        out = _symbol(symbol_id=symbol_id, working_files={UTIL: now})
+        assert out["candidates"][0]["qualified_name"] == "pkg.util::persist", symbol_id
+        assert _changes(out) == [("removed", UTIL, 5, 5, STORE)] and _known(out), symbol_id
+
+
+def test_the_changes_of_a_file_the_answer_could_not_use_are_unknown(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
+    sent = {UTIL: UTIL_WAS + "# long\n" * 20, OTHER: OTHER_WAS}
+    for name in ("load", f"{UTIL}:load", f"{UTIL}:1", f"{UTIL}:absent"):
+        out = _symbol(name, working_files=sent)
+        assert out["overlay_unused"] == [{"path": UTIL, "reason": "too_large"}]
+        assert _changes(out) == [] and not _known(out), name
+    assert _known(_symbol("other", working_files=sent))
 
 
 def test_a_definition_of_a_deleted_file_is_not_answered(repo: _Repo) -> None:
@@ -275,6 +431,13 @@ def test_a_definition_only_the_compiler_sees_leaves_the_changes_unknown(repo: _R
     out = _symbol("made", working_files={CPP: "\n" + CPP_WAS})
     assert out["definitions"] == [] and out["overlay"] is True
     assert "overlay_changes" not in out and "overlay_changes_known" not in out
+    # also beside one of its name that the parser has
+    text = "struct Box\n{\n    int made(int n)\n    {\n        return n;\n    }\n};\n"
+    parsed = {**row, "qualified_name": "Box::made", "start_line": 3, "end_line": 6}
+    repo.symbols = [parsed, _compiled(row, 9)]
+    out = _symbol("made", working_files={CPP: text})
+    assert _found(out) == [("Box::made", CPP, 3, 6)] and not _known(out)
+    assert not _known(_outline(path=CPP, working_files={CPP: text}, kinds=["function", "method"]))
 
 
 def test_a_large_edited_class_lists_its_sent_members(repo: _Repo) -> None:
@@ -331,6 +494,33 @@ def test_the_lead_counts_the_callers_of_the_sent_text(repo: _Repo) -> None:
     fresh = _symbol("idle", lead=True, working_files={APP: now + "\n\ndef top():\n    idle()\n"})
     [lead] = fresh["lead"]
     assert [r["caller"] for r in lead["callers"]["top"]] == ["pkg.app::top"]
+
+
+@pytest.mark.code_lead
+def test_the_lead_of_a_line_has_the_callers_of_both_tiers(repo: _Repo) -> None:
+    """One call is an edge to the compiler's id, the other to the parser's."""
+    row = _row(repo, STORE)
+    repo.symbols.append(_compiled(row, 5, qualified_name="pkg.util.store"))
+    [other] = [e for e in repo.edges if e["path"] == OTHER]
+    other["to_symbol_id"] = "c1"
+    callers = {"pkg.app::run", "pkg.other::other"}
+    for sent in ({}, {"working_files": {UTIL: "\n\n" + UTIL_WAS}}):
+        out = _symbol(f"{UTIL}:{8 if sent else 6}", lead=True, **sent)
+        [lead] = out["lead"]
+        assert {r["caller"] for r in lead["callers"]["top"]} == callers, sent
+    assert _changes(out) == [("moved", UTIL, 5, 7, STORE)] and _known(out)
+
+
+@pytest.mark.code_lead
+def test_a_file_whose_calls_the_lead_could_not_use_is_named(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo
+) -> None:
+    from server.code.domain.extract import overlay_sites
+
+    monkeypatch.setattr(overlay_sites, "sites_of", lambda *a: None)
+    out = _symbol("load", lead=True, working_files={APP: APP_WAS.replace("    load()\n", "")})
+    assert [r["caller"] for r in out["lead"][0]["callers"]["top"]] == [RUN]
+    assert out["overlay_unused"] == [{"path": APP, "reason": "language"}]
 
 
 @pytest.mark.code_lead
@@ -412,6 +602,35 @@ def test_an_outline_of_a_file_the_answer_cannot_use_is_the_indexes(
     ]
     assert out["overlay_unused"] == [{"path": UTIL, "reason": "too_large"}]
     assert "overlay_changes_known" not in out
+
+
+def test_an_outline_of_a_file_that_moved_without_its_text_is_the_indexes(repo: _Repo) -> None:
+    new = "pkg/moved.py"
+    diff = f"diff --git a/{UTIL} b/{new}\nrename from {UTIL}\nrename to {new}\n"
+    out = _outline(working_files={OTHER: OTHER_WAS}, working_diff=diff)
+    assert [e["tier"] for e in out["entries"]] == ["treesitter", "treesitter"]
+    assert out["overlay_unused"] == [{"path": new, "reason": "not_parsed"}] and not _known(out)
+
+
+def test_an_outline_reads_the_index_beside_the_parse(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo
+) -> None:
+    from server.code.app.symbol import outline
+
+    parse, read = outline.sent_tree, repo.outline_for_path
+    started = asyncio.Event()
+
+    async def tree(org: str, ns: str) -> Any:
+        await asyncio.wait_for(started.wait(), 5)
+        return await parse(org, ns)
+
+    async def rows(*a: Any, **kw: Any) -> Any:
+        started.set()
+        return await read(*a, **kw)
+
+    monkeypatch.setattr(outline, "sent_tree", tree)
+    monkeypatch.setattr(repo, "outline_for_path", rows)
+    assert _known(_outline(working_files={UTIL: UTIL_WAS}))
 
 
 def test_a_compiler_row_at_the_name_or_of_an_older_file_is_no_change(repo: _Repo) -> None:

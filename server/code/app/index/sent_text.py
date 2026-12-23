@@ -91,12 +91,18 @@ class SentTree:
 
     head: str  # the label `overlay_head_sha` carries
     files: Mapping[str, SentFile]
-    deleted: frozenset[str]  # not the old path of a file whose new text is not here
+    deleted: frozenset[str]
     unused: Mapping[str, str]
+    moved: frozenset[str]  # the old paths of files whose new text is not here: their rows stay
 
     def replaces(self, path: str) -> bool:
         """Whether no index row of `path` describes the checkout."""
         return path in self.files or path in self.deleted
+
+    def compared(self, path: str) -> bool:
+        """Whether an answer about `path` says what the edits did to it: not when they changed
+        it and the index still answers for it."""
+        return path not in self.unused and path not in self.moved
 
     def named(self, name: str) -> list[dict[str, Any]]:
         """The rows of the definitions `name` names in the sent text (`po.symbols_named`)."""
@@ -163,5 +169,5 @@ async def sent_tree(org: str, ns: str) -> SentTree | None:
             files[path] = SentFile(path, parsed.lang, lines, code, parsed.symbols)
     outcome = "partial" if unused else "hit" if kept and all(kept) else "built"
     record_code_overlay(kind="working", outcome=outcome)
-    deleted = frozenset(p for p, new in removed.items() if not po.keeps_rows(p, new, unused))
-    return SentTree(img.head(), files, deleted, unused)
+    moved = frozenset(p for p, new in removed.items() if po.keeps_rows(p, new, unused))
+    return SentTree(img.head(), files, frozenset(removed) - moved, unused, moved)

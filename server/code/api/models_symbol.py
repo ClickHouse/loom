@@ -444,8 +444,8 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     # code.symbol only, on the wire when a working tree was sent: true = a definition of a
     # file in `working_files` has its lines, signature and body from that text (tier
     # `overlay`, no `body_hash`) and the ids of its index row, and one in `working_deleted`
-    # is not answered. The `lead` counts the callers of the sent text; every other block
-    # describes the indexed code.
+    # is not answered. The `lead` counts the callers of the sent text, and of the index in a
+    # file of `overlay_unused`; every other block describes the indexed code.
     overlay: bool = False
     # `working:` and a digest of what was sent.
     overlay_head_sha: str = ""

@@ -287,8 +287,13 @@ The answer names what it did with them:
   `overlay_changes` does not mean that nothing changed. `code.verify_citations` leaves it out
   when a name was not looked for as a registration string: this host has no mirror, the
   search failed or used up its git calls or time, or the text cites more than eight such
-  names. The changes it does list still hold.
-- `overlay_unused`: each file the answer read from the index after all, with the reason.
+  names. `code.symbol` and `code.outline` leave it out for a file in `overlay_unused`, and
+  when the index cannot say whether a definition is new, moved or gone: only the compiler's
+  index has it, or it is a C or C++ `main` or `static` that the index holds for another file.
+  The changes an answer does list still hold.
+- `overlay_unused`: each file the answer read from the index after all, with the reason. The
+  `lead` block of `code.symbol` can add a file whose definitions the answer took from the text
+  but whose calls it did not.
 
 | Reason       | The file                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------- |

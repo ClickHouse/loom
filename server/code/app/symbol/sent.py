@@ -6,11 +6,13 @@ two together say what the edits changed.
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from server.code.app.index import pr_overlay as po
 from server.code.app.index import symbol_forms
 from server.code.app.index.sent_text import SentFile, SentTree
 from server.code.app.symbol.neighbours import _soft
@@ -24,10 +26,10 @@ from server.code.app.symbol.resolve import (
     _parse_location,
     _resolve_symbols,
     definition_key,
-    definitions_at_head,
     definitions_at_lines,
+    is_partial_path,
+    lent_definitions,
     line_candidates,
-    owning,
     starts_at_name,
     walk_ids,
 )
@@ -41,8 +43,8 @@ from server.code.domain.index.overlay_merge import (
     one_target,
 )
 from server.code.store.index import CodeRepo
-from server.code.store.index.symbol_rank import rank_named
-from server.code.store.index.symbols import FUNCTION_KINDS
+from server.code.store.index.symbol_rank import _prefer_scip, rank_named
+from server.code.store.index.symbols import FUNCTION_KINDS, NAME_ROWS
 
 Row = dict[str, Any]
 Place = tuple[str, int, str]  # (path, first line, qualified name) of a sent definition
@@ -84,57 +86,125 @@ async def sent_lookup(
     in_file = None if symbol_id or at else _parse_file_symbol(name)
     if at and at[0] in tree.files:
         return await _at_line(repo, org, ns, tree, tree.files[at[0]], at[1])
-    if in_file and in_file[0] in tree.files:
-        found = await repo.symbols_by_name(org, ns, in_file[1], path=in_file[0])
+    path = (at or in_file or ("",))[0]
+    if symbol_id:
+        found = await _by_id(repo, org, ns, tree, symbol_id)
+    elif in_file and path in tree.files:
+        found = await repo.symbols_by_name(org, ns, in_file[1], path=path)
     else:
-        found = await _resolve_symbols(repo, org, ns, symbol_id=symbol_id, name=name)
-    files = tree.files
-    if at or in_file:  # a filename constrains the lookup
-        paths = {in_file[0], *(str(r["path"]) for r in found)} if in_file else set()
-        files = {p: f for p, f in files.items() if p in paths}
+        found = await _resolve_symbols(repo, org, ns, symbol_id="", name=name)
+    paths = {path, *(str(r["path"]) for r in found)}
+    known = all(map(tree.compared, paths))
+    scope = tree  # the replaced files the definition can be in: a filename constrains them
+    if path:
+        if in_file:
+            paths |= await _sent_ending(repo, org, ns, tree, path, name)
+        files = {p: f for p, f in tree.files.items() if p in paths}
+        scope = replace(tree, files=files, deleted=tree.deleted & paths)
     local = in_file[1] if in_file else "" if at or symbol_id else name
-    asked = replace(tree, files=files).named(local)
+    asked = scope.named(local)
     if symbol_id and not found:  # one that only the text has
-        asked = [f.row(s) for f in files.values() for s in f.symbols if s.id == symbol_id]
-    elif local and not in_file:
-        # a name of many definitions is read cut: the sent ones are found by their ids too
-        seen = {sid for r in found for sid in walk_ids(r)}
-        by_id = await repo.symbols_by_ids(org, ns, [r["symbol_id"] for r in asked])
-        found = [*found, *(r for r in by_id if seen.isdisjoint(walk_ids(r)))]
-    hidden = owning([r for r in found if tree.replaces(str(r["path"]))])
+        asked = [f.row(s) for f in tree.files.values() for s in f.symbols if s.id == symbol_id]
+    elif asked and not in_file:
+        # the text has the very name: what the index bound by a looser form is another's
+        found = [r for r in found if not r.get("resolved_by")]
+    if local and len(found) >= NAME_ROWS // 2:  # a row can stand for one of each tier
+        found = await _uncut(repo, org, ns, scope, found, local)
+        known = known and len(scope.deleted) <= po.DELETED_MAX
+    hidden = _definitions([r for r in found if tree.replaces(str(r["path"]))])
     names = {str(r["name"]) for r in hidden}
-    forms = [f.row(s) for f in files.values() for s in f.symbols if s.name in names]
+    forms = [f.row(s) for f in scope.files.values() for s in f.symbols if s.name in names]
     twins = _twins(hidden, forms)
     sent = {_place(r): r for r in [*asked, *(r for r in forms if _place(r) in twins)]}
     rows = _served(tree, found, sent, twins, local)
-    changes, known = _changes(tree, hidden, list(sent.values()), twins)
+    changes, compared = await _changes(repo, org, ns, tree, hidden, list(sent.values()), twins)
     near: list[Row] = []
     if not rows:
         near = [
             *await _renamed(repo, org, ns, tree, hidden),
             *_named_like(
-                files or (tree.files if hidden else {}),
+                scope.files or (tree.files if hidden else {}),
                 {bare(local), *names} - {""},
                 local if in_file else "",
             ),
         ]
     rows = symbol_forms.mark(rows, "file_symbol") if in_file else rows
-    return SentLookup(tree, rows, twins, changes, known, near)
+    return SentLookup(tree, rows, twins, changes, known and compared, near)
 
 
 async def _at_line(
     repo: CodeRepo, org: str, ns: str, tree: SentTree, file: SentFile, line: int
 ) -> SentLookup:
     """The innermost definitions around `line` of a sent file, from its text alone. The index
-    only lends them their ids."""
+    only lends them their ids. For a line in none, nothing is compared."""
     here = [file.row(s) for s in file.symbols if s.kind in FUNCTION_KINDS]
     around = definitions_at_lines(here, [line])[line]
     if not around:
-        return SentLookup(tree, [], {}, (), True, line_candidates(here, line))
-    twins = _twins(await definitions_at_head(repo, org, ns, [file.path]), here)
-    hidden = [twins[p] for r in around if (p := _place(r)) in twins]
-    rows = [_lend_ids(r, twins) for r in around]
-    return SentLookup(tree, rows, twins, *_changes(tree, hidden, around, twins))
+        return SentLookup(tree, [], {}, (), False, line_candidates(here, line))
+    indexed = await lent_definitions(repo, org, ns, [file.path], kinds=FUNCTION_KINDS)
+    # with their namesakes: which of two overloads is new shows only beside the other
+    names = {r["name"] for r in around}
+    here = [r for r in here if r["name"] in names]
+    hidden = _definitions([r for r in indexed if r["name"] in names])
+    twins = _twins(hidden, here)
+    changes, known = await _changes(repo, org, ns, tree, hidden, here, twins)
+    asked = {norm(str(r["qualified_name"])) for r in around}
+    changes = tuple(c for c in changes if c.callee in asked)
+    return SentLookup(tree, [_lend_ids(r, twins) for r in around], twins, changes, known)
+
+
+async def _by_id(repo: CodeRepo, org: str, ns: str, tree: SentTree, symbol_id: str) -> list[Row]:
+    """The index rows of `symbol_id`. The id of the compiler tier finds that tier's row alone,
+    so in a replaced file the definition is read by its name too, for the parser's half."""
+    out: list[Row] = []
+    for r in await repo.symbols_by_ids(org, ns, [symbol_id]):
+        if _compiler_only(r) and tree.replaces(str(r["path"])):
+            named = await repo.symbols_by_name(org, ns, str(r["name"]), path=str(r["path"]))
+            r = next((n for n in named if symbol_id in walk_ids(n)), r)
+        out.append(r)
+    return out
+
+
+async def _sent_ending(
+    repo: CodeRepo, org: str, ns: str, tree: SentTree, path: str, written: str
+) -> set[str]:
+    """The one sent file that `path`, of the name `written`, is the end of: the index lacks a
+    definition that only its text has, or the whole file."""
+    ends = {p for p in tree.files if p.endswith(f"/{path}")}
+    if len(ends) != 1 or path in tree.files:
+        return set()
+    return ends if await is_partial_path(repo, org, ns, path, written=written) else set()
+
+
+async def _uncut(
+    repo: CodeRepo, org: str, ns: str, scope: SentTree, found: list[Row], name: str
+) -> list[Row]:
+    """`found`, the index rows of a name so common that its read can have been cut, with every
+    row of `name` in the replaced files of `scope`."""
+    paths = [*scope.files, *sorted(scope.deleted)[: po.DELETED_MAX]]
+    compiler, parser = await asyncio.gather(
+        repo.live_symbols_for_paths(org, ns, paths, "scip"),
+        repo.live_symbols_for_paths(org, ns, paths, "treesitter"),
+    )
+    own = [
+        r
+        for tier in (compiler, parser)
+        for rows in tier.values()
+        for r in rows
+        if _is_named(r, name)
+    ]
+    return [*(r for r in found if r["path"] not in parser), *_prefer_scip(own)]
+
+
+def _is_named(row: Row, name: str) -> bool:
+    """Whether `CodeRepo.symbols_by_name` finds the index row `row` by `name`."""
+    ends = f"::{name}", f"::{_scoped(name)}"
+    return row["name"] == name or f"::{row['qualified_name']}".endswith(ends)
+
+
+def _scoped(name: str) -> str:
+    """`name` as the index separates its parts; a Python name can be written with dots."""
+    return name if "::" in name else name.replace(".", "::")
 
 
 def _served(
@@ -159,7 +229,7 @@ def _served(
         *rows,
         *(r for r in fresh if r["kind"] in _AFTER_DEFINITIONS),
     ]
-    return rank_named(rows, name if "::" in name else name.replace(".", "::")) if name else rows
+    return rank_named(rows, _scoped(name)) if name else rows
 
 
 def _place(row: Row) -> Place:
@@ -223,45 +293,90 @@ def _same_name(old: Row, new: Row) -> bool:
     return _is_compiler(old) and one_target(str(old["qualified_name"]), str(new["qualified_name"]))
 
 
-def _changes(
-    tree: SentTree, indexed: list[Row], sent: list[Row], twins: Mapping[Place, Row]
+def _compiler_only(row: Row) -> bool:
+    """An index row that stands for no parser row. It can be of an older file than the
+    parser's rows are, or of a definition no parse shows, such as one a macro makes."""
+    return _is_compiler(row) and not (_joined(row) or row.get("parsed"))
+
+
+def _definitions(rows: list[Row]) -> list[Row]:
+    """The index rows `rows` with one per definition: a compiler row beside the parser's of
+    the same definition is left out."""
+    parsed: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    for r in rows:
+        if not _compiler_only(r):
+            parsed[str(r["path"]), str(r["name"])].append(r)
+
+    def again(r: Row) -> bool:
+        return any(_same_name(r, p) for p in parsed.get((str(r["path"]), str(r["name"])), ()))
+
+    return [r for r in rows if not (_compiler_only(r) and again(r))]
+
+
+async def _changes(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tree: SentTree,
+    indexed: list[Row],
+    sent: list[Row],
+    twins: Mapping[Place, Row],
 ) -> tuple[tuple[OverlayChange, ...], bool]:
     """(what the edits did to the definitions `indexed`, whose sent forms are among `sent`;
-    whether the text says it of each). Of one that only the compiler sees, such as a function
-    a macro defines, a parse does not say that it is gone. A definition whose index row starts
-    at the line of its name is compared by that line of the text, not by a decorator's or a
-    return type's above it."""
+    whether the text says it of each). It does not of one the index can have only in another
+    file (`_held_elsewhere`), nor of a `_compiler_only` one that is gone or on another line.
+    A definition whose index row starts at the line of its name is compared by that line of
+    the text, not by a decorator's or a return type's above it."""
+    now = {_place(r): po.row_definition(r) for r in sent}
+    unsure = await _held_elsewhere(repo, org, ns, tree, sent, twins)
     forms = {id(twins[p]): r for r in sent if (p := _place(r)) in twins}
     was: dict[str, list[Definition]] = defaultdict(list)
-    now: dict[str, list[Definition]] = defaultdict(list)
-    at_name: set[tuple[str, str]] = set()  # (path, name) of a sent definition
-    known = True
+    lost = False  # a definition the text does not show, whether it is there or not
     for old in indexed:
-        new = forms.get(id(old))
-        if new is None and _is_compiler(old) and not (_joined(old) or old.get("parsed")):
-            known = False
+        path, form, new = str(old["path"]), po.row_definition(old), forms.get(id(old))
+        if new is None:
+            if _compiler_only(old):
+                lost = True
+            else:
+                was[path].append(form)
             continue
-        name = _definition(new or old).name  # the tiers can spell it differently
-        was[str(old["path"])].append(replace(_definition(old), name=name))
-        if new is not None and starts_at_name(old):
-            at_name.add((str(new["path"]), name))
-    for new in sent:
-        path, form = str(new["path"]), _definition(new)
-        if (path, form.name) in at_name:
-            form = replace(form, start=tree.files[path].name_line(new))
-        now[path].append(form)
-    paths = sorted(was.keys() | now.keys())
-    return tuple(c for p in paths for c in definition_changes(p, was[p], now[p])), known
+        place = _place(new)
+        if starts_at_name(old):
+            now[place] = replace(now[place], start=tree.files[place[0]].name_line(new))
+        if _compiler_only(old) and (path, form.start) != (place[0], now[place].start):
+            unsure.add(place)
+        else:  # the tiers can spell its name differently
+            was[path].append(replace(form, name=now[place].name))
+    text: dict[str, list[Definition]] = defaultdict(list)
+    for place, form in now.items():
+        if place not in unsure:
+            text[place[0]].append(form)
+    paths = sorted(was.keys() | text.keys())
+    changes = (c for p in paths for c in definition_changes(p, was[p], text[p]))
+    return tuple(changes), not (lost or unsure)
 
 
-def _definition(row: Row) -> Definition:
-    return Definition(
-        name=norm(str(row["qualified_name"])),
-        symbol_id=str(row["symbol_id"]),
-        kind=str(row["kind"]),
-        start=int(row["start_line"]),
-        end=int(row["end_line"]),
-    )
+async def _held_elsewhere(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tree: SentTree,
+    sent: list[Row],
+    twins: Mapping[Place, Row],
+) -> set[Place]:
+    """Those of `sent` that the index has no row of in their file and one of in another that
+    still has them. A C or C++ name holds no file, so of the files that each define a `main`
+    or a `static` of one signature the index has a row for one: the text of another does not
+    say whether its own is new."""
+    kept = {(r["path"], r["symbol_id"]) for r in sent if _place(r) in twins}  # and its repeats
+    fresh = [r for r in sent if _place(r) not in twins and (r["path"], r["symbol_id"]) not in kept]
+    if not fresh:
+        return set()
+    ids = {r["symbol_id"] for r in fresh}
+    left = {p for p, f in tree.files.items() if ids.isdisjoint(s.id for s in f.symbols)}
+    keys = list({(str(r["qualified_name"]), str(r["symbol_id"])) for r in fresh})
+    held = await repo.ids_defined_outside(org, ns, keys, left | tree.deleted)
+    return {_place(r) for r in fresh if r["symbol_id"] in held}
 
 
 async def _renamed(repo: CodeRepo, org: str, ns: str, tree: SentTree, gone: list[Row]) -> list[Row]:
@@ -274,8 +389,8 @@ async def _renamed(repo: CodeRepo, org: str, ns: str, tree: SentTree, gone: list
     out: list[Row] = []
     for path, rows in indexed.items():
         file = tree.files[path]
-        now = {_definition(r): r for r in map(file.row, file.symbols)}
-        forms = counterparts(path, [_definition(r) for r in rows], now)
+        now = {po.row_definition(r): r for r in map(file.row, file.symbols)}
+        forms = counterparts(path, map(po.row_definition, rows), now)
         out += [_near_miss(now[new]) for old, new in forms.items() if old.symbol_id in ids]
     return out
 
@@ -295,11 +410,10 @@ def _named_like(files: Mapping[str, SentFile], names: set[str], written: str) ->
 # ---- an outline ----------------------------------------------------------------
 
 
-def outline_changes(
-    tree: SentTree, indexed: list[Row], sent: list[Row]
+async def outline_changes(
+    repo: CodeRepo, org: str, ns: str, tree: SentTree, indexed: list[Row], sent: list[Row]
 ) -> tuple[tuple[OverlayChange, ...], bool]:
     """`_changes` of the declarations of a replaced file: `indexed` and `sent` are its
-    outline in the two versions. A compiler row the parser has no row at can be one of an older
-    file, so it counts only where the parser has none at all."""
-    was = [r for r in indexed if r["parsed"]] or indexed
-    return _changes(tree, was, sent, _twins(was, sent))
+    outline in the two versions."""
+    was = _definitions(indexed)
+    return await _changes(repo, org, ns, tree, was, sent, _twins(was, sent))

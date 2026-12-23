@@ -173,26 +173,32 @@ def _slots() -> ch.BestEffortSlots:
     return ch.BestEffortSlots(limit=lead_slots())
 
 
-def lead_definition(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+def lead_definition(
+    rows: list[dict[str, Any]], indexed: list[dict[str, Any]] | None = None
+) -> dict[str, Any] | None:
     """The first of `rows` (resolved symbol rows or a grep page's enclosing definitions)
     that a caller, a test or a PR can reach, with its symbol id when the row has one, and
     its location when the callers leg walks it by that (`_walked_by_location`) and the
-    location reads back as the row's path and line (a path with a space does not)."""
-    for r in rows:
+    location reads back as the row's path and line (a path with a space does not). A
+    location is read on the index: it is that of the row's form in `indexed`, which has the
+    order of `rows`, `rows` themselves unless a request's edited files give them others.
+    `seed` is the name the index has there."""
+    indexed = rows if indexed is None else indexed
+    for r, seed in zip(rows, indexed, strict=True):
         name = str(r.get("qualified_name") or "")
         path = str(r.get("path") or "")
         kind = str(r.get("kind") or "function")
         if name and kind in LEAD_KINDS and not (is_test_path(path) or is_doc_path(path)):
-            line = int(r.get("start_line") or 0)
             picked = {
                 "symbol": name,
                 "path": path,
-                "line": line,
+                "line": int(r.get("start_line") or 0),
                 "symbol_id": str(r.get("symbol_id") or ""),
             }
-            location = f"{path}:{line}"
-            if _walked_by_location(r, rows) and _parse_location(location) == (path, line):
-                picked["location"] = location
+            at = str(seed.get("path") or ""), int(seed.get("start_line") or 0)
+            location = f"{at[0]}:{at[1]}"
+            if _walked_by_location(seed, indexed) and _parse_location(location) == at:
+                picked |= {"location": location, "seed": str(seed["qualified_name"])}
             return picked
     return None
 
@@ -578,7 +584,7 @@ async def _leg(
     # callers, untested), so its answer is not shown.
     if claim.refused:
         return {"unread": "busy"}
-    if name == "callers" and d.get("location") and set(out.seed_symbols) - {d["symbol"]}:
+    if name == "callers" and d.get("location") and set(out.seed_symbols) - {d["seed"]}:
         # the location now holds another name's definition, whose callers are not this one's
         return {"unread": "unresolved"}
     view = None
@@ -676,6 +682,7 @@ async def definition_leads(
     ns: str,
     rows: list[dict[str, Any]],
     *,
+    indexed: list[dict[str, Any]] | None = None,
     agent: str,
     user_id: str,
     started: float,
@@ -687,13 +694,14 @@ async def definition_leads(
 ) -> Block:
     """The block for `rows`: one entry, for their `lead_definition`, with each leg's
     answer; no entry when no leg starts, as on a wall under `MIN_LEG_WALL_S`. The legs
-    carry the op's `agent` and `user_id`; `shape` is the budget shape the call is priced
-    by; `reserve` is what the answer after the legs needs, and `cap_s` a caller's own
-    deadline less it; `pin` the commit the block answers as of, and `across` the answer's
-    own block, whose state read after the legs `at_commit.confirm` takes. Never raises
-    but on cancellation, which cancels every leg, and for a `pin` when a shipment was
-    applied during the legs' reads (`at_commit.confirm`)."""
-    picked = lead_definition(rows)
+    carry the op's `agent` and `user_id`; `indexed` is what `lead_definition` takes;
+    `shape` is the budget shape the call is priced by; `reserve` is what the answer after
+    the legs needs, and `cap_s` a caller's own deadline less it; `pin` the commit the block
+    answers as of, and `across` the answer's own block, whose state read after the legs
+    `at_commit.confirm` takes. Never raises but on cancellation, which cancels every leg,
+    and for a `pin` when a shipment was applied during the legs' reads
+    (`at_commit.confirm`)."""
+    picked = lead_definition(rows, indexed)
     wall = min(wall_s(op_name, started, shape, reserve), cap_s)
     if picked is None or wall < MIN_LEG_WALL_S:
         return Block([], ran=False)

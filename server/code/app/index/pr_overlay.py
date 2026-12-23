@@ -1594,7 +1594,7 @@ def _merged_files(
                 sites=(f.facts.sites or ()) if f else (),
                 missed=f.edges.misses if f else (),
                 declined=declined.get(at, ()),
-                was=[_indexed_definition(r) for r in defined],
+                was=[row_definition(r) for r in defined],
                 now=[_sent_definition(s) for s in f.facts.symbols] if f else (),
                 text=f.facts.text if f else SentText(),
                 lost=ov.gone,
@@ -1605,7 +1605,8 @@ def _merged_files(
     return out
 
 
-def _indexed_definition(r: Mapping[str, Any]) -> Definition:
+def row_definition(r: Mapping[str, Any]) -> Definition:
+    """The definition a symbol row is of: an index row, or a `SentFile.row`."""
     return Definition(
         name=norm(str(r["qualified_name"])),
         symbol_id=str(r["symbol_id"]),
