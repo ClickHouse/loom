@@ -568,6 +568,10 @@ DERIVE_KEY_PREFIX = "item_derive:"
 DERIVE_CONTROL_PREFIX = "item_derive_control:"
 # The key of the alias catch-up's row of a namespace, and of its org row (namespace '').
 DERIVE_ALIASES_KEY = "item_derive_aliases"
+# The key of the alias repair's row of the namespace a check cut short stopped in: the
+# last address it reached there, under that namespace, so the namespace's erasure
+# deletes it.
+DERIVE_ALIAS_REPAIR_KEY = "item_derive_alias_repair"
 
 
 def item_derive_keys(src: KnowledgeSource) -> tuple[str, str]:
@@ -2140,6 +2144,7 @@ __all__ = [
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
     "DERIVE_ALIASES_KEY",
+    "DERIVE_ALIAS_REPAIR_KEY",
     "DERIVE_CONTROL_PREFIX",
     "DERIVE_KEY_PREFIX",
     "DISABLED_ACTION",

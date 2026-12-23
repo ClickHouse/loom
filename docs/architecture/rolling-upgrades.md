@@ -17190,6 +17190,11 @@ in ClickHouse as before.
      derivation record N-1 writes holds the digests of the classes N-1 applies; N's laps
      compare only the classes N applies, so N derives such an item again, and N-1
      compares no class it does not apply, so it never marks N's records behind. A
+     build takes no page of a lap whose target holds a class it does not apply, so N,
+     once a later release adds a class, neither walks that
+     release's lap past the items behind on the class alone nor ends it: the build that
+     started the lap walks and ends it, and after a rollback the lap waits for that
+     build or for an apply, which starts a lap of the build that reads it first. A
      `knowledge.source.update` that sends `derivation` changes nothing on N-1: it is
      refused as an unknown argument or as an update that names no change, and
      `loom knowledge source update --derivation` exits 1 when the answer names

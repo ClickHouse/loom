@@ -78,11 +78,13 @@ from server.knowledge.domain.item_links import AliasReason, LiveAlias
 from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
+    ProfileUnreadable,
     StoredProfile,
     class_digests,
     digest_parts,
 )
 from server.knowledge.domain.sources import (
+    DERIVE_ALIAS_REPAIR_KEY,
     DERIVE_ALIASES_KEY,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -825,8 +827,8 @@ async def _alias_page(
 ) -> bool:
     """The org's repair when due, then one page of the namespace under way, or the next
     namespace found. Whether the org has more pages. A repair that fails raises, and
-    waits its hour as one that ran, so the next pass walks; the next check reads on from
-    the namespace where it stopped."""
+    waits its hour as one that ran, so the next pass walks; the next check starts where
+    the last one filed (`_repair_start`)."""
     if a.row.repair_due(time.time()):
         try:
             await _alias_repair(a, figures, exhausted)
@@ -938,18 +940,17 @@ async def catch_up_aliases(
 
 async def _alias_repair(a: _AliasOrg, figures: Tally, exhausted: Callable[[], bool]) -> None:
     """The records a failed wave left `pending` on items no source wrote, read a page
-    past the last in key order, from the namespace where the org's last check stopped
-    (`AliasOrgRow.repair_from`), until a page comes back short, a claim is held or the
-    time is spent: each still pending by its keyed record is caught up under its claim,
-    so a live item takes its alias and a `current` record and a deleted one is
-    retracted. A check cut short keeps the namespace it stopped in, never an address, as
-    the org row is under no namespace: the next check reads that namespace again from
-    its first record, where the items this one caught up read `current` by their keyed
-    records. One that read to the last record leaves the next to start from the first.
-    The pages move past the versions another part already replaced, so those never hide
-    the records behind them."""
-    org, row = a.org, a.row
-    after = (row.repair_from, "")
+    past the last in key order, from where the org's last check stopped, until a page
+    comes back short, a claim is held or the time is spent: each still pending by its
+    keyed record is caught up under its claim, so a live item takes its alias and a
+    `current` record and a deleted one is retracted. A check cut short files where it
+    stopped (`_repair_stopped`), so items whose waves fail at every check never hold the
+    next one in place. One that read to the last record leaves the next to start from
+    the first. The pages move past the versions another part already replaced, so those
+    never hide the records behind them."""
+    org = a.org
+    after = await _repair_start(a)
+    walked: set[str] = set()  # the namespaces of the last page caught up
     while not exhausted():
         found = await store.pending_unsourced(org, after=after, n=KEYS_PER_READ)
         by_namespace: dict[str, list[str]] = defaultdict(list)
@@ -957,9 +958,9 @@ async def _alias_repair(a: _AliasOrg, figures: Tally, exhausted: Callable[[], bo
             if not is_mirror_name(ns):  # a mirror's copies are their sources' laps'
                 by_namespace[ns].append(uri)
         inactive = await source_store.inactive_namespaces([(org, ns) for ns in by_namespace])
-        for ns, uris in sorted(by_namespace.items()):
-            if (org, ns) in inactive:
-                continue
+        walked = {ns for ns in by_namespace if (org, ns) not in inactive}
+        for ns in sorted(walked):
+            uris = by_namespace[ns]
             recs = await item_links_store.derivation_records(org, ns, uris)
             # A pending version another part already replaced reads current by its key.
             still = sorted(
@@ -968,13 +969,39 @@ async def _alias_repair(a: _AliasOrg, figures: Tally, exhausted: Callable[[], bo
             written, stopped = await catch_up_aliases(org, ns, still, exhausted)
             figures.aliases_written += written
             if stopped is not None:
-                row.repair_from = ns
+                start = after[1] if after[0] == ns else ""
+                reached = max((u for u in uris if u < stopped), default=start)
+                await _repair_stopped(a, ns, reached, walked=True)
                 return
         if len(found) < KEYS_PER_READ:
-            row.repair_from = ""
+            a.row.repair_from = ""
             return
         after = found[-1]
-        row.repair_from = after[0]
+    await _repair_stopped(a, *after, walked=after[0] in walked)
+
+
+async def _repair_start(a: _AliasOrg) -> tuple[str, str]:
+    """Where the org's repair check starts: past the address its last check reached in
+    the namespace it stopped in (`AliasOrgRow.repair_from`), from that namespace's own
+    row; from the org's first record when none stopped."""
+    ns = a.row.repair_from
+    if not ns:
+        return "", ""
+    held = await store.read_keyed(a.org, [(ns, DERIVE_ALIAS_REPAIR_KEY)])
+    return ns, str(held.get((ns, DERIVE_ALIAS_REPAIR_KEY), {}).get("after") or "")
+
+
+async def _repair_stopped(a: _AliasOrg, namespace: str, reached: str, *, walked: bool) -> None:
+    """File where a repair check cut short stopped: the last address it reached, on a
+    row under `namespace`, which the namespace's erasure deletes with it, then the
+    namespace on the org's row, which the caller files and which holds no address. A
+    namespace the check passed over, a mirror or one being removed, takes no row: the
+    next check reads it from its first record and passes over it again."""
+    if walked:
+        await source_store.write_backfill_state(
+            a.org, namespace, DERIVE_ALIAS_REPAIR_KEY, {"after": reached}
+        )
+    a.row.repair_from = namespace
 
 
 async def _file_namespace(a: _AliasOrg, *, done: bool) -> None:
@@ -1067,11 +1094,15 @@ async def set_derivation(
     """Cancel the source's running lap, or resume a cancelled one, by its control row,
     which the next page applies (`due`): the answer is the state with it applied, and
     nothing else is written. Refused before every live replica runs the link writers
-    (503), and with 409 when no lap runs to cancel or none is cancelled to resume. The
-    caller checked the namespace admin."""
+    (503), with 409 when no lap runs to cancel or none is cancelled to resume, and with
+    409 `profile_unreadable` over a stored profile row this build cannot decode, whose
+    laps only the release that wrote it runs. The caller checked the namespace admin."""
     if not await item_links_write.links_open():
         raise item_links_write.not_ready()
-    stored = await source_profile.read(src)
+    try:
+        stored = await source_profile.read(src)
+    except ProfileUnreadable as e:
+        raise source_profile.unreadable_refusal(e) from e
     found = (await current_states(src.org, [src], {src.name: stored})).get(src.name)
     at, state = found if found is not None else ("", DeriveState(src.source_id))
     if action == "cancel" and not state.lap:

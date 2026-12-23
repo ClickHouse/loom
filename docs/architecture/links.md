@@ -1426,7 +1426,11 @@ read of the source's other `pending` records, which the lap's end makes for live
 and the repair for deleted ones too; then it moves the cursor to the last key it
 examined (`done`), the last item it took, so a lap where every item is behind reads each
 key once. A class a build does not apply is never compared, so builds that apply
-different classes do not derive each other's items again.
+different classes do not derive each other's items again. A lap whose target holds a
+class a build does not apply is a later build's, and the build takes no page of it:
+its walk would pass over the items behind on that class alone, and its end would leave
+the later build reading the target as current. Only the build that started the lap
+walks and ends it; an apply starts a lap of the build that reads it first.
 
 **Keys.** An item behind on the `keys` class has its stored row read, 50 rows a read.
 When its live chunks already hold the keys a write under the profile gives them
@@ -1435,7 +1439,11 @@ When its live chunks already hold the keys a write under the profile gives them
 it (route `internal:source-sync`, `source_class` `imported`, over the version read): its
 chunks take the profile's keys, its stored vectors are reused since keys are not
 embedded, and the write derives it. A head that moved since the read was derived by the
-write that moved it.
+write that moved it. The rewrite keeps the item's title and text, so a fact citing the
+item reads no changed evidence (`citation_state` compares content hashes). A definition
+taken from the item is listed as `source_changed`, as after any other write of the same
+text such as a reindex, since that rule compares the document's write stamp with the
+definition's and a definition stores no content hash to compare instead.
 
 **Failures and the lap's end.** An item whose claim another writer holds, or that the
 pass's time left, is tried first at the next pass (`retry`, up to 1,000 addresses). A
@@ -1540,10 +1548,12 @@ records a failed wave left `pending` on items no source wrote, 2,000 a read in k
 past the last read, so versions another part already replaced never hide the records
 behind them, and catches up those its keyed record still reads `pending`. A repair that
 fails, or that the time or a held claim cuts short, waits its hour as one that ran, so
-the org's walk goes on at the next pass, and the next repair reads the namespace where
-it stopped again from its first record, where the items already caught up read
-`current` by their keyed records; one that reads to the last record leaves the next to
-start from the first.
+the org's walk goes on at the next pass. A repair cut short files the last address it
+reached on an `item_derive_alias_repair` row under the namespace where it stopped, and
+that namespace on the org's row, so the next repair reads on past that address and items
+whose waves fail at every check never hold it in place; one that reads to the last
+record leaves the next to start from the first. A repair that fails files nothing, so
+the next one starts where it did.
 
 ## Erasure
 

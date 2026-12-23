@@ -2,6 +2,7 @@
 items are behind, and how far its failure and retry lists grow. A defect these fail on:
 a lap started by the profile version alone (so a build applying a new class derives
 nothing, or an empty class starts a lap), a class another build applies compared, a
+later build's lap walked or ended by a build that does not apply all its classes, a
 cancel of an older lap applied, a resume that never tries again what the lap gave up
 on, a state that grows without bound, a failed pass kept once a write moved its item or
 no derive of it waits, an item counted unprocessed twice, an idle source's past its
@@ -77,6 +78,21 @@ def test_class_without_rules_starts_no_lap() -> None:
 
 def test_older_build_ignores_unknown_classes() -> None:
     assert not behind(_Rec("current", 3, "keys=k1;links=a1"), 3, LINKS)
+
+
+def test_a_later_builds_lap_is_neither_walked_nor_ended_by_an_earlier_build() -> None:
+    """A lap a build that applies `facets` started targets a `facets` part: a build
+    without `facets` gives it no page work and changes nothing of it, so it never passes
+    over the items behind on `facets` alone nor ends the lap at that target. A later
+    apply starts a lap of this build's own, so a lap left by a rollback never stays."""
+    later = {**LINKS, "facets": "f1"}
+    caught_up = due(_idle(), None, 1, later, NOW).state
+    backfill = due(_idle(), None, 2, later, NOW).state
+    for lap in (caught_up, backfill):
+        st, work, started = due(lap, None, lap.profile_version, LINKS, NOW + 1)
+        assert (st, work, started) == (lap, False, False)
+    st, work, started = due(backfill, None, 3, LINKS, NOW + 2)
+    assert (st.phase, st.target_digest, work, started) == (Phase.BACKFILL, "links=a1", True, True)
 
 
 def test_a_record_behind_by_state_revision_or_digest() -> None:

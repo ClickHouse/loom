@@ -8,7 +8,9 @@ lap targeted (a catch-up: the first lap once the link writers run, a build that 
 a new class, a shipped extractor's new version). An item is behind when its derivation
 record is missing, not `current`, of another revision, or not at those digests; classes
 a build does not apply are never compared, so builds that apply different classes do not
-re-derive each other's items.
+re-derive each other's items. A lap that targets a class a build does not apply is a
+later build's, which that build alone walks and ends: an earlier build's walk would pass
+over the items behind on that class alone.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Final, Literal, NamedTuple, Protocol
 
-from server.knowledge.domain.source_profile import digest_current, digest_text
+from server.knowledge.domain.source_profile import digest_current, digest_parts, digest_text
 
 # not a setting: one source's failure entries (about 100 KB of state)
 FAILURES_KEPT: Final = 1_000
@@ -284,7 +286,8 @@ class AliasOrgRow:
     """An org's row of the alias catch-up, under namespace '': whether every namespace is
     done, the time of its last repair check, and the namespace the next check reads from
     ('' for the first). It holds no item's address, since a namespace's erasure deletes
-    the rows under that namespace and this one is under none."""
+    the rows under that namespace and this one is under none: the address the next check
+    reads past is on a row under that namespace (`DERIVE_ALIAS_REPAIR_KEY`)."""
 
     done: bool = False
     checked_at: float = 0.0  # epoch seconds
@@ -361,8 +364,8 @@ def due(
     any phase, a cancelled one included), or, while idle, when `wanted` is not current in
     the last lap's target (a catch-up, a state never written included); then apply the
     control row, so a cancel sent while a lap no worker had started yet stops it. A
-    running lap has page work, and so has an idle source with addresses to try again; a
-    cancelled one has none."""
+    running lap has page work unless it targets a class `wanted` lacks (`_foreign`), and
+    so has an idle source with addresses to try again; a cancelled one has none."""
     st = _copy(state)
     started = False
     if version > st.profile_version:
@@ -372,8 +375,16 @@ def due(
         st.start(Phase.CATCH_UP, version, wanted, now)
         started = True
     _apply(st, control)
-    work = st.lap or (st.phase is Phase.IDLE and bool(st.retry))
+    work = (st.lap and not _foreign(st, wanted)) or (st.phase is Phase.IDLE and bool(st.retry))
     return Due(st, work, started)
+
+
+def _foreign(st: DeriveState, wanted: Mapping[str, str]) -> bool:
+    """Whether the lap targets a class `wanted` lacks: a later build started it, and
+    only that build walks and ends it. This build's walk compares only the classes it
+    applies, so it would pass over the items behind on that class alone, and its end
+    check would end the lap at a target the later build then reads as current."""
+    return not digest_parts(st.target_digest).keys() <= wanted.keys()
 
 
 def repair_due(state: DeriveState, now: float) -> bool:

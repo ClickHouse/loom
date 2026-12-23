@@ -14,7 +14,12 @@ from typing import Any, Final, NamedTuple
 from server.core import ch_params, pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.item_links import DERIVATION_TABLE
-from server.knowledge.domain.sources import DERIVE_ALIASES_KEY, SYNC_WORKER_ACTOR, json_object
+from server.knowledge.domain.sources import (
+    DERIVE_ALIAS_REPAIR_KEY,
+    DERIVE_ALIASES_KEY,
+    SYNC_WORKER_ACTOR,
+    json_object,
+)
 from server.knowledge.store.sources import STATE_TABLE
 
 # not a setting: the re-derivation rows one pass reads, a state and a control row a source
@@ -53,20 +58,24 @@ def _key(r: Mapping[str, Any]) -> KeyRow:
 async def read_states(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """Every source's re-derivation state and control row and every org's alias
     catch-up row (namespace ''), of every org: one statement a pass. A namespace's alias
-    row is read for its org alone (`alias_position`), so the rows grow with the sources
-    and orgs, not the namespaces. The prefix prunes no granule (`state_key` is the key's
-    third column), so it reads the table's key columns once. Each row's `detail` comes
-    back decoded without its failure entries and with the first of its addresses to try
-    again alone: what decides whether a source has page work (`due`, `repair_due`); a
-    page reads its source's rows whole (`read_keyed`)."""
+    and alias repair rows are read for their org alone (`alias_position`, `read_keyed`),
+    so the rows grow with the sources and orgs, not the namespaces. The prefix prunes no
+    granule (`state_key` is the key's third column), so it reads the table's key columns
+    once. Each row's `detail` comes back decoded without its failure entries and with
+    the first of its addresses to try again alone: what decides whether a source has page
+    work (`due`, `repair_due`); a page reads its source's rows whole (`read_keyed`)."""
     rows = await (ch or _default_client()).query_all(
         "SELECT org, namespace, state_key, "
         "arrayFilter(f -> NOT has({bulky:Array(String)}, f.1), "
         "JSONExtractKeysAndValuesRaw(detail)) AS fields, "
         "arraySlice(JSONExtractArrayRaw(detail, 'retry'), 1, 1) AS retry "
         f"FROM {STATE_TABLE} FINAL WHERE startsWith(state_key, 'item_derive') "
-        "AND (state_key != {aliases:String} OR namespace = '') LIMIT {n:UInt32}",
-        params={"aliases": DERIVE_ALIASES_KEY, "bulky": ["failures", "retry"], "n": STATES_READ},
+        "AND (namespace = '' OR state_key NOT IN {by_namespace:Array(String)}) LIMIT {n:UInt32}",
+        params={
+            "by_namespace": [DERIVE_ALIASES_KEY, DERIVE_ALIAS_REPAIR_KEY],
+            "bulky": ["failures", "retry"],
+            "n": STATES_READ,
+        },
     )
     return [
         {

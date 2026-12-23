@@ -1112,6 +1112,22 @@ async def test_a_derivation_change_needs_a_namespace_admin_and_the_gate(
     assert profile_world.derive_rows == {}
 
 
+@pytest.mark.parametrize("action", ["cancel", "resume"])
+async def test_a_derivation_change_over_an_unreadable_row_is_refused_and_names_it(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A later release's profile row this build cannot decode: this build's worker
+    leaves the source out, so its laps are that release's, and a cancel or resume is
+    refused as a profile change over the row is, with nothing written."""
+    profile_world.store(_profile(links=[FIXED_BY]), 1)
+    profile_world.rows[0]["value"] = json.dumps({"links": [{"id": "x", "to": "group"}]})
+    with pytest.raises(PreconditionFailedError) as e:
+        await _handled(monkeypatch, SOURCE, derivation=action)
+    assert e.value.extra["reason"] == "profile_unreadable"
+    assert e.value.extra["row"] == "p_profile" and "p_profile" in e.value.message
+    assert profile_world.derive_rows == {}
+
+
 async def test_the_listing_shows_a_lap_and_its_counts_only_where_counts_are_shown(
     profile_world: ProfileWorld,
 ) -> None:

@@ -282,12 +282,19 @@ async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredPro
     try:
         return rows, profiles.decode(_of(rows, src.source_id))
     except profiles.ProfileUnreadable as e:
-        raise PreconditionFailedError(
-            f"this server cannot read the stored profile row {e.row}; change the profile "
-            "from a server of the release that wrote it",
-            reason="profile_unreadable",
-            row=e.row,
-        ) from e
+        raise unreadable_refusal(e) from e
+
+
+def unreadable_refusal(e: profiles.ProfileUnreadable) -> PreconditionFailedError:
+    """The 409 `profile_unreadable`, naming the row, of a change to a source whose stored
+    profile row this build cannot decode: a later release wrote it, and only a server of
+    that release reads it."""
+    return PreconditionFailedError(
+        f"this server cannot read the stored profile row {e.row}; change the source "
+        "from a server of the release that wrote it",
+        reason="profile_unreadable",
+        row=e.row,
+    )
 
 
 # ---- checking ----
