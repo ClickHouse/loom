@@ -120,6 +120,7 @@ _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
+_names_replaced_cut: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -404,6 +405,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
+    global _names_replaced_cut
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
     global _extractor_matches
@@ -538,6 +540,17 @@ def _init_memory_instruments(meter: Any) -> None:
             "Hops of facts.traverse, frontiers of facts.path, pages of facts.list, "
             "neighbour reads of facts.related and entity tests of namespace.summary and "
             "memory.outline read a second time under the support test, by operation"
+        ),
+        unit="1",
+    )
+
+    # A namespace with more replaced decisions than one list holds: the oldest mark no
+    # memory that names what they were about.
+    _names_replaced_cut = meter.create_counter(
+        name="loom.memory.names_replaced.cut",
+        description=(
+            "Lists of a namespace's replaced decisions that left the oldest out at a cap, "
+            "one a refresh"
         ),
         unit="1",
     )
@@ -3176,6 +3189,18 @@ def record_graph_support_reread(*, op: str) -> None:
         return
     try:
         _graph_support_rereads.add(1, attributes={"loom.operation": str(op)[:64]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_names_replaced_cut() -> None:
+    """Count one list of a namespace's replaced decisions that left the oldest out
+    (`server.memory.app.names_replaced`)."""
+    if _names_replaced_cut is None:
+        return
+    try:
+        _names_replaced_cut.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

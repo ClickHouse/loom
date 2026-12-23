@@ -228,6 +228,9 @@ built from it is right.
   the release gate below.
 - **`extraction_eval.py`** / **`graph_eval.py`** — frozen extraction and
   triple-extraction regressions (`make bench-algorithm-gate`).
+- **`names_replaced.py`** — which notes a replaced decision marks, scored on a
+  labelled set with no server and no model
+  ([how to run it](../docs/benchmarks/running.md#names-a-replaced-decision-was-about)).
 - **`capture_precision.py`** — what a coding-session capture stores, scored
   without a judge: hand-written sessions go through the Claude Code plugin's
   own body builder (`capture_body.mjs`) to `memory.set_from_messages`
@@ -731,6 +734,12 @@ Latency, throughput and storage at scale.
   on synthetic vectors under a tenant filter: whether the index runs, its
   recall@10 and the bytes each read takes. Needs ClickHouse 26.8 or later and
   the `clickhouse-connect` package.
+- **`vector_concurrent_read.py`** — the exact scan and the codes-first read of
+  a scope smaller than ClickHouse's concurrent-read threshold, at the engine's
+  default and with `merge_tree_min_rows_for_concurrent_read`: each read's server
+  time, its ClickHouse CPU time and whether its rows change where rows tie on
+  distance at the cut. Needs ClickHouse 26.8 or later and the
+  `clickhouse-connect` package.
 - **`search_switch_ab.py`** — a one-switch A/B on a running server.
 
 `scripts/ops/benchmark.py` (not in `bench/`) load-tests a single op: "does

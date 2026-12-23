@@ -2014,6 +2014,7 @@ jobs:
           tests/integration/test_memory_search.py
           tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
+          tests/integration/test_names_replaced.py
           tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py

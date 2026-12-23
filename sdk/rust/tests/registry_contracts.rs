@@ -2716,6 +2716,16 @@ fn memory_get_by_id() {
         "memory.get_by_id:upstream_changes_more"
     );
     assert_eq!(
+        encoded["names_replaced"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.get_by_id:names_replaced"
+    );
+    assert_eq!(
+        encoded["names_replaced_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.get_by_id:names_replaced_more"
+    );
+    assert_eq!(
         encoded["quote"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:quote"
