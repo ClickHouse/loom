@@ -549,8 +549,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
     if not repair and owed != on_record:
-        # Before the first batch: a run interrupted from here on leaves the pass owed, from
-        # its start, as the files indexed next can define what a resolved one uses.
+        # Before the first batch: files indexed next can define what a resolved one uses.
         await repo.set_state(org, ns, owed_key, owed)
     started = time.monotonic()
     counters = index_counters()
@@ -593,10 +592,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await _close_index(repo, counters, org, ns, model_name, started, head, mode)
         _say_unwritten(head, lost)
         return 1
-    # A sample's pass resolved its own files only: the whole tree's pass stays owed.
     if second is not None and not repair and not args.limit:
-        # Every write of the pass landed. A failed file is counted, not kept owed: one that
-        # always fails would keep the pass owed for good. A full rerun owes the pass again.
+        # Every write landed (a sample's pass, its own files only, keeps the pass owed). A
+        # failed file is counted, not kept owed: one that always fails would keep it so.
         await repo.set_state(org, ns, owed_key, "")
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)

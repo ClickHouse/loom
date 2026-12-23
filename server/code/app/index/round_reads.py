@@ -417,7 +417,7 @@ class RoundReads:
         if contract_paths:
             self._contracts = await self._round_read("live_contracts_for_paths", contract_paths)
         await self._prefetch_registrations(
-            [p for p, (pf, _) in self.parsed.items() if pf is not None and pf.lang in FACT_LANGS]
+            [p for p, (pf, *_) in self.parsed.items() if pf is not None and pf.lang in FACT_LANGS]
         )
 
     async def _prefetch_registrations(self, paths: list[str]) -> None:
