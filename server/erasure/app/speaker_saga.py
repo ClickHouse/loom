@@ -1520,7 +1520,8 @@ async def _rewrite_retrying(
     the fresh head go as below any recorded document, and `_count_documents` counts the
     document as one whose head moved past the record, with no turn removed. A step that
     stops between the two records, or whose second rewrite meets a source's write that
-    leaves nothing to change, leaves a record `_record_kept` replaces after the pages."""
+    leaves nothing to change, leaves a record `_record_kept` replaces after the live
+    pages, before the notes are retitled (in an included mirror, after its pages)."""
     r = await speaker_documents.rewrite_document(
         run.org, ns, d, p.m, p.retitle_at, erasure_id=run.erasure_id, actor=run.actor
     )
