@@ -366,9 +366,11 @@ The answer names each branch's namespace. Branches it could not add come back in
 - `git_dir` and `scip_checkout_dir` name the entry's bare mirror and compiler-tier
   checkout in place of the ones derived from its org, repository and namespace, from a
   platform admin only. Each is resolved and must then be a directory directly in
-  `LOOM_CODE_REPOS_ROOT`: a mirror named `<name>.git`, a checkout named `checkout-<name>`
-  with no dot, the names the mirror sweep and `code.repo.remove` already handle for the
-  derived ones, so a removed entry's directories go as theirs do. Any other path, and a
+  `LOOM_CODE_REPOS_ROOT`: a mirror named `<name>.git` not starting with a dot, a checkout
+  named `checkout-<name>` with no dot, the names the mirror sweep and `code.repo.remove`
+  already handle for the derived ones, so a removed entry's directories go as theirs do.
+  Neither holds an underscore, which every derived name holds, so a named directory is
+  never the one another entry derives. Any other path, and a
   directory another index here already uses (a mirror of another repository, or another
   index's checkout), is refused (`BAD_DIRECTORY`).
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
@@ -391,7 +393,33 @@ the index's `forge`, `depends_on` and tier fields unless the call names them, an
 index's `git_extra_branches` and `git_fetch_pr_heads`. It shares the mirror a platform
 admin named for the index unless it names its own `git_dir`, and copies the index's
 vectors unless it names `embed_reuse_from`. It takes no `org_readable`, `trunk` or
-`scip_checkout_dir` from the index.
+`scip_checkout_dir` from the index. `name` gives its namespace a stem of its own, as for
+an add.
+
+### A branch from another remote
+
+An operator's entry can index a branch of a repository fetched from another remote (a
+fork's, a mirror's): the same `repo`, its own `git_remote`, `git_dir` and token.
+`code.repo.add_branch` takes the same with `git_remote` (GitHub `owner/name` or an
+HTTPS/SSH URL, never a path, and not the index's own) and, for a private remote,
+`access_token`. The branch joins the index's repository and is read and fetched from
+that remote, with a mirror of its own:
+
+- It never takes the index's token or git proxy identity: with no `access_token` it is
+  read with none. An `access_token` without `git_remote` is refused (`BAD_REPO`), and
+  so is a `git_remote` for an index added by path.
+- Its namespace is `code-<stem>-<branch>`, or `code-<stem>` for `main` or `master`, which
+  for the other remote's `main` is the index's own: name it with `name`, or the call is
+  refused (`REPO_EXISTS`).
+- It takes `forge`, `depends_on` and the tier fields as any added branch does; name the
+  `forge` where the other remote's host is not the index's.
+
+The branch behaves as the equivalent operator entry does. A trunk is chosen among the
+entries of one remote, so the branch takes none of the readers of the index's trunk (a
+branch on the other remote's `main` or `master` is that remote's trunk): it starts with
+the caller's admin grant, and its classification and join rule are the index's. Loom's
+readers are not the forge's, here or on any branch: the administrator keeps the branch's
+access in line with its remote (`code.repo.set_access`).
 
 ### A repository's name
 
@@ -400,7 +428,7 @@ vectors unless it names `embed_reuse_from`. It takes no `org_readable`, `trunk` 
 entry under a name of its own, as `repo` does for an operator's entry in
 `LOOM_CODE_REPOS_JSON`. The branches in `branches` take the same name, and a branch
 added with `code.repo.add_branch` joins the repository of the entry it is added from;
-that call takes no name.
+that call takes no `repo_name`.
 
 A new name starts a separate repository over the same remote. Use it only for a
 deliberately separate line, such as one embedded with other `embed_exclude` globs; to

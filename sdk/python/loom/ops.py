@@ -12797,6 +12797,9 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     scip_checkout_dir: NotRequired[str]
     trunk: NotRequired[bool]
     embed_reuse_from: NotRequired[Optional[str]]
+    git_remote: NotRequired[str]
+    access_token: NotRequired[str]
+    name: NotRequired[str]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -12817,6 +12820,9 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     scip_checkout_dir: NotRequired[str]
     trunk: NotRequired[bool]
     embed_reuse_from: NotRequired[Optional[str]]
+    git_remote: NotRequired[str]
+    access_token: NotRequired[str]
+    name: NotRequired[str]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):

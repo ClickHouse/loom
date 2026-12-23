@@ -312,6 +312,11 @@ async def test_an_add_stores_the_directories_a_platform_admin_names(
         ("scip_checkout_dir", f"{ROOT}/checkout-project.git"),
         ("scip_checkout_dir", f"{ROOT}/checkout-project/go"),
         ("scip_checkout_dir", f"{ROOT}/project"),
+        # A dot-leading mirror the sweep never lists, so it would outlive its entry.
+        ("git_dir", f"{ROOT}/.widgets.git"),
+        # A derived name: the directory another entry takes without naming one.
+        ("git_dir", f"{ROOT}/widgets_0123.git"),
+        ("scip_checkout_dir", f"{ROOT}/checkout-code-widgets_0123"),
     ],
 )
 async def test_a_directory_is_a_mirror_or_a_checkout_directly_in_the_root(
@@ -328,6 +333,30 @@ async def test_a_directory_is_a_mirror_or_a_checkout_directly_in_the_root(
         with pytest.raises(ValidationError) as refused:
             await admin.handle_code_repo_add(
                 CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **{field: path})
+            )
+    assert refused.value.to_detail()["code"] == "BAD_DIRECTORY"
+    assert _registered(plane) == []
+
+
+async def test_a_named_checkout_is_never_the_one_a_branch_of_the_same_add_derives(
+    plane: Any,  # noqa: F811
+) -> None:
+    """The reviewer's repro: acme/widgets at main with `dev` beside it and the Go tier,
+    naming as its checkout the one `dev` derives. A named checkout holds no underscore and
+    every derived one does, so the add is refused and neither entry is registered."""
+    from tests.unit.principals import acting_as
+
+    with acting_as(_platform_admin()):
+        with pytest.raises(ValidationError) as refused:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(
+                    org=ORG,
+                    repo="acme/widgets",
+                    branch="main",
+                    branches=["dev"],
+                    scip_producer="go",
+                    scip_checkout_dir=reg.checkout_dir_for(ORG, "code-widgets-dev"),
+                )
             )
     assert refused.value.to_detail()["code"] == "BAD_DIRECTORY"
     assert _registered(plane) == []

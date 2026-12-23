@@ -1198,6 +1198,17 @@ def repo_remove_all_audit_subject(input: CodeRepoRemoveAllInput, response: Any) 
     return subject
 
 
+def repo_add_branch_audit_subject(input: CodeRepoAddBranchInput, response: Any) -> dict[str, Any]:
+    """What a branch add's audit row records: the input as any op's is shaped
+    (`audit.input_subject`) without the access token, and whether one was given
+    (`authenticated`)."""
+    from server.observability import audit
+
+    subject = audit.input_subject(input.model_copy(update={"access_token": ""}))
+    subject["authenticated"] = bool(input.access_token)
+    return subject
+
+
 def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, Any]:
     """What an add's audit row records: the request without the access token,
     whether one was given (`authenticated`), and what was registered (the branch
@@ -1305,11 +1316,13 @@ def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, 
             code="REPO_FROM_CONFIG",
         )
     entry = reg.row_to_config(row)
-    if (entry.repo, entry.git_branch, entry.git_dir) != (cfg.repo, cfg.git_branch, cfg.git_dir):
+    identity = ("repo", "git_branch", "git_dir", "git_remote")
+    if [getattr(entry, f) for f in identity] != [getattr(cfg, f) for f in identity]:
         raise ValidationError(
             f"{quoted_name(cfg.namespace)} now indexes {quoted_name(entry.repo)} at "
-            f"{quoted_name(entry.git_branch)}, not {quoted_name(cfg.repo)} at "
-            f"{quoted_name(cfg.git_branch)}: nothing was changed",
+            f"{quoted_name(entry.git_branch)} from its remote, not {quoted_name(cfg.repo)} "
+            f"at {quoted_name(cfg.git_branch)} from the remote this update read: nothing "
+            "was changed",
             code="NOT_A_REPO",
         )
     if code_repos.externally_indexed(entry) and input.access_token is not None:
@@ -1883,8 +1896,11 @@ def _branch_rules(
             )
     columns["org_readable"] = int(input.org_readable)
     columns["trunk"] = int(input.trunk)
-    if src.source == "registry" and src.git_dir != reg.git_dir_for(
-        src.org, src.repo, src.git_remote
+    # A branch from another remote has a mirror of its own.
+    if (
+        not input.git_remote.strip()
+        and src.source == "registry"
+        and src.git_dir != reg.git_dir_for(src.org, src.repo, src.git_remote)
     ):
         columns["git_dir"] = src.git_dir
     columns |= directories
@@ -1926,6 +1942,38 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
     return src, stem
 
 
+def _branch_remote(
+    src: code_repos.RepoConfig, input: CodeRepoAddBranchInput
+) -> tuple[str, str, str, str]:
+    """(remote, token, git proxy identity, provider) a branch is fetched with: its
+    index's, or for `git_remote` that remote with the `access_token` given (none when
+    none is) and no proxy identity, as an operator's entry under the same `repo` names
+    its own. BAD_REPO for an `access_token` without `git_remote`, for a remote
+    `code.repo.add` does not take as a URL or GitHub name, for the index's own remote,
+    and for an index added by path, which is named by its path."""
+    from server.code.app.index.gitrepo import is_path_entry
+
+    given = input.git_remote.strip()
+    if not given:
+        if input.access_token:
+            raise ValidationError(
+                "access_token goes with git_remote: a branch of the index's own remote is "
+                "fetched with the index's token",
+                code="BAD_REPO",
+            )
+        return src.git_remote, src.github_token, src.git_proxy_identity, src.provider
+    if is_path_entry(src):
+        raise ValidationError(
+            "a repository added by path is named by its path and takes no branch from "
+            "another remote",
+            code="BAD_REPO",
+        )
+    _, remote, provider = _remote_of(given)
+    if repo_key(src.repo, remote) == repo_key(src.repo, src.git_remote):
+        raise ValidationError("git_remote is the index's own remote: leave it out", code="BAD_REPO")
+    return remote, input.access_token, "", provider
+
+
 @pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
@@ -1942,9 +1990,13 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         }
     )
     src, stem = await _branch_source(input)
+    git_remote, token, proxy_identity, provider = _branch_remote(src, input)
+    if input.name:
+        await _require_branch_claim_fleet(input.name)
+        stem = input.name
     directories = await _named_directories(
         src.repo,
-        src.git_remote,
+        git_remote,
         git_dir=input.git_dir,
         scip_checkout_dir=input.scip_checkout_dir,
     )
@@ -1953,7 +2005,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         if input.embed_reuse_from is None
         else await _reuse_from(input.org, input.embed_reuse_from)
     )
-    _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
+    _require_reachable(remote := git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -1998,7 +2050,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         # Before the answer that the branch is indexed, which would name the index of
         # another checkout that holds this entry's name.
         _require_name_of_one_checkout(input.org, src.repo, src.git_remote)
-    if _indexed(input.org, src.repo, src.git_remote, branch):
+    if _indexed(input.org, src.repo, git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
@@ -2011,9 +2063,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         head = await reg.remote_has_branch(
             src.repo,
             branch,
-            src.github_token,
-            git_remote=src.git_remote,
-            proxy_identity=src.git_proxy_identity,
+            token,
+            git_remote=git_remote,
+            proxy_identity=proxy_identity,
             by_path=by_path,
         )
     except ValueError as e:
@@ -2023,16 +2075,16 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         org=input.org,
         namespace=namespace,
         repo=src.repo,
-        git_remote=src.git_remote,
+        git_remote=git_remote,
         # The one the entry's index status gives: normalize_remote raises for most paths.
-        provider=src.provider,
+        provider=provider,
         branch=branch,
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
-        github_token=src.github_token,
+        github_token=token,
         **_branch_rules(src, input, directories),
         remote_head=head,
-        git_proxy_identity=src.git_proxy_identity,
+        git_proxy_identity=proxy_identity,
         base_namespace=reuse_from,
         name_stem=stem,
         inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),

@@ -2977,6 +2977,12 @@ export interface CodeRepoAddBranchInput {
   scip_checkout_dir?: string;
   trunk?: boolean;
   embed_reuse_from?: string | null;
+  /** Another remote the branch is fetched from (a fork's, a mirror's): GitHub owner/name or an HTTPS/SSH Git URL, never a path, and not the index's own. The branch j */
+  git_remote?: string;
+  /** Token for a private HTTPS `git_remote`; stored encrypted, never returned. Only with `git_remote`: a branch from another remote never takes the index's token, so */
+  access_token?: string;
+  /** The stem of the branch's namespace, as `code.repo.add` takes it: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other. Default '' */
+  name?: string;
 }
 
 export interface CodeRepoRemoteBranchesInput {

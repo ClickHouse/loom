@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 # `code.repo.remote_branches` carry one too and are hidden for the clone they start.
 CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
     {
+        "code.repo.update",
         "knowledge.query_history.add",
         "knowledge.source.add",
         "knowledge.source.push_confirm",

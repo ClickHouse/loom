@@ -556,6 +556,11 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation",
     ),
     # The dashboard sets no sign-in connection.
+    # The dashboard has no control for a repository settings change yet.
+    "code.repo.update": _credential_instead(
+        "a maintainer of the repository changes its settings, a new access token among "
+        "them, over HTTP or an SDK"
+    ),
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),

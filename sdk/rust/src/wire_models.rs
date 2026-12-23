@@ -26968,6 +26968,24 @@ pub struct CodeRepoAddBranchInput {
         deserialize_with = "present_nullable"
     )]
     pub embed_reuse_from: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub git_remote: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub access_token: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -26985,6 +27003,9 @@ impl CodeRepoAddBranchInput {
             scip_checkout_dir: None,
             trunk: None,
             embed_reuse_from: None,
+            git_remote: None,
+            access_token: None,
+            name: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -27059,6 +27080,18 @@ impl CodeRepoAddBranchInput {
     }
     pub fn embed_reuse_from_null(mut self) -> Self {
         self.embed_reuse_from = Some(None);
+        self
+    }
+    pub fn git_remote(mut self, git_remote: impl Into<String>) -> Self {
+        self.git_remote = Some(git_remote.into());
+        self
+    }
+    pub fn access_token(mut self, access_token: impl Into<String>) -> Self {
+        self.access_token = Some(access_token.into());
+        self
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
         self
     }
     pub async fn send(

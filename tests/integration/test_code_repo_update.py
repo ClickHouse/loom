@@ -102,11 +102,17 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
 
 
 async def test_a_write_over_a_row_that_changed_since_it_was_read_writes_nothing(
-    admin_of: str,
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The reviewer's repro: the writer's clock one below the version read, and the row
+    read used twice. The second write finds a version other than the one it read, so it
+    answers False and the first change stands, rather than being credited with it."""
+    from types import SimpleNamespace
+
     from server.code.api.models_repos import CodeRepoAddInput
     from server.code.app import repo_admin
     from server.code.store.index import CodeRepo
+    from server.code.store.index import code_repos as store_module
 
     org = admin_of
     added = await repo_admin.handle_code_repo_add(
@@ -115,10 +121,12 @@ async def test_a_write_over_a_row_that_changed_since_it_was_read_writes_nothing(
     store = CodeRepo()
     read = await store.code_repo_row(org, added.namespace)
     assert read is not None
+    seen = int(read["version"])
+    monkeypatch.setattr(store_module, "time", SimpleNamespace(time_ns=lambda: seen - 1))
     assert await store.change_code_repo_fields(read, {"forge": "git"})
     assert not await store.change_code_repo_fields(read, {"forge": "forgejo"})  # `read` is stale
     now = await store.code_repo_row(org, added.namespace)
-    assert now is not None and now["forge"] == "git"
+    assert now is not None and now["forge"] == "git" and int(now["version"]) > seen
 
 
 async def test_an_update_refuses_a_namespace_another_repository_took_before_its_claim(
@@ -156,6 +164,58 @@ async def test_an_update_refuses_a_namespace_another_repository_took_before_its_
     assert refused.value.to_detail()["code"] == "NOT_A_REPO"
     now = await store.code_repo_row(org, added.namespace)
     assert now is not None and (now["repo"], now["forge"]) == ("tools/api", "forgejo")
+
+
+async def test_an_update_refuses_a_replacement_fetched_from_another_remote_into_its_mirror(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The reviewer's repro: the alias acme/api at main with the named mirror `api.git`,
+    whose remote moves from team-a/api to team-b/api before the account claim is taken.
+    Name, branch and mirror read as before; the remote does not, so the update writes
+    nothing and the replacement stays as it stands."""
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.store.index import CodeRepo
+    from server.core.errors import ValidationError
+    from server.settings import settings
+
+    org, root = admin_of, str(tmp_path)
+    monkeypatch.setattr(settings, "code_repos_root", root)
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=org,
+            repo="team-a/api",
+            repo_name="acme/api",
+            branch="main",
+            git_dir=f"{root}/api.git",
+        )
+    )
+    store = CodeRepo()
+    read_first = repo_admin._require_updatable
+    other = reg.remote_for("team-b/api")
+
+    async def replaced_before_the_claim(input: CodeRepoUpdateInput) -> Any:
+        cfg = await read_first(input)
+        row = await store.code_repo_row(org, added.namespace)
+        assert row is not None and cfg.git_remote != other
+        assert await store.change_code_repo_fields(row, {"git_remote": other})
+        return cfg
+
+    monkeypatch.setattr(repo_admin, "_require_updatable", replaced_before_the_claim)
+    with pytest.raises(ValidationError, match="from the remote this update read") as refused:
+        await repo_admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=org, namespace=added.namespace, forge="git")
+        )
+    assert refused.value.to_detail()["code"] == "NOT_A_REPO"
+    now = await store.code_repo_row(org, added.namespace)
+    assert now is not None
+    assert (now["repo"], now["git_dir"], now["git_remote"]) == (
+        "acme/api",
+        f"{root}/api.git",
+        other,
+    )
+    assert (now["forge"] or "") == ""
 
 
 async def test_an_update_checks_the_entry_its_claim_reads_not_the_one_read_before_it(
@@ -419,3 +479,96 @@ async def test_an_add_over_a_removed_entry_keeps_none_of_its_settings(admin_of: 
     assert row is not None and row["active"] and row["repo"] == "team-b/api"
     assert (row["org_readable"], row["git_dir"], row["scip_checkout_dir"]) == (0, "", "")
     assert (row["git_extra_branches"], row["git_fetch_pr_heads"], row["trunk"]) == ("", 1, 0)
+
+
+async def test_a_branch_from_another_remote_reads_back_as_an_operator_entry_of_that_remote(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails where `code.repo.add_branch` cannot add a branch fetched from another remote:
+    as an operator's entry with its own `git_remote` under the same `repo`, the branch
+    joins acme/api, is read and fetched from fork/api with its own token, takes the
+    `forge` and namespace stem it names and a mirror of its own."""
+    from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+
+    org = admin_of
+    read: list[tuple[str, str, str]] = []
+
+    async def remote_ok(repo: str, branch: str, token: str, **kw: Any) -> str:
+        read.append((str(kw.get("git_remote") or ""), branch, token))
+        return "0" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="acme/api", branch="main", access_token="acme-token")
+    )
+    await CodeRepo().set_state(org, added.namespace, "git_head", "b" * 40)
+    fork = reg.remote_for("fork/api")
+    branch = await repo_admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=org,
+            namespace=added.namespace,
+            branch="main",
+            git_remote="fork/api",
+            access_token="fork-token",
+            forge="git",
+            name="api-fork",
+        )
+    )
+    assert branch.namespace == "code-api-fork"
+    assert read[-1] == (fork, "main", "fork-token")
+    await reg.refresh_db_repos(force=True)
+    source = repo_for_namespace(org, added.namespace)
+    cfg = repo_for_namespace(org, branch.namespace)
+    assert source is not None and cfg is not None
+    assert (cfg.repo, cfg.git_remote, cfg.github_token) == ("acme/api", fork, "fork-token")
+    assert (cfg.forge, cfg.name_stem, cfg.git_proxy_identity) == ("git", "api-fork", "")
+    assert cfg.git_dir == reg.git_dir_for(org, "acme/api", fork) != source.git_dir
+    assert source.github_token == "acme-token"
+
+
+async def test_a_branch_from_another_remote_never_takes_the_index_token(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails where a branch from another remote that names no token is read or stored with
+    the index's: none given is none sent and none stored. Its `main` beside the index's
+    needs a name, as its namespace would be the index's."""
+    from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+    from server.core.errors import ValidationError
+
+    org = admin_of
+    read: list[str] = []
+
+    async def remote_ok(repo: str, branch: str, token: str, **kw: Any) -> str:
+        read.append(token)
+        return "0" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="acme/api", branch="main", access_token="acme-token")
+    )
+    await CodeRepo().set_state(org, added.namespace, "git_head", "b" * 40)
+    with pytest.raises(ValidationError) as taken:
+        await repo_admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(
+                org=org, namespace=added.namespace, branch="main", git_remote="fork/api"
+            )
+        )
+    assert taken.value.to_detail()["code"] == "REPO_EXISTS"
+    branch = await repo_admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=org, namespace=added.namespace, branch="dev", git_remote="fork/api"
+        )
+    )
+    assert read[-1] == ""
+    await reg.refresh_db_repos(force=True)
+    cfg = repo_for_namespace(org, branch.namespace)
+    assert cfg is not None and cfg.github_token == ""
+    assert cfg.git_remote == reg.remote_for("fork/api")

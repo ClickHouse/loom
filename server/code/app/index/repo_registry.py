@@ -153,16 +153,20 @@ def row_checkout_dir(r: Mapping[str, Any]) -> str:
 # What a directory a platform admin names must be called, directly in the repositories
 # root: the names the mirror sweep and `retire` already take for a mirror and a checkout.
 # A checkout holds no dot, so neither it nor a tier's sibling of it (`sibling_checkout`)
-# reads as a mirror or as another checkout's sibling.
+# reads as a mirror or as another checkout's sibling. A mirror's name starts with no dot,
+# as the sweep lists none that does. Neither holds an underscore, which every derived
+# directory holds (`_named`), so a named one is never the one an entry derives.
 _DIRECTORY_SHAPES = {
-    "git_dir": "a <name>.git",
-    "scip_checkout_dir": "a checkout-<name> with no dot",
+    "git_dir": "a <name>.git with no leading dot and no underscore",
+    "scip_checkout_dir": "a checkout-<name> with no dot and no underscore",
 }
 
 
 def _has_shape(field: str, name: str) -> bool:
+    if "_" in name:
+        return False
     if field == "git_dir":
-        return name.endswith(".git") and name != ".git"
+        return name.endswith(".git") and not name.startswith(".")
     return name.startswith("checkout-") and len(name) > len("checkout-") and "." not in name
 
 
