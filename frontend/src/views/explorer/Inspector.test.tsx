@@ -242,6 +242,11 @@ describe("Inspector facts read from an inverse", () => {
     const detail = await screen.findByLabelText("Edge detail");
     expect(detail).toHaveTextContent("owns (read from owned by)");
   });
+
+  it("names the inverse the edge that reached a node is read from", () => {
+    mount({ selection: { kind: "node", entity: "bob" }, model: owned, typed: true });
+    expect(screen.getByLabelText("Node detail")).toHaveTextContent("owns (read from owned by) with acme");
+  });
 });
 
 // A source row of a deleted memory is named in words: the struck key alone reads the same
@@ -472,10 +477,10 @@ describe("Inspector entity types", () => {
   });
 });
 
-// A closure node's Inspector lists the chain of stored facts behind it, in order, each as
-// it is stated (subject -relation-> object), whichever direction the closure followed.
+// A closure node's Inspector lists the chain of facts behind it, in order, each as the
+// closure serves it (subject -relation-> object), whichever direction the closure followed.
 describe("Inspector of a closure node", () => {
-  const edge = (a: string, b: string, direction: "out" | "in") => ({
+  const edge = (a: string, b: string, direction: "out" | "in", read: object = {}) => ({
     entity_a: a,
     entity_b: b,
     relation: "depend_on",
@@ -483,9 +488,10 @@ describe("Inspector of a closure node", () => {
     co_occur: 1,
     valid_from: null,
     valid_to: null,
+    ...read,
   });
 
-  function closureOf(direction: "out" | "in") {
+  function closureOf(direction: "out" | "in", read: object = {}) {
     const model = fromClosure(
       {
         seed: "checkout",
@@ -501,7 +507,7 @@ describe("Inspector of a closure node", () => {
             via_direction: direction,
             community_id: null,
             path: ["checkout", "cart", "pricing"],
-            chain: [edge("checkout", "cart", direction), edge("cart", "pricing", direction)],
+            chain: [edge("checkout", "cart", direction), edge("cart", "pricing", direction, read)],
           },
         ],
       },
@@ -531,5 +537,16 @@ describe("Inspector of a closure node", () => {
         .getAllByRole("listitem")
         .map((li) => li.textContent),
     ).toEqual(["cart -depends_on-> checkout", "pricing -depends_on-> cart"]);
+  });
+
+  it("marks a fact the closure read from the relation's inverse", () => {
+    // `cart needed_by pricing` is stored; the closure serves it as `pricing depends_on cart`.
+    closureOf("in", { via_inverse: true, read_from: "needed_by" });
+    const list = screen.getByRole("list", { name: "Chain of facts to pricing" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["cart -depends_on-> checkout", "pricing -depends_on (read from needed by)-> cart"]);
   });
 });

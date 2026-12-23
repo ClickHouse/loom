@@ -54,7 +54,7 @@ export interface XNode {
   origin: "walk" | "expand";
   /** Reported but not expanded by the hub policy. */
   hub?: boolean;
-  /** A closure only: the stored facts from the seed to this node, in order. */
+  /** A closure only: the facts from the seed to this node, in order, as the closure serves them. */
   chain?: PathEdge[];
 }
 
@@ -105,12 +105,22 @@ function readFrom(e: { via_inverse?: boolean; read_from?: string | null }): Pick
   return e.via_inverse ? { via_inverse: true, read_from: e.read_from ?? null } : {};
 }
 
+// The most `source_keys` `facts.list` serves on a row, a merged one too.
+const SOURCE_KEYS = 10;
+
+// A tier's rank, strongest first as the chips list them; a tier this build does not know
+// ranks with "inferred", as the server's merge ranks it.
+function tierRank(tier: string): number {
+  return isProvenance(tier) ? PROVENANCE_TIERS.indexOf(tier) : 1;
+}
+
 /** Rows of one fact the reads of a pair served apart, as one: the two reads of an edge's
  *  ends each find the facts stored with that end first, so a fact stored both ways, or
  *  read the other way from its inverse, comes once from each. Keyed by the displayed
- *  subject, relation and object, in the order first read: co-mentions summed, the latest
- *  sighting, the sources of both, stale only when both are and current only when both
- *  are, and the inverse a row is read from when either is. */
+ *  subject, relation and object, in the order first read, and merged as `facts.list`
+ *  merges a fact's rows: co-mentions summed, the latest sighting and the strongest tier,
+ *  each end's type, the sources of both, stale only when both are and current only when
+ *  both are, and the inverse a row is read from when either is. */
 export function mergeFacts(rows: readonly FactRow[]): FactRow[] {
   const out = new Map<string, FactRow>();
   for (const row of rows) {
@@ -128,7 +138,10 @@ export function mergeFacts(rows: readonly FactRow[]): FactRow[] {
       ...held,
       co_occur: held.co_occur + row.co_occur,
       last_seen: held.last_seen >= row.last_seen ? held.last_seen : row.last_seen,
-      source_keys: [...new Set([...held.source_keys, ...row.source_keys])],
+      provenance: tierRank(row.provenance) < tierRank(held.provenance) ? row.provenance : held.provenance,
+      subject_type: held.subject_type || row.subject_type,
+      object_type: held.object_type || row.object_type,
+      source_keys: [...new Set([...held.source_keys, ...row.source_keys])].slice(0, SOURCE_KEYS),
       sources: [...sources.values()],
       stale: held.stale && row.stale,
       ...(current ? {} : { current: false, not_current_reason: held.not_current_reason || row.not_current_reason }),
@@ -170,17 +183,34 @@ export function fromClosure(res: TraverseResponse, relation: string, direction: 
   return { ...fromTraverse(res), closure: { relation, direction } };
 }
 
-/** The chain to a closure node in the facts' own direction: "a -r-> b -r-> c", read from
- *  the seed for "out" and towards it for "in". */
-export function viaText(n: Pick<XNode, "path">, closure: NonNullable<WalkModel["closure"]>): string {
-  const names = closure.direction === "in" ? [...n.path].reverse() : n.path;
-  return names.join(` -${closure.relation}-> `);
+/** The arrow of a closure's fact: "-r->", or "-r (read from s)->" for a fact read from the
+ *  relation's inverse s, as a fact list marks it. */
+function arrow(relation: string, fact: Pick<PathEdge, "via_inverse" | "read_from"> | undefined): string {
+  const read = fact?.via_inverse && fact.read_from ? ` (${readFromText(fact.read_from)})` : "";
+  return ` -${relation}${read}-> `;
 }
 
-/** Each stored fact of a closure node's chain as it is stated: subject -r-> object. */
+/** The chain to a closure node in the facts' served direction: "a -r-> b -r-> c", read
+ *  from the seed for "out" and towards it for "in", each arrow marked as its fact is. */
+export function viaText(n: Pick<XNode, "path" | "chain">, closure: NonNullable<WalkModel["closure"]>): string {
+  // The fact from path[i] to path[i + 1] is chain[i].
+  const arrows = n.path.slice(1).map((_, i) => arrow(closure.relation, n.chain?.[i]));
+  const names = [...n.path];
+  if (closure.direction === "in") {
+    names.reverse();
+    arrows.reverse();
+  }
+  return names.map((name, i) => (i ? arrows[i - 1] + name : name)).join("");
+}
+
+/** Each fact of a closure node's chain as the closure serves it, under the relation it
+ *  follows: subject -r-> object, the arrow marked when the fact is read from the
+ *  relation's inverse. */
 export function chainFacts(chain: readonly PathEdge[], relation: string): string[] {
   return chain.map((e) =>
-    e.direction === "in" ? `${e.entity_b} -${relation}-> ${e.entity_a}` : `${e.entity_a} -${relation}-> ${e.entity_b}`,
+    e.direction === "in"
+      ? `${e.entity_b}${arrow(relation, e)}${e.entity_a}`
+      : `${e.entity_a}${arrow(relation, e)}${e.entity_b}`,
   );
 }
 

@@ -736,6 +736,23 @@ def test_closure_in_writes_each_chain_in_the_facts_direction(
     ]
 
 
+def test_closure_names_on_its_arrow_the_inverse_a_fact_is_read_from(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `cart needed_by pricing` is stored; the closure reads it as `pricing depends_on cart`.
+    def fact(a: str, b: str, **read: Any) -> dict[str, Any]:
+        return {"entity_a": a, "entity_b": b, "relation": "depends_on", "direction": "in"} | read
+
+    inverse = {"via_inverse": True, "read_from": "needed_by"}
+    node = _reached("pricing", "checkout", "cart", "pricing")
+    node["chain"] = [fact("checkout", "cart"), fact("cart", "pricing", **inverse)]
+    walks({"seed": "checkout", "nodes": [node], "truncated": False})
+    _, out, _ = _run(capsys, "closure", "depends_on", "--from", "checkout", "--direction", "in")
+    assert out.splitlines()[1] == (
+        "    pricing  via: pricing -depends_on (read from needed_by)-> cart -depends_on-> checkout"
+    )
+
+
 @pytest.mark.parametrize(
     "direction, line",
     [

@@ -319,8 +319,10 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         await _one_current_across_names(input, served, identity)
         served = serve_rows(served, rmap, asked=asked, anchor=anchor)
     else:
-        # Cardinality holds per stored subject: an oriented row is probed by the form it
-        # was stored under, and one read the other way is not probed.
+        # Cardinality holds per stored subject, so a row read the other way is not probed.
+        # A stated row's forms are those the spelling asked reads as stated: the verb's name
+        # and aliases, which share its declared cardinality, or its inverse's one form. The
+        # first of them reads it.
         await _one_current_across_names(input, served, identity, probe=lambda r: r._stored[0])
     return FactsListOutput(rows=served, truncated=has_more or cut_short, identity=block)
 

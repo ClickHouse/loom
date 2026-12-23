@@ -33,8 +33,9 @@ export interface TraversalNode {
   hub?: boolean;
   // The node's co-occurrence degree as the hub policy read it; 0 when off.
   degree?: number;
-  // A closure only: the stored facts from the seed to this node, in order; entity_a is the
-  // end nearer the seed, direction "out" when entity_a is the subject.
+  // A closure only: the facts from the seed to this node, in order, each served under the
+  // relation asked; entity_a is the end nearer the seed, direction "out" when entity_a is
+  // the subject as served.
   chain?: PathEdge[];
 }
 

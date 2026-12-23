@@ -9,6 +9,7 @@ import {
   matchEntities,
   mergeFacts,
   type Provenance,
+  viaText,
   visibleNodes,
   type WalkModel,
   type XNode,
@@ -165,6 +166,41 @@ describe("facts read from a relation's inverse", () => {
     });
     expect(merged[0].sources.map((s) => s.memory_key)).toEqual(["k1", "k2"]);
     expect(merged[1]).not.toHaveProperty("via_inverse");
+  });
+
+  it("keeps the strongest tier, each end's type and at most 10 source keys, as facts.list merges", () => {
+    const keys = (from: number) => Array.from({ length: 6 }, (_, i) => `k${from + i}`);
+    const [merged] = mergeFacts([
+      row({ provenance: "facet", object_type: "company", source_keys: keys(0) }),
+      row({ provenance: "inferred", subject_type: "person", source_keys: keys(6) }),
+    ]);
+    expect(merged).toMatchObject({ provenance: "inferred", subject_type: "person", object_type: "company" });
+    expect(merged.source_keys).toEqual([...keys(0), ...keys(6)].slice(0, 10));
+    expect(mergeFacts([row({}), row({ provenance: "facet" })])[0].provenance).toBe("extracted");
+  });
+
+  it("marks each arrow of a closure's chain whose fact is read from the inverse", () => {
+    const edge = (a: string, b: string, read: object = {}) => ({
+      entity_a: a,
+      entity_b: b,
+      relation: "depends_on",
+      direction: "out",
+      co_occur: 1,
+      valid_from: null,
+      valid_to: null,
+      ...read,
+    });
+    // `pricing needed_by cart` is stored; the closure serves it as `cart depends_on pricing`.
+    const n = {
+      path: ["checkout", "cart", "pricing"],
+      chain: [edge("checkout", "cart"), edge("cart", "pricing", { via_inverse: true, read_from: "needed_by" })],
+    };
+    expect(viaText(n, { relation: "depends_on", direction: "out" })).toBe(
+      "checkout -depends_on-> cart -depends_on (read from needed by)-> pricing",
+    );
+    expect(viaText(n, { relation: "depends_on", direction: "in" })).toBe(
+      "pricing -depends_on (read from needed by)-> cart -depends_on-> checkout",
+    );
   });
 
   it("carries an edge's inverse into the walk and the path, and nothing for one read as stored", () => {

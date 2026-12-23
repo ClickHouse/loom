@@ -15,7 +15,6 @@ import { Chip, LoadingSkeleton } from "../../components/ui";
 import { Skeleton } from "../../components/Skeleton";
 import {
   edgeSource,
-  readFromText,
   relationLabel,
   shorten,
   viaText,
@@ -24,7 +23,7 @@ import {
   type WalkModel,
   type XNode,
 } from "./model";
-import { DirectionIcon, directionWord } from "./Direction";
+import { DirectionIcon, edgeText } from "./Direction";
 
 /**
  * Canvas — the walk's picture: a fixed `aspect-[820/560]` box, hover as DOM attributes
@@ -232,12 +231,6 @@ function labelProps(n: Placed, scale: number): { dx: number; dy: number; anchor:
 /** Width of a `+N` badge in svg units, sized for digits at the canvas floor. */
 function badgeWidth(n: number): number {
   return String(n).length * 9 + 16;
-}
-
-function edgeText(n: XNode, typed: boolean): string {
-  if (!typed || !n.via_relation) return `co-mentioned ${n.via_co_occur}×`;
-  const read = n.via_inverse && n.read_from ? `, ${readFromText(n.read_from)}` : "";
-  return `${relationLabel(n.via_relation)} (${directionWord(n.via_direction)}${read})`;
 }
 
 function window_(n: XNode): string {

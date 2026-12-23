@@ -140,8 +140,8 @@ class FactRow(BaseModel):
     # The verb as stored, when it is not the stored form of `relation`: an alias's, or the
     # inverse's on a via_inverse row.
     relation_stored: Annotated[str | None, CONTENT] = _unless_set()
-    # The stored forms behind the row, the first the one it was read under: the declared
-    # cardinality of a single-valued relation is read by stored form. Never served.
+    # The stored forms behind the row, sorted: the declared cardinality of a single-valued
+    # relation is read by stored form. Never served.
     _stored: tuple[str, ...] = PrivateAttr(default=())
 
 
@@ -356,8 +356,9 @@ class _TraversalNode(BaseModel):
     # may not be `seed`; hop == len(path) - 1. Lets a reader draw the walk as a tree
     # instead of a star, and lets an agent cite the route.
     path: Annotated[list[str], CONTENT] = Field(default_factory=list)
-    # Closure only: the stored facts from the seed to this node, in order; entity_a is the
-    # end nearer the seed, direction "out" when entity_a is the subject.
+    # Closure only: the facts from the seed to this node, in order, each served under the
+    # relation asked as a path edge is; entity_a is the end nearer the seed, direction "out"
+    # when entity_a is the subject as served.
     chain: list[_PathEdge] = Field(default_factory=list)
 
 

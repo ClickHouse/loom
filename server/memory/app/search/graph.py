@@ -4,12 +4,16 @@ matching, the intent-weighted graph policy and the graph evidence counts."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.error_summary import error_summary
 from server.memory.app import identity as identity_app
 from server.memory.app.search.context import SearchContext, entities_for, identity_of
 from server.memory.app.search.scope import _SearchRun
+
+log = logging.getLogger(__name__)
 
 
 def _graph_seed_mode(input: Any) -> str:
@@ -197,7 +201,8 @@ async def _with_aliases(org: str, namespace: str, verb_sets: list[list[str]]) ->
     """Each set of stored verbs widened by the forms of the namespace's registered verbs
     that state the same as stated: a verb's name with its aliases (`alias_forms`). Never
     its inverse: a query triple fixes which end is the subject. The sets as given when the
-    namespace registers no verb, and when its ontology cannot be read: the leg fails open."""
+    namespace registers no verb, and when its ontology cannot be read: the leg fails open.
+    The search pipeline names every leg's degradation `memory.search`, whichever op ran it."""
     from server.identity.app.namespace_ontology import load_snapshot
     from server.observability import degradations
 
@@ -205,6 +210,9 @@ async def _with_aliases(org: str, namespace: str, verb_sets: list[list[str]]) ->
         rmap = (await load_snapshot(org, namespace)).relation_map
     except Exception as e:  # noqa: BLE001 — the triple leg is additive; it reads the verbs sent
         degradations.partial("memory.search", "ontology_unread", e)
+        log.warning(
+            "memory.search: ontology unread (%s); matching the verbs sent", error_summary(e)
+        )
         return verb_sets
     if rmap.identity:
         return verb_sets

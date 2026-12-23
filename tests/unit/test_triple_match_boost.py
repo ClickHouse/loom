@@ -203,16 +203,26 @@ async def test_a_verb_shared_by_two_triples_is_expanded_once(
 
 @pytest.mark.asyncio
 async def test_a_namespace_reads_a_registered_verbs_aliases_and_never_its_inverse(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from server.identity.domain.relations import RelationDef
+    from server.observability import degradations
 
     # n1 registers `works_at` with an alias and an inverse; n2 registers nothing; n3's
-    # ontology cannot be read, and its leg reads the verbs as sent.
+    # ontology cannot be read, and its leg reads the verbs as sent, says so in `degraded`
+    # and logs it.
     works = RelationDef("works_at", inverse="employs", aliases=("employed_by_company",))
     llm = _SynonymLLM(answer=None)
     verbs = {"n1": (works,), "n3": (RuntimeError("ontology down"),)}
-    ch, _ = await _triple_matching_over_three_namespaces(monkeypatch, llm, verbs=verbs)
+    with degradations.unit(), caplog.at_level("WARNING", logger="server.memory.app.search.graph"):
+        ch, _ = await _triple_matching_over_three_namespaces(monkeypatch, llm, verbs=verbs)
+        notes = degradations.current()
+    assert [n for n in notes if "ontology_unread" in n] == [
+        "memory.search: ontology_unread (RuntimeError)"
+    ]
+    assert [r.getMessage() for r in caplog.records] == [
+        "memory.search: ontology unread (RuntimeError); matching the verbs sent"
+    ]
     by_ns = [params for _sql, params in ch.calls]
     assert sorted(by_ns[0]["rels0"]) == sorted(["work_at", "employ_by_company"])
     assert "employ" not in by_ns[0]["rels0"]

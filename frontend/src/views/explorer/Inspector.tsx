@@ -632,7 +632,8 @@ export function Inspector({
     (typed || model.closure) && n.via_relation ? (
       <>
         <DirectionIcon direction={n.via_direction} />
-        {relationLabel(n.via_relation)} with {edgeSource(n)}
+        {relationLabel(n.via_relation)}
+        {n.via_inverse && n.read_from && ` (${readFromText(n.read_from)})`} with {edgeSource(n)}
       </>
     ) : (
       `co-mentioned ${n.via_co_occur}× with ${edgeSource(n)}`
