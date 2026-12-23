@@ -683,8 +683,8 @@ async def sweep() -> list[str]:
 
 def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -> list[str]:
     root = os.path.abspath(root)
-    mirrors = {os.path.abspath(p) for p in named_mirrors if p}
-    checkouts = {os.path.abspath(p) for p in named_checkouts if p}
+    # one set: a mirror's name starts with its repository's, which can start `checkout-`
+    kept = {os.path.realpath(p) for p in named_mirrors | named_checkouts if p}
     removed: list[str] = []
     now = time.time()
     for path in sorted(glob.glob(os.path.join(glob.escape(root), "*"))):
@@ -694,14 +694,14 @@ def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -
         if not os.path.isdir(path):
             if not name.endswith(_LOCK_SUFFIXES):
                 continue
-            gone = _remove_lock(path, mirrors)
+            gone = _remove_lock(path, kept)
         elif (mirror := partial_mirror(path)) is not None:
             gone = _remove_under_lock(path, f"{mirror}.clone-lock")
-        elif name.endswith(".git") and path not in mirrors:
+        elif _is_kept(path, kept):
+            continue
+        elif name.endswith(".git"):
             gone = _remove_under_lock(path, *(f"{path}{suffix}" for suffix in _LOCK_SUFFIXES))
-        # A mirror's name starts with its repository's, which can start `checkout-`: a
-        # named mirror is no checkout.
-        elif name.startswith("checkout-") and path not in checkouts and path not in mirrors:
+        elif name.startswith("checkout-"):
             shutil.rmtree(path, ignore_errors=True)
             gone = True
         else:
@@ -710,6 +710,13 @@ def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -
             removed.append(path)
             logger.info("mirror sweep: removed %s (no active entry names it)", path)
     return removed
+
+
+def _is_kept(path: str, kept: set[str]) -> bool:
+    """Whether `path` is one of the resolved paths `kept`, leads to one or holds one: an
+    entry can reach its tree through a link, and the tree is as active as the link."""
+    real = os.path.realpath(path)
+    return real in kept or any(k.startswith(real + os.sep) for k in kept)
 
 
 async def _named_entries() -> set[tuple[str, str]] | None:
@@ -821,10 +828,10 @@ def _remove_under_lock(path: str, *locks: str) -> bool:
             os.close(fd)
 
 
-def _remove_lock(path: str, mirrors: set[str]) -> bool:
+def _remove_lock(path: str, kept: set[str]) -> bool:
     """A lock file of a mirror that is gone and no entry names, while nobody holds it."""
     mirror = path[: path.rindex(".")]
-    if mirror in mirrors or os.path.isdir(mirror):
+    if _is_kept(mirror, kept) or os.path.isdir(mirror):
         return False
     fd = try_lock(path)
     if fd is None:

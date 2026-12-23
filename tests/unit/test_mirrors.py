@@ -756,6 +756,43 @@ async def test_the_sweep_keeps_an_entry_s_own_checkout_when_it_excludes_the_tier
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["checkout-code-cfg.python", "checkout-old/tree"])
+async def test_the_sweep_keeps_the_directories_an_entry_s_links_lead_to(
+    monkeypatch, tmp_path, target: str
+) -> None:
+    """The entry's checkout is a link to the directory of the Python tier it excludes, or to
+    one inside a directory no entry names, and its mirror is a link too. The sweep keeps
+    what the links lead to, with the file written through one, and removes the rest."""
+    from server.code.store import index as store
+
+    root = tmp_path / "self"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    for name in (target, "o__shared.git", "checkout-code-gone", "o__gone.git"):
+        _old(root / name)
+    (root / "checkout-code-cfg").symlink_to(root / target, target_is_directory=True)
+    (root / "o__cfg.git").symlink_to(root / "o__shared.git", target_is_directory=True)
+    kept_file = root / "checkout-code-cfg" / "CMakeCache.txt"
+    kept_file.write_text("")
+    t = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    for path in (root / target, root / target.split("/")[0]):
+        os.utime(path, (t, t))
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / "checkout-code-cfg")
+    cfg.scip_excluded_producers = ("python",)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+    removed = {os.path.basename(p) for p in await mirrors.sweep()}
+    assert kept_file.exists() and (root / "o__shared.git").is_dir()
+    assert removed == {"checkout-code-gone", "o__gone.git"}
+
+
+@pytest.mark.asyncio
 async def test_a_mirror_named_like_a_temp_dir_is_swept_as_a_mirror(monkeypatch, tmp_path) -> None:
     """A self-service name never holds a dot, so such a mirror is no entry's; it
     goes under its own clone lock, and its clone's temp dir under the same."""

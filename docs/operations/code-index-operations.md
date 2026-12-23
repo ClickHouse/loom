@@ -2658,7 +2658,8 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names (an active entry names its
-`scip_checkout_dir` and the checkout of each tier it may run), so a removed repository leaves
+`scip_checkout_dir`, the checkout of each tier it may run and what a link at either leads
+to), so a removed repository leaves
 every host, not only the one `code.repo.remove` reached, and then the compiler tiers'
 cache roots ([tier cache directories](#tier-cache-directories)). A workers pod under the Postgres
 authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
