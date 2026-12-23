@@ -34,7 +34,7 @@ def test_the_answer_matches_the_embedder_served(
     monkeypatch.setattr(embedder.gateway, "keyless", lambda: False)
     assert embedder.embedder_is_fake() is fake
     assert embedder.no_semantic_embedder() is fake  # with its key, only the fake ranks by text
-    served = embedder._served(model)
+    served = embedder._served()
     assert (type(served).__name__ == "FakeNGramEmbedder") is fake
     assert served.model_name == embedder.served_model_label(model)
 
@@ -198,7 +198,7 @@ def test_a_model_no_provider_serves_is_not_reported_fake(monkeypatch: pytest.Mon
     monkeypatch.setattr(settings, "embedding_model", "bge-small")
     monkeypatch.setattr(settings, "embedding_provider", "")
     with pytest.raises(ValueError):
-        embedder._served("bge-small")
+        embedder._served()
     assert embedder.embedder_is_fake() is False
     assert embedder.no_semantic_embedder() is False
 
@@ -212,8 +212,9 @@ def test_local_override_shares_the_source_label_without_loading_a_model(
         built.append((name, provider))
         return SimpleNamespace(model_name=name)
 
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
     monkeypatch.setattr(settings, "embedding_provider", "local")
     monkeypatch.setattr(embedder, "_build", build)
-    served = embedder._served("text-embedding-3-small")
+    served = embedder._served()
     assert built == [("local", "local")]
     assert served.model_name == embedder.served_model_label("text-embedding-3-small") == "local"
