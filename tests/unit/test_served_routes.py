@@ -20,6 +20,6 @@ def test_flattened_puts_each_included_routers_routes_in_its_place() -> None:
     assert "/v1/admin/settings.history" in {r.path for r in routes if isinstance(r, APIRoute)}
 
 
-def test_route_bodies_reads_the_routes_outside_the_registry_alone() -> None:
+def test_route_bodies_reads_an_admin_routes_body() -> None:
     """Fails when an admin route's body, which no op declares, is missed."""
     assert route_bodies()["POST /v1/admin/settings.history"].annotation is SettingsHistoryInput

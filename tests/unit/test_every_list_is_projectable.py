@@ -196,7 +196,6 @@ def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     with_limit = {n for n, model in inputs.items() if "limit" in model.model_fields}
     unprojected = {n for n in with_limit if "fields" not in inputs[n].model_fields}
     projected = set(PROJECTED)
-    # A projected input that loses `fields` fails `test_each_projected_input_takes_fields`.
     assert projected <= set(inputs), sorted(projected - set(inputs))
     unnamed = sorted(unprojected - set(UNPROJECTED))
     assert not unnamed, (
@@ -212,13 +211,11 @@ def test_each_projected_list_pages_rows_of_the_projected_base() -> None:
     for name, row in PROJECTED.items():
         assert issubclass(row, read_projection.ProjectedRow), row.__name__
         # The row is one the list's op answers with, not a row of another list.
-        pages = [
-            {field.annotation for field in op.output_model.model_fields.values()}
-            for op in ALL_OPERATIONS
-            if op.input_model is inputs[name]
-        ]
-        assert pages, f"no op takes {name}"
-        assert all(list[row] in page for page in pages), f"{name}'s op lists no {row.__name__}"
+        ops = [op for op in ALL_OPERATIONS if op.input_model is inputs[name]]
+        assert ops, f"no op takes {name}"
+        assert all(row in _projected_rows(op.output_model) for op in ops), (
+            f"{name}'s op lists no {row.__name__}"
+        )
 
 
 def test_project_rows_stamps_the_page_and_leaves_it_alone_when_unset() -> None:
