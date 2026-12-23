@@ -19,14 +19,16 @@ from fastapi import HTTPException
 from server.core import pg, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.naming import named
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
+from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
     MemorySetPeer,
@@ -49,6 +51,11 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.request_repo import (
+    current_request_branch,
+    current_request_lineage,
+    current_request_repo,
+)
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -71,6 +78,27 @@ log = logging.getLogger(__name__)
 def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
     """The scope key of the row `input` writes: its peers are rows of that key."""
     return fact_scope.scope_key(input.tags or (), input.session_id)
+
+
+def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
+    """The tags of a direct save with what its `stage` and `only_for` say
+    (`fact_scope.said_tags`), on the request's lineage, else the `session` the save names,
+    and on the request's branch and repository."""
+    if save.stage == "undecided" and save.pinned:
+        raise ValidationError(
+            "A pin decides: send stage='undecided' without pinned.",
+            field="stage",
+            memory_key=save.memory_key,
+        )
+    return fact_scope.said_tags(
+        save.tags,
+        stage=save.stage,
+        only_for=save.only_for,
+        session=named(session) or "",
+        lineage=current_request_lineage(),
+        branch=current_request_branch(),
+        repo=current_request_repo(),
+    )
 
 
 def count_attribute_tags(tags: list[str]) -> None:

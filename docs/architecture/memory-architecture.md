@@ -3320,6 +3320,17 @@ person. Tags match as stored, case-sensitively.
   fact, keeps one that changes how later work in that session or on that branch is
   done and drops one that is the task itself, and never folds a fact into one of
   another scope label.
+- **Direct saves.** `memory.set`, `memory.pin` and each `memory.bulk_set` entry take
+  `stage` and `only_for`, and store them as `decision:proposed` and the tags above, which
+  every reader already reads. `fact_scope.said_tags` adds them before any lock or read,
+  from the request's line, the call's `session_id` standing in for a lineage; a call that
+  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere. The
+  line's tags go first, since `scope_key` reads the first tag of a prefix and MCP adds the
+  `repo:` tag of the connection's indexed repository. A restatement of the same bytes that
+  names no scope keeps the row's (`fact_scope.restated_tags`), so only
+  `memory.apply_everywhere` lifts one; one that names another scope or stage is a
+  revision, in a batch too (`bulk_rows._says_otherwise`). The caller names the key of a
+  direct save, so reserved keys do not apply to it.
 - **Reserved keys.** A scoped fact never takes the key of a row of another scope its
   writer holds, since bulk_set would write it as a new version of that row
   (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,

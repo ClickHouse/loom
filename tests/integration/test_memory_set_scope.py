@@ -1,0 +1,156 @@
+"""A direct save kept for one branch or session (`only_for`), or stored undecided
+(`stage`), end to end against the running control plane: which later request the memory
+reaches, how a search on another line labels it, and what a restatement does to its scope.
+
+Under the Postgres authority a write answers before ClickHouse, which the startup pack and
+the search read, holds it, so a read that a write must reach is polled.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration._eventually import eventually
+from tests.integration._resources import minted_identity
+
+REPO = "repo:0123abcdef"
+ON_X = {"X-Loom-Branch": "feat/x", "X-Loom-Repo": REPO}
+ON_Y = {"X-Loom-Branch": "feat/y", "X-Loom-Repo": REPO}
+KEY, VALUE = "test_broker", "Use the in-memory broker in the worker tests"
+
+
+@pytest.fixture
+def me(mint_test_token: Any) -> dict[str, str]:
+    return minted_identity(mint_test_token, "set-scope")
+
+
+@pytest.fixture
+async def client(control_plane_url: str, me: dict[str, str]) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        base_url=control_plane_url,
+        headers={"Authorization": f"Bearer {me['token']}"},
+        timeout=60,
+    ) as c:
+        yield c
+
+
+def _body(me: dict[str, str], **fields: Any) -> dict[str, Any]:
+    return {"org": me["org"], "namespace": me["namespace"], "agent": "claude-code", **fields}
+
+
+async def _ok(
+    client: httpx.AsyncClient, op: str, body: dict[str, Any], line: dict[str, str]
+) -> dict[str, Any]:
+    r = await client.post(f"/v1/{op}", json=body, headers=line)
+    assert r.status_code == 200, (op, r.text[:400])
+    return dict(r.json())
+
+
+async def _set(
+    client: httpx.AsyncClient, me: dict[str, str], line: dict[str, str], **fields: Any
+) -> dict[str, Any]:
+    body = _body(me, **{"memory_key": KEY, "value": VALUE, **fields})
+    return await _ok(client, "memory.set", body, line)
+
+
+async def _startup(client: httpx.AsyncClient, me: dict[str, str], line: dict[str, str]) -> str:
+    packed = await _ok(client, "context.pack", _body(me, mode="startup", top_k=20), line)
+    return str(packed["rendered"])
+
+
+async def _recalled(
+    client: httpx.AsyncClient,
+    me: dict[str, str],
+    line: dict[str, str],
+    text: str = VALUE,
+    *,
+    wanted: bool = True,
+) -> None:
+    """Wait until the startup pack of a request on `line` holds `text`, or no longer does."""
+
+    async def settled() -> bool:
+        return (text in await _startup(client, me, line)) is wanted
+
+    await eventually(settled, description=f"{text!r} recalled on {line}: {wanted}")
+
+
+async def _hit(
+    client: httpx.AsyncClient, me: dict[str, str], line: dict[str, str], **fields: str
+) -> dict[str, Any]:
+    """The search's hit of the memory, once it holds `fields`."""
+    body = _body(me, query="in-memory broker worker tests", top_k=10)
+
+    async def found() -> dict[str, Any] | None:
+        results = (await _ok(client, "memory.search", body, line))["results"]
+        hits = [h for h in results if h["memory_key"] == KEY]
+        return next((h for h in hits if fields.items() <= h.items()), None)
+
+    hit = await eventually(found, description=f"{KEY} found with {fields}")
+    assert hit is not None
+    return hit
+
+
+async def test_a_branch_save_is_recalled_there_and_labelled_elsewhere(client, me) -> None:
+    await _set(client, me, ON_X, only_for="branch")
+    await _recalled(client, me, ON_X)
+    for line in (ON_Y, {}):
+        assert VALUE not in await _startup(client, me, line), line
+    hit = await _hit(client, me, ON_Y)
+    assert (hit["fact_scope"], hit["fact_branch"]) == ("branch", "feat/x")
+    assert hit["fact_scope_label"] == "(branch feat/x only)"
+
+
+async def test_a_session_save_follows_its_lineage(client, me) -> None:
+    here, later = {"X-Loom-Lineage": "sess-a1"}, {"X-Loom-Lineage": "sess-b2"}
+    await _set(client, me, here, only_for="session")
+    await _recalled(client, me, here)
+    assert VALUE not in await _startup(client, me, later)
+    assert (await _hit(client, me, later))["fact_scope"] == "session"
+
+
+async def test_a_restatement_narrows_a_rule_and_never_widens_it(client, me) -> None:
+    await _set(client, me, ON_X)
+    await _recalled(client, me, ON_Y)
+    await _set(client, me, ON_X, only_for="branch")
+    await _recalled(client, me, ON_Y, wanted=False)
+    again = await _set(client, me, ON_Y)
+    assert [a.split(":")[0] for a in again["advisories"]] == ["scope_kept"]
+    got = await _ok(client, "memory.get", _body(me, memory_key=KEY), ON_Y)
+    assert got["fact_scope"] == "branch"
+
+
+async def test_a_bulk_restatement_narrows_a_rule_and_never_widens_it(client, me) -> None:
+    lint = "Run lint before the tests"
+    rules = [{"memory_key": KEY, "value": VALUE}, {"memory_key": "lint", "value": lint}]
+    await _ok(client, "memory.bulk_set", _body(me, entries=rules), ON_X)
+    await _recalled(client, me, ON_Y)
+    await _recalled(client, me, ON_Y, lint)
+    narrowed = [{**rules[0], "only_for": "branch"}, rules[1]]
+    await _ok(client, "memory.bulk_set", _body(me, entries=narrowed), ON_X)
+    await _recalled(client, me, ON_Y, wanted=False)
+    assert lint in await _startup(client, me, ON_Y)
+    await _ok(client, "memory.bulk_set", _body(me, entries=rules), ON_Y)
+    got = await _ok(client, "memory.get", _body(me, memory_key=KEY), ON_Y)
+    assert got["fact_scope"] == "branch"
+
+
+async def test_an_undecided_save_reads_undecided_until_it_is_decided(client, me) -> None:
+    await _set(client, me, {}, stage="undecided")
+    await _hit(client, me, {}, stage="undecided")
+    await _set(client, me, {}, stage="decided")
+    # A plain memory carries no stage: nothing marks it as an open idea.
+    await _hit(client, me, {}, stage="")
+
+
+async def test_a_save_that_names_no_line_is_refused(client, me) -> None:
+    for only_for, line in (("branch", {}), ("branch", {"X-Loom-Repo": REPO}), ("session", {})):
+        body = _body(me, memory_key=KEY, value=VALUE, only_for=only_for)
+        r = await client.post("/v1/memory.set", json=body, headers=line)
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["code"] == "SCOPE_UNKNOWN", r.text
+    got = await _ok(client, "memory.get", _body(me, memory_key=KEY), {})
+    assert got["found"] is False

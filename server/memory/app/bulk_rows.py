@@ -41,6 +41,7 @@ from server.memory.app.set_commit import count_attribute_tags
 from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
+from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import carried_reason
@@ -129,6 +130,7 @@ class _Held:
     level: str = ""
     expires_at: datetime | None = None
     evidence_class: str = ""
+    tags: tuple[str, ...] = ()
     step: _Step | None = None
 
 
@@ -543,12 +545,10 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     `set_commit._only_reinforces` compares, status among them, are not checked: a replayed
     extraction must not revive a row a later write retired. An entry that does change one
     of the three writes the row as active, as memory.set does. Only a level the entry names
-    counts: an extracted fact names none, and keeps the stored one. The same bytes under
-    another scope key are a revision: the user restated the fact with another limit."""
+    counts: an extracted fact names none, and keeps the stored one. The same bytes with
+    another scope or stage are a revision (`_says_otherwise`)."""
     live = state.existing_rows.get(entry.memory_key)
-    if live is not None and fact_scope.scope_key(
-        entry.tags or (), live.session_id
-    ) != fact_scope.scope_key(live.tags, live.session_id):
+    if live is not None and _says_otherwise(entry, live.tags, live.session_id):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -560,6 +560,17 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         and not adds_pin
         and getattr(entry, "ttl_seconds", None) is None
     )
+
+
+def _says_otherwise(entry: Any, tags: Sequence[str], session: str) -> bool:
+    """Whether an entry repeating the value of a row with `tags`, written in `session`,
+    limits it to another scope or names a `stage` the row does not hold. An entry that names
+    no scope keeps the row's (`_carried_tags`)."""
+    said = entry.tags or ()
+    rescoped = fact_scope.is_scoped(said) and (
+        fact_scope.scope_key(said, session) != fact_scope.scope_key(tags, session)
+    )
+    return rescoped or bool(entry.stage and (entry.stage == "undecided") != (PROPOSED_TAG in tags))
 
 
 def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
@@ -574,6 +585,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
         evidence_class=str(getattr(live, "evidence_class", "") or ""),
+        tags=tuple(getattr(live, "tags", None) or ()),
     )
 
 
@@ -589,6 +601,7 @@ def _held_by(step: _Step) -> _Held:
         level=str(row.get("sensitivity") or ""),
         expires_at=row.get("expires_at"),
         evidence_class=str(row.get("evidence_class") or ""),
+        tags=tuple(row["tags"]),
         step=step,
     )
 
@@ -734,7 +747,13 @@ def _settle_step(
     row["confirmed_at"] = held.confirmed_at if same_bytes else None
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
-    if same_bytes and not sets_ttl and level == held.level and bool(row["pinned"]) == held.pinned:
+    if (
+        same_bytes
+        and not sets_ttl
+        and level == held.level
+        and bool(row["pinned"]) == held.pinned
+        and not _says_otherwise(step.entry, held.tags, str(row["session_id"]))
+    ):
         return StepOutcome.UNCHANGED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
     if not row["pinned"]:
@@ -861,12 +880,18 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
         plan.rejected_pinned.append(res.memory_key)
 
 
-def _carried_tags(state: _BulkWriteState, entry: Any) -> list[str]:
+def _carried_tags(state: _BulkWriteState, entry: Any, entry_sha: str) -> list[str]:
     """The entry's tags over its key's live head: the head's reserved tags (kind status,
     set-aside and decision people) are the server's, so an entry's tags replace only the
-    others (`carry_state`)."""
+    others (`carry_state`), and one repeating the head's bytes keeps its scope
+    (`fact_scope.restated_tags`)."""
     live = state.existing_rows.get(entry.memory_key)
-    return carry_state(entry.tags or (), live.tags if live is not None else ())
+    if live is None:
+        return carry_state(entry.tags or (), ())
+    said = entry.tags or []
+    if state.existing_sha.get(entry.memory_key) == entry_sha:
+        said = fact_scope.restated_tags(said, live.tags)
+    return carry_state(said, live.tags)
 
 
 def _retyped(state: _BulkWriteState, entry: Any) -> Any:
@@ -976,7 +1001,7 @@ async def _bulk_build_rows(
             continue
         original_entry = entry  # what a later restatement is compared with
         entry = _retyped(state, entry)
-        entry_tags = _carried_tags(state, entry)  # every label below is added to them
+        entry_tags = _carried_tags(state, entry, entry_sha)  # every label below is added to them
         entry_anchor_dt = parse_iso_dt(entry.temporal_anchor)
         entry_entities = entity_list(entry.entities or [])
         # The protected-attribute and sensitivity labels ride the row's tags, and the

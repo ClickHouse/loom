@@ -52,7 +52,7 @@ from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.expire_reasons import caller_reason
-from server.memory.domain.fact_scope import FactScope, wire_of
+from server.memory.domain.fact_scope import FactScope, OnlyFor, wire_of
 from server.memory.domain.graph_quality import (
     MAX_ENTITY_CHARS,
     MAX_TRIPLES_PER_ROW,
@@ -550,6 +550,21 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Whether anyone decided it: `undecided` stores an idea nobody has settled, served with
+    # that label. A pin decides, so `undecided` with `pinned` is refused.
+    stage: MemoryStage = Field(
+        default="",
+        description="`undecided` for an idea nobody has settled ('maybe', 'what if we'); "
+        "default decided.",
+    )
+    # Where it applies: the session the call names (the `X-Loom-Lineage` header, else
+    # `session_id`) or its branch (`X-Loom-Branch` with `X-Loom-Repo`); a call that names
+    # none is refused (422 SCOPE_UNKNOWN). Never who can read it.
+    only_for: OnlyFor = Field(
+        default="",
+        description="Keep a one-off ('for now', 'on this branch') to this `session` or "
+        "`branch`; if refused, do not save it without. Default everywhere.",
+    )
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.
@@ -736,9 +751,10 @@ class MemorySetOutput(AudienceEcho):
     # to fix on the agent's side (base64, JSON inside a string, an oversized value),
     # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
-    # proposal, and `ownerless_namespace: ...` when this first write registered the
-    # namespace with no owner. A line may begin with its code and a colon. The write
-    # succeeded regardless; this is advice, not a verdict.
+    # proposal, `scope_kept: ...` when a restatement that names no scope kept the row's
+    # session, branch or person, and `ownerless_namespace: ...` when this first write
+    # registered the namespace with no owner. A line may begin with its code and a colon.
+    # The write succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,

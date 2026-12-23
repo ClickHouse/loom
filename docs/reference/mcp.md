@@ -989,7 +989,7 @@ the session never calls.
 
 The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
 `LOOM_MCP_CODE_TOOLS` off) lists 9 tools: the `core` roster plus `loom_search`,
-`loom_activate` and `loom_op`. The array is 21,026 bytes (21.0 KB) and 5,256 tokens.
+`loom_activate` and `loom_op`. The array is 21,445 bytes (21.4 KB) and 5,361 tokens.
 
 Bytes are the UTF-8 length of that array as compact JSON (`,` and `:` separators,
 non-ASCII left as characters), the encoding of the HTTP body. The KB column is that
@@ -999,7 +999,7 @@ the remainder. `tests/unit/test_mcp_listing_budget.py` applies that estimate to
 [`loom.mcp.listing_tokens`](../features/observability/telemetry.md#requests-and-cost)
 counts the array with `estimate_value` (`server/observability/token_estimate.py`):
 long tool text as prose, the JSON structure at 1.15, then rounded up. The default
-listing is 5,583 on that estimate. These figures are the listing the server builds.
+listing is 5,693 on that estimate. These figures are the listing the server builds.
 The budget test fails when a roster grows past its ceiling.
 
 The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
@@ -1009,37 +1009,37 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 | Listing                                        | Tools |   Bytes |    KB | Tokens |
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
-| Default: `core`, `standard`                    |     9 |  21,026 |  21.0 |  5,256 |
-| `core`, `compact`                              |     9 |  12,764 |  12.8 |  3,191 |
-| `core`, `full`                                 |     9 |  96,803 |  96.8 | 24,200 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,891 |  34.9 |  8,722 |
-| `coding`, `standard`                           |    24 |  41,908 |  41.9 | 10,477 |
-| `coding`, `compact`                            |    24 |  29,306 |  29.3 |  7,326 |
+| Default: `core`, `standard`                    |     9 |  21,445 |  21.4 |  5,361 |
+| `core`, `compact`                              |     9 |  13,113 |  13.1 |  3,278 |
+| `core`, `full`                                 |     9 |  97,312 |  97.3 | 24,328 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  35,310 |  35.3 |  8,827 |
+| `coding`, `standard`                           |    24 |  42,327 |  42.3 | 10,581 |
+| `coding`, `compact`                            |    24 |  29,655 |  29.7 |  7,413 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set   |    14 |  16,117 |  16.1 |  4,029 |
-| `coding`, `plugin`                             |    21 |  26,415 |  26.4 |  6,603 |
-| `coding`, `plugin`, `mode=memory`              |     7 |  10,097 |  10.1 |  2,524 |
+| `coding`, `plugin`                             |    21 |  26,764 |  26.8 |  6,691 |
+| `coding`, `plugin`, `mode=memory`              |     7 |  10,446 |  10.4 |  2,611 |
 | `coding`, `plugin`, `mode=code`                |    14 |  16,185 |  16.2 |  4,046 |
-| `atomic`, `standard`                           |    11 |  22,724 |  22.7 |  5,681 |
+| `atomic`, `standard`                           |    11 |  23,093 |  23.1 |  5,773 |
 | `tasks`, `standard`                            |    16 |  19,429 |  19.4 |  4,857 |
 | `tracker`, `standard`                          |    16 |  24,138 |  24.1 |  6,034 |
-| `readonly`, `standard`                         |    47 |  54,477 |  54.5 | 13,619 |
-| `assistant`, `standard`                        |    36 |  57,308 |  57.3 | 14,327 |
-| `all`, `standard`                              |    80 | 114,651 | 114.7 | 28,662 |
-| `context`, `standard`                          |     4 |  11,945 |  11.9 |  2,986 |
-| `core+context`, `standard`                     |    11 |  28,314 |  28.3 |  7,078 |
-| `coding+context`, `standard`                   |    26 |  50,248 |  50.2 | 12,562 |
+| `readonly`, `standard`                         |    47 |  55,054 |  55.1 | 13,763 |
+| `assistant`, `standard`                        |    36 |  57,885 |  57.9 | 14,471 |
+| `all`, `standard`                              |    80 | 115,647 | 115.6 | 28,911 |
+| `context`, `standard`                          |     4 |  12,499 |  12.5 |  3,124 |
+| `core+context`, `standard`                     |    11 |  29,287 |  29.3 |  7,321 |
+| `coding+context`, `standard`                   |    26 |  51,221 |  51.2 | 12,805 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
-without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
-`tracker` 14,275, `readonly` 42,007, `assistant` 45,706, `all` 84,691, `context` 10,095,
-`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 487,346 bytes
-(121,836 tokens).
+without a `compact` row, `compact` is `atomic` 18,181 bytes, `tasks` 14,129,
+`tracker` 14,275, `readonly` 42,584, `assistant` 46,283, `all` 85,617, `context` 10,649,
+`core+context` 20,840 and `coding+context` 39,257. `full` on `all` is 491,555 bytes
+(122,888 tokens).
 
 What selects the array:
 
 - `?toolset=` on the URL, or `LOOM_MCP_TOOLSET` when the URL names none. The rosters
   are [above](#toolsets). `?toolset=coding+tracker` at `standard` is 34 tools,
-  52,966 bytes, 13,241 tokens.
+  53,385 bytes, 13,346 tokens.
 - `?schema_profile=` or `LOOM_MCP_SCHEMA_PROFILE`: `standard` (the default),
   `compact` or `full`. `compact` on a `coding` URL, together with
   `X-Loom-Code-Scope`, is the 14-tool row. The same compact profile set only by

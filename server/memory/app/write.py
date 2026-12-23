@@ -47,6 +47,7 @@ from server.memory.app.set_commit import (
     count_attribute_tags,
     count_write,
     finished,
+    said_tags,
     set_peers,
     settled,
 )
@@ -189,7 +190,7 @@ async def handle_memory_set(
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
     silently stop being counted: mapped codes get their specific outcome, an
-    unmapped 4xx and a required suite's refusal are a `rejected` refusal, and
+    unmapped 4xx, a refused body and a required suite's refusal are `rejected`, and
     anything else — including the non-HTTPException failures a ClickHouse outage
     actually raises — is `error`.
     """
@@ -211,6 +212,9 @@ async def handle_memory_set(
         # The request carried the held value, so the hash of a `high` row is its own.
         count_write("rejected")
         e.mark_value_carried()
+        raise
+    except ValidationError:
+        count_write("rejected")  # a body the write refuses is the caller's to fix
         raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
@@ -725,6 +729,8 @@ async def _handle_memory_set(
     """memory.set; a conditional write and a pin hold the key's write lock from their read
     to their insert, as a resolver write does, so a retirement never lands between them
     unseen: under Postgres, one on another replica sends the write back at its commit."""
+    if input.stage or input.only_for:
+        input = input.model_copy(update={"tags": said_tags(input, input.session_id)})
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
     if input.citations:
@@ -829,6 +835,11 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
+    if _restated and existing is not None:
+        tags = fact_scope.restated_tags(input.tags, existing.tags)
+        if tags != input.tags:
+            input = input.model_copy(update={"tags": tags})
+            advice.append(fact_scope.KEPT_ADVISORY)
 
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type)
 

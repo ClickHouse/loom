@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import ScopeUnknownError, ValidationError
 from server.memory.domain import fact_scope
+from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.fact_scope import ServeLine
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -231,6 +233,90 @@ def test_scope_tags_branch_without_branch_tag_is_session() -> None:
     assert fact_scope.scope_tags("branch", ["branch:feat/x"]) == ["scope:session"]
     assert fact_scope.scope_tags("session", line) == ["scope:session"]
     assert fact_scope.scope_tags("", line) == fact_scope.scope_tags("everywhere", line) == []
+
+
+SAVE_LINE = {"session": "", "lineage": "s-abc", "branch": "feat/x", "repo": REPO}
+NO_LINE = {"session": "", "lineage": "", "branch": "", "repo": ""}
+
+
+@pytest.mark.parametrize(
+    ("tags", "say", "expected"),
+    [
+        (["a", "a"], {}, ["a"]),
+        (["a"], {"stage": "undecided"}, ["a", PROPOSED_TAG]),
+        ([PROPOSED_TAG], {"stage": "undecided"}, [PROPOSED_TAG]),
+        (["a", PROPOSED_TAG], {"stage": "decided"}, ["a"]),
+        (["a"], {"only_for": "session"}, ["scope:session", "lineage:s-abc", "a"]),
+        (["a"], {"only_for": "branch"}, [*BRANCH_TAGS, "a"]),
+        # A caller that sent the tags itself gets each once.
+        (["a", *BRANCH_TAGS], {"only_for": "branch"}, [*BRANCH_TAGS, "a"]),
+        # `scope_key` reads the first tag of a prefix: the request's repository, not MCP's.
+        (["repo:9999999999"], {"only_for": "branch"}, [*BRANCH_TAGS, "repo:9999999999"]),
+        # A tag the scope does not read stays: a branch says where a session memory was said.
+        (
+            ["branch:feat/y"],
+            {"only_for": "session"},
+            ["scope:session", "lineage:s-abc", "branch:feat/y"],
+        ),
+        (
+            ["a"],
+            {"stage": "undecided", "only_for": "session"},
+            ["scope:session", "lineage:s-abc", "a", PROPOSED_TAG],
+        ),
+    ],
+)
+def test_said_tags(tags: list[str], say: dict[str, str], expected: list[str]) -> None:
+    said = fact_scope.said_tags(tags, **{"stage": "", "only_for": "", **say}, **SAVE_LINE)
+    assert said == expected
+    if only_for := say.get("only_for"):
+        own = ServeLine(lineage="s-abc", repo=REPO, branch="feat/x")
+        other = ServeLine(lineage="s-xyz", repo=REPO, branch="feat/y")
+        assert fact_scope.fact_scope_of(said) == only_for
+        assert fact_scope.in_line(said, "-", own)
+        assert not fact_scope.in_line(said, "-", other)
+
+
+def test_said_tags_names_the_session_the_lineage_outranks() -> None:
+    """A resumed session's lineage is the id its later sessions share, so it outranks the
+    session the save names; with no lineage that session is folded as `in_line` compares it."""
+
+    def lineage_of(**line: str) -> str:
+        said = fact_scope.said_tags([], stage="", only_for="session", **{**NO_LINE, **line})
+        return said[1]
+
+    assert lineage_of(session="S-LATER", lineage="s-abc") == "lineage:s-abc"
+    assert lineage_of(session="S-ÄBC") == "lineage:s-Äbc"
+
+
+@pytest.mark.parametrize(
+    ("only_for", "line", "message"),
+    [
+        ("session", {**SAVE_LINE, "lineage": ""}, "This call names no session."),
+        ("branch", {**SAVE_LINE, "branch": ""}, "This call names no branch and repository."),
+        ("branch", {**SAVE_LINE, "repo": ""}, "This call names no branch and repository."),
+    ],
+)
+def test_said_tags_refuses_a_line_the_call_does_not_name(
+    only_for: str, line: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ScopeUnknownError, match=message):
+        fact_scope.said_tags([], stage="", only_for=only_for, **line)
+
+
+@pytest.mark.parametrize(
+    ("only_for", "tag"),
+    [
+        ("session", "scope:branch"),
+        ("session", "lineage:s-other"),
+        ("branch", "scope:session"),
+        ("branch", "scope:person"),
+        ("branch", "branch:feat/y"),
+    ],
+)
+def test_said_tags_refuses_a_tag_of_another_scope(only_for: str, tag: str) -> None:
+    with pytest.raises(ValidationError, match=tag) as refused:
+        fact_scope.said_tags(["a", tag], stage="", only_for=only_for, **SAVE_LINE)
+    assert not isinstance(refused.value, ScopeUnknownError)
 
 
 def test_scope_key_reads_only_the_scope_tags() -> None:

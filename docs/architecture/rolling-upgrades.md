@@ -409,6 +409,12 @@ in ClickHouse as before.
     entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with the `valid_to`
     ends it. Both builds write the column as `memory.set` does, so a rollback leaves
     nothing N-1 cannot read.
+    The `stage` and `only_for` of `memory.set` and `memory.pin` do not hold on an N-1
+    replica, which stores the memory decided and everywhere and names both fields in
+    `ignored_args`: `APPLIED_FIELDS` names them, so the SDKs raise `NotAppliedError`. The
+    same save sent again to N narrows or reopens the stored row. On a `memory.bulk_set`
+    entry N-1 drops both without naming them, so send them there once every server is on N.
+    N stores them as tags N-1 already reads, so a rollback leaves nothing it cannot serve.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,

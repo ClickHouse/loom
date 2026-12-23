@@ -29,8 +29,10 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
+from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.arguments import PerItemInput
@@ -83,6 +85,9 @@ class _BulkSetEntry(BaseModel):
     evidence_class: EvidenceClass = ""
     ttl_seconds: int | None = None
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Whether anyone decided it, and where it applies, as memory.set's.
+    stage: MemoryStage = ""
+    only_for: OnlyFor = ""
     # Extracted named things for memory.related + search entity_filter. Normally
     # populated by the entity worker; set_from_messages gets them from extraction.
     entities: list[str] = Field(default_factory=list, fail_fast=True)

@@ -90,7 +90,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import evidence_stored, writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import set_peers
+from server.memory.app.set_commit import said_tags, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
@@ -1647,6 +1647,11 @@ async def handle_memory_bulk_set(
     """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
     as memory.set flags its write. `entity_types`: memory key -> {entity: an accepted
     type}, the types an extraction gave the entries (`entity_type_rows`)."""
+    if any(e.stage or e.only_for for e in input.entries):
+        said = [
+            e.model_copy(update={"tags": said_tags(e, input.session_id)}) for e in input.entries
+        ]
+        input = input.model_copy(update={"entries": said})
     out = await _write_batch(
         input,
         dry_run=dry_run,
