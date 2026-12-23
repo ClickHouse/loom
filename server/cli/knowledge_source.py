@@ -1805,6 +1805,35 @@ def _link_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _extractor_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source, a line per reference extractor its profile runs: what it
+    matched, linked and dropped since its version first ran, and the items its scan read
+    in part where there are any. An answer without the field, an older server's, names
+    none."""
+
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        name = _one_line(str(source.get("name") or ""))
+        lines = []
+        for e in source.get("extractors") or ():
+            if not isinstance(e, dict):
+                continue
+            dropped = e.get("dropped")
+            n = sum(count(v) for v in dropped.values()) if isinstance(dropped, dict) else 0
+            cut = count(e.get("read_in_part"))
+            label = _one_line(f"{e.get('origin')}/{e.get('id')}@{e.get('version')}")
+            part = f", {cut} item{'' if cut == 1 else 's'} read in part" if cut else ""
+            lines.append(
+                f"{name}: extractor {label}: {count(e.get('matched'))} matched, "
+                f"{count(e.get('linked'))} linked, {n} dropped{part} since this version first ran"
+            )
+        return lines
+
+    return _source_lines(out, lines_of)
+
+
 def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose worker reported its reader's options: each option
     that is set, a nested one as its first value with the rest in parentheses. An
@@ -2000,6 +2029,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _governance_lines(args, out)
             + _access_lines(out.get("sources") or [])
             + _link_lines(out)
+            + _extractor_lines(out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
@@ -3384,10 +3414,22 @@ def _counted(counts: Mapping[str, Any]) -> str:
     return ", ".join(f"{reason} {n}" for reason, n in sorted(counts.items()))
 
 
+def _match_line(match: Mapping[str, Any]) -> str:
+    """A reference extractor's match in a preview: the extractor, the span, the matched
+    text on one line, the address it resolved to and its outcome."""
+    span = match.get("span")
+    start, end = span if isinstance(span, list) and len(span) == 2 else ("?", "?")
+    text = json.dumps(str(match.get("text") or ""), ensure_ascii=False)
+    return _one_line(
+        f"    * {match.get('extractor')} {start}-{end} {text} -> "
+        f"{match.get('address') or '-'} {match.get('outcome')}"
+    )
+
+
 def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     """A profile preview in words: how many items it read, the rule changes, the totals,
-    then each listed item with its added (+), rewritten (~) and removed (-) links and
-    what it dropped."""
+    then each listed item with its added (+), rewritten (~) and removed (-) links, what
+    it dropped and its reference extractors' matches (*)."""
     sampled = int(preview.get("sampled") or 0)
     lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
     for key, changes in sorted((preview.get("rules") or {}).items()):
@@ -3405,6 +3447,10 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         for word in ("refused", "invalid", "dropped"):
             if counts := item.get(word):
                 lines.append(f"    {word}: {_counted(counts)}")
+        matches = item.get("matches") or ()
+        lines += [_match_line(m) for m in matches]
+        if (more := int(item.get("matches_total") or 0) - len(matches)) > 0:
+            lines.append(f"    {more} more match{'' if more == 1 else 'es'}")
     if preview.get("truncated"):
         lines.append("  more items or links than listed")
     return lines

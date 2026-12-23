@@ -191,6 +191,9 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
     # applies. An entry that repeats a scoped row's text and names no scope then applies
     # everywhere, where a caller's keeps the row's scope.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not a wire field: a model wrote the entries' text from messages, so the person whose
+    # own call it is verifies none of it (`bulk_rows._full_version_row`).
+    _extracted: bool = PrivateAttr(default=False)
 
 
 class _Message(BaseModel):

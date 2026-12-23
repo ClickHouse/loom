@@ -30,6 +30,7 @@ from server.code.app.symbol.coverage import (
     _declined_safe,
     _env_fields,
     _graph_paths,
+    _replaced,
     _unindexed_paths,
 )
 from server.code.app.symbol.diff import (
@@ -728,7 +729,7 @@ async def _impact(
         # coverage of the seed files) and the test links are independent of the walk:
         # gathered with it, they add no round trip. Both shapes size their floor.
         (
-            (impacted, capped),
+            (impacted, capped, _),
             (unresolved_n, ambiguous_n),
             (scip_paths, marked, stale),
             unindexed,
@@ -745,7 +746,7 @@ async def _impact(
                 read_limit=max(_IMPACT_READ_LIMIT, input.per_hop_limit),
                 overlay=overlay,
             ),
-            _declined_safe(repo, org, ns, seeds),
+            _declined_safe(repo, org, ns, seeds, overlay),
             _coverage_marks_and_stale(
                 repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds
             ),
@@ -784,7 +785,7 @@ async def _impact(
         unresolved=unresolved_n,
         ambiguous=ambiguous_n,
         seed_paths=[*known_paths, *sorted(unindexed)],
-        scip_paths=scip_paths,
+        scip_paths=scip_paths - _replaced(overlay),
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
         scip_stale=bool(marked or stale),

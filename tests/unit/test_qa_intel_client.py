@@ -1,14 +1,22 @@
 """The tracker clients: read-only, bounded, one
 breaker per credential that opens after consecutive failures and probes
-after cooldown, and one credential for every namespace."""
+after cooldown, one credential for every namespace, and a client that follows the
+source map: built again when its source's address or credential changes, closed when
+the source leaves the map."""
 
 from __future__ import annotations
+
+import asyncio
+from typing import Any
 
 import pytest
 
 import server.tracker.store.source.qa_intel as qi
+from server.core import shielded
 from server.settings import settings
+from server.tracker.app import registry_sources
 from server.tracker.domain import sources
+from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 
@@ -141,6 +149,397 @@ async def test_one_credential_serves_every_namespace(monkeypatch) -> None:
     qi.circuit_record(False)
     qi.circuit_record(False)
     assert qi.circuit_status()["state"] == "OPEN"
+
+
+class _Built:
+    """A client the builder answered: what it was built with, and how often it was closed."""
+
+    def __init__(self, **kw: Any) -> None:
+        self.kw = kw
+        self.closes = 0
+
+    @property
+    def closed(self) -> bool:
+        return self.closes > 0
+
+    async def close(self) -> None:
+        await asyncio.sleep(0)  # a real close waits for the reads in flight
+        self.closes += 1
+
+
+@pytest.fixture
+def built(monkeypatch) -> list[_Built]:
+    """Every client built, in order, with the operator's source configured."""
+    monkeypatch.setattr(settings, "tracker_sources_json", tracker_sources_json(org="acme"))
+    monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
+    clients: list[_Built] = []
+
+    async def build(**kw: Any) -> _Built:
+        await asyncio.sleep(0)  # a real build waits on the network: reads can interleave
+        clients.append(_Built(**kw))
+        return clients[-1]
+
+    import clickhouse_connect
+
+    monkeypatch.setattr(clickhouse_connect, "get_async_client", build)
+    return clients
+
+
+async def _closes(clients: list[_Built]) -> list[int]:
+    """How often each client was closed, once every close a read or a registry read
+    started has ended."""
+    assert await shielded.drain() == []
+    return [client.closes for client in clients]
+
+
+@pytest.mark.asyncio
+async def test_reads_share_one_client_until_the_sources_credential_changes(
+    built, monkeypatch
+) -> None:
+    """Fails when a read keeps the client of a credential the source map no longer holds:
+    a rotation another process served would then reach this one only at its restart."""
+    first = await qi._get_client(qi.CREDENTIAL)
+    assert await qi._get_client(qi.CREDENTIAL) is first and len(built) == 1
+    qi.circuit_record(False)
+    rotated = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
+    second = await qi._get_client(qi.CREDENTIAL)
+    assert second is not first and await _closes(built) == [1, 0]
+    assert [c.kw["password"] for c in built] == ["pw", "pw2"]
+    assert await qi._get_client(qi.CREDENTIAL) is second and len(built) == 2
+    # The breaker is the source's, not the client's: a rotation keeps it, its count too.
+    assert qi.circuit_status() == {"state": "CLOSED", "consecutive_failures": 1}
+    # The slot holds the password it was built from, and shows none.
+    assert "pw2" not in repr(qi._slot(qi.CREDENTIAL))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "moved", [{"host": "qa2.example"}, {"port": 9440}, {"secure": False}, {"database": "other"}]
+)
+async def test_a_changed_address_builds_the_client_again(built, monkeypatch, moved) -> None:
+    first = await qi._get_client(qi.CREDENTIAL)
+    monkeypatch.setattr(settings, "tracker_sources_json", tracker_sources_json(org="acme", **moved))
+    second = await qi._get_client(qi.CREDENTIAL)
+    assert second is not first and await _closes(built) == [1, 0]
+    (name,) = moved
+    assert second.kw[name] == moved[name]
+
+
+@pytest.mark.asyncio
+async def test_a_map_change_that_moves_no_address_or_credential_keeps_the_client(
+    built, monkeypatch
+) -> None:
+    first = await qi._get_client(qi.CREDENTIAL)
+    other = tracker_sources_json({"acme/app": "eng"}, org="acme")
+    monkeypatch.setattr(settings, "tracker_sources_json", other)
+    assert await qi._get_client(qi.CREDENTIAL) is first
+    assert await _closes(built) == [0]
+
+
+@pytest.mark.asyncio
+async def test_a_credential_that_no_longer_builds_leaves_no_client(built, monkeypatch) -> None:
+    """The stale client leaves its slot before the build is tried, so a source whose
+    credential is gone serves no read with the one it had."""
+    await qi._get_client(qi.CREDENTIAL)
+    monkeypatch.setattr(settings, "tracker_credentials_json", "")
+    with pytest.raises(qi.QaIntelUnavailable):
+        await qi._get_client(qi.CREDENTIAL)
+    assert await _closes(built) == [1]
+    monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
+    assert await qi._get_client(qi.CREDENTIAL) is built[1] and not built[1].closed
+
+
+@pytest.mark.asyncio
+async def test_no_read_waits_for_the_reads_in_flight_on_a_replaced_client(
+    built, monkeypatch
+) -> None:
+    """Fails when the read that replaces a client awaits the stale client's close, which
+    waits for the reads in flight on it: the read's own deadline would cut that close,
+    which ends those reads as failures of the source, and every other read of the source
+    would queue behind it."""
+    first = await qi._get_client(qi.CREDENTIAL)
+    in_flight = asyncio.Event()
+    close = first.close
+
+    async def drained() -> None:
+        await in_flight.wait()
+        await close()
+
+    first.close = drained
+    rotated = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
+    try:
+        second = await asyncio.wait_for(qi._get_client(qi.CREDENTIAL), timeout=1)
+        assert second.kw["password"] == "pw2" and not first.closed
+    finally:
+        in_flight.set()  # a failure above leaves no close waiting on the shared loop
+    assert await _closes(built) == [1, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_client_built_while_its_credential_changed_again_is_closed(
+    built, monkeypatch
+) -> None:
+    """Fails when a client whose build was in flight as the source's credential changed
+    is given to the read or kept: it signed in with a credential the map no longer holds."""
+    await qi._get_client(qi.CREDENTIAL)
+    build = qi._build_client
+
+    async def rotated_meanwhile(credential: str) -> Any:
+        client = await build(credential)
+        third = tracker_credentials_json(password="pw3")
+        monkeypatch.setattr(settings, "tracker_credentials_json", third)
+        return client
+
+    monkeypatch.setattr(qi, "_build_client", rotated_meanwhile)
+    second = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", second)
+    with pytest.raises(qi.QaIntelUnavailable, match="changed while its client was built"):
+        await qi._get_client(qi.CREDENTIAL)
+    monkeypatch.setattr(qi, "_build_client", build)
+    assert await qi._get_client(qi.CREDENTIAL) is built[2]
+    assert [c.kw["password"] for c in built] == ["pw", "pw2", "pw3"]
+    assert await _closes(built) == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_reads_that_arrive_together_after_a_change_build_one_client(
+    built, monkeypatch
+) -> None:
+    await qi._get_client(qi.CREDENTIAL)
+    rotated = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
+    got = await asyncio.gather(*(qi._get_client(qi.CREDENTIAL) for _ in range(5)))
+    assert len(built) == 2 and all(client is built[1] for client in got)
+    assert await _closes(built) == [1, 0]
+
+
+def _registered(name: str, **changed: Any) -> sources.DbSource:
+    stored = {
+        "org": "acme",
+        "name": name,
+        "host": f"{name}.example.com",
+        "port": 8443,
+        "secure": True,
+        "database": "record",
+        "user": "reader",
+        "password": "pw",
+        "namespaces": {name: {}},
+    }
+    return sources.DbSource(**{**stored, **changed})
+
+
+async def _no_rows(client: Any) -> list[dict[str, Any]]:
+    return []
+
+
+@pytest.mark.asyncio
+async def test_the_registry_refresh_closes_the_client_of_a_source_it_no_longer_holds(
+    built, monkeypatch
+) -> None:
+    """Fails when the client of a source another process removed stays open in this one,
+    or when the refresh closes the client of a source the map still holds."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    kept, gone = _registered("kept"), _registered("gone")
+    registry_sources.reset_for_tests([kept, gone])
+    try:
+        keys = {name: sources.registry_key("acme", name) for name in ("kept", "gone")}
+        clients = {name: await qi._get_client(key) for name, key in keys.items()}
+        operator = await qi._get_client(qi.CREDENTIAL)
+
+        async def rows(client: Any) -> list[dict[str, Any]]:
+            return [{"name": "kept", "host": kept.host}]
+
+        monkeypatch.setattr(registry_sources, "_read_rows", rows)
+        monkeypatch.setattr(registry_sources, "row_to_source", lambda row: kept)
+        await registry_sources.refresh_db_sources(force=True, ch=object())
+        assert keys["gone"] not in qi._slots
+        assert await _closes([clients["kept"], clients["gone"], operator]) == [0, 1, 0]
+        assert await qi._get_client(keys["kept"]) is clients["kept"]
+        with pytest.raises(qi.QaIntelUnavailable):
+            await qi._get_client(keys["gone"])
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_forced_read_of_the_registry_drops_a_removed_source_without_waiting(
+    built, monkeypatch
+) -> None:
+    """Fails when the read a source change decides from (`read_registry`) waits for a
+    client's close after it installs its snapshot. Its callers look the snapshot up with
+    no await after the read, and the close waits for the reads in flight on the client,
+    which would count against the change's claim."""
+    import server.core.ch as ch_mod
+
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    monkeypatch.setattr(ch_mod, "get_client", object)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("gone")])
+    try:
+        key = sources.registry_key("acme", "gone")
+        client = await qi._get_client(key)
+        monkeypatch.setattr(registry_sources, "_read_rows", _no_rows)
+        assert await registry_sources.read_registry()
+        assert key not in qi._slots and not client.closed
+        assert await _closes([client]) == [1]
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_second_sweep_closes_no_client_again(built, monkeypatch) -> None:
+    """Fails when a registry read that follows another closes again the client of a
+    slot the first one dropped."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("one"), _registered("two")])
+    try:
+        keys = [sources.registry_key("acme", name) for name in ("one", "two")]
+        clients = [await qi._get_client(key) for key in keys]
+        registry_sources.reset_for_tests()
+        qi.close_removed()
+        qi.close_removed()
+        assert not set(keys) & set(qi._slots)
+        assert await _closes(clients) == [1, 1]
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_client_built_while_its_source_is_removed_is_closed(built, monkeypatch) -> None:
+    """Fails when a client whose build was in flight as a registry read dropped its source
+    stays open on a slot nothing reaches, or when a read that waited for that build is
+    given a client."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("gone")])
+    try:
+        key = sources.registry_key("acme", "gone")
+        build = qi._build_client
+
+        async def removed_meanwhile(credential: str) -> Any:
+            client = await build(credential)
+            registry_sources.reset_for_tests()
+            qi.close_removed()
+            return client
+
+        monkeypatch.setattr(qi, "_build_client", removed_meanwhile)
+        refused = await asyncio.gather(
+            qi._get_client(key), qi._get_client(key), return_exceptions=True
+        )
+        assert [type(e) for e in refused] == [qi.QaIntelUnavailable] * 2
+        assert await _closes(built) == [1] and key not in qi._slots
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_client_built_with_no_password_goes_once_the_stored_one_does_not_open(
+    built, monkeypatch
+) -> None:
+    """Fails when a source registered with no password keeps its client after a rotation
+    stored a password this process cannot open: the map holds the same user and an empty
+    password as before, and a build would refuse."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("bare", password="")])
+    try:
+        key = sources.registry_key("acme", "bare")
+        first = await qi._get_client(key)
+        assert first.kw["password"] == "" and await qi._get_client(key) is first
+        rotated = _registered("bare", password="", password_enc="sealed-under-another-root")
+        registry_sources.reset_for_tests([rotated])
+        assert sources.credential_unopened(key)
+        with pytest.raises(qi.QaIntelUnavailable, match="stored password does not open with"):
+            await qi._get_client(key)
+        assert await _closes(built) == [1]
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_fails_still_replaces_or_drops_its_client(built, monkeypatch) -> None:
+    """Fails when a client whose close raises stays in its slot, or when the close lets
+    its error out of the task that runs it."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("gone")])
+
+    async def fails() -> None:
+        raise OSError("connection reset")
+
+    try:
+        key = sources.registry_key("acme", "gone")
+        gone, first = await qi._get_client(key), await qi._get_client(qi.CREDENTIAL)
+        gone.close = first.close = fails
+        rotated = tracker_credentials_json(password="pw2")
+        monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
+        assert (await qi._get_client(qi.CREDENTIAL)).kw["password"] == "pw2"
+        monkeypatch.setattr(registry_sources, "_read_rows", _no_rows)
+        await registry_sources.refresh_db_sources(force=True, ch=object())
+        assert key not in qi._slots and await shielded.drain() == []
+        await qi._close(gone)  # what the held task runs: it lets no error out
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_never_returns_is_given_up(built, monkeypatch) -> None:
+    """Fails when the close of a replaced client waits without a bound: a read the driver
+    never counted as ended would keep the process from reporting its held tasks done."""
+    first = await qi._get_client(qi.CREDENTIAL)
+
+    async def hangs() -> None:
+        await asyncio.Event().wait()
+
+    first.close = hangs
+    monkeypatch.setattr(qi, "_socket_wait_s", lambda: 0.01)
+    rotated = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
+    await qi._get_client(qi.CREDENTIAL)
+    assert await shielded.drain(timeout_s=2) == []
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_waited_on_a_dropped_slot_is_given_no_client(built, monkeypatch) -> None:
+    """Fails when the slot a registry read drops keeps its client: a read that waited on
+    the slot's lock while the client was built would schedule a second close of it."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("gone")])
+    try:
+        key = sources.registry_key("acme", "gone")
+        client = await qi._get_client(key)
+        slot = qi._slot(key)
+        built_from = slot.built_from
+        async with slot.building:  # held as by the read that builds the client
+            slot.client, slot.built_from = None, ()
+            waiter = asyncio.ensure_future(qi._get_client(key))
+            await asyncio.sleep(0)  # the waiter reaches the lock
+            slot.client, slot.built_from = client, built_from
+        # The lock is free and the waiter has not run: the source leaves the map first.
+        registry_sources.reset_for_tests()
+        qi.close_removed()
+        with pytest.raises(qi.QaIntelUnavailable):
+            await waiter
+        assert slot.client is None and await _closes([client]) == [1]
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_keeps_the_slot_of_an_operator_source_that_is_not_configured(
+    monkeypatch,
+) -> None:
+    """The operator's source has a slot from the start, also where its configuration is
+    absent: its breaker is read by name, so a registry read does not drop it."""
+    monkeypatch.setattr(settings, "tracker_sources_json", "")
+    qi.close_removed()
+    assert qi.CREDENTIAL in qi._slots
+    assert qi.circuit_status()["state"] == "CLOSED"
 
 
 def test_host_accepts_a_url_or_a_bare_hostname() -> None:

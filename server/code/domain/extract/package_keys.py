@@ -133,6 +133,7 @@ class TsImport:
     named: tuple[tuple[str, str, int], ...]  # (imported, local, line)
     default: str  # the default import's local name, ''
     namespace: str  # `* as ns`, ''
+    required: bool  # by `require`, whose value need not be a namespace
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,7 @@ def ts_import_bindings(text: str, newlines: list[int]) -> list[TsImport]:
                 default=m.group("default") or "",
                 # a whole-module `require` is used as a namespace: `x.Name`
                 namespace=m.group("ns") or m.group("only_ns") or m.group("req_ns") or "",
+                required=m.group("req_spec") is not None,
             )
         )
     return out

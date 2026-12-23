@@ -42,6 +42,11 @@ indexed it, never the caller's checkout. A `context.pack` memory line and a
 `memory.for_file` line show none of this for a `fresh` link (`shown`): that state asks
 nothing of the reader, so a line with no state is of a memory whose code is as it was
 written against, or of one that names no code.
+
+Code that stands may call or read code that changed since the memory was written
+(`dependencies`). `memory.get` and a code answer's lessons say so (`dependency_note`) while
+no linked code is stale. It is not a state: it moves no rank and hides nothing, and no read
+says that nothing changed, since Loom knows only the calls and reads its index resolved.
 """
 
 from __future__ import annotations
@@ -49,9 +54,14 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
+from operator import itemgetter
 from types import SimpleNamespace
-from typing import Any, Final, Literal, get_args
+from typing import Annotated, Any, Final, Literal, get_args
 
+from pydantic import BaseModel
+
+from server.code.domain.anchor import local_name
+from server.core.content_tag import CONTENT
 from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.hashing import hash_text
 from server.memory.domain.lock import effective_mode
@@ -213,10 +223,15 @@ def _value(link: Any, name: str) -> Any:
     return link.get(name) if isinstance(link, Mapping) else getattr(link, name, None)
 
 
+def _one_line(text: str) -> str:
+    """A path or name as one line of a note."""
+    text = " ".join(text.replace("`", "'").split())
+    return text if len(text) <= _NAME_CHARS else text[: _NAME_CHARS - 1] + "…"
+
+
 def _field(link: Any, name: str) -> str:
     """A path or name of `link` as one line of a note."""
-    text = " ".join(str(_value(link, name) or "").replace("`", "'").split())
-    return text if len(text) <= _NAME_CHARS else text[: _NAME_CHARS - 1] + "…"
+    return _one_line(str(_value(link, name) or ""))
 
 
 def _now(link: Any) -> str:
@@ -249,6 +264,95 @@ def note(state: str, commit: str = "", moved: Sequence[Any] = ()) -> str:
     what, ask = _NOTES[state]
     at = f", commit {commit[:12]}" if commit else ""
     return f" ({what}{at}: {ask}{'; ' + now if now else ''})"
+
+
+class DependencyChange(BaseModel):
+    """Code that a memory's linked code calls or reads, changed since the memory was written."""
+
+    path: Annotated[str, CONTENT]
+    symbol: Annotated[str, CONTENT]
+    # The indexed commit that changed it.
+    changed_since: str
+
+
+# not a setting: the changed dependencies a read names before it counts the rest
+_DEPENDENCIES = 5
+
+
+def dependencies(links: Sequence[Mapping[str, Any]]) -> tuple[list[DependencyChange], int]:
+    """What the code of `links` (as a read shows them, `standing`) calls or reads that
+    changed since their memory was written: the newest marks, each definition once, and how
+    many more there are, one that several links count included each time. None while one of
+    the links is stale: the code the memory is about comes first."""
+    if any(a["state"] in STALE for a in links):
+        return [], 0
+    marks = [d for a in links for d in a["deps_changed"]]
+    marks.sort(key=itemgetter("path", "name"))
+    marks.sort(key=itemgetter("at"), reverse=True)
+    return _named_dependencies(
+        [
+            DependencyChange(path=d["path"], symbol=d["name"], changed_since=d["commit"])
+            for d in marks
+        ],
+        sum(a["deps_more"] for a in links),
+    )
+
+
+def _named_dependencies(
+    changes: Iterable[DependencyChange], more: int
+) -> tuple[list[DependencyChange], int]:
+    """The first `_DEPENDENCIES` of `changes`, each definition once, and `more` with the
+    others."""
+    each: dict[tuple[str, str], DependencyChange] = {}
+    for change in changes:
+        each.setdefault((change.path, change.symbol), change)
+    named = list(each.values())
+    return named[:_DEPENDENCIES], more + len(named[_DEPENDENCIES:])
+
+
+def dependency_note(changes: Sequence[DependencyChange], more: int) -> str:
+    """What a read says of the changed dependencies it names, with `more` left to count; ''
+    for none."""
+    if not changes:
+        return ""
+    named = [
+        f"`{_one_line(local_name(c.symbol, c.path))}` in `{_one_line(c.path)}`, "
+        f"commit {c.changed_since[:7]}"
+        for c in changes
+    ]
+    if more:
+        named.append(f"and {more} more")
+    items = "; ".join(named)
+    it = "it" if len(changes) + more == 1 else "them"
+    return f"Code it relies on changed: {items}. Read {it} before you rely on this note."
+
+
+def dependency_fields(changes: Sequence[DependencyChange], more: int) -> dict[str, Any]:
+    """The fields of a code lesson for `dependencies`; none without a changed one."""
+    if not changes:
+        return {}
+    return {
+        "dependencies_changed": [c.model_dump() for c in changes],
+        **({"dependencies_changed_more": more} if more else {}),
+        "dependencies_note": dependency_note(changes, more),
+    }
+
+
+def without_dependencies(lesson: Mapping[str, Any]) -> dict[str, Any]:
+    """`lesson` without its `dependency_fields`."""
+    return {k: v for k, v in lesson.items() if not k.startswith("dependencies_")}
+
+
+def joined_dependency_fields(lessons: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """`dependency_fields` of the one lesson that stands for `lessons`, each of another
+    link of one memory: in the order of `lessons`, each one's last recorded first."""
+    changes = [
+        DependencyChange.model_validate(d)
+        for lesson in lessons
+        for d in lesson.get("dependencies_changed", ())
+    ]
+    more = sum(lesson.get("dependencies_changed_more", 0) for lesson in lessons)
+    return dependency_fields(*_named_dependencies(changes, more))
 
 
 def label(state: str, commit: str = "") -> str:

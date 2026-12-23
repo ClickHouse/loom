@@ -23,6 +23,7 @@ from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain import trust
 from server.memory.domain.lineage import EXTRACTOR_ACTORS, LineageEdge
+from server.memory.domain.protection import AGENT
 
 # Tied to the migration file by
 # tests/unit/test_decision_review.py::test_the_gate_names_the_migration_that_creates_the_table.
@@ -63,9 +64,13 @@ MAX_NOTE_CHARS = 500
 MAX_REASON_CHARS = 500
 # The fields a correction may change, the values `ReviewRecord.fields` holds for `correct`.
 CORRECTABLE_FIELDS = ("outcome", "reasoning", "alternatives")
-# The one `fields` value that is not a field name: on a `withdraw`, a namespace admin
+# The two `fields` values that are not field names. On a `withdraw`: a namespace admin
 # undid another person's reject, or a rejection no record explains.
 AS_ADMIN = "as_admin"
+# On a `confirm` or a `correct`: an agent made it with a person's token, so it projects an
+# attestation marked `verified_via` `agent`. A build that does not know it reads a
+# person's own record.
+AS_AGENT = "as_agent"
 # A mark's `rejection_reason`: the review that made it, never the reason given.
 MARKED_WRONG_REASON = "marked wrong in review "
 # A person's records, and a process's, by the kind of confirmation they are.
@@ -90,7 +95,9 @@ class ReviewRecord:
     participant: bool
     sha256_before: str
     sha256_after: str
-    fields: tuple[str, ...]  # correct: the changed fields' names; withdraw: (AS_ADMIN,) or ()
+    # correct: the changed fields' names; withdraw: (AS_ADMIN,) or (); a confirm's or a
+    # correct's also AS_AGENT
+    fields: tuple[str, ...]
     reason: str = ""
     note: str = ""
     withdraws: str = ""
@@ -110,6 +117,7 @@ class RowFacts:
     verified_by: str = ""  # the attestation columns as stored (unfolded)
     verified_sha256: str = ""
     verified_at: datetime | None = None
+    verified_via: str = ""
     # The head's `updated_at`, aware UTC: every status write stamps it, which
     # `expected_status` compares with the record that asked for the status.
     updated_at: datetime | None = None
@@ -171,6 +179,12 @@ class Confirmation(BaseModel):
 class Projection(NamedTuple):
     actor: str  # '' = no attestation
     at: datetime | None
+    via: str = ""  # `agent` for a person's that only an agent gave; `verified_via`
+
+    @property
+    def persons_own(self) -> bool:
+        """A person stands behind it by their own call."""
+        return self.actor.startswith(trust.HUMAN_PREFIX) and not self.via
 
 
 def _order(r: ReviewRecord) -> tuple[datetime, str]:
@@ -216,14 +230,26 @@ def _undoes(w: ReviewRecord, target: ReviewRecord) -> bool:
 
 
 def _withdrawn(records: Sequence[ReviewRecord]) -> set[str]:
-    """The review_ids a withdraw undid (`_undoes`). Another person's withdraw of a record
+    """The review_ids a withdraw undid (`_undoes`): the record it names and, for a person's
+    confirmation, the earlier ones agents made for them of the same content, so that one
+    withdraw leaves nothing of theirs standing there. Another person's withdraw of a record
     undoes nothing."""
     by_id = {r.review_id: r for r in records}
     out: set[str] = set()
     for w in records:
         target = by_id.get(w.withdraws) if w.action == "withdraw" else None
-        if target is not None and _undoes(w, target):
-            out.add(target.review_id)
+        if target is None or not _undoes(w, target):
+            continue
+        out.add(target.review_id)
+        if target.action in PERSON_ACTIONS:
+            out.update(
+                r.review_id
+                for r in records
+                if AS_AGENT in r.fields
+                and r.actor == target.actor
+                and r.sha256_after == target.sha256_after
+                and r.at < w.at
+            )
     return out
 
 
@@ -296,7 +322,7 @@ def adopted(records: Sequence[ReviewRecord], row: RowFacts) -> list[ReviewRecord
         participant=False,
         sha256_before=row.current_sha256,
         sha256_after=row.current_sha256,
-        fields=(),
+        fields=(AS_AGENT,) if row.verified_via == AGENT and not process else (),
     )
     return _ordered([*ordered, record])
 
@@ -392,7 +418,7 @@ def expected_status(records: Sequence[ReviewRecord], row: RowFacts) -> str | Non
 
 def kept_by_another(row: RowFacts, records: Sequence[ReviewRecord], caller: str) -> bool:
     """Another person stands behind the decision: they confirmed its current content, wrote
-    its current version, or it is pinned (a pin records no pinner)."""
+    its current version, or it is pinned (`pinned_by` names no person, so any pin counts)."""
     if row.pinned:
         return True
     if row.head_actor.startswith(trust.HUMAN_PREFIX) and row.head_actor != caller:
@@ -486,28 +512,39 @@ def projection(
     standing person confirmation by someone other than `head_actor`, else the head
     actor's own, else the earliest standing process check; `at` is the newest standing
     record of the projected kind. Every reader of `verified_by` asks whether another
-    person stands behind the row, so the writer comes last."""
+    person stands behind the row, so the writer comes last. Confirmations people made
+    themselves come before the ones agents made for them (`AS_AGENT`), which project
+    `via` `agent`."""
     live = [r for r in live_reviews(records) if r.sha256_after == current_sha256]
     people = [r for r in live if r.action in PERSON_ACTIONS]
-    others = [r for r in people if r.actor != head_actor]
     if people:
-        chosen, process = (others or people)[0], False
-        kind = people
-    else:
-        checks = [r for r in live if r.action == "process_checked"]
-        if not checks:
-            return Projection("", None)
-        chosen, process, kind = checks[0], True, checks
-    return Projection(_named(chosen.actor, process), max(r.at for r in kind))
+        own = _own_calls(people)
+        kind = own or people
+        chosen = next((r for r in kind if r.actor != head_actor), kind[0])
+        return Projection(
+            _named(chosen.actor, False), max(r.at for r in kind), "" if own else AGENT
+        )
+    checks = [r for r in live if r.action == "process_checked"]
+    if not checks:
+        return Projection("", None)
+    return Projection(_named(checks[0].actor, True), max(r.at for r in checks))
+
+
+def _own_calls(records: Sequence[ReviewRecord]) -> list[ReviewRecord]:
+    """The records their actors made themselves, and no agent for them."""
+    return [r for r in records if AS_AGENT not in r.fields]
 
 
 def repeat_of(
-    records: Sequence[ReviewRecord], *, actor: str, current_sha256: str
+    records: Sequence[ReviewRecord], *, actor: str, current_sha256: str, mark: str
 ) -> ReviewRecord | None:
     """`actor`'s newest standing record of its kind at the current content: its confirm
     or correct for a person, its process check for a process; None when it has none. A
-    new confirmation by that actor writes no record."""
+    new confirmation by that actor writes no record, but for a person's own call (`mark`
+    '', `provenance.hold_mark`) over records agents alone made for them."""
     standing = _standing(records, actor, kind_of(actor), current_sha256)
+    if not mark:
+        standing = _own_calls(standing)
     return standing[-1] if standing else None
 
 
@@ -530,22 +567,28 @@ def stands_at(records: Sequence[ReviewRecord], current_sha256: str) -> bool:
 
 def attestation_agrees(row: RowFacts, records: Sequence[ReviewRecord], proj: Projection) -> bool:
     """The stored attestation says what `proj` says: both attest or neither, and when both,
-    the same folded actor with `verified_at` at the projection's second or newer than
-    every record (a standing actor's repeat)."""
+    the same folded actor, by the same `via`, with `verified_at` at the projection's
+    second or newer than every record (a standing actor's repeat). A person's own
+    attestation is compared with people's own confirmations and the withdraws of them: no
+    record an agent or a service account adds later takes back the time of a person's
+    repeat, and a withdraw does, since the columns do not say whose repeat it was."""
     stored = trust.attests(row.verified_by, row.verified_sha256, row.current_sha256)
     if stored != bool(proj.actor):
         return False
     if not stored:
         return True
-    if trust.fold_principal(row.verified_by) != proj.actor:
+    if (trust.fold_principal(row.verified_by), row.verified_via) != (proj.actor, proj.via):
         return False
     at = _aware(row.verified_at)
     if at is None or proj.at is None:
         return False
     if at == _second(proj.at):
         return True
-    ordered = _ordered(records)
-    return bool(ordered) and at > max(_second(r.at) for r in ordered)
+    kind = _ordered(records)
+    if proj.persons_own:
+        own = {r.review_id for r in _own_calls(kind) if r.action in PERSON_ACTIONS}
+        kind = [r for r in kind if r.review_id in own or r.withdraws in own]
+    return bool(kind) and at > max(_second(r.at) for r in kind)
 
 
 def own_standing(records: Sequence[ReviewRecord], caller: str) -> ReviewRecord | None:
@@ -567,7 +610,7 @@ def allowed_actions(
 ) -> tuple[list[str], dict[str, str]]:
     """The review actions `caller` (the folded deciding actor, '' for none) may take on
     the decision, in REVIEW_ACTIONS order, and the reason each action shown refused is
-    refused. An action in neither is not offered: a person whose confirmation stands at
+    refused. An action in neither is not offered: a person whose own confirmation stands at
     the current content withdraws it instead. `records` are the adopted records. A writer
     of the namespace confirms, edits and marks wrong any decision; a person whose verified
     email is on a meeting's or chat's recorded participant list confirms with read access;
@@ -590,8 +633,8 @@ def allowed_actions(
         return actions, refused  # nothing else on a rejected decision
     mine = own_standing(records, caller)
     discussion = person and origin in DISCUSSION_ORIGINS
-    if mine is not None and mine.sha256_after == row.current_sha256:
-        pass  # already confirmed at this content
+    if _own_calls(_standing(records, caller, PERSON_ACTIONS, row.current_sha256)):
+        pass  # already confirmed at this content, by the caller themselves
     elif can_write or (discussion and caller_participant):
         actions.append("confirm")
     elif not discussion:
@@ -617,6 +660,7 @@ def allowed_actions(
 __all__ = [
     "ADMIN_REQUIRED",
     "AS_ADMIN",
+    "AS_AGENT",
     "CALLER_REVIEWS",
     "CORRECTABLE_FIELDS",
     "DECISION_REVIEW_MIGRATION",

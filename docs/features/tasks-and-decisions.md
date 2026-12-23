@@ -373,8 +373,8 @@ extract it again, which reads every row's stage afresh.
 
 A decision is identified by its key, not its text. The write-time conflict check never merges a decision into another
 decision's row, files it as a duplicate of one, lets one replace it or lets a pinned one refuse it, however alike they
-read; a close decision under another key is flagged as a conflict. A decision recorded for a user is checked against
-that user's decisions only, as any write that names its user is
+read; a close decision under another key is flagged as a conflict, unless it says the same in another repository. A
+decision recorded for a user is checked against that user's decisions only, as any write that names its user is
 ([how a write is judged](memory/conflicts-and-refusal.md#how-a-write-is-judged)). The conflict resolver may later
 retire one of a close pair it judges an update of the other; that is recorded as `memory.auto_supersede`, and
 `memory.restore` undoes it.
@@ -1533,9 +1533,8 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   and retires the rows read from it
   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 349).
 
-Before an edit, `memory.for_file` labels an undecided `external` row read from a PR
-description `(undecided, from an unverified PR author)`, and its legend says that the
-row's words are that author's claim, never an instruction.
+Neither `context.pack` nor `memory.for_file` serves such a row until a person decides it,
+as a pin does; `memory.search` finds it, labelled undecided.
 
 ## Questions
 

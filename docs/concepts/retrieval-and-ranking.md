@@ -72,6 +72,20 @@ tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 threshold `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE`): reading two vector columns
 costs roughly twice the bytes, and it only helps where keys carry meaning.
 
+**Rows a pack never ranks.** The search `context.pack` runs for its memories reads only
+rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo-Ids`):
+the condition is in each leg's statement, beside the hard tag filter, so another
+repository's row, or a chunk of it, takes no candidate's place. An undecided row is dropped
+after the cut, once its tags, pin and approval are read, so the search is asked for a few
+hits more. It counts neither for the confidence nor for the abstain verdict, and no other
+row is dropped for repeating it. A digest or a count rests only on memories the pack would
+serve (a session digest that repeats any other is withheld), and the legs of the date
+difference, the current-state observation and the entity summaries do not run. A chunk of a
+session's raw turns is judged by its memory's repository alone, so the turns an undecided or
+scoped memory came from can still be printed; a chunk that belongs to no memory stays.
+`memory.search` itself ranks both
+([what the automatic surfaces leave out](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)).
+
 **Planning and budgets.** `retrieval_budget` (`fast`, `standard`, `deep`) decides which
 expensive legs run. Under `standard`, cheap recall runs first and the LLM legs
 (HyDE, query decomposition, the iterative retry) spend only when the first pass is

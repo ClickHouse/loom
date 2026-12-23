@@ -159,6 +159,8 @@
  "knowledge_corrections_scan_cap",
  "knowledge_derived_from_max",
  "knowledge_entity_catalog_history_days",
+ "knowledge_extractor_matches_per_item_max",
+ "knowledge_extractors_per_source_max",
  "knowledge_fetch_fresh_max_items",
  "knowledge_fetch_max_items",
  "knowledge_gaps_max_askers_per_group",

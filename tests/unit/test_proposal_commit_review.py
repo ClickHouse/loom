@@ -194,10 +194,14 @@ async def test_native_commit_checks_decoded_review_state_before_publishing(monke
     )
     if legacy:
         with pytest.raises(PermissionError):
-            await pg_memory.commit_versions([replacement], [{}], writer="human:test", rules={})
+            await pg_memory.commit_versions(
+                [replacement], [{}], writer="human:test", rules={}, protection=frozenset()
+            )
         assert not any(sql == pg_memory._WRITE for sql, _ in wrote)
     else:
-        await pg_memory.commit_versions([replacement], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [replacement], [{}], writer="human:test", rules={}, protection=frozenset()
+        )
         args = next(args for sql, args in wrote if sql == pg_memory._WRITE)
         heads = pg_memory._WriteArgs(*args[: len(pg_memory._WriteArgs._fields)]).head_rows
         assert heads[0]["requires_review"] == 0

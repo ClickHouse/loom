@@ -1069,6 +1069,7 @@ def test_a_fact_whose_peers_are_passed_in_runs_no_pinned_statement(monkeypatch) 
             new_embedding=[0.1, 0.2],
             candidate_rows=[dict(_V_PINNED_ROW)],
             resolved_threshold=0.85,
+            resolved_duplicate_threshold=0.9,
             resolved_policy="auto_reinforce",
             allowlisted_keys={},
         )

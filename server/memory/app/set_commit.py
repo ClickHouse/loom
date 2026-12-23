@@ -47,7 +47,7 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
@@ -313,6 +313,12 @@ class _SetWrite:
     memory_id: str = ""
     had_existing_row: bool = False
     restated: bool = False
+    # An agent's restatement of a protected row: what the row holds stays as it is.
+    held: bool = False
+    # Whether the pin sent is a person's (`protection.pin_mark`), which the one the guard sets
+    # for a restatement of a pinned row is not, and who a new pin records as its maker.
+    persons_pin: bool = False
+    hold_mark: str = ""
     # The key's head as read, under Postgres a deleted head too: what the commit holds
     # the write to (`commit_set_rows`).
     head: Any = None
@@ -887,6 +893,8 @@ async def _set_conflict_verdict(
             new_user_id=input.user_id,
             new_valid_at=conflict_date(input.valid_at, input.valid_to),
             write_scope=_write_scope(input),
+            write_tags=input.tags or (),
+            undecided=memory_stage.row_stage(w.memory_row) == "undecided",
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
@@ -896,9 +904,11 @@ async def _set_conflict_verdict(
         input.memory_type,
         input.tags or (),
         pinned=input.pinned,
-        person_attested=_head_attested(w),
+        person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
+    if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
+        conflict_result = protection.undemoted(conflict_result, w.existing)
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
@@ -991,7 +1001,8 @@ def _still_undecided(w: _SetWrite, merged_into: Any) -> list[str]:
         return []
     return [
         f"still_undecided: {merged_into.memory_key!r} holds this text as an idea nobody "
-        "decided, and nothing was written. To decide it, send memory.update for that key "
+        "decided, and nothing was written. Until it is decided, automatic recall serves "
+        "neither. To decide it, send memory.update for that key "
         "with its current `tags` except `decision:proposed`. When the user decided it, send "
         "the `kept_tags` memory.get answers instead, which mark the text as said by the user; "
         "an idea only the assistant said stays undecided without them."
@@ -1393,11 +1404,12 @@ def _stored_status(w: _SetWrite) -> str:
     return "conflicted" if w.memory_id in w.flagged and status != "proposed" else status
 
 
-def _head_attested(w: _SetWrite) -> bool:
-    """Whether the live row's attestation, which a revision carries, binds the new text."""
-    head = w.existing
-    return head is not None and memory_stage.person_attested(
-        head.verified_by, head.verified_sha256, w.new_sha
+def _attested(w: _SetWrite) -> bool:
+    """Whether a person's attestation binds the text the row stores: the live row's, which a
+    revision carries, or the one a person's own edit writes (`protection.vouched`)."""
+    row = w.memory_row
+    return memory_stage.person_attested(
+        row.get("verified_by"), row.get("verified_sha256"), w.new_sha
     )
 
 
@@ -1450,7 +1462,7 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id, person_attested=_head_attested(w))
+        batch = _same_key_batch(input, memory_id, person_attested=_attested(w))
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,
