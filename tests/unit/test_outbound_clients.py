@@ -204,11 +204,12 @@ def _params(fn: ast.AST, cls: str) -> list[str]:
     ]
 
 
-def _live_sni_faults(tree: ast.Module, target_class: str) -> list[str]:
+def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """Each place in a live engine that sets `sni_hostname` other than as
     `extensions={"sni_hostname": X.pin.host}` on a call whose URL reads `X.base`, in a
-    function that takes `X` as a parameter annotated `target_class` and binds it nowhere
-    else: a pinned send goes to the pinned address of a target it was passed."""
+    function that takes `X` as a parameter annotated with the target class and binds it
+    nowhere else: a pinned send goes to the pinned address of a target it was passed."""
+    target_class = rule.target_class
     sound = set()
     for fn in ast.walk(tree):
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -246,7 +247,7 @@ def test_a_pinned_send_is_made_only_where_its_host_was_vetted() -> None:
         if _sets_sni(tree) and name not in pinning:
             pinning[name] = ["<module>"]
         if name in _LIVE_PINNED:
-            assert _live_sni_faults(tree, _LIVE_PINNED[name].target_class) == [], name
+            assert _live_sni_faults(tree, _LIVE_PINNED[name]) == [], name
     assert set(pinning) == _PINNED | set(_LIVE_PINNED), pinning
 
 
@@ -337,13 +338,12 @@ def _bindings(fn: ast.AST, name: str) -> int:
     )
 
 
-def _live_target_faults(
-    tree: ast.Module, target_class: str, target_maker: str, builders: frozenset[str]
-) -> list[str]:
+def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """In a live engine: each function that builds a target from a pin it did not take from
-    a live vetter, takes it again, or builds before refusing it; a target made outside
-    `target_maker`; a builder call outside any function; a pin made, or a pin's host or
-    address or a target's pin or base replaced; and a class that extends `target_class`."""
+    a live vetter, takes it again, or builds before refusing it; a target made outside the
+    target maker; a builder call outside any function; a pin made, or a pin's host or
+    address or a target's pin or base replaced; and a class that extends the target class."""
+    target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
     in_functions = set()
     for _cls, fn in _functions(tree):
@@ -421,13 +421,12 @@ def _value_of(fn: ast.AST, e: ast.expr) -> ast.expr:
     return e
 
 
-def _live_builder_faults(
-    tree: ast.Module, target_class: str, target_maker: str, builders: frozenset[str]
-) -> list[str]:
+def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """In a live engine: a target class without a base and a pin; each target builder that
     is missing, takes no one `Pinned` pin, binds it again or passes another pin on; and the
     maker making no target, or one with another pin or on a base that does not read its
     pin's address."""
+    target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     fields = _fields(tree, target_class)
     shaped = {"base", "pin"} <= set(fields)
     faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
@@ -468,14 +467,14 @@ def _live_builder_faults(
 
 def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> None:
     modules = dict(_modules())
-    for name, (target_class, target_maker, builders) in _LIVE_PINNED.items():
+    for name, rule in _LIVE_PINNED.items():
         tree = modules[name]
-        assert _live_target_faults(tree, target_class, target_maker, builders) == [], name
-        assert _live_builder_faults(tree, target_class, target_maker, builders) == [], name
+        assert _live_target_faults(tree, rule) == [], name
+        assert _live_builder_faults(tree, rule) == [], name
         assert any(
-            _call_name(c) in builders
+            _call_name(c) in rule.builders
             for _cls, fn in _functions(tree)
-            if fn.name not in builders  # type: ignore[attr-defined]
+            if fn.name not in rule.builders  # type: ignore[attr-defined]
             for c in ast.walk(fn)
             if isinstance(c, ast.Call)
         ), f"{name}: no function builds a pinned target"
@@ -500,20 +499,27 @@ def _is_private(attr: str) -> bool:
 
 def _private_reach(name: str, tree: ast.Module, module: str) -> list[str]:
     """Each line of the module file `name` that reaches a private name of `module`: imports
-    it from `module`, or reads it through `module` imported whole."""
-    parent, _, leaf = module.rpartition(".")
-    whole = set()
+    it from `module`, or reads it through `module` or a package above it imported whole."""
+    # How a read names `module`: by its dotted path (`import server...` binds `server`), or
+    # through the name an import binds to it or to a package above it, with the rest of the
+    # path after that name.
+    whole = {module}
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             source = _imported_from(name, node)
             for alias in node.names:
+                full = f"{source}.{alias.name}"
                 if source == module and _is_private(alias.name):
                     found.append((node.lineno, f"{name}:{node.lineno} imports {alias.name}"))
-                elif source == parent and alias.name == leaf:
-                    whole.add(alias.asname or leaf)
+                elif f"{module}.".startswith(f"{full}."):
+                    whole.add((alias.asname or alias.name) + module.removeprefix(full))
         elif isinstance(node, ast.Import):
-            whole |= {alias.asname or module for alias in node.names if alias.name == module}
+            whole |= {
+                alias.asname + module.removeprefix(alias.name)
+                for alias in node.names
+                if alias.asname and f"{module}.".startswith(f"{alias.name}.")
+            }
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
@@ -525,17 +531,22 @@ def _private_reach(name: str, tree: ast.Module, module: str) -> list[str]:
 
 
 # Each way another module could reach a live engine's private names: imported by name, or
-# read through the module imported by name, by dotted path or relatively.
+# read through the module or a package above it, imported by name, by dotted path, with an
+# alias or relatively.
 _PLANTED_IMPORTER = """
 from server.live.app.engines.promql import _Target, check
 from server.live.app.engines import promql as p
 import server.live.app.engines.promql
 from . import promql
+from server.live.app import engines
+import server.live.app.engines as e
 
 def send(row, ctx, pin):
     p._send(row, ctx, _Target("", {}, pin))
     server.live.app.engines.promql._target
     promql._row_target
+    engines.promql._send
+    e.promql._client
     p.__name__
 """
 
@@ -544,9 +555,11 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
     name = "server/live/app/engines/other.py"
     assert _private_reach(name, ast.parse(_PLANTED_IMPORTER), "server.live.app.engines.promql") == [
         f"{name}:2 imports _Target",
-        f"{name}:8 reads _send",
-        f"{name}:9 reads _target",
-        f"{name}:10 reads _row_target",
+        f"{name}:10 reads _send",
+        f"{name}:11 reads _target",
+        f"{name}:12 reads _row_target",
+        f"{name}:13 reads _send",
+        f"{name}:14 reads _client",
     ]
 
 
@@ -623,11 +636,11 @@ class _Sub(_Target):
 def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
     planted = ast.parse(_PLANTED_ENGINE)
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
-    assert _live_sni_faults(planted, rule.target_class) == [
+    assert _live_sni_faults(planted, rule) == [
         f"line {n} pins a send other than to the pinned address of a _Target parameter"
         for n in (3, 6, 56)
     ]
-    assert _live_target_faults(planted, *rule) == [
+    assert _live_target_faults(planted, rule) == [
         "unvetted builds a pinned target from a pin it did not vet",
         "unrefused builds a pinned target before refusing a refused pin",
         "refused_late builds a pinned target before refusing a refused pin",
@@ -679,21 +692,21 @@ def _row_target(row, pin):
 def test_the_builder_rule_finds_planted_builders_faults() -> None:
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
     planted = ast.parse(_PLANTED_BUILDERS)
-    assert _live_builder_faults(planted, *rule) == [
+    assert _live_builder_faults(planted, rule) == [
         "line 11 makes a target with a pin other than _target's",
         "line 12 makes a target on a base off its pin's address",
         "line 15 passes on a pin other than _row_target's",
     ]
-    assert _live_target_faults(planted, *rule) == [
+    assert _live_target_faults(planted, rule) == [
         "line 15 makes a pin or address no live vetter returned"
     ]
-    assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), *rule) == [
+    assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), rule) == [
         "no class _Target holds a base and a pin",
         "_target binds its pin again",
         "_target makes no _Target",
         "_row_target takes no one Pinned pin",
     ]
-    assert _live_builder_faults(ast.parse(""), *rule) == [
+    assert _live_builder_faults(ast.parse(""), rule) == [
         "no class _Target holds a base and a pin",
         "no function _row_target",
         "no function _target",
