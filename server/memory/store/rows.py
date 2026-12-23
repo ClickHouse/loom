@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple, Protocol
 
@@ -279,11 +279,13 @@ class MemoryRow(BaseModel):
         return cls(**data)
 
 
-def served_now(row: MemoryRow | Mapping[str, Any]) -> bool:
+def served_now(
+    row: MemoryRow | Mapping[str, Any], statuses: Collection[str] = SERVED_STATUSES
+) -> bool:
     """Whether reads serve `row` now, a stored row or a version about to be written: not
-    deleted, a served status, not ended."""
+    deleted, a served status (one of `statuses`), not ended."""
     deleted = row_field(row, "tombstoned_at") is not None
-    if deleted or row_field(row, "status") not in SERVED_STATUSES:
+    if deleted or row_field(row, "status") not in statuses:
         return False
     now = naive_utc_now()
     # A stored time is naive UTC; a version not yet written may carry its zone.

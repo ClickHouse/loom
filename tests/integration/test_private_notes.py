@@ -126,9 +126,11 @@ class _Team:
     async def note(self, who: str = "ann", **more: Any) -> dict[str, Any]:
         return await self.ok(who, "memory.set", **_note(**more))
 
-    async def head(self, namespace: str, key: str = KEY, *, agent: str = "helper") -> MemoryRow:
+    async def head(
+        self, namespace: str, key: str = KEY, *, agent: str = "helper", session: str = "-"
+    ) -> MemoryRow:
         """The row of `key` as the authority holds it, a deleted one too."""
-        at = (self.org, namespace, agent, "-", "-", key)
+        at = (self.org, namespace, agent, "-", session, key)
         rows = await memory_repo.memory_rows_by_identity_keys(
             [at], ch=get_client(), sequential=True, include_tombstoned=True
         )
@@ -139,6 +141,15 @@ class _Team:
         head = await self.head(namespace, key, agent=agent)
         row = build_memory_version_row(head, version=version_over(head), **columns)
         await memory_repo.insert_versions_over_heads([row], [head], ch=get_client())
+
+    async def newest_wins(self) -> None:
+        await self.ok(
+            "bob",
+            "namespace.register",
+            owner_email="",
+            conflict_threshold=0.5,
+            default_conflict_policy="newest_wins",
+        )
 
     async def held(self, namespace: str = TEAM) -> dict[str, int]:
         """How many rows each table holds for `namespace`, once every write has landed."""
@@ -570,6 +581,20 @@ async def test_a_long_note_is_found_by_its_end_after_the_move(team: _Team) -> No
     assert [h["memory_key"] for h in found["results"]] == [KEY]
 
 
+async def test_a_reworded_text_becomes_a_duplicate_a_move_sent_again_finds(team: _Team) -> None:
+    """The team's own memory answers for the duplicate, which gets no chunks."""
+    steps = [f"Check the host {a}{b}." for a in "abcdefgh" for b in "abcdefghijklm"]
+    theirs = _note(private=False, memory_key="runbook", agent="b", value=" ".join(steps))
+    await team.ok("bob", "memory.set", **theirs)
+    chunks = (await team.held())["memory_chunks"]
+    await team.note(value=" ".join([*steps[:-2], steps[-1], steps[-2]]))
+    first = await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    assert (await team.head(TEAM)).status == "duplicate"
+    assert (await team.held())["memory_chunks"] == chunks
+    again = await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    assert again == {**first, "already_there": True}
+
+
 async def test_a_text_the_team_already_holds_retires_the_note(team: _Team) -> None:
     await team.ok("bob", "memory.set", **_note(private=False, agent="b"))
     await team.note()
@@ -594,6 +619,15 @@ async def test_a_text_the_team_holds_for_another_repository_stands_for_no_note(
     row, theirs = await team.head(TEAM, "here"), await team.head(TEAM, agent="b")
     assert (row.status, theirs.status) == ("active", "active")
     assert row.tags == ["repo:bbbbbbbbbb"]
+
+
+async def test_a_redacted_memory_stands_for_no_note(team: _Team) -> None:
+    """A redaction keeps the hash of the text it removed."""
+    await team.ok("bob", "memory.set", **_note(private=False, agent="b"))
+    await team.turn(TEAM, KEY, redacted_at=ENDED)
+    await team.note()
+    await team.refused("ann", "memory.move_to_team", 409, "KEY_TAKEN", memory_key=KEY)
+    assert (await team.head(HOME)).tombstoned_at is None
 
 
 async def test_a_text_the_team_holds_in_another_scope_stands_for_no_note(team: _Team) -> None:
@@ -696,6 +730,46 @@ async def test_a_refused_move_changes_nothing(team: _Team) -> None:
         params={"org": team.org, "ns": TEAM},
     )
     assert named[0]["n"] == 0
+
+
+async def test_a_lock_on_a_rejected_memory_refuses_the_move(team: _Team) -> None:
+    """The move would write over the memory and drop a lock that only an admin lifts."""
+    at = {"agent": "helper", "memory_key": KEY}
+    await team.ok("bob", "memory.set", **_note(private=False, value="Tabs"))
+    await team.turn(TEAM, KEY, agent="helper", status="rejected")
+    assert (await team.ok("bob", "memory.lock", **at, reason="settled"))["locked"]
+    await team.note()
+    await team.refused("ann", "memory.move_to_team", 423, "LOCKED", memory_key=KEY)
+    assert (await team.head(TEAM)).lock_mode == "read_only"
+    assert (await team.head(HOME)).tombstoned_at is None
+
+
+async def test_a_move_retires_the_older_rows_of_its_key_under_newest_wins(team: _Team) -> None:
+    await team.newest_wins()
+    theirs = _note(private=False, agent="b", value="Tabs", session_id="s1")
+    await team.ok("bob", "memory.set", **theirs)
+    await team.note()
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    row, older = await team.head(TEAM), await team.head(TEAM, agent="b", session="s1")
+    assert (row.status, older.status) == ("active", "superseded")
+    assert older.superseded_by == row.memory_id
+
+
+async def test_a_note_older_than_the_teams_fact_does_not_retire_it(team: _Team) -> None:
+    """`newest_wins` orders two dated facts by their dates, not by when each arrived."""
+    await team.newest_wins()
+    later = _note(
+        private=False,
+        memory_key="deploys",
+        agent="b",
+        value="The payments team deploys on Tuesday",
+        valid_at="2026-03-02T00:00:00Z",
+    )
+    await team.ok("bob", "memory.set", **later)
+    await team.note(value="The payments team deploys on Monday", valid_at="2026-01-05T00:00:00Z")
+    await team.ok("ann", "memory.move_to_team", memory_key=KEY)
+    row, theirs = await team.head(TEAM), await team.head(TEAM, "deploys", agent="b")
+    assert (row.status, theirs.status) == ("conflicted", "conflicted")
 
 
 async def test_a_move_marks_a_conflict(team: _Team) -> None:

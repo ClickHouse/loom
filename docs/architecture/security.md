@@ -1917,12 +1917,14 @@ and the organisation's admins. The team's namespace never holds it
   over the rows they were built from, so a failure leaves both namespaces as they were. A
   memory of the team's that already holds the text stands for the note, which is then
   retired alone, in an insert that checks that memory too. The team's blacklist, review
-  rule, pins and conflict check judge the text as they judge a `memory.set`. A key the team
-  holds with another text, with the same text for another repository or in
-  [another scope](memory-architecture.md#scoped-memories) (a session, a branch, a person),
-  or in a row no read serves (a proposal, a redirect, an ended memory) answers 409
+  rule, pins and conflict check judge the text as they judge a `memory.set`, by the note's
+  own date, and under `newest_wins` the row retires the team's memories of its key from
+  other sessions. A key the team holds with another text, with the same text for another
+  repository or in [another scope](memory-architecture.md#scoped-memories) (a session, a
+  branch, a person), or in a row no read serves (a proposal, a redirect, an ended memory) answers 409
   `KEY_TAKEN` with both texts, the team's withheld when it is of high sensitivity. A
-  superseded or rejected row holds no key. The key a note had before a rename, a missing or
+  superseded or rejected row holds no key, but a `read_only` lock on the one the move would
+  write over refuses it (423 `LOCKED`). The key a note had before a rename, a missing or
   ended note and a caller whose private notes are not read (a service account, a read
   narrowed to an audience) answer the same 404.
 

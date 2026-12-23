@@ -731,11 +731,13 @@ async def row_verdict(
     cfg_task: Any,
     op: str,
     undecided: bool,
+    new_valid_at: datetime | None = None,
 ) -> Any:
     """The semantic conflict check memory.set runs, on the value a version of `row` will
     hold and against peers of the scope key its `tags` give it (an apply-everywhere is
     judged against everywhere rows); a pinned contradiction raises before the version is
-    written.
+    written. `new_valid_at` dates the value against its peers' (`conflict_date`); without it
+    the value is the newest statement.
 
     Under the Postgres authority no commit checks this verdict again, as memory.set's
     and a batch's commits do, so ClickHouse first holds every revision the namespace
@@ -782,6 +784,7 @@ async def row_verdict(
             new_value=serialized_value,
             new_embedding=embedding,
             new_user_id=row_field(row, "user_id"),
+            new_valid_at=new_valid_at,
             write_scope=fact_scope.scope_key(tags, row_field(row, "session_id")),
             write_tags=tags,
             undecided=undecided,

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Final
@@ -19,7 +19,7 @@ import server.memory.store as memory_repo
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
 from server.auth.single_user import acting_subject
-from server.core import governance_journal, pg, request_work
+from server.core import governance_journal, label_scope, pg, request_work
 from server.core.ch import get_client
 from server.core.error_summary import error_summary
 from server.core.errors import KeyTakenError, NotFoundError
@@ -27,16 +27,17 @@ from server.core.naming import SENTINEL
 from server.memory.api.models_private import MemoryMoveToTeamInput, MemoryMoveToTeamOutput
 from server.memory.app import after_write, private_notes, set_chunks, webhooks
 from server.memory.app.auto_resolution import Follow, follow_beside_response
-from server.memory.app.conflicts import same_key_mark, start_write_config
+from server.memory.app.conflicts import resolver_mark, start_write_config
 from server.memory.app.copy_ops import copied_memory_row, search_document
 from server.memory.app.embed_queue import queue_written
 from server.memory.app.handlers import _retire_derived, note_webhook_shape
+from server.memory.app.key_supersession import supersede_same_key_rows
 from server.memory.app.private_notes import MOVE_TO_TEAM as OP
 from server.memory.app.private_notes import PrivateReach
 from server.memory.app.update import land_verdict, refuse_blacklisted, row_verdict, status_columns
 from server.memory.domain import fact_scope, lock, memory_stage
-from server.memory.domain.conflicts import ConflictResult, canonical
-from server.memory.domain.temporal_sql import VALUE_STATUSES
+from server.memory.domain.conflicts import ConflictResult, WriteConfig, canonical, conflict_date
+from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES, VALUE_STATUSES
 from server.memory.domain.webhook_events import EventType, memory_change
 from server.memory.store.conflict_candidates import pinned_key_holders
 from server.memory.store.lifecycle import finish_followups
@@ -103,17 +104,19 @@ async def _note(to: PrivateReach, memory_key: str) -> MemoryRow | None:
     return await _first_served(to.org, to.home, [str(r["memory_id"]) for r in found])
 
 
-async def _first_served(org: str, namespace: str, ids: list[str]) -> MemoryRow | None:
+async def _first_served(
+    org: str, namespace: str, ids: list[str], statuses: Collection[str] = SERVED_STATUSES
+) -> MemoryRow | None:
     rows = await memory_repo.heads_by_ids_for_write(org, namespace, ids, strong=True)
-    return next((rows[i] for i in ids if i in rows and served_now(rows[i])), None)
+    return next((rows[i] for i in ids if i in rows and served_now(rows[i], statuses)), None)
 
 
 async def _moved_before(to: PrivateReach, memory_key: str) -> MemoryMoveToTeamOutput:
     """The answer of a move sent again: the memory a retired note names, while the team is
-    served it."""
+    served it or, for one stored as a duplicate, the memory it restates."""
     dead = await private_notes.heads(to.org, to.home, [memory_key], team=to.team, dead=True)
     ids = [str(r["duplicate_of"]) for r in dead if r["expire_reason"] == MOVED]
-    held = await _first_served(to.org, to.team, ids)
+    held = await _first_served(to.org, to.team, ids, LIVE_STATUSES)
     if held is None:
         raise _missing(memory_key)
     return _already_there(held)
@@ -173,6 +176,7 @@ async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
         if (
             served_now(held)
             and held.content_sha256 == note.content_sha256
+            and held.redacted_at is None  # a redaction keeps the hash
             and fact_scope.scope_id(held.tags, held.session_id) == scope_id
             and fact_scope.covers_repositories(held.tags, row["tags"])
         ):
@@ -259,8 +263,12 @@ async def _move(
     org, team = row["org"], row["namespace"]
     if head is not None:
         row["version"] = version_over(head, row["version"])
+        if head.tombstoned_at is None:  # the new row holds no lock
+            hidden = await label_scope.hides(org, team, head)
+            lock.assert_unlocked(head, "value", op=OP, hidden=hidden)
     policy = await refuse_blacklisted(org, team, row["value"])
-    verdict, document, held = await _judged(row, note)
+    config = start_write_config(org, team, row["memory_type"], row["memory_key"])
+    verdict, document, held = await _judged(row, note, config)
     if held is not None:
         return await _retire(note, held)
     documents = [document] if document else []
@@ -269,9 +277,9 @@ async def _move(
     async def then() -> None:
         steps: list[Awaitable[Any]] = [
             _clear_note(note, tombstone, row),
-            _publish_row(row, verdict, documents),
+            _publish_row(row, verdict, documents, (await config).policy),
         ]
-        if documents:
+        if documents and row["status"] != "duplicate":  # its canonical answers for it
             value = SimpleNamespace(**{**row, "value": note.value})
             steps.append(set_chunks.write_set_chunks_fail_open(value, head=row))
         try:
@@ -297,19 +305,32 @@ async def _move(
     return MemoryMoveToTeamOutput(moved=True, version=row["version"], memory_key=row["memory_key"])
 
 
-async def _publish_row(row: dict[str, Any], verdict: Any, documents: list[dict[str, Any]]) -> None:
-    """The team's memory made findable, and the peers its verdict names marked."""
+async def _publish_row(
+    row: dict[str, Any], verdict: Any, documents: list[dict[str, Any]], policy: str | None
+) -> None:
+    """The team's memory made findable, the peers its verdict names marked, and under
+    `newest_wins` the team's older rows of its key retired, as after a memory.set."""
     ch = get_client()
+    org, team, agent = row["org"], row["namespace"], row["agent"]
     await _index(row, documents, ch=ch)
     follows: list[Follow] = []
-    await land_verdict(row, verdict, ch, follows)
-    follow_beside_response(
-        org=row["org"], namespace=row["namespace"], pairs=follows, op=OP, agent=row["agent"]
-    )
+    try:
+        await land_verdict(row, verdict, ch, follows)
+    finally:
+        await supersede_same_key_rows(
+            org=org,
+            namespace=team,
+            new_rows=[row],
+            ch=ch,
+            follows=follows,
+            policy=policy,
+            agent=agent,
+        )
+        follow_beside_response(org=org, namespace=team, pairs=follows, op=OP, agent=agent)
 
 
 async def _judged(
-    row: dict[str, Any], note: MemoryRow
+    row: dict[str, Any], note: MemoryRow, config: Awaitable[WriteConfig]
 ) -> tuple[Any, dict[str, Any] | None, MemoryRow | None]:
     """The conflict check's verdict on `row`, whose status columns it sets, the row's search
     document with what the check leaves to the conflict resolver, and the team's memory that
@@ -318,8 +339,6 @@ async def _judged(
     document = await search_document(row, note.value)
     if document is None:
         return None, None, None
-    org, team, memory_type = row["org"], row["namespace"], row["memory_type"]
-    config = start_write_config(org, team, memory_type, row["memory_key"])
     verdict = await row_verdict(
         row,
         serialized_value=row["value"],
@@ -328,22 +347,21 @@ async def _judged(
         cfg_task=config,
         op=OP,
         undecided=memory_stage.row_stage(row) == "undecided",
+        new_valid_at=conflict_date(row["valid_at"], row["valid_to"]),
     )
     if verdict.verdict == "merge":
-        held = await _first_served(org, team, [str(verdict.existing_memory_id)])
+        held = await _first_served(row["org"], row["namespace"], [str(verdict.existing_memory_id)])
         if held is not None and canonical(json.dumps(held.value)) == canonical(row["value"]):
             return verdict, None, held
         # The check judges ended memories too, and this one may have changed since: the team
         # is not served the text, so the note's becomes its memory.
         verdict = ConflictResult(verdict="clear", peers=[])
     verdict = memory_stage.undisputed(
-        verdict, memory_type, row["tags"], source_trace=row["source_trace"]
-    )
-    mark = await same_key_mark(
-        verdict, org=org, namespace=team, memory_row=row, policy=(await config).policy
+        verdict, row["memory_type"], row["tags"], source_trace=row["source_trace"]
     )
     row |= status_columns(verdict)[1]
-    return verdict, document | {"status": row["status"], "conflict_checked_at": mark}, None
+    marks = {"status": row["status"], "conflict_checked_at": resolver_mark(verdict)}
+    return verdict, document | marks, None
 
 
 async def _announce(note: MemoryRow, tombstone: dict[str, Any], *written: dict[str, Any]) -> None:
