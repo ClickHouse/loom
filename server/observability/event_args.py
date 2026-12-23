@@ -1336,18 +1336,17 @@ def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _found_count(
-    op_name: str, result: dict[str, Any], kept: Mapping[str, tuple[int, int, int]] | None = None
+def _list_count(
+    fields: tuple[str, ...] | None,
+    result: dict[str, Any],
+    carried: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> int | None:
-    """The finds of the output lists `ASSISTANT_FOUND_FIELD` names for `op_name`, summed
-    (`_found_rows`), of each list the items `kept` names for it (`_held`); None for an op
-    it names none for, or an answer that holds none. A row that is no find counts 0: a
-    `code.symbol` answer of fuzzy candidates or of `absent` presence verdicts alone, and a
-    `namespace.worklist` answer whose kinds all total 0, count 0."""
-    fields = ASSISTANT_FOUND_FIELD.get(op_name)
+    """The finds of the lists of `result` at `fields`, summed (`_found_rows`), of each list
+    the items `carried` names for it (`_held`); None for no fields, or an answer that holds
+    none of those lists."""
     if not fields:
         return None
-    lists = [_held(result, f, kept or {}) for f in fields]
+    lists = [_held(result, f, carried or {}) for f in fields]
     if not any(found is not None for found in lists):
         return None
     return sum(
@@ -1356,16 +1355,16 @@ def _found_count(
 
 
 def _held(
-    result: dict[str, Any], path: str, kept: Mapping[str, tuple[int, int, int]]
+    result: dict[str, Any], path: str, carried: Mapping[str, tuple[int, int, int]]
 ) -> list[Any] | None:
     """The list at the dotted `path` of `result` as the reply carried it: the answer's items
-    from `first` to `end` where `kept` names (first, end, held) for `path`, the reply of a
-    cut, of a continued page or of an MCP `code.search`'s places holding less of it
-    (`request_work.reply_kept`), else all of it; None where `result` holds no list."""
+    from `first` to `end` where `carried` names (first, end, held) for `path`, the reply of
+    a cut, of a continued page or of an MCP `code.search`'s places carrying less of it
+    (`request_work.reply_carried`), else all of it; None where `result` holds no list."""
     rows = _at(result, path)
     if not isinstance(rows, list):
         return None
-    span = kept.get(path)
+    span = carried.get(path)
     return rows if span is None else rows[span[0] : span[1]]
 
 
@@ -1373,46 +1372,73 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
     assistant's support label uses it; other ops' rows carry none."""
-    hits = _found_count(op_name, result)
+    hits = _list_count(ASSISTANT_FOUND_FIELD.get(op_name), result)
     if hits is None:
         return {}
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
 
 
-# The lists of a sectioned search's (`search.query`) answer that hand back items: those
-# its reply shape cuts, and the rows of the live sources' search operations, which no cut
-# shortens.
-SEARCH_QUERY_SERVED_LISTS: tuple[str, ...] = (
-    "memory.results",
-    "knowledge.results",
-    "conversations.results",
-    "tracker.results",
-    "catalog.results",
-    "live.results",
-    "live.op_results",
-)
+# The table form of a section's `results` beside it, which the transport renders from
+# those results under `format: "table"`.
+_TABLE_FORM = "the table form of the results beside it, rendered from them"
+
+# The lists of each read's answer whose items `out_served_n` counts (`_list_count`): the
+# found lists `ASSISTANT_FOUND_FIELD` names, a knowledge search's hits and its live
+# sources' hits, the documents of a knowledge.get of several, and every record list of a
+# sectioned search's sections: its planes' and catalogue cards' hits, its profile
+# sections, its tracker's records with the closest and nearest ones, and its live sources'
+# hits and rows. A list the reply carries less of is read as the reply carried it
+# (`_held`).
+SERVED_LISTS: dict[str, tuple[str, ...]] = {
+    **ASSISTANT_FOUND_FIELD,
+    "knowledge.search": ("results", "live.results"),
+    "knowledge.get": ("items",),
+    "search.query": (
+        "memory.results",
+        "knowledge.results",
+        "conversations.results",
+        "profile.results",
+        "tracker.results",
+        "tracker.closest",
+        "tracker.nearest",
+        "catalog.results",
+        "live.results",
+        "live.op_results",
+    ),
+}
+
+# The lists of those answers' sections that hold no item the reply carries, each with
+# why. Every list of an op's reply shape and of the sections of `search.query` and
+# `knowledge.search` is in `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
+UNSERVED_LISTS: dict[str, dict[str, str]] = {
+    "knowledge.search": {
+        "live.sources": "each live source's outcome, not a hit",
+        "live.columns": _TABLE_FORM,
+        "live.rows": _TABLE_FORM,
+    },
+    "search.query": {
+        **{
+            f"{section}.{form}": _TABLE_FORM
+            for section in ("memory", "knowledge", "catalog", "live")
+            for form in ("columns", "rows")
+        },
+        "tracker.signals": "the defect report's signals the query showed, not records",
+        "tracker.namespaces": "the namespaces the duplicate check read",
+    },
+}
 
 
 def _served_column(
-    op_name: str, result: dict[str, Any], kept: Mapping[str, tuple[int, int, int]]
+    op_name: str, result: dict[str, Any], carried: Mapping[str, tuple[int, int, int]]
 ) -> dict[str, str]:
     """`out_served_n`: how many items the reply to a read carried, whatever the answer
     abstained on, where `out_hits` and `out_section_hits` read an abstention as no answer
-    and count the whole answer: of a list the reply holds less of, the items `kept` names
-    (`_held`, from `request_work.reply_kept`: a cut reply's, a continued page's, an MCP
-    `code.search`'s places). It counts every item of the lists
-    `SEARCH_QUERY_SERVED_LISTS` names of a sectioned search (`search.query`), the documents
-    a `knowledge.get` of several found, and the finds `_found_count` counts of the ops
-    `ASSISTANT_FOUND_FIELD` names. A count only; nothing for an answer that holds no such
-    list, or of another op."""
-    if op_name == "search.query":
-        lists = [_held(result, path, kept) for path in SEARCH_QUERY_SERVED_LISTS]
-        served = [len(hits) for hits in lists if hits is not None]
-        return {RESULT_PREFIX + "served_n": str(sum(served))} if served else {}
-    if op_name == "knowledge.get" and (items := _held(result, "items", kept)) is not None:
-        found = sum(1 for item in items if isinstance(item, dict) and item.get("found") is True)
-        return {RESULT_PREFIX + "served_n": str(found)}
-    count = _found_count(op_name, result, kept)
+    and count the whole answer: the finds of the lists `SERVED_LISTS` names for the op, of
+    a list the reply carries less of only the items `carried` names (`_held`, from
+    `request_work.reply_carried`: a cut reply's, a continued page's, an MCP
+    `code.search`'s places). A count only; nothing for an answer that holds no such list,
+    or of an op it names none for."""
+    count = _list_count(SERVED_LISTS.get(op_name), result, carried)
     return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
 
@@ -1452,8 +1478,13 @@ def _at(result: dict[str, Any], path: str) -> Any:
 
 def _found_rows(field: str, rows: list[Any]) -> int:
     """How many of `rows` are a find: in `code.symbol`'s presence answer (`presence`) only a
-    row whose verdict is "present" counts, and in the worklist's kinds (`kinds`) only a
-    kind whose `total` is above 0; every other list counts each row."""
+    row whose verdict is "present" counts, in the worklist's kinds (`kinds`) only a kind
+    whose `total` is above 0, and of a knowledge.get of several documents (`items`) only a
+    document it found; every other list counts each row. A `code.symbol` answer of fuzzy
+    candidates or `absent` verdicts alone, and a `namespace.worklist` answer whose kinds
+    all total 0, count 0."""
+    if field == "items":
+        return sum(1 for row in rows if isinstance(row, dict) and row.get("found") is True)
     if field == "presence":
         return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
     if field == "kinds":
@@ -1470,7 +1501,7 @@ def project_result(
     *,
     op_name: str = "",
     names: bool = True,
-    kept: Mapping[str, tuple[int, int, int]] | None = None,
+    carried: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> dict[str, str]:
     """Identifier-class fields of a handler's RESULT, prefixed `out_`.
 
@@ -1486,8 +1517,8 @@ def project_result(
     other name its answer states. The counts, flags and measurements derived from the
     answer are kept either way.
 
-    `kept` names each list of the answer that the reply held less of, as (first, end,
-    held) (`request_work.reply_kept`): `out_served_n` counts the items the reply carried.
+    `carried` names each list of the answer that the reply carried less of, as (first, end,
+    held) (`request_work.reply_carried`): `out_served_n` counts the items the reply carried.
     """
     try:
         if hasattr(result, "model_dump"):
@@ -1498,7 +1529,7 @@ def project_result(
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
-        out.update(_served_column(op_name, result, kept or {}))
+        out.update(_served_column(op_name, result, carried or {}))
         if op_name == "memory.for_file":
             out.update(_documents_columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.

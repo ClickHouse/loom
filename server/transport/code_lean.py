@@ -756,7 +756,7 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
         out["results"] = places
         if len(places) < len(rows):
             # The ledger row counts the places the reply carries; the fit narrows them.
-            request_work.note_reply_kept("code.search", {"results": (0, len(places), len(rows))})
+            request_work.note_reply_carried("code.search", {"results": (0, len(places), len(rows))})
     if not paging:
         out.pop("next_cursor", None)
     as_of = out.get("as_of")

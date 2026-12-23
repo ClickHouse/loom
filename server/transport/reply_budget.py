@@ -1089,13 +1089,15 @@ def _spanned(
     lists: list[tuple[str, list[Any]]],
     k: int,
     offset: _Offset | None,
-    **live: Any,
+    *,
+    live_dropped: int = 0,
+    live_handle: bool = False,
 ) -> Fitted:
     """The reply `payload` holding the first `k` of `lists`' items in serve order, with
     its `Fitted.kept` and `Fitted.carried`."""
     kept = _kept_counts(lists, k, offset)
     carried = _kept_counts(lists, k, offset, in_part=True)
-    return Fitted(payload, dropped, cut, kept, carried, **live)
+    return Fitted(payload, dropped, cut, kept, carried, live_dropped, live_handle)
 
 
 def _kept_counts(
@@ -1360,7 +1362,7 @@ async def fit_answer(
     by `shape`, else `op`'s, with the parkers `PARKERS` and `LIVE_PARKERS` and the pin
     `PINNERS` name for it. The ledger row records the budget and the cut, the fit's or else
     the one an op that fits itself made (`request_work.note_reply`), and the items of each
-    list the reply carried (`request_work.narrow_reply_kept`). A cut the op made, or
+    list the reply carried (`request_work.narrow_reply_carried`). A cut the op made, or
     one that left out or clipped an item, is counted: a page within its budget that names
     the rest of its list is no cut to the budget. A reply that is no object, or of an op
     with no shape, is sent as it is, and so is one with no budget unless its call continues
@@ -1388,7 +1390,7 @@ async def fit_answer(
         pin=pinner(result, auth, input_obj) if pinner is not None else None,
     )
     # The items the reply carried any of, which the ledger row counts (`out_served_n`).
-    request_work.narrow_reply_kept(op.name, fitted.carried)
+    request_work.narrow_reply_carried(op.name, fitted.carried)
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     if cut is not None and budget.chars is not None:
         ledger = ledger_cut(cut, live=fitted.live_dropped, live_handle=fitted.live_handle)

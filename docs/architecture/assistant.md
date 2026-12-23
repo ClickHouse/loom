@@ -1018,12 +1018,16 @@ first match wins:
    of a reply cut to its budget, or a page that continues one, only the items it holds any
    of (`reply_budget.Fitted.carried`), so an item clipped across pages counts on each page
    that carries part of it, and of an MCP `code.search` only the places it lists. The
-   ledger writes it for list reads: `search.query` (every item of its sections' lists and
-   of its live sources' rows), a `knowledge.get` of several documents (those found) and the
-   ops `ASSISTANT_FOUND_FIELD` names, such as `memory.search`, `memory.list`,
-   `knowledge.search` and `code.search` (their finds: a `code.symbol` answer of candidates
-   or `absent` verdicts alone, and a `namespace.worklist` answer whose kinds all total 0,
-   read 0).
+   ledger writes it for the list reads `event_args.SERVED_LISTS` names: the ops
+   `ASSISTANT_FOUND_FIELD` names, such as `memory.search`, `memory.list` and `code.search`
+   (their finds: a `code.symbol` answer of candidates or `absent` verdicts alone, and a
+   `namespace.worklist` answer whose kinds all total 0, read 0); `knowledge.search`, its
+   live sources' hits included; a `knowledge.get` of several documents (those found); and
+   `search.query`, every record list of its sections: the memory, knowledge,
+   conversations, profile and catalogue hits, the tracker's records with its closest and
+   nearest ones, and the live sources' hits and rows. A list that holds no item, such as
+   the tracker's signals or a section's table form, is named with its reason in
+   `event_args.UNSERVED_LISTS`.
 2. `out_found_n`, a bulk read's found keys.
 3. `out_found`, 1 or 0 for a read of one item.
 

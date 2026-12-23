@@ -200,11 +200,13 @@ _EVENT_COLUMNS = (
         "Nullable(UInt32)",
         "how many items the reply to a served read carried, an abstaining search's "
         "included: the hits, rows or finds of a list read (memory.search, memory.list, "
-        "knowledge.search, code.search, search.query, a knowledge.get of several documents "
-        "and others), a bulk read's keys found, 1 or 0 for a read of one item; 0 only when "
-        "it carried no find; NULL when no count is recorded: a failed call, a marked row, a "
-        "write or admin op, a read whose op records no list count, a list read an older "
-        "build recorded (whose knowledge.get of several documents reads 1 or 0)",
+        "knowledge.search with its live sources' hits, code.search, every record list of "
+        "search.query's sections, its tracker's closest and nearest records included, a "
+        "knowledge.get of several documents and others), a bulk read's keys found, 1 or 0 "
+        "for a read of one item; 0 only when it carried no find; NULL when no count is "
+        "recorded: a failed call, a marked row, a write or admin op, a read whose op "
+        "records no list count, a list read an older build recorded (whose knowledge.get "
+        "of several documents reads 1 or 0)",
     ),
     _c(
         "error_class",
@@ -230,8 +232,7 @@ READ_SLO_CLASSES = ("read", "search", "code")
 _DERIVED: dict[str, str] = {
     # What `event_args.project_result` records of a served read's answer, first match
     # wins: the items its reply carried whatever it abstained on (`out_served_n`, written
-    # for search.query, a knowledge.get of several documents and the ops
-    # `toolsets.ASSISTANT_FOUND_FIELD` names), a bulk read's found keys, else whether a
+    # for the ops `event_args.SERVED_LISTS` names), a bulk read's found keys, else whether a
     # read of one item found it. `out_hits` and `out_section_hits` are not read: they say
     # 0 for an abstention that served hits and count the whole answer, not the reply. NULL
     # wherever no count is recorded, so 0 only ever says that a read carried no find. A

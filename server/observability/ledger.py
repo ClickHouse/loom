@@ -438,11 +438,11 @@ def emit_agent_event(
     if result is not None:
         from server.core import request_work
 
-        # The items of the answer the reply carried (`request_work.reply_kept`): a cut
+        # The items of the answer the reply carried (`request_work.reply_carried`): a cut
         # reply's, a continued page's, or the places an MCP `code.search` reply lists.
-        kept = request_work.reply_kept(op_name)
+        carried = request_work.reply_carried(op_name)
         projected_result = project_result(
-            result, op_name=op_name, names=keep_result_names, kept=kept
+            result, op_name=op_name, names=keep_result_names, carried=carried
         )
         args.update(projected_result)
         if success and op_name.startswith("code."):
