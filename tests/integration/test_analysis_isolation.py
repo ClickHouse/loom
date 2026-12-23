@@ -868,6 +868,8 @@ def test_marked_event_view_masks_before_result_predicates(
         input_tokens=3,
         output_tokens=2,
         model="ordinary",
+        slo_class="search",
+        args={"out_served_n": "2"},
     ).to_row()
     marked = {
         **ordinary,
@@ -880,6 +882,10 @@ def test_marked_event_view_masks_before_result_predicates(
         "upstream_cost_usd": 13 if success else 997,
         "model": "private",
         "error_code": "PRIVATE_LEFT" if success else "PRIVATE_RIGHT",
+        "args": {
+            "out_served_n": "13" if success else "997",
+            "error_class": "PrivateLeft" if success else "PrivateRight",
+        },
     }
     assert "mirror_marked" in ordinary, "marked writer prerequisite"
     rows = [ordinary, marked, {**marked, "org": seed.org_b}, {**marked, "namespace": seed.ns_b}]
@@ -899,20 +905,22 @@ def test_marked_event_view_masks_before_result_predicates(
     where = f"request_id IN ('{ordinary_id}', '{marked_id}')"
     selected = (
         "request_id, success, latency_ms, input_tokens, output_tokens, "
-        "upstream_cost_usd, model, error_code, org, namespace"
+        "upstream_cost_usd, model, error_code, returned_items, error_class, mirror_marked, "
+        "org, namespace"
     )
     base = f"SELECT {selected} FROM loom.analysis_agent_events WHERE {where}"
     r = _query(control_plane_url, seed, base)
     assert r.status_code == 200, r.text
     returned = r.json()["rows"]
     assert len(returned) == 2
-    assert all(row[8:] == [seed.org_a, seed.ns_a] for row in returned)
-    found = {row[0]: row[1:8] for row in returned}
+    assert all(row[11:] == [seed.org_a, seed.ns_a] for row in returned)
+    found = {row[0]: row[1:11] for row in returned}
     assert set(found) == {ordinary_id, marked_id}
     assert found[ordinary_id][:4] == [True, 7, 3, 2]
-    assert float(found[ordinary_id][4]) == 0.25 and found[ordinary_id][5:] == ["ordinary", ""]
+    assert float(found[ordinary_id][4]) == 0.25
+    assert found[ordinary_id][5:] == ["ordinary", "", 2, "", 0]
     assert found[marked_id][:4] == [False, 0, 0, 0]
-    assert float(found[marked_id][4]) == 0 and found[marked_id][5:] == ["", ""]
+    assert float(found[marked_id][4]) == 0 and found[marked_id][5:] == ["", "", None, "", 1]
     ordinary = _query(
         control_plane_url,
         seed,
@@ -920,12 +928,18 @@ def test_marked_event_view_masks_before_result_predicates(
     )
     assert ordinary.status_code == 200, ordinary.text
     assert ordinary.json()["rows"] == [next(row for row in returned if row[0] == ordinary_id)]
-    for predicate in ("success", "upstream_cost_usd > 0", "model = 'ordinary'"):
+    for predicate in (
+        "success",
+        "upstream_cost_usd > 0",
+        "model = 'ordinary'",
+        "returned_items > 0",
+    ):
         r = _query(control_plane_url, seed, base + f" AND ({predicate})")
         assert r.status_code == 200, r.text
         assert [row[0] for row in r.json()["rows"]] == [ordinary_id]
-    r = _query(control_plane_url, seed, base + " AND model = 'private'")
-    assert r.status_code == 200 and r.json()["rows"] == [], r.text
+    for predicate in ("model = 'private'", "error_class != ''", "returned_items > 2"):
+        r = _query(control_plane_url, seed, base + f" AND ({predicate})")
+        assert r.status_code == 200 and r.json()["rows"] == [], r.text
 
 
 @pytest.mark.parametrize(

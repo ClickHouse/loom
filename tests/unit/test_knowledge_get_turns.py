@@ -224,6 +224,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
         fetch_items.ITEMS_SHAPE,
         fresh_reads.FRESH_SHAPE,
         item_links_read.LINKS_SHAPE,
+        item_links_read.WALK_SHAPE,
     }
     assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
     plan = SimpleNamespace(marked=False)

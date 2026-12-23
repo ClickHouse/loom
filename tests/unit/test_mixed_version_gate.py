@@ -3694,3 +3694,53 @@ def test_a_group_consent_and_its_exchange_wait_for_the_fleet(
     }
     tables = [row.split(" FORMAT")[0] for row in world.rows]
     assert tables == ["INSERT INTO loom.namespaces", "INSERT INTO loom.principal_groups"]
+
+
+def test_no_links_are_read_beside_a_base_build_that_reads_none(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    old, new = _Build({}), _Build({})
+    old.tree = tmp_path  # type: ignore[attr-defined]
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.links_across()
+    assert scenario.failures == [] and old.calls == new.calls == []
+
+
+class _LinkPages(_Build):
+    """A replica that serves an item's links 50 a page, each page's `next` naming the
+    page after it on the item's node."""
+
+    def __init__(self, links: list[tuple[str, str]]) -> None:
+        super().__init__({})
+        self.links = links
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        self.calls.append((op, body))
+        page = body.get("page", 0)
+        hub = mixed_version.LinkGateWorld.hub
+        edges = [
+            {"from": other, "to": hub, "authority": a}
+            if other.startswith("kb://changes/")
+            else {"from": hub, "to": other, "authority": a}
+            for other, a in self.links[page * 50 : (page + 1) * 50]
+        ]
+        node: dict = {"address": hub, "hop": 0}
+        if (page + 1) * 50 < len(self.links):
+            node["cut"] = {"reason": "limit", "next": {"arguments": {"page": page + 1}}}
+        return {"graph": {"nodes": [node], "edges": edges}}
+
+
+def test_an_item_s_links_are_followed_page_by_page_on_the_builds_in_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    world = mixed_version.LinkGateWorld("org")
+    expected = world.hub_order()
+    old, new = _LinkPages(expected), _LinkPages(expected)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+
+    assert scenario.links_pages(world, ["N", "N-1"]) == expected
+    assert [len(old.calls), len(new.calls)] == [3, 4]
+    assert expected[0] == ("kb://tasks/299.md", "strong") and expected[-1][1] == "lead"
+    assert ("kb://changes/7.md", "strong") in expected and len(expected) == 301
