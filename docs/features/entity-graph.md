@@ -42,12 +42,15 @@ The memory row lands first; the graph rows are projections of it. A failed proje
 never fails the write. A `high`-sensitivity bulk entry projects nothing; a `high` `memory.set` projects only the
 edges of the entities its writer declared, never its text.
 
-1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
-   `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to
-   `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS`
-   values (20) of one namespace, user and session; all three are live settings. No new group of values is sent in the
-   second half of the pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three
+1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. A
+   decision mined from a document, a meeting or a chat comes with the names the read that mined it found in its
+   quotes ([extracting decisions](tasks-and-decisions.md#extract-decisions-from-a-document)). The `entity_extractor`
+   worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags the semantic, procedural, preference and decision rows
+   written without them, off the write path, except a superseded or rejected one; it needs a real LLM provider.
+   A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY`
+   model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS` values (20) of one
+   namespace, user and session; all three are live settings. No new group of values is sent in the second
+   half of the pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), and the calls still running at three
    quarters of it are cut, so a slow pass writes what its finished calls extracted and the other rows wait. It sends a
    value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
    what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
