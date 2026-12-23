@@ -24,6 +24,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.core.vectors.index import classes
+from server.knowledge.domain.vector_copy import CopyState
 from server.knowledge.domain.vector_search_option import Method, Reason, State
 from server.operations.reply_shape import ReplyResume
 
@@ -117,6 +118,25 @@ class VectorIvfStatus(BaseModel):
     detail: str = ""
 
 
+class VectorCopyStatus(BaseModel):
+    """The namespace's coded copy of its vectors, which searches rescore from once ready."""
+
+    # 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
+    # (a build slot is to come), 'backfilling' or 'ready'.
+    state: CopyState
+    # Rows copied and rows to copy, of the serving model. `copied` is an upper bound (a
+    # batch counts every row of the addresses it walked), never shown past `total`.
+    copied: int = 0
+    total: int = 0
+    # Whole percent of copied over total, rounded down; 100 only once ready. The CLI and
+    # the dashboard print this figure.
+    progress: int = Field(default=0, ge=0, le=100)
+    started_at: datetime | None = None
+    ready_at: datetime | None = None
+    # Why a copy that was ready is filled again: 'copy_rows_missing', or ''.
+    reason: str = ""
+
+
 class VectorSearchStatusOutput(BaseModel):
     # What knowledge.vector_search_set chose; 'brute_force' for a namespace that never
     # set it, and for one whose method row says 'ivf', which that op does not write: its
@@ -179,6 +199,8 @@ class VectorSearchStatusOutput(BaseModel):
     class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
     # For a namespace whose method row says `ivf`: its clusters; null otherwise.
     ivf: VectorIvfStatus | None = None
+    # The namespace's coded copy; null for a namespace with no live chunk and no copy.
+    vector_copy: VectorCopyStatus | None = None
 
 
 class VectorSearchSetOutput(VectorSearchStatusOutput):

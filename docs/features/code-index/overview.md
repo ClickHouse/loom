@@ -196,6 +196,12 @@ holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgra
 below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
+A read of a Python constant by its bare name, a read of a C or C++ constant, and a read of
+a TypeScript or JavaScript constant inside an operation (`n > MAX`) have no `reads` edge.
+So a memory about code that reads such a constant does not record that the constant
+changed, as it does for a function the code calls ([called code that
+changed](../../architecture/memory-architecture.md#called-code-that-changed)).
+
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that
 declares it, and each holds only the members its own file declares. A Swift extension is
@@ -528,10 +534,11 @@ Clients:
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.
 - Any other MCP client is bound to a repository by `X-Loom-Code-Scope: <org>/<namespace>`
-  in the project's own MCP config. Without it a code read that names no namespace runs
-  on the deployment's default repository, else on the only one the token reads, and the
-  answer starts by saying so; with several it is refused
-  ([the order](../../reference/mcp.md#sessions-and-identity)).
+  in the project's own MCP config
+  ([per client](../integrations/mcp-clients.md#bind-a-client-to-a-repository)). Without it
+  a code read that names no namespace runs on the deployment's default repository, else on
+  the only one the token reads, and the answer starts by saying so; with several it is
+  refused ([the order](../../reference/mcp.md#sessions-and-identity)).
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each

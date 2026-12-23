@@ -10,8 +10,9 @@ disagrees with what a search does; a method outside the closed set accepted; an 
 that is served, or offered, while the deployment has it turned off; a process that
 keeps the state it held of an org after it changed a method there; a status that drops a
 vector class's default or the tables it reads exactly; a status that reports a graph
-figure the release before this one recorded, which can sum every org's graphs; and a
-`brute_force` set that leaves a method a newer build stored in place.
+figure the release before this one recorded, which can sum every org's graphs; a
+`brute_force` set that leaves a method a newer build stored in place; and a copy block
+whose progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pydantic
@@ -43,6 +45,7 @@ from server.knowledge.app import (
     knowledge_search,
     search,
     search_legs,
+    vector_copy_backfill,
     vector_index_read,
 )
 from server.knowledge.app import vector_search_option as option
@@ -941,3 +944,101 @@ async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:
     world.row["method"] = vi.BRUTE_FORCE
     assert (await _set(vi.BRUTE_FORCE)).changed is False
     assert world.written == []
+
+
+# --- The coded copy's block ---
+
+
+def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
+    return {"slot": "copy/documents", "value": value, "detail": detail}
+
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether the upgrade that writes copies is on every replica; open by default."""
+    held = [True]
+
+    async def gate_open() -> bool:
+        return held[0]
+
+    monkeypatch.setattr(vector_copy_backfill, "gate_open", gate_open)
+    return held
+
+
+async def test_a_backfilling_copy_reports_the_one_progress_figure(
+    world: _World, gate: list[bool]
+) -> None:
+    """The status's progress is `vector_copy_fill.progress` of the row: the CLI and the
+    dashboard print this figure, so it is computed once, here."""
+    world.generation = [
+        _copy_row(
+            vi.BACKFILLING,
+            model=MODEL,
+            copied=1_234_567,
+            total=2_939_445,
+            started_at="2026-12-01 10:00:00.000",
+            reason="copy_rows_missing",
+        )
+    ]
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.state, block.copied, block.total, block.progress) == (
+        vi.BACKFILLING,
+        1_234_567,
+        2_939_445,
+        42,
+    )
+    assert block.started_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert (block.ready_at, block.reason) == (None, "copy_rows_missing")
+
+
+async def test_a_copy_shows_no_more_rows_copied_than_to_copy(
+    world: _World, gate: list[bool]
+) -> None:
+    """The row's count of copied rows is an upper bound, which can pass the total."""
+    world.generation = [_copy_row(vi.BACKFILLING, model=MODEL, copied=2_100, total=2_000)]
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.copied, block.total, block.progress) == (2_000, 2_000, 99)
+
+
+async def test_a_ready_copy_is_100_percent_and_says_when(world: _World, gate: list[bool]) -> None:
+    world.generation = [
+        _copy_row(
+            vi.READY,
+            model=MODEL,
+            copied=10,
+            total=12,
+            started_at="2026-12-01 10:00:00.000",
+            ready_at="2026-12-01 11:30:00.000",
+        )
+    ]
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.state, block.progress) == (vi.READY, 100)
+    assert block.ready_at == datetime(2026, 12, 1, 11, 30, tzinfo=UTC)
+
+
+async def test_a_copy_not_begun_or_of_another_model_is_queued_or_waits_for_the_gate(
+    world: _World, gate: list[bool]
+) -> None:
+    """No row, or a row of another model, has the namespace's live rows to copy:
+    `queued` once the gate is open, `waiting` before. A namespace with no live chunk
+    and no row has no block."""
+    block = (await _status()).vector_copy
+    assert block is not None
+    assert (block.state, block.copied, block.total, block.progress) == (
+        vi.QUEUED,
+        0,
+        world.chunks,
+        0,
+    )
+    world.generation = [_copy_row(vi.READY, model="m0", copied=5, total=5)]
+    block = (await _status()).vector_copy
+    assert block is not None and block.state == vi.QUEUED
+    gate[0] = False
+    block = (await _status()).vector_copy
+    assert block is not None and block.state == "waiting"
+    world.generation = []
+    world.chunks = 0
+    assert (await _status()).vector_copy is None

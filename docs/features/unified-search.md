@@ -960,6 +960,27 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -d '{"org": "acme", "namespace": "team-a", "query": "quota error", "contains": "ERR_QUOTA_EXCEEDED"}'
 ```
 
+### Link filters
+
+`linked_to` keeps the documents a link reaches from one item, and `not_linked` leaves out
+the documents that hold a link of the relations it names, as they filter
+`knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
+applies them before it ranks; memory, profile, conversations, tracker, catalogue cards
+and live sources hold no links a filter reads, so each is `skipped` with `filtered_out`,
+which leaves the answer `complete`. The filters are compiled before any section runs:
+a filter refused for an unknown relation, an address no link can name, or past its
+bound (`limit_exceeded`, `link_filter_candidates`) refuses the whole request with 422
+`VALIDATION_FAILED`, the message naming the narrowing to send. Beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`. A server that does not know
+the filters names them in `ignored_args` and serves every section unfiltered; the SDKs
+raise their not-applied error on such an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "login timeout", "tags": ["state:closed"], "not_linked": {"relations": ["fixes"], "direction": "in"}}'
+```
+
 ### Reviewed rows only
 
 `reviewed_only: true` makes `loom_search` and `search.query` answer only the memory rows

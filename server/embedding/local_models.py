@@ -327,9 +327,11 @@ FAMILIES = (EMBEDDERS, RERANKERS)
 
 
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
-# not a setting: the requests for one file a busy host may answer 429 or 503 (image builds
-# share addresses)
+# not a setting: the requests for one file answered a status in `_RETRIED_STATUSES`
 _FETCH_ATTEMPTS = 3
+# A busy host answers 429 or 503 (image builds share addresses); its gateway answers 502 or
+# 504 when the host is busy or slow.
+_RETRIED_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_PAUSE_MAX_S = 10.0  # not a setting: the longest pause between those requests
 
 
@@ -349,15 +351,15 @@ _OPENER = urllib.request.build_opener(_EgressChecked)
 
 
 def _open(url: str) -> Any:
-    """`url`'s response, asked for again after a 429 or 503, `_FETCH_ATTEMPTS` requests in
-    all: after its Retry-After (`gcra.parse_headers`), at most `_RETRY_PAUSE_MAX_S`, else 1 s
-    and then 2 s. Any other error is raised at once."""
+    """`url`'s response, asked for again after a status in `_RETRIED_STATUSES`,
+    `_FETCH_ATTEMPTS` requests in all: after its Retry-After (`gcra.parse_headers`), at most
+    `_RETRY_PAUSE_MAX_S`, else 1 s and then 2 s. Any other error is raised at once."""
     attempt = 1
     while True:
         try:
             return _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S)
         except urllib.error.HTTPError as e:
-            if e.code not in (429, 503) or attempt >= _FETCH_ATTEMPTS:
+            if e.code not in _RETRIED_STATUSES or attempt >= _FETCH_ATTEMPTS:
                 raise
             headers = dict(e.headers.items()) if e.headers is not None else {}
             told = gcra.parse_headers(e.code, headers, now=time.time()).retry_after_s
@@ -444,8 +446,8 @@ def check_listing() -> None:
 def _fetch(repo: str, model: PinnedModel, name: str, dest: Path, staging: Path | None) -> None:
     """Download one file at the pinned revision; it lands only once its hash matches. A
     name may hold a directory (`onnx/model.onnx`), made as needed. Its URL and each
-    redirect's pass the outbound host check first (`_EgressChecked`); a busy host's 429 or
-    503 is asked again (`_open`)."""
+    redirect's pass the outbound host check first (`_EgressChecked`); a status in
+    `_RETRIED_STATUSES` is asked again (`_open`)."""
     url = f"https://huggingface.co/{repo}/resolve/{model.revision}/{name}"
     digest = hashlib.sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)

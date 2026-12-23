@@ -3730,7 +3730,7 @@
  ],
  "loom knowledge vector-search": [
   "usage: loom knowledge vector-search [-h] {status,set} ...",
-  "positional arguments: {status,set} status Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status). set Set the namespace's method. Without --apply it is a dry run: it prints the trade and any refusal and changes nothing (knowledge.vector_search_set).",
+  "positional arguments: {status,set} status Print the namespace's method, the state of its index, the back-fill of its coded copy, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status). set Set the namespace's method. Without --apply it is a dry run: it prints the trade and any refusal and changes nothing (knowledge.vector_search_set).",
   "options: -h, --help show this help message and exit"
  ],
  "loom knowledge vector-search status": [

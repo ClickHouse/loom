@@ -455,16 +455,25 @@ def _take_stop_signals() -> None:
 
 
 def _settings(args: argparse.Namespace) -> Any:
-    """Lite's settings, or None once a refused one is reported."""
+    """Lite's settings, or None once a load it refused, or a file it could not use, is
+    reported."""
     from pydantic import ValidationError
 
     from server.settings import Settings
+    from server.settings._file import SettingsFileError
 
     data = _data(args)
+    env_file = _env_file(data)
     try:
-        return Settings(_env_file=_env_file(data), storage="chdb", chdb_path=str(data))
+        return Settings(_env_file=env_file, storage="chdb", chdb_path=str(data))
     except ValidationError as e:
         print(f"✗ {e.errors()[0]['msg']}", file=sys.stderr)
+        return None
+    except SettingsFileError as e:  # the YAML file LOOM_SETTINGS_FILE names, named in `e`
+        print(f"✗ {e}", file=sys.stderr)
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"✗ cannot load {env_file}: {e}", file=sys.stderr)
         return None
 
 

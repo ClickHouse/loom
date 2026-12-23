@@ -182,6 +182,11 @@ to `bots` or `all` on a two-replica self-hosted ClickHouse, which refuses every 
 covers while one replica is down, or set while a live process may run a release that
 ignores it. `WARN` with their sentences while any holds, `PASS`
 otherwise ([required receipts](../architecture/read-receipts.md#required-receipts)).
+`vector_copy` counts the namespaces holding document vectors of the serving model by the
+state of their coded copy, `N of M namespaces ready (backfilling x, queued y)`: `WARN`
+while any copy is not ready, since searches of that namespace still rescore from
+`loom.chunks`, and `PASS` once every one is
+([the copy back-fill](upgrades.md#the-document-vector-copy-back-fill)).
 With `LOOM_DOCUMENT_S3_BUCKET` set, `document_bucket_lifecycle` reads the bucket's
 versioning, lifecycle and replication rules and each replica's lifecycle: `FAIL` when a
 versioned bucket or a replica keeps erased originals with no expiry ([backup and
