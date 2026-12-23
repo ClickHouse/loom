@@ -574,6 +574,33 @@ def test_a_rerun_lists_the_widening_part_of_a_change_whose_restrictive_part_was_
     ]
 
 
+def test_a_rerun_lists_as_superseded_a_change_the_first_run_found_held(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace was made public within the margin before the backup, whose copy holds
+    it, and made private again after the copy. The first run holds the change from the
+    restored row's version and makes the restriction again. A rerun reads the row the
+    replay wrote, which no longer holds the change, and lists it as superseded by the
+    restriction: nothing to redo."""
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+    [opened] = _records(NS, old, public, T0 - timedelta(minutes=2))
+    [closed] = _records(NS, public, old, T0 + timedelta(minutes=2))
+    copied = {**public, "updated_at": (T0 - timedelta(minutes=1)).replace(tzinfo=None)}
+    store = _Store(monkeypatch, (NS, copied))
+    journal = _journal(ring, [opened, closed])
+    run = _run(journal)
+    assert _reconciled(run) == 0
+    assert [r.status for r in run.report.restrictive] == ["applied"]
+    assert run.report.widening == [] and store.events == []
+    rerun = _run(journal)
+    assert _reconciled(rerun) == 0
+    assert [(w.record_id, w.superseded_by, w.event) for w in rerun.report.widening] == [
+        (opened["record_id"], closed["record_id"], "written")
+    ]
+    assert rerun.report.superseded == [opened["record_id"]]
+
+
 def test_an_override_of_a_kind_this_build_does_not_name_is_listed_with_a_generic_redo(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -653,9 +680,11 @@ def test_each_event_is_filed_where_its_change_was(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A namespace's change on the namespace, an org's on the org, the deployment's on
-    neither; a change of a namespace the restore lacks on its org, naming it."""
+    neither. A change that would name a namespace to the org's admins is filed on the
+    deployment, naming its org: one of a namespace the restore lacks, and a sign-in link."""
     at = T0 + timedelta(minutes=1)
     gone = {**GRANT_KEY, "namespace": "gone"}
+    link = {"email": "eve@example.com", "org": "acme", "namespace": "vault", "linked": False}
     rows = [
         *_records(GRANTS, None, {**GRANT_KEY, "role": "viewer", "status": "active"}, at),
         *_records(GRANTS, None, {**gone, "role": "viewer", "status": "active"}, at),
@@ -666,6 +695,7 @@ def test_each_event_is_filed_where_its_change_was(
             {"jti": "t-1", "issued_before": 5},
             at,
         ),
+        *_records("loom.sso_links", link, {**link, "linked": True}, at),
     ]
     store = _Store(monkeypatch)
     run = _run(_journal(ring, rows))
@@ -673,11 +703,19 @@ def test_each_event_is_filed_where_its_change_was(
     filed = [(e["subject"]["kind"], e["org"], e["namespace"]) for e in store.events]
     assert filed == [
         ("namespace_grants", "acme", "team"),
-        ("namespace_grants", "acme", "-"),
+        ("namespace_grants", "-", "-"),
         ("org_admins", "acme", "-"),
         ("revoked_tokens", "-", "-"),
+        ("sso_links", "-", "-"),
     ]
-    assert [w.namespace_missing for w in run.report.widening] == ["", "gone", "", ""]
+    assert [w.namespace_missing for w in run.report.widening] == ["", "gone", "", "", ""]
+    assert [w.ids for w in run.report.widening] == [
+        {"subject": "public"},
+        {"org": "acme", "namespace": "gone", "subject": "public"},
+        {"subject": "eve"},
+        {"jti": "t-1"},
+        {"email": "eve@example.com", "org": "acme", "namespace": "vault"},
+    ]
 
 
 def test_the_widening_part_of_a_mixed_change_names_what_it_let_in(
@@ -695,7 +733,7 @@ def test_the_widening_part_of_a_mixed_change_names_what_it_let_in(
     [listed] = run.report.widening
     assert (listed.part, listed.ids, listed.filed) == (
         "widening part",
-        {"name": "ci-bot", "namespaces": "e"},
+        {"name": "ci-bot", "namespaces": "1 added"},
         ("acme", "-"),
     )
     assert listed.self_service and listed.control == "Settings → Tokens"
@@ -853,15 +891,15 @@ def test_a_set_of_digests_is_counted_and_a_long_list_cut() -> None:
         "key": {"org": "acme", "namespace": "team", "entry_id": "sx_1"},
         "fields": {"added_sha256": {"removed": ["a" * 64, "b" * 64]}},
     }
-    assert journal_widening.ids("loom.speaker_suppressions", let_back, "team") == {
+    assert journal_widening.ids("loom.speaker_suppressions", let_back, ("acme", "team")) == {
         "entry_id": "sx_1",
         "added_sha256": "2 removed",
     }
     many = {
-        "key": SA_KEY,
-        "fields": {"namespaces": {"added": [f"namespace-{i:03}" for i in range(100)]}},
+        "key": {"org": "acme", "group_id": "eng"},
+        "fields": {"members": {"added": [f"person-{i:03}@example.com" for i in range(100)]}},
     }
-    shown = journal_widening.ids(SA, many, "-")["namespaces"]
+    shown = journal_widening.ids(GROUPS, many, ("acme", "-"))["members"]
     assert len(shown) < journal_widening.MEMBERS_SHOWN + 20
     assert re.search(r" and \d+ more$", shown)
 
@@ -869,18 +907,33 @@ def test_a_set_of_digests_is_counted_and_a_long_list_cut() -> None:
 def test_an_event_counts_the_members_its_readers_may_not_see(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A hold's targets are its admins' to read, and a repository group's members are
-    named only to whom `code.repos` lists them: a hold narrowed and a group widened after
-    the backup each get an event that counts the members and names none."""
+    """A hold's targets are its admins' to read, a repository group's members are named
+    only to whom `code.repos` lists them, and an org's admins, who read its events, may not
+    read a restricted namespace: a hold narrowed, a group widened, and a service account's
+    and a consent's namespaces widened after the backup each get an event that counts the
+    members and names none."""
     at = T0 + timedelta(minutes=1)
     kept = ("document", "https://docs.example.com/plan", "src-1")
     taken = ("source", "acme-wiki", "src-2")
     hold = {**HOLD_KEY, "state": "active", "targets": [kept, taken]}
     group = {"org": "acme", "repo_group": "platform", "members": ["acme-api"], "is_deleted": False}
+    account = {**SA_KEY, "namespaces": ["team"], "version": _ns(T0 - timedelta(hours=1))}
+    consent = {
+        "org": "acme",
+        "bot_id": "triage",
+        "person_id": "ada",
+        "consent_id": "c-1",
+        "namespaces": ["team"],
+        "revoked": False,
+    }
     rows = [
         *_records(HOLDS, hold, {**hold, "targets": [kept]}, at),
         *_records(
             "loom.code_repo_groups", group, {**group, "members": ["acme-api", "acme-billing"]}, at
+        ),
+        *_records(SA, account, {**account, "namespaces": ["team", "vault-x"]}, at),
+        *_records(
+            "loom.delegation_consents", consent, {**consent, "namespaces": ["team", "vault-y"]}, at
         ),
     ]
     store = _Store(monkeypatch)
@@ -889,11 +942,19 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
     assert [(e["subject"]["ids"], e["org"], e["namespace"]) for e in store.events] == [
         ({"hold_no": "7", "targets": "1 removed"}, "acme", "team"),
         ({"repo_group": "platform", "members": "1 added"}, "acme", "-"),
+        ({"name": "ci-bot", "namespaces": "1 added"}, "acme", "-"),
+        (
+            {"bot_id": "triage", "person_id": "ada", "consent_id": "c-1", "namespaces": "1 added"},
+            "acme",
+            "-",
+        ),
     ]
     subjects = json.dumps([e["subject"] for e in store.events])
-    assert [m for m in ("acme-wiki", "src-2", "acme-billing") if m in subjects] == []
-    # Each set an event names is a set a field rule reads.
+    hidden = ("acme-wiki", "src-2", "acme-billing", "vault-x", "vault-y")
+    assert [m for m in hidden if m in subjects] == []
+    # Each set an event names is a set a field rule reads, and none holds namespaces.
     assert {GOVERNED_FIELDS[f].kind for f in journal_widening._NAMED} == {"set_diff"}
+    assert not {f for _, f in journal_widening._NAMED} & {"namespaces", "ns_roles"}
 
 
 # -- coverage ---------------------------------------------------------------------------------
@@ -1080,6 +1141,19 @@ def test_a_restore_of_both_stores_keeps_the_miss_of_the_store_reconciled_first(
     found = asyncio.run(restore_state.check())
     assert found.reason == restore_state.warning(ch_row, T0)
     assert "restore of clickhouse" in found.reason
+
+
+def test_a_missed_restore_whose_time_is_unreadable_never_reads_as_met(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A time `record` did not write fails the check, which readiness reports as a warning,
+    rather than reading as a restore that met its target."""
+    row = {**_missed("clickhouse", T0, "no genesis"), "at": "not a time"}
+    _Config(monkeypatch, clickhouse=row)
+    with pytest.raises(ValueError):
+        asyncio.run(restore_state.check())
+    with pytest.raises(ValueError):
+        restore_state.verdict({"clickhouse": row}, {})
 
 
 def test_the_last_restore_is_written_as_the_row_of_its_store() -> None:

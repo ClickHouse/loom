@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -73,6 +73,8 @@ class RecordOut(_Out):
     detail: str = Field("", max_length=500)  # the step's line: ids and reasons, never a value
 
 
+# The most ids one widening change's line and event name.
+IDS_KEPT: Final = 20
 # What became of a widening change's audit event: written by this run, written by an earlier
 # run of the same restore, to write (a dry run), or failed.
 EventStatus = Literal["would write", "written", "already written", "failed"]
@@ -92,7 +94,7 @@ class NotReapplied(_Out):
     change_id: str
     committed_at: datetime
     fields: list[str]  # the fields the change widened
-    ids: dict[str, str] = Field(max_length=20)
+    ids: dict[str, str] = Field(max_length=IDS_KEPT)
     label: str = Field(max_length=120)
     control: str = Field(max_length=120)
     redo: str = Field(max_length=300)

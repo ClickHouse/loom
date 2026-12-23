@@ -57,13 +57,11 @@ async def record(
 
 
 def missed_at(row: Mapping[str, Any] | None) -> datetime | None:
-    """When the recorded restore ran, if it missed its recovery target; else None."""
+    """When the recorded restore ran, if it missed its recovery target; else None. A time
+    `record` did not write raises, which the readiness check and the doctor line report."""
     if not row or row.get("recovery_target_met", True):
         return None
-    try:
-        at = datetime.fromisoformat(str(row.get("at")))
-    except ValueError:
-        return None
+    at = datetime.fromisoformat(str(row.get("at")))
     return at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
 
 

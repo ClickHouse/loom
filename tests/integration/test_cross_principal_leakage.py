@@ -19700,7 +19700,7 @@ def test_a_viewer_reads_a_hold_narrowings_restore_event_without_its_targets(
         change_id=f"change-{tag}",
         committed_at=datetime.now(UTC),
         fields=["targets"],
-        ids=journal_widening.ids("loom.legal_holds", entry, ns),
+        ids=journal_widening.ids("loom.legal_holds", entry, (org, ns)),
         label=redo.label,
         control=redo.control,
         redo=redo.how,
@@ -19734,3 +19734,85 @@ def test_a_viewer_reads_a_hold_narrowings_restore_event_without_its_targets(
     wait_until(lambda: len(read()) == 1, max_wait=15, description="the viewer reads the event")
     [row] = read()
     assert json.loads(row["subject"])["ids"] == {"hold_no": "7", "targets": "1 removed"}
+
+
+def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_name(
+    control_plane_url, mint_test_token
+) -> None:
+    """A service account's and a consent's namespaces are filed on the org, whose events an
+    org admin reads. `loom reconcile` files the events of their widening to a restricted
+    namespace R after the backup on the org: an org admin with no grant on R reads both,
+    and R's name is in neither, since the subject counts the namespaces they gained
+    (`journal_widening.ids`)."""
+    from server.cli import journal_widening
+    from server.cli.restore_report import NotReapplied
+    from server.core.governance_fields import redo_of
+    from server.erasure.app.replay import REPLAY_ACTOR
+    from server.observability import audit
+
+    org, tag = unique_org("leak-restore-ns"), uuid.uuid4().hex[:6]
+    vault = f"vault-{tag}"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(org, vault, f"vera-{tag}@example.com")
+    entries = {
+        "service_accounts": {"org": org, "name": f"ci-{tag}"},
+        "delegation_consents": {
+            "org": org,
+            "bot_id": f"bot-{tag}",
+            "person_id": f"ada-{tag}@example.com",
+            "consent_id": f"c-{tag}",
+        },
+    }
+
+    def subject(kind: str) -> dict[str, Any]:
+        entry = {"key": entries[kind], "fields": {"namespaces": {"added": [vault]}}}
+        redo = redo_of(kind, entry["key"])
+        return NotReapplied(
+            restore_id=f"restore-{tag}",
+            record_id=f"rec-{kind}-{tag}",
+            entry=0,
+            seq=1,
+            kind=kind,
+            change_id=f"change-{kind}-{tag}",
+            committed_at=datetime.now(UTC),
+            fields=["namespaces"],
+            ids=journal_widening.ids(f"loom.{kind}", entry, (org, "-")),
+            label=redo.label,
+            control=redo.control,
+            redo=redo.how,
+            part="whole",
+            filed=(org, "-"),
+            event="would write",
+        ).model_dump(mode="json", exclude={"filed", "event"})
+
+    async def file_events() -> None:
+        for kind in entries:
+            await audit.emit_strict(
+                journal_widening.EVENT,
+                org=org,
+                namespace="-",
+                actor=REPLAY_ACTOR,
+                subject=subject(kind),
+                request_id=f"restore-{tag}:rec-{kind}-{tag}:0",
+            )
+
+    _in_process.run(file_events)
+    token = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        subject=f"boss-{tag}@example.com",
+        is_service_account=False,
+    )
+
+    def read() -> list[dict[str, Any]]:
+        body = {"org": org, "event_type": journal_widening.EVENT, "limit": 10}
+        r = _post(control_plane_url, token, "audit.list", body)
+        assert r.status_code == 200, r.text[:300]
+        assert vault not in r.text, r.text[:300]
+        return r.json()["rows"]
+
+    # The positive control: the org admin reads both events.
+    wait_until(lambda: len(read()) == 2, max_wait=15, description="the org admin reads both")
+    named = sorted(json.loads(row["subject"])["ids"].get("namespaces") for row in read())
+    assert named == ["1 added", "1 added"]

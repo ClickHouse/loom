@@ -452,7 +452,9 @@ class JournalRun:
         from server.cli import journal_widening
 
         if self.replays:
-            listed = (r for r in self.widening if journal_widening.selected(r, self.points))
+            listed = (
+                r for r in self.widening if journal_widening.in_widening_window(r, self.points)
+            )
             self.heads = await journal_widening.read_heads(listed, restored, ch=ch)
 
     async def replay(

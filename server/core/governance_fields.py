@@ -256,7 +256,10 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         no_redo="a revocation is deleted only past its token's expiry, which then refuses it",
     ),
     ("loom.revoked_tokens", "issued_before"): FieldRule(
-        "limit", "deployment", "/v1/admin/revoke_subject", lower_restricts=False
+        "limit",
+        "deployment",
+        lower_restricts=False,
+        no_redo="no op lowers a cutoff (`/v1/admin/revoke_subject` only ever moves it later)",
     ),
     # -- collections
     ("loom.collections", "deleted"): FieldRule(
@@ -1088,8 +1091,8 @@ REDO: Final[Mapping[str, Redo]] = {
     "revoked_tokens": Redo(
         "token revocation lifted",
         NO_CONTROL,
-        "a platform admin lifts it again (`/v1/admin/revoke_subject`); a revocation past its "
-        "token's expiry needs nothing",
+        "none: no op lifts a revocation or lowers its cutoff, and one past its token's "
+        "expiry needs nothing",
     ),
     "knowledge_source_rules": Redo(
         "exclusion rule removed",
@@ -1128,7 +1131,7 @@ REDO: Final[Mapping[str, Redo]] = {
         True,
     ),
     "sso_links": Redo(
-        "sign-in linked", NO_CONTROL, "an org admin links it again (`/v1/admin/sso.link`)"
+        "sign-in linked", NO_CONTROL, "a platform admin links it again (`/v1/admin/sso.link`)"
     ),
     "code_repos": Redo(
         "repository opened",

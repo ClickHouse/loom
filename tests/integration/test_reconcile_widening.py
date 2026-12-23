@@ -187,9 +187,9 @@ async def test_each_lost_widening_change_has_one_event_filed_where_its_change_wa
 ) -> None:
     """After the backup a `public` grant on the namespace, a grant on a namespace the
     restore lacks, an org admin and a lifted token revocation were made, and the restored
-    tables hold none of them. Each gets its event: on the namespace, on the org naming the
-    missing namespace, on the org and on the deployment. A second run of the same restore
-    writes none again."""
+    tables hold none of them. Each gets its event: on the namespace, on the deployment
+    naming the missing namespace and its org, on the org and on the deployment. A second
+    run of the same restore writes none again."""
     org = unique_org("widen-filing")
     _register(ch_client, org, NAMESPACE)
     jti = f"{org}-token"
@@ -221,14 +221,18 @@ async def test_each_lost_widening_change_has_one_event_filed_where_its_change_wa
     filed = [(w.kind, *w.filed, w.namespace_missing, w.event) for w in run.report.widening]
     assert filed == [
         ("namespace_grants", org, NAMESPACE, "", "written"),
-        ("namespace_grants", org, "-", "gone", "written"),
+        ("namespace_grants", "-", "-", "gone", "written"),
         ("org_admins", org, "-", "", "written"),
         ("revoked_tokens", "-", "-", "", "written"),
     ]
     events = _events(ch_client, run, org, "-")
     by_kind = {e["subject"]["kind"]: e for e in events}
-    assert len([e for e in events if e["org"] == org]) == 3
+    assert len([e for e in events if e["org"] == org]) == 2
     assert (by_kind["revoked_tokens"]["org"], by_kind["revoked_tokens"]["namespace"]) == ("-", "-")
+    # Its org is named in the subject: the deployment's events are every org's.
+    [missing] = [e for e in events if e["subject"]["ids"].get("org") == org]
+    assert (missing["org"], missing["namespace"]) == ("-", "-")
+    assert missing["subject"]["namespace_missing"] == "gone"
     for event in events:
         assert set(event["subject"]) == SUBJECT_KEYS, event["subject"]
         assert event["actor"] == "loom-reconcile"

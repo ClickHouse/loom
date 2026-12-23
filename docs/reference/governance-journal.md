@@ -201,7 +201,7 @@ burst raised with the rate cut records both.
 | `loom.principal_groups` | `deleted` | `flag_on_restrictive` | org | `/scim/v2/Groups` | 279 |
 | `loom.principal_groups` | `members` | `set_diff` (an added item widens) | org | `/scim/v2/Groups` | 279 |
 | `loom.revoked_tokens` | the row | `presence` (set restricts) | deployment | none: a revocation is deleted only past its token's expiry, which then refuses it | 279 |
-| `loom.revoked_tokens` | `issued_before` | `limit` (higher restricts) | deployment | `/v1/admin/revoke_subject` | 279 |
+| `loom.revoked_tokens` | `issued_before` | `limit` (higher restricts) | deployment | none: no op lowers a cutoff (`/v1/admin/revoke_subject` only ever moves it later) | 279 |
 | `loom.scim_users` | `active` | `flag_off_restrictive` | org | `/scim/v2/Users` | 279 |
 | `loom.scim_users` | `deleted` | `flag_on_restrictive` | org | `/scim/v2/Users` | 279 |
 | `loom.scim_users` | `subjects` | `set_diff` (an added item widens) | org | `/scim/v2/Users` | 279 |
@@ -273,12 +273,12 @@ again, `—` where none does. A **self-service** change is made again by the per
 | `ratelimit.namespace` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `ratelimit.org` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `ratelimit.subject` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
-| `revoked_tokens` | token revocation lifted | — | a platform admin lifts it again (`/v1/admin/revoke_subject`); a revocation past its token's expiry needs nothing | no |
+| `revoked_tokens` | token revocation lifted | — | none: no op lifts a revocation or lowers its cutoff, and one past its token's expiry needs nothing | no |
 | `scim_users` | directory user added or reactivated | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Users`) | yes |
 | `service_accounts` | token or service account access widened | Settings → Tokens | its owner creates it again (`/v1/me/service_accounts.create`) | yes |
 | `setting` | deployment setting widened | Deployment settings | a platform admin sets it again (`/v1/admin/settings.set`) | no |
 | `speaker_suppressions` | words-kept-out entry removed, or a document let back in | Holds and erasures → Erasures | an admin of the namespace removes the entry again, or lets the document back in with its link (`erasure.suppressions_remove`, with `address` for one document) | no |
-| `sso_links` | sign-in linked | — | an org admin links it again (`/v1/admin/sso.link`) | no |
+| `sso_links` | sign-in linked | — | a platform admin links it again (`/v1/admin/sso.link`) | no |
 | `tenant.inflight` | org in-flight limit raised | — | a platform admin raises it again (`/v1/admin/tenant_inflight.set`) | no |
 | `tenant.quota` | org quota raised | Orgs | a platform admin raises the org's limit again from its row (`/v1/admin/tenant_quota.set`) | no |
 <!-- prettier-ignore-end -->

@@ -1655,29 +1655,33 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   at its record's commit time rounded up to the second, or a second past the version it
   wrote for the record before. Any other row holds the change when it holds its values: an
   older row, one drawn at the same time, and one drawn later, such as a row an earlier run
-  of the same restore wrote. So a second run lists what the first listed. The outbox is never asked: a backup copies its tables one
-  after another, so a restored outbox row says nothing about the table the change was
-  made in.
+  of the same restore wrote. So a second run lists every change the first listed, and may
+  list one more, as superseded: a change the first run found held in a row drawn before a
+  later restriction of the same field, once the replay wrote that restriction over it.
+  The outbox is never asked: a backup copies its tables one after another, so a restored
+  outbox row says nothing about the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
   namespace's readers and an org's event to the org's admins. No token's `audit.list` reads
   a deployment's event (a revocation lifted, a rate limit, budget or setting raised), as
-  for every event filed on the deployment. The report of each run of the restore lists it
-  for the operator who ran it, and a platform admin makes it again. A change filed on a
-  namespace the restore lacks is filed on its org, and names the namespace in
-  `namespace_missing`.
-- Its subject names ids: the row's key, the record and its change, and the set members
-  the change added or removed to widen access, never a value. Members are named only where
-  every reader of the event's scope sees them: a bot's or service account's namespaces and
-  roles, a consent's namespaces, a directory group's members and a directory user's
-  subjects. Any other set's members are counted (`2 removed`): a hold's targets, a
-  repository group's members, a source group's members, keys and URIs. It names the change
-  in plain words
-  (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
-  how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how to
-  redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
-  apart from its record) has `checked` false, and both say "not checked: confirm before
-  redoing": the restored store may hold it.
+  for every event filed on the deployment: the report of each run of the restore lists it
+  for the operator who ran it. An event that would name a namespace to the org's admins,
+  who may not read a restricted namespace or a repository members join by approval, is
+  filed on the deployment instead: a change filed on a namespace the restore lacks, which
+  names it in `namespace_missing`, and a sign-in link, which names its account's
+  namespace.
+- Its subject names ids: the row's key without the org and namespace it is filed on, the
+  record and its change, and the set members the change added or removed to widen access,
+  never a value. Members are named only where every reader of the org sees them: a
+  directory group's members, a directory user's subjects and a service account's roles.
+  Any other set's members are counted (`2 removed`): a bot's, service account's or
+  consent's namespaces, a hold's targets, a repository group's members, a source group's
+  members, keys and URIs. It names the change in plain words (`label`), the dashboard
+  control that makes it again (`control`, `—` where none does) and how (`redo`). Audit
+  log → Events prints it as "Not re-applied after a restore", with how to redo it. A change
+  whose restored row cannot be read by its key (a Postgres head keyed apart from its
+  record) has `checked` false, and both say "not checked: confirm before redoing": the
+  restored store may hold it.
 - The widening part of a change that also restricted is `widening part`: a bot whose
   ceiling lost one namespace and gained another has its loss made again and its gain
   listed. A change that releases an earlier restriction of the same row and field names it

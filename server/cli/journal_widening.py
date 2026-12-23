@@ -11,17 +11,22 @@ cleanup and the replay write newer versions of rows, which would read as holding
 widening of the same row. A row written after the change was recorded holds it or a later
 change of the row, when the restored copy could hold that version (`_trusted_until`): a
 version a reconcile could have written, as an earlier run of the same restore did, is not
-taken. Any other row holds the change when it holds the change's values. The outbox is
-never asked: a backup copies its tables one after another, so a restored outbox row says
-nothing about the table the change was made in.
+taken. Any other row holds the change when it holds the change's values. So a rerun lists
+every change the first run listed, and may list one more as superseded: a change the first
+run found held in a row drawn before a later restriction of the same field, once that
+restriction's replay wrote the row. The outbox is never asked: a backup copies its tables
+one after another, so a restored outbox row says nothing about the table the change was
+made in.
 
 A change's event is filed on its namespace, its org (`-` namespace) or the deployment (`-`,
-`-`), as its record was, so `audit.list` shows it to whoever may read that scope; one filed
-on a namespace the restore lacks is filed on its org, naming the namespace. Its request id is
-the restore's id (`restore_id`) and the row's place, so a second run of the same restore
-finds the events the first wrote and writes none again. The subject names ids only: the
-row's key, the record and its change, and the members a set gained where every reader of
-the event's scope sees them (`_NAMED`); any other set's members are counted, never shown.
+`-`), as its record was, so `audit.list` shows it to whoever may read that scope (`filing`).
+One that would name a namespace to an org's admins, who may not read it, is filed on the
+deployment, which the report lists for the operator. Its request id is the restore's id
+(`restore_id`) and the row's place, so a second run of the same restore finds the events
+the first wrote and writes none again. The subject names ids only (`ids`): the row's key
+but the scope the event is filed on, the record and its change, and the members a set
+gained where every reader of the event's scope sees them (`_NAMED`); any other set's
+members are counted, never shown.
 
 It also names the windows in which a change may be in no record: a governed field that
 joined the journal after its table group's replay start (`coverage`).
@@ -47,7 +52,7 @@ from server.cli.journal_replay import (
     replay_start,
     restored_until,
 )
-from server.cli.restore_report import NotReapplied, ScimSummary, Uncovered
+from server.cli.restore_report import IDS_KEPT, NotReapplied, ScimSummary, Uncovered
 from server.core import governance_journal_store as journal_store
 from server.core import governance_replay
 from server.core.backup_groups import group_of
@@ -69,19 +74,17 @@ EVENT: Final = "governance.restore_not_reapplied"
 HEADS_BATCH: Final = 1_000
 # The most characters of a set's members one event names; the rest are counted.
 MEMBERS_SHOWN: Final = 300
-# The sets whose members an event names: principal ids, namespaces and roles every reader
-# of the scope it is filed on already sees. Any other set's members are counted: a hold's
-# targets and a repository group's members are an admin's to read, a source group's members
-# and an account's released aliases are people's addresses, and keys and URIs are values.
+# The sets whose members an event names: the principals and roles every reader of the org
+# it is filed on already sees. Any other set's members are counted. A namespace is among
+# them: an org admin reads the org's events, and may not read a restricted namespace or a
+# repository members join by approval. A hold's targets and a repository group's members
+# are an admin's to read, a source group's members and an account's released aliases are
+# people's addresses, and keys and URIs are values.
 _NAMED: Final = frozenset(
     {
         ("loom.principal_groups", "members"),
         ("loom.scim_users", "subjects"),
         ("loom.service_accounts", "roles"),
-        ("loom.service_accounts", "namespaces"),
-        ("loom.service_accounts", "ns_roles"),
-        ("loom.machine_identities", "ns_roles"),
-        ("loom.delegation_consents", "namespaces"),
     }
 )
 # The most a replay's version of a row runs past its record's commit time: a whole-second
@@ -97,7 +100,7 @@ _WRITTEN_SQL: Final = (
 Heads = dict[tuple[str, tuple[Any, ...]], dict[str, Any]]
 
 
-def selected(record: Opened, points: Sequence[GroupPoint]) -> bool:
+def in_widening_window(record: Opened, points: Sequence[GroupPoint]) -> bool:
     """A widening record a restore may have lost: committed at or after the governance
     tables' replay start, whatever its own table's group."""
     return record.committed_at >= replay_start(points, "governance")
@@ -198,17 +201,20 @@ def held(
 
 def filing(record: Opened, restored: set[tuple[str, str]]) -> tuple[str, str, str]:
     """The (org, namespace) a record's event is filed on, and the namespace it was filed on
-    when the restore lacks it ('' otherwise): an event on a namespace that does not exist
-    would be read by no one."""
+    when the restore lacks it ('' otherwise). An event is filed where its record was, but
+    on the deployment where it would name a namespace to the org's admins, who may not read
+    it: a record of a namespace the restore lacks, whose readers went with it, and an org's
+    record keyed by a namespace (a sign-in link, which a platform admin makes again)."""
     filed_on = record.doc.get("filed_on")
-    org = record.org or "-"
     if filed_on == "deployment":
         return "-", "-", ""
     if filed_on == "org" or not record.namespace:
-        return org, "-", ""
+        if "namespace" in TABLE_KEYS[f"loom.{record.kind}"].names:
+            return "-", "-", ""
+        return record.org or "-", "-", ""
     if (record.org, record.namespace) not in restored:
-        return org, "-", record.namespace
-    return org, record.namespace, ""
+        return "-", "-", record.namespace
+    return record.org, record.namespace, ""
 
 
 def _shown(members: Sequence[str]) -> str:
@@ -220,14 +226,15 @@ def _shown(members: Sequence[str]) -> str:
     return ", ".join(out)
 
 
-def ids(table: str, entry: Mapping[str, Any], namespace: str) -> dict[str, str]:
-    """The ids an event names: the row's key, but its org and the namespace it is filed on,
-    and the members each set gained, counted unless `_NAMED` lists the set."""
-    key = entry.get("key")
+def ids(table: str, entry: Mapping[str, Any], filed: tuple[str, str]) -> dict[str, str]:
+    """The ids an event filed on `filed` (org, namespace) names: the row's key but the org
+    and namespace it is filed on, and the members each set gained, counted unless `_NAMED`
+    lists the set."""
+    key, (org, namespace) = entry.get("key"), filed
     out = {
         str(k): str(v)
         for k, v in (key if isinstance(key, Mapping) else {}).items()
-        if k != "org" and not (k == "namespace" and v == namespace)
+        if not ((k == "org" and v == org) or (k == "namespace" and v == namespace))
     }
     for name, fragment in (entry.get("fields") or {}).items():
         rule = GOVERNED_FIELDS.get((table, name))
@@ -236,7 +243,7 @@ def ids(table: str, entry: Mapping[str, Any], namespace: str) -> dict[str, str]:
         side = widened(rule)
         if listed := [str(m) for m in fragment.get(side) or ()]:
             out[name] = _shown(listed) if (table, name) in _NAMED else f"{len(listed)} {side}"
-    return dict(islice(out.items(), 20))
+    return dict(islice(out.items(), IDS_KEPT))
 
 
 @dataclass(frozen=True)
@@ -317,7 +324,7 @@ async def restored_namespaces(records: Iterable[Opened], *, ch: Any) -> set[tupl
         if r.doc.get("filed_on") == "namespace" and r.namespace:
             wanted[r.org].add(r.namespace)
     found: set[tuple[str, str]] = set()
-    # A decision read: an event filed on a namespace it misses is filed on the org.
+    # A decision read: an event filed on a namespace it misses is filed on the deployment.
     with decision_reads():
         for org, names in wanted.items():
             registered = await namespaces_repo.classifications(org, sorted(names), ch=ch)
@@ -345,7 +352,7 @@ async def report_widening(
     records = [
         r
         for r in sorted(run.widening, key=lambda r: (r.committed_at, r.seq))
-        if family(r.kind) == "field" and selected(r, run.points)
+        if family(r.kind) == "field" and in_widening_window(r, run.points)
     ]
     if not records:
         return 0
@@ -368,9 +375,17 @@ async def report_widening(
             return 1
 
 
-# Each record with a row the restored store lacks, and each such row: its place in the
-# record, the row, and the restrictive records' changes of it.
-_Lacking = list[tuple[Opened, list[tuple[int, Mapping[str, Any], list[_Edit]]]]]
+@dataclass(frozen=True)
+class _Lost:
+    """One row of a widening record the restored store lacks."""
+
+    n: int  # its place in the record
+    entry: Mapping[str, Any]
+    edits: list[_Edit]  # the restrictive records' changes of the row
+
+
+# Each record with a row the restored store lacks, and those rows.
+_Lacking = list[tuple[Opened, list[_Lost]]]
 
 
 def _lacking(
@@ -386,7 +401,7 @@ def _lacking(
             row_edits = _row_edits(edits, table, entry)
             trusted = _trusted_until(at, row_edits, until)
             if not held(table, entry, heads, restored=restored, at=at, until=trusted):
-                rows.append((n, entry, row_edits))
+                rows.append(_Lost(n, entry, row_edits))
         if rows:
             out.append((record, rows))
     return out
@@ -421,21 +436,22 @@ async def _listed(
             part: Literal["whole", "widening part"] = (
                 "widening part" if change_id in parts else "whole"
             )
-            for n, entry, row_edits in rows:
+            for row in rows:
+                entry = row.entry
                 fields = frozenset(entry.get("fields") or ())
                 redo = redo_of(record.kind, entry.get("key") or {})
-                reverses, superseded_by = _related(row_edits, record, change_id, fields)
-                request_id = f"{restore}:{record.record_id}:{n}"
+                reverses, superseded_by = _related(row.edits, record, change_id, fields)
+                request_id = f"{restore}:{record.record_id}:{row.n}"
                 out = NotReapplied(
                     restore_id=restore,
                     record_id=record.record_id,
-                    entry=n,
+                    entry=row.n,
                     seq=record.seq,
                     kind=record.kind,
                     change_id=change_id,
                     committed_at=record.committed_at,
                     fields=sorted(fields),
-                    ids=ids(table, entry, namespace),
+                    ids=ids(table, entry, (org, namespace)),
                     label=redo.label,
                     control=redo.control,
                     redo=redo.how,
@@ -449,7 +465,8 @@ async def _listed(
                     event="already written" if request_id in done else "would write",
                 )
                 if apply and out.event == "would write":
-                    failed += not await _write(out, request_id, ch=ch)
+                    if not await _write(out, request_id, ch=ch):
+                        failed += 1
                 report.widening.append(out)
                 if superseded_by:
                     superseded[record.record_id] = None
@@ -457,7 +474,8 @@ async def _listed(
                     reversals[(record.record_id, reverses)] = None
                 if record.kind in _DIRECTORY:
                     _count_directory(scim, record, entry)
-                print(f"  {record.kind} {record.record_id}#{n}: not re-applied, event {out.event}")
+                where = f"{record.kind} {record.record_id}#{row.n}"
+                print(f"  {where}: not re-applied, event {out.event}")
     finally:
         # What was listed, also when a fault stopped the listing.
         report.widening_by_kind = dict(Counter(w.kind for w in report.widening))
