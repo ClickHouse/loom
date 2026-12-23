@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 
 from server.auth import consent, grant_claims, sharing
+from server.auth.grant_claims import LANDS_WITHIN_S
+from server.auth.oauth import setting_cap
 from server.core import ch, governance_journal, leases
 from server.core.errors import BackendUnavailableError, GrantBusyError, ValidationError
 from server.settings import settings
@@ -289,8 +291,9 @@ async def test_an_opt_out_revokes_first_then_writes_its_row_once(store: Store) -
     token_id, kw = store.log[1][1]
     assert token_id == oid and kw["revoked_by"] == "ada"
     left = kw["expires_at"] - datetime.now(UTC)
-    assert left <= timedelta(seconds=consent.TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds)
-    assert left > timedelta(seconds=consent.TOKEN_TTL_MAX_S - 60)
+    # Past every token issued before the change lands, under any replica's leeway.
+    lasts = consent.TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + LANDS_WITHIN_S
+    assert timedelta(seconds=lasts - 5) < left <= timedelta(seconds=lasts)
     row = store.log[3][1]
     assert (row["kind"], row["person_id"], row["consent_id"], row["group_name"]) == (
         "opt_out",

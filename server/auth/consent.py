@@ -114,6 +114,7 @@ from server.auth import (
 )
 from server.auth.delegation import creator_account_active
 from server.auth.grant_claims import (
+    LANDS_WITHIN_S,
     bot_change,
     consent_change,
     group_consent_change,
@@ -895,11 +896,15 @@ def opt_out_id(org: str, bot: str, person: str) -> str:
 async def _end_group_tokens(org: str, bot: str, person: str, *, now: datetime, reason: str) -> None:
     """Revoke every group-consent token of `bot` issued for `person`, the subject a member's
     token reads as (`_mint`): their `opt_out_id`, a parent of each, outright, until past the
-    end of every token issued before `now`; the change it precedes, an opt-out or a consent
-    that binds audiences, refuses every exchange after it. Each replica refuses the tokens
-    at its revocation list's next refresh. ConsentUnavailable when the revocation cannot be
-    written, so that change writes nothing."""
-    until = now + timedelta(seconds=TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds)
+    end of every token issued before the change it precedes lands (within `LANDS_WITHIN_S`
+    of `now`), under the largest leeway any replica may verify with. That change, an
+    opt-out or a consent that binds audiences, refuses every exchange after it. Each
+    replica refuses the tokens at its revocation list's next refresh. ConsentUnavailable
+    when the revocation cannot be written, so that change writes nothing."""
+    from server.auth.oauth import setting_cap
+
+    lasts = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + LANDS_WITHIN_S
+    until = now + timedelta(seconds=lasts)
     with unavailable("revoke the bot's tokens"):
         await revocation.revoke(
             opt_out_id(org, bot, person), expires_at=until, reason=reason, revoked_by=person
@@ -1859,9 +1864,9 @@ def _required(
     binds as the last one did, and those of the person's own live consent that a group
     consent may not read around (`exchange_for_member`). Without the link the bot asks
     `delegation.consent_link` for one, told so when those audiences made the link too long.
-    The description says the consent is not live whatever the caller, so a person whose
-    own consent binds audiences gets the answer of a person no group consent covers.
-    Counted under `outcome`; '' for a refusal counted already."""
+    The description says the consent is not live whatever the caller, so when the link
+    fits, a person whose own consent binds audiences gets the description a person no
+    group consent covers gets. Counted under `outcome`; '' for a refusal counted already."""
     extra = {"reason": DELEGATION_REQUIRED}
     origin = page_origin(m["org"])
     ask = "ask delegation.consent_link for a link and show it to them alone"
@@ -1998,9 +2003,10 @@ async def exchange_for_member(
     the bot binds audiences gets that `delegation_required` answer too, with a link that
     asks for those audiences, before their groups are read: a group consent's token would
     read wider than they consented to, and the answer says nothing of their membership.
-    So does a member whose group-consent tokens this process's revocation list holds
-    revoked, after a consent of theirs that binds audiences was approved: a token minted
-    then would be refused on every request until that revocation lapses.
+    A member whose group-consent tokens this process's revocation list holds revoked, after
+    a consent of theirs that binds audiences was approved, gets the answer a person no
+    group consent covers gets, once their coverage is read: a token minted then would be
+    refused on every request until that revocation lapses.
     `since` was taken before anything was read; `jkt`, when given, the DPoP key the token
     is bound to."""
     from server.auth import login

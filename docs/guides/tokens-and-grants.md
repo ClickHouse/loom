@@ -1628,11 +1628,11 @@ assertion or reads the person, and answers every person alike. A person whose ow
 consent to the bot names audiences gets the `delegation_required` answer, with a link that
 asks for those audiences: a group consent's token would read wider than they consented to.
 Their approval of such a consent ends the group-consent tokens the bot already holds for
-them within the revocation list's refresh, as an opt-out does, and for 15 minutes after it
-the exchange answers them `delegation_required`, even once that consent is revoked. No
-renewal link is answered for a group consent: its org admin renews it. Until every replica
-runs the release that checks the group on each request, the exchange answers 503
-`temporarily_unavailable` with `Retry-After: 30` before either assertion is spent.
+them within the revocation list's refresh, as an opt-out does, and for about 20 minutes
+after it the exchange answers them `delegation_required`, even once that consent is
+revoked. No renewal link is answered for a group consent: its org admin renews it. Until
+every replica runs the release that checks the group on each request, the exchange answers
+503 `temporarily_unavailable` with `Retry-After: 30` before either assertion is spent.
 
 ### Opting out of a group consent
 

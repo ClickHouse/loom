@@ -1091,9 +1091,10 @@ def test_a_member_whose_group_consent_tokens_are_revoked_gets_the_one_refusal(
     bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the exchange mints a group-consent token the revocation list refuses on
-    every request: for 15 minutes after a person approves a consent that binds audiences,
-    their opt-out id is revoked (`_end_group_reads`), revoking that consent included. The
-    answer is the one a person no group consent covers gets, counted `inactive`."""
+    every request: for some 20 minutes after a person approves a consent that binds
+    audiences, their opt-out id is revoked (`_end_group_reads`), even after they revoke
+    that consent. The answer is the one a person no group consent covers gets, counted
+    `inactive`."""
     revoked = consent.opt_out_id("acme", "helpdesk", "ada")
     monkeypatch.setattr(revocation, "is_revoked", lambda key, **_: key == revoked)
     emails = ("ada@example.com", "bob@example.com")

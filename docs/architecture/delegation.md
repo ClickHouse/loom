@@ -247,18 +247,20 @@ answers the same `delegation_required` as for a person no group consent covers, 
 consent link that asks for those audiences; the consent is the bot's own, so the answer
 says nothing of the person's membership. The approval of such a consent first revokes the
 person's opt-out id, a parent of every group-consent token issued for them, as an opt-out
-does, outright until past the end of every token issued before it: a group-consent token
-the bot already holds for the person is refused at each replica's next revocation list
-refresh, not left to read unbound until it expires. The revocation comes before the
-approval spends its link, so one that cannot be written, or a directory that cannot be
-read for the person's canonical subject, answers a 503 the person retries with the same
-link. Until the revocation lapses, 15 minutes and the token leeway after the approval,
-every group-consent token for the person is refused, and the person-assertion exchange
-answers them `delegation_required` (counted `inactive`) wherever the revocation list
-holds it, even after they revoke that consent or after an approval that failed once the
+does, outright until past the end of every token issued before the consent lands: a
+group-consent token the bot already holds for the person is refused at each replica's
+next revocation list refresh, not left to read unbound until it expires. The revocation
+comes before the approval spends its link, so one that cannot be written, or a directory
+that cannot be read for the person's canonical subject, answers a 503 the person retries
+with the same link. The revocation lapses after the longest token lifetime (15 minutes),
+the largest token leeway and the time a consent change may take to land: about 20
+minutes. Until then every group-consent token for the person is refused, and the
+person-assertion exchange answers them `delegation_required` wherever the revocation list
+holds it, counted `audience_not_permitted` while the consent is live and `inactive` once
+it is not, even after they revoke that consent or after an approval that failed once the
 revocation was written: the revocation errs toward refusing. The bound audience is read
 from the token, not the consent row, so a consent the person approves again with other
-audiences binds the next token; one issued before lives out its few minutes.
+audiences binds the next token; a token of the earlier approval lives out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
