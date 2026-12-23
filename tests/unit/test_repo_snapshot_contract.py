@@ -272,6 +272,9 @@ async def test_memory_for_file_answers_without_links_while_the_registry_is_unrea
     monkeypatch.setattr(repos, "_registry_loaded", False)
     call = SimpleNamespace(org="o", extra_namespaces=["code-x"], tags=["repo:o/x"])
     assert await for_file._linked(call, "src/a.py", ["n"]) is None
+    # one that names no repository: whether its namespace is a repository's is not known yet
+    unnamed = SimpleNamespace(org="o", namespace="n", extra_namespaces=[], tags=[])
+    assert await for_file._linked(unnamed, "src/a.py", ["n"]) is None
 
 
 @pytest.mark.asyncio

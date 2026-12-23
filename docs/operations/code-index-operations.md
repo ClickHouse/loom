@@ -912,6 +912,46 @@ fails with one of node's or V8's out-of-memory messages, the harness ends its ou
 that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and inside the
 sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
 
+**Python deltas.** The harness narrows a Python delta to its window. It writes a temporary
+window config, `scip-pyrightconfig.json`, which scip-python reads before
+`pyrightconfig.json`: the checkout's `pyrightconfig.json` with `include` set to the window's
+changed `.py` files. The window config is removed when the pass ends, and a pass removes one
+a killed pass left behind before it indexes. scip-python indexes the changed files and the
+files they import, directly or through other files, so a pass's memory and time follow that
+import closure rather than the size of the tree, and a window with a file whose imports
+reach most of the tree costs about as much as a whole-tree pass. The window config keeps the
+checkout's `exclude` as it is, so pyright applies it, or its defaults when it names none, as
+in a whole-tree pass. With no `exclude` entry pyright reads (a relative path in a list),
+pyright also leaves out each virtual environment directory it walks into, but not a file
+`include` names inside one, so the window config leaves out the changed files inside one. So
+a window leaves out what a whole-tree pass leaves out, and a changed file under `exclude` is
+indexed only when a window file imports it. One that only unchanged files import gets no
+document, so the delta lists it as deleted and retires its compiler rows, which a
+whole-tree pass would replace: `code.callers` and `code.callees` serve no compiler edges of
+it until a window that changes it again, and in which a window file imports it, directly or
+through other files, indexes it again, or until a first run does.
+
+A first run indexes the whole tree, with a whole-tree pass's memory and time. Where that may
+not fit `LOOM_CODE_SCIP_PY_HEAP_MB`, raise the heap first, and inside the sandbox
+`LOOM_CODE_SANDBOX_MEMORY_MB` with it: a run that does not fit fails on every pass and
+leaves the watermark unset, so no delta runs again. Then delete the entry's watermark, and
+the next pass starts the first run:
+
+```sql
+DELETE FROM loom.code_index_state
+WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
+```
+
+Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
+C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
+tier has run after the change, though its compiler rows are still the old ones.
+
+A delta indexes the whole tree too when the checkout has its own `scip-pyrightconfig.json`,
+when its `pyrightconfig.json` names an `include`, or when the harness cannot read that file
+as one plain JSON object of the checkout, as with a link to a shared config; the pass's
+output names which. A list of changed files cannot stand in for what such a config selects.
+
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
 before the pass's deadline. The first entry of a pass always runs. When a later one's last
@@ -1311,11 +1351,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
   found only through a relative PATH entry.
 - **A Python window retires the files the index leaves out.** A window that changes a
-  `.py` or `.pyi` file indexes the whole tree, and the delta carries the window's changed
-  files: one the index holds no document for, such as one the project's config excludes,
-  is listed as deleted, so its rows are retired before the watermark moves. A window that
-  changes the root `scip-pyrightconfig.json` or `pyrightconfig.json`, which say which files
-  the index holds, converts the whole index and lists as deleted each tracked Python file
+  `.py` or `.pyi` file indexes those files and the files they import (above), and the delta
+  carries the window's changed files: one the index holds no document for, such as one the
+  project's config excludes, is listed as deleted, so its rows are retired before the
+  watermark moves. A window that changes the root `scip-pyrightconfig.json` or
+  `pyrightconfig.json`, which say which files the index holds, indexes the whole tree with
+  no window config, converts the whole index and lists as deleted each tracked Python file
   the index lacks, and so does every window while one of the two is a link, at the
   window's base or its head, since its target can change anywhere. scip-python reads the
   first of the two that exists, and the harness writes a `pyrightconfig.json` when the
@@ -3244,7 +3285,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 713). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 718). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3545,7 +3586,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 713). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 718). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the

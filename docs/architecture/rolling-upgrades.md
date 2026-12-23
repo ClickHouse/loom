@@ -16077,18 +16077,23 @@ in ClickHouse as before.
      receipts and spans of an MCP call. N keeps the declared `hook_event`,
      `recall_trigger` and `recall_cause` in the `args` of the ledger row; N-1 leaves them
      out. N's erasure of a user or a speaker writes `<erased>` over `recall_cause`. N-1's
-     leaves it, and no later erasure finds the row, which then names no person. So a
-     client sends `X-Loom-Recall-Cause` only once every replica runs N; the plugins do
-     not send it. Each build writes its own rows and none is rewritten. So while both
-     serve, the usage pages show a part of a session's calls under it, and a history rule
-     keyed on session misses the calls the other build filed: a `count_within` counts
-     low, and a `require` of an earlier call can refuse a call whose earlier one the
-     other build served, until every replica runs N and the leaf's window has passed. A
-     `breadth_within` leaf reads what it read on N-1, except that N also reads the marked
-     calls filed under the conversation. N-1 reads the rows N wrote as rows of a session
-     those calls named, so a rollback needs no step where no client sent a cause. Where
-     one did, remove `recall_cause` from the `args` of `loom.agent_events` and
-     `loom.agent_events_private` before N-1 runs an erasure.
+     leaves it, and no later erasure finds the row, which then names no person. The
+     plugins send the end of a file's path in the checkout as the cause, whatever build
+     answers. So hold the erasure of a user or a speaker until every replica runs N, or
+     clear afterwards the causes that N-1's erasure left: in `loom.agent_events` and
+     `loom.agent_events_private`, on the rows where `user_id`, `subject` or `audience`
+     is `<erased>` and `args['recall_cause']` is neither empty nor `<erased>`, write
+     `<erased>` over `args['recall_cause']`. Each build writes its own rows and none is
+     rewritten. So while both serve, the usage pages show a part of a session's calls
+     under it, and a history rule keyed on session misses the calls the other build
+     filed: a `count_within` counts low, and a `require` of an earlier call can refuse a
+     call whose earlier one the other build served, until every replica runs N and the
+     leaf's window has passed. A `breadth_within` leaf reads what it read on N-1, except
+     that N also reads the marked calls filed under the conversation. N-1 reads the rows
+     N wrote as rows of a session those calls named. A rollback needs a step wherever a
+     plugin, or another client that sends a cause, called N: N-1's erasure leaves the
+     cause on N's rows too, so clear it on the same rows of both tables after each
+     erasure of a user or a speaker N-1 runs.
      `tests/unit/test_transport_ledger_identity.py`, `tests/unit/test_policy_gate.py`,
      `tests/unit/test_policy_row_namespace.py` and
      `tests/unit/test_ledger_row_admitted_tenant.py` check N's side; the mixed-version
@@ -16219,10 +16224,10 @@ in ClickHouse as before.
      repository at a time, so a range is read by one build. N settles an `unresolved`
      link of N-1 at its next recheck within 30 days or when its file changes, and N-1
      leaves a `missing` one as it is. A link already `changed` keeps the commit it names
-     under either. `since_walks` and `since_capped` are two more numbers in the pass
-     outcome, which every build serves as stored. No gate holds the rollout.
-     `tests/unit/test_anchor_since.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     under either, but for one whose mark was cleared (rule 714). `since_walks` and
+     `since_capped` are two more numbers in the pass outcome, which every build serves as
+     stored. No gate holds the rollout. `tests/unit/test_anchor_since.py` checks N's side;
+     the mixed-version gate does not check this rule.
 
 707. **Embedding, distillation and extraction spend books to its namespace, session and
      run** (no migration, no wire change): N writes a `kind = 'worker'` row for what each
@@ -16374,7 +16379,145 @@ in ClickHouse as before.
      `tests/unit/test_usage_fold_worker.py` and `tests/integration/test_rank_by_use.py`
      check N's side; the mixed-version gate does not check this rule.
 
-712. **A Go module the tier moved past without building** (no migration): N's
+712. **The ledger's digest of a call leaves out a value its op holds only as a keyed
+     hash** (no migration, no statement; the stored form is `args['_sha256']` of a
+     `loom.agent_events` row): N builds the `args` map of a call and its digest without
+     every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
+     the `cases` of `knowledge.suites.publish`, the `case` of
+     `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
+     `knowledge.source.update`) and without every argument such an op does not declare
+     (`event_args.read_args`); the row of a `policy.check` call reads the call it judges
+     the same way. N-1 digests them, so its digest of a call that sends such a field, or
+     an argument such an op does not declare, is another value; for every other call both
+     builds store the same digest. A `grants.resolve` call that sends no other argument
+     has no `_sha256` on N. Each build writes its own rows and no build rewrites one, so a
+     row N-1 wrote keeps its digest, which a reader can test a guessed value against, for
+     as long as the ledger keeps the row: the days of its namespace's `retention_days`,
+     else of its org's default (`org.set_retention`), else of
+     `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
+     compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
+     the gate and in `policy.check`. On N two calls that differ only in such a field are
+     one call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
+     (`skipped: args reference unresolved`), as for any call whose map keeps no argument.
+     For a call that sends such a field, such a leaf matches only the rows of the build
+     that judges the call, until every replica runs N and the leaf's window has passed.
+     Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
+     digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
+     after `since_seq` and answers `truncated` when the task has more. N-1 does not know
+     either field: it answers a task's first events again and names `since_seq` in
+     `ignored_args`, and its handler sends no `truncated`, which a client reads as no
+     more (a cut reply sets it, with a `cut.next` that replays the call by
+     `reply_offset`). `APPLIED_FIELDS` names `since_seq`, so the SDKs raise
+     `NotAppliedError` on such a page, and `loom tasks show --history`, which reads every
+     page, then prints the not-applied line and nothing else. A first page sends no
+     `since_seq`, so N-1 serves it as before: the command prints the task's first 1000
+     events from N-1. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_sdk_not_applied.py` and `tests/unit/test_cli_tasks.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+714. **A "still true" clears the marks made up to it** (no migration; the columns are rule
+     705's): N's `memory.verify` sets a memory's `confirmed_at`, and N's reads take a mark of
+     changed code, a merged or closed item's and a changed upstream memory's as cleared when
+     it was made no later than that, or than an attestation of the current text. While both
+     builds serve:
+     - N-1 shows every code mark. It clears the other two by `verified_at` alone, so one
+       that an agent's call to N cleared and left a person's attestation in place
+       (`attestation_kept`) still shows there.
+     - A `memory.verify` that N-1 serves sets no `confirmed_at`, and N clears by its
+       `verified_at`. An agent's call that N-1 serves replaces a person's attestation. A
+       revoke that N-1 serves, or a review there that leaves nobody standing behind a
+       decision, keeps `confirmed_at`, so N shows no mark made before it until the
+       memory's text or code changes, or N serves a verify and then a revoke of it.
+     - A link that N-1 rewrites has no mark time, which N reads as the link's last check:
+       its mark shows again, naming the first commit, until the next "still true".
+
+     A rollback needs no step: N-1 shows the marks again. `namespace.validate` numbers the
+     changed rules `code_links_stale` 2 and `event_stale` 3.
+     `tests/unit/test_code_change_standing.py`, `tests/unit/test_memory_verify.py` and
+     `tests/integration/test_still_true_clears_code_marks.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+715. **A Python delta's window config is removed before a rollback** (no migration; no
+     wire change): for a delta with a base, N's `run_python_delta.sh` writes a
+     `scip-pyrightconfig.json` into the checkout it indexes, with the first line
+     `// written by run_python_delta.sh for one window and removed when the pass ends`,
+     and removes it when the pass ends and before each pass. A pass its timeout kills
+     leaves the file. N-1 removes no such file, and its `scip-python index .` reads it
+     before `pyrightconfig.json`, so its next pass indexes only that window's changed
+     files and the files they import: a delta keeps stale rows for its own changed files
+     outside them, and a first run retires every compiler document the narrowed index
+     does not emit. Before a rollback, stop the last process of N and delete each
+     `scip-pyrightconfig.json` with that first line from the Python tier checkouts
+     (`scip_checkout_dir` when the entry's `scip_producer` is `python`, else
+     `<scip_checkout_dir>.python`) and from any checkout the harness was run on by hand;
+     one with another first line is the checkout's own
+     ([rollback](../operations/upgrades.md#rollback)).
+     `tests/unit/test_run_python_delta_window.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
+716. **A withdrawal by `memory.delete_version`** (`368_delete_check_refuse_value.sql`;
+     `WITHDRAWAL_MIGRATION`). The migration adds `refuse_value UInt8 DEFAULT 1` to
+     `loom.delete_version_checks`, the choice of a check's delete: 1 refuses the text it
+     removes, 0 is a withdrawal (`withdraw_version`), which records no refusal. N writes
+     the column on every row; a row N-1 writes names its own columns and reads 1, and
+     under the Postgres authority the check's job holds the choice in its payload, which
+     N-1 carries unread. N-1 names its columns in every read of the table and writes the
+     tombstone a check's recovery owes as a refusing delete's, and nothing lifts a
+     recorded refusal, so N-1 must never recover a withdrawal's check: N answers a call
+     carrying `withdraw_version` 503 `OVERLOADED` `rollout_incomplete`, with a
+     `retry_after_s` of 30, until `machines.fleet_at` says every live process runs the
+     migration, and serves a plain delete with no gate. N-1 does not declare the field
+     and answers the call with a 422 `UNKNOWN_ARGUMENT`, the key being a close match of
+     `version`, and writes nothing; it would serve any other name as a refusing delete
+     with the key in `ignored_args`. N reads a check without the choice, a row or a job
+     N-1 recorded, as a refusing delete's.
+
+     Under the Postgres authority a job is found and closed by its dedup key
+     (`pg_delete_checks.dedup_key`). A refusing delete's key is the one N-1 computes, so
+     either build finds and closes the job the other enqueued. A withdrawal's key holds
+     its choice as well, so a delete never closes or runs a withdrawal's job, nor a
+     withdrawal a delete's. N-1 computes the key without a choice for every check. Rolled
+     back, its retry of a delete finds no withdrawal's job and answers `found=false`, its
+     worker still claims that job by its kind and finishes it as below, and its close
+     after that run leaves a second ready job of the same withdrawal to a run of its own.
+     N looks up the row of `loom.delete_version_checks` by its choice too.
+
+     A withdrawal's tombstone carries a marker of its own in `source_trace`,
+     `memory.withdraw_version:<v>`, where a delete's carries `memory.delete_version:<v>`,
+     and N's check counts only its own choice's tombstone as its delete's
+     (`handlers._after_checked`). N-1 knows the delete's marker alone. Rolled back, it
+     reads a withdrawal's tombstone as a delete's tombstone that names no version, which
+     is another remover's to it, and four things follow. A delete N-1 runs never takes
+     that tombstone for its own. Its write fence moves a write above the tombstone before
+     the insert, as above any delete's, but does not write again one that landed under
+     it after the fence read, which it does only above a marker it parses; only a write in
+     flight on N-1 while N takes a withdrawal of its key can meet that, inside the 30
+     seconds N keeps its fleet answer after N-1's first process starts, and N's own check
+     puts back a write it finds. N-1 finishes a withdrawal's check that is still owed as
+     one whose key another remover took: with the tombstone in, it closes the check,
+     writes a copy of the tombstone above it under the delete's marker, records no
+     refusal and retires nothing the version derived, so the row's search document and
+     chunks stay until the key is written or restored; with the tombstone missing, it
+     writes it as a refusing delete's, so the text of that version is refused. So before
+     a rollback the owed checks are left to run, which the worker does within its grace
+     plus one pass ([rollback](../operations/upgrades.md#rollback)). And N-1 neither drops
+     the marker from a later version nor refuses it from a caller: a row it restores from
+     a withdrawal's tombstone keeps the trace until N writes the row's next version. A
+     withdrawal whose check has run keeps its meaning through a rollback: no refusal is
+     recorded on either build.
+     `tests/unit/test_delete_version_sql.py` checks the gate, the tombstone's insert and
+     a write in flight above a withdrawal's tombstone,
+     `tests/unit/test_delete_version_consent_races.py` the choice a recovery reads, the
+     other choice's tombstone and the field's name against `closest_field`, and
+     `tests/unit/test_delete_version_jobs.py` the row, the job, a refusing delete's key
+     against the value N-1 computes and the constant against the file. The mixed-version
+     gate checks both refusals and the withdrawal once N-1 has stopped
+     (`delete_version_withdrawal_across`).
+
+717. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -16382,7 +16525,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 713), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 718), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -16411,7 +16554,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 713) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 718) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -16450,7 +16593,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 713), which the move can
+     a mark that stands there other than a revision mark (rule 718), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its
      read: a module it does not name stays owed from that entry's base past its move
@@ -16528,14 +16671,15 @@ in ClickHouse as before.
      TypeScript harness's deletions, and `tests/unit/test_scip_harness_windows.py` the Python
      harness's. N's Python harness lists as deleted each file a window changed that the
      index holds no document for, and after a change to the root `scip-pyrightconfig.json`
-     or `pyrightconfig.json`, or in any window while one of them is a link, it converts
-     the whole index and lists so each tracked Python file the index lacks; N-1 lists
+     or `pyrightconfig.json`, or in any window while one of them is a link, it indexes
+     the whole tree, writing no window config (rule 715), converts the whole index and
+     lists so each tracked Python file the index lacks; N-1 lists
      neither, and for a window that changes only that config writes no delta (worker) or
      an empty one (upload), so those rows read as current on both builds, as they do on
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-713. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+718. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -16550,7 +16694,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     712), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     717), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
@@ -16874,6 +17018,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops, this build stores its writer's kind and the class, and the base
   build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
   skipped where the base build has the migration);
+- while a base build that does not read a delete check's choice serves, a
+  `memory.delete_version` with `withdraw_version` is refused by the base build with a
+  422 `UNKNOWN_ARGUMENT` and by this build with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry, and the row stays live at its version; once the base build has
+  stopped, this build withdraws the version and serves a `memory.set` of the same text
+  (`delete_version_withdrawal_across`, rule 716; skipped where the base build has the
+  migration);
 - a bot quota this build stores (`daily_requests: 1`) refuses the bot's second call on
   this build with a 429 `bot_daily_requests`, and a base build that does not read the
   override kind serves every call of the bot (`bot_quota_across`, rule 631; skipped where

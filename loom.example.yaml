@@ -7597,6 +7597,13 @@ settings:
   # the longest backup retention. Read at startup. [restart]
   # governance_journal_object_lock_days: 400
 
+  # --- native backups ---
+
+  # Where `loom backup run` writes: `s3:<named collection>` (the deployment's own
+  # bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup.
+  # [restart]
+  # backup_destination: ""
+
   # --- retention ---
   # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
   # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
@@ -7692,10 +7699,6 @@ settings:
   # Lengthened namespaces of one org a table's hold list carries at once; a lengthening
   # past it answers 503 with a Retry-After until the next hold restamp. [live]
   # retention_hold_pairs_per_org: 500
-
-  # Seconds a lightweight update's patch part may stay unfolded before the restamp
-  # worker recalculates its partition, which folds it into the parts. [live]
-  # retention_patch_fold_age_s: 604800
 
   # --- storage tiering ---
   # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by

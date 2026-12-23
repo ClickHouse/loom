@@ -55,12 +55,12 @@ from server.code.app.symbol.dispatch import (
     _widen_dispatch,
 )
 from server.code.app.symbol.edges import _pr_overlay, _walk_edges
+from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.domain.index.epistemic import Envelope
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN, UNMOVED_APPLY
-from server.core.errors import NotFoundError
 from server.settings import settings
 
 
@@ -151,7 +151,7 @@ async def _hop(
 
     seeds, overlay = await graph_seeds(repo, org, ns, input, direction=direction)
     if not seeds:
-        raise NotFoundError(_not_found(input, overlay))
+        raise _not_found(org, ns, input, overlay)
     if distinct := ambiguous_seeds(seeds):
         return _ambiguous_refusal(input, route, distinct, _trace)
     side.start(repo, org, ns, seeds)
@@ -524,17 +524,17 @@ async def _floor_reads(
     return declined, scip_paths, dispatch_missing, stale_paths | marked | expanded_stale
 
 
-def _not_found(input: CodeCallersInput, overlay: Any) -> str:
+def _not_found(org: str, ns: str, input: CodeCallersInput, overlay: Any) -> SymbolNotFoundError:
     """The 404 of a seed neither the index nor the PR's overlay holds; on a host
     without the mirror the caller sent no post-image to, says that is why."""
-    msg = f"symbol not found: {input.name or input.symbol_id}"
+    detail = ""
     reason = str(getattr(overlay, "reason", "") or "")
     if reason.startswith((NO_GIT_MIRROR, "no_git_history")):
-        msg += (
+        detail = (
             f" (not in the index, and PR {input.pr_number} was not read: {reason};"
             " send the PR's pr_files and pr_diff)"
         )
-    return msg
+    return SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id, detail=detail)
 
 
 async def graph_seeds(

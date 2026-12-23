@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 310 tables + 8 views + 29 materialized views.
+-- Counts: 311 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (310)
+-- Tables (311)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -501,6 +501,24 @@ CREATE TABLE IF NOT EXISTS loom.authority_copy
 ENGINE = MergeTree
 ORDER BY tuple()
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.backup_points
+CREATE TABLE IF NOT EXISTS loom.backup_points
+(
+    `table_group` LowCardinality(String),
+    `point` DateTime64(3),
+    `started_at` DateTime64(3),
+    `finished_at` DateTime64(3),
+    `status` Enum8('completed' = 1, 'failed' = 2, 'running' = 3),
+    `base_point` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `destination_digest` String DEFAULT '',
+    `probe_differing` UInt64 DEFAULT 0,
+    `actor` String DEFAULT '',
+    `detail` String DEFAULT '' CODEC(ZSTD(3))
+)
+ENGINE = MergeTree
+ORDER BY (table_group, point)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.blacklist
 CREATE TABLE IF NOT EXISTS loom.blacklist
@@ -2390,7 +2408,8 @@ CREATE TABLE IF NOT EXISTS loom.delete_version_checks
     `done` UInt8 DEFAULT 0,
     `created_at` DateTime DEFAULT now(),
     `updated_at` DateTime64(3) DEFAULT now64(3),
-    `checked_state_sha256` String DEFAULT ''
+    `checked_state_sha256` String DEFAULT '',
+    `refuse_value` UInt8 DEFAULT 1
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key, tombstone)

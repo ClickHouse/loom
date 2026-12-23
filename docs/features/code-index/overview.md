@@ -605,6 +605,9 @@ generated from the same schemas.
   it decides apart from the confidence (`abstain_code` says why). The band does not
   say which result is right: verify the results at any band
   ([how it is computed](../../architecture/code-index-architecture.md#query-patterns)).
+  Over MCP a `high` search whose places are mostly in at most three directories names
+  them in `search_note`
+  ([search replies over MCP](./operations.md#search-replies-over-mcp)).
 - **Coverage is a floor.** `coverage_floor: true` means the index holds every chunk the
   chunker admitted, not every byte. Files over `LOOM_CODE_INGEST_MAX_FILE_BYTES`,
   vendored and generated trees, and excluded paths are absent. An empty grep does not

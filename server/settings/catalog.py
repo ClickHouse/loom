@@ -8304,6 +8304,11 @@ class StorageSettings(BaseModel):
     # the longest backup retention. Read at startup.
     governance_journal_object_lock_days: int = Field(default=400, ge=1, le=36_500)
 
+    # ---- native backups ----
+    # Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket)
+    # or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup.
+    backup_destination: str = ""
+
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
     # rows older than that many days, at the first TTL merge of their partition after
@@ -8378,9 +8383,6 @@ class StorageSettings(BaseModel):
     # Lengthened namespaces of one org a table's hold list carries at once; a
     # lengthening past it answers 503 with a Retry-After until the next hold restamp.
     retention_hold_pairs_per_org: Annotated[int, LIVE] = Field(default=500, ge=1, le=2_000)
-    # Seconds a lightweight update's patch part may stay unfolded before the restamp
-    # worker recalculates its partition, which folds it into the parts.
-    retention_patch_fold_age_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's
@@ -8642,6 +8644,17 @@ class StorageSettings(BaseModel):
                 "LOOM_DOCUMENT_S3_PREFIX must be non-empty, with no leading or trailing '/'"
             )
         return self
+
+    @field_validator("backup_destination")
+    @classmethod
+    def _check_backup_destination(cls, v: str) -> str:
+        from server.core.backup_groups import DESTINATION_RE
+
+        if v and not DESTINATION_RE.fullmatch(v):
+            raise ValueError(
+                "LOOM_BACKUP_DESTINATION must be s3:<named collection> or disk:<backup disk>"
+            )
+        return v
 
     @model_validator(mode="after")
     def _check_governance_journal_store(self) -> StorageSettings:
@@ -10857,8 +10870,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # check, its review records, the record insert and the attestation write. 200 repeats
     # by one person against a local server, after 20 warm-up calls, measured p99 309 ms,
     # where 100 verifies of a semantic row on the same server measured p99 231 ms: the
-    # decision's share is about a third over the base budget's work.
-    "memory.verify": {"decision": 180},
+    # decision's share is about a third over the base budget's work. "code_links": the
+    # memory names an indexed repository, so its code links were read before the write, for
+    # `marks_cleared`: memory.bulk_get's wait on top of "decision". Not measured.
+    "memory.verify": {"decision": 180, "code_links": 430},
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},

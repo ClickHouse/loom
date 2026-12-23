@@ -69688,6 +69688,353 @@
       }
      ]
     },
+    "backup": {
+     "prog": "loom backup",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "backup_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "backup_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "COMMAND",
+       "subcommands": {
+        "prepare": {
+         "prog": "loom backup prepare",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.backup:_cmd_prepare"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "groups"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--group"
+           ],
+           "dest": "groups",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "governance",
+            "memory",
+            "content"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "governance, memory or content; repeat it for more than one",
+           "metavar": null
+          }
+         ]
+        },
+        "run": {
+         "prog": "loom backup run",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.backup:_cmd_run"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "groups",
+            "full",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--group"
+           ],
+           "dest": "groups",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "governance",
+            "memory",
+            "content"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "governance, memory or content; repeat it for more than one",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--full"
+           ],
+           "dest": "full",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "take a full backup, with no base",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print one JSON object per group: group, point, status, path, seconds",
+           "metavar": null
+          }
+         ]
+        },
+        "restore": {
+         "prog": "loom backup restore",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.backup:_cmd_restore"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "sources",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "sources",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "a group and the path loom backup run printed for it; once per group",
+           "metavar": "GROUP=PATH"
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "migrate the fresh database, restore the groups' tables into it and migrate it to this build (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "prepare": "loom backup prepare",
+        "run": "loom backup run",
+        "restore": "loom backup restore"
+       },
+       "choices_help": [
+        {
+         "dest": "prepare",
+         "help": "Check backup_destination, fold the lightweight-update patch parts of each group's tables and probe that none is left unfolded, then print the backup schedule. Writes nothing but the folds.",
+         "metavar": "prepare"
+        },
+        {
+         "dest": "run",
+         "help": "Back up each named group, in the order given: fold and probe its patch parts, take a BACKUP incremental on its last full one (a full every 7 days, or with --full) and record its point. Prints the path loom backup restore takes.",
+         "metavar": "run"
+        },
+        {
+         "dest": "restore",
+         "help": "With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the next step, then apply this build's later migrations. Dry run by default.",
+         "metavar": "restore"
+        }
+       ]
+      }
+     ]
+    },
     "authority": {
      "prog": "loom authority",
      "usage": null,
@@ -76323,6 +76670,7 @@
     "reconcile": "loom reconcile",
     "restore-cleanup": "loom restore-cleanup",
     "governance-journal": "loom governance-journal",
+    "backup": "loom backup",
     "authority": "loom authority",
     "org-usage": "loom org-usage",
     "router": "loom router",
@@ -76828,6 +77176,11 @@
      "dest": "governance-journal",
      "help": "Read the governance journal: the signed, append-only record of every governance change, on the document bucket or in Postgres.",
      "metavar": "governance-journal"
+    },
+    {
+     "dest": "backup",
+     "help": "Take native ClickHouse backups of Loom's table groups to backup_destination, record each one in loom.backup_points, and restore them into a fresh database.",
+     "metavar": "backup"
     },
     {
      "dest": "authority",

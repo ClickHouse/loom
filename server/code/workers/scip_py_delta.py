@@ -1,20 +1,19 @@
 """Python compiler-tier deltas per merge.
 
-The parser tier binds a Python call through its imports, receivers, chains
-and heritage and still misses the calls only
-inference types — attributes set on a base in another file, unannotated
-parameters, metaclass-built APIs — the compiler tier's ground. Without this
-worker an operator runs `scripts/scip_harness/run_python_delta.sh` against
-the server with a writer token by hand. For a repository entry whose
-`scip_producer` is "python" (explicit, or inferred from its manifests) this
-worker compares `git_head` with `scip_commit_py` and,
-when the head has moved, runs scip-python and converts the index to a delta
-bounded to the Python files the window touched, or the whole index when the
-window changed the root config scip-python reads (a first run indexes the
-whole tree), in DELTA_OUT mode, then applies it in process — the TypeScript
-worker's shape without an install step: scip-python reads
-the repository's own modules from the tree and third-party packages from an
-environment file the operator may leave empty.
+The parser tier binds a Python call through its imports, receivers, chains and heritage
+and still misses the calls only inference types — attributes set on a base in another
+file, unannotated parameters, metaclass-built APIs — the compiler tier's ground. Without
+this worker an operator runs `scripts/scip_harness/run_python_delta.sh` against the
+server with a writer token by hand. For a repository entry whose `scip_producer` is
+"python" (explicit, or inferred from its manifests) this worker compares `git_head` with
+`scip_commit_py` and, when the head has moved, runs scip-python over the Python files
+the window touched and the files they import, directly or through other files, and
+converts the index to a delta of the touched files in DELTA_OUT mode; a first run, and a
+window that changed the root config scip-python reads, index the whole tree, and the
+latter's delta carries the whole index. It then applies the delta in process — the
+TypeScript worker's shape without an install step: scip-python reads the repository's
+own modules from the tree and third-party packages from an environment file the operator
+may leave empty.
 """
 
 from __future__ import annotations

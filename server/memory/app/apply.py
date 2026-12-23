@@ -455,8 +455,13 @@ async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> Appl
             MemoryDeleteInput(**ident, memory_key=row.memory_key), expected_version=row.version
         )
     else:
+        # Not a withdrawal: this delete refuses the text it removes, as the Postgres arm's.
+        # Passed by name for the type check, which reads `**ident`'s strings as every
+        # keyword the call leaves out.
         out = await handle_memory_delete_version(
-            MemoryDeleteVersionInput(**ident, memory_key=row.memory_key, version=row.version)
+            MemoryDeleteVersionInput(
+                **ident, memory_key=row.memory_key, version=row.version, withdraw_version=False
+            )
         )
         if out.reason == "version_changed":
             return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)

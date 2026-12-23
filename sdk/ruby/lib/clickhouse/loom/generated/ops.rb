@@ -349,7 +349,7 @@ module ClickHouse
         "memory.definitions.disputes" => OpSpec.new("memory.definitions.disputes", "memory", "definitions_disputes", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace term include_per_item].freeze, %w[org namespace].freeze),
         "memory.definitions.list" => OpSpec.new("memory.definitions.list", "memory", "definitions_list", true, false, "admin", "experimental", %w[audience org namespace known_as_of include_per_item].freeze, %w[org namespace].freeze),
         "memory.delete" => OpSpec.new("memory.delete", "memory", "delete", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
-        "memory.delete_version" => OpSpec.new("memory.delete_version", "memory", "delete_version", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key version].freeze, %w[org namespace agent memory_key version].freeze),
+        "memory.delete_version" => OpSpec.new("memory.delete_version", "memory", "delete_version", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key version withdraw_version].freeze, %w[org namespace agent memory_key version].freeze),
         "memory.demonstrate" => OpSpec.new("memory.demonstrate", "memory", "demonstrate", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent query k example_tag label_prefix namespace_scope min_margin max_block_chars page include_per_item].freeze, %w[org namespace query].freeze),
         "memory.demote" => OpSpec.new("memory.demote", "memory", "demote", true, false, "admin", "experimental", %w[org namespace memory_key rationale].freeze, %w[org namespace memory_key].freeze),
         "memory.digests" => OpSpec.new("memory.digests", "memory", "digests", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id limit include_per_item].freeze, %w[org namespace agent].freeze),
@@ -559,7 +559,7 @@ module ClickHouse
         "task.fail" => OpSpec.new("task.fail", "task", "fail", false, false, "writer", "experimental", %w[audience org namespace agent task_id fence reason outcome include_per_item].freeze, %w[org namespace task_id fence reason].freeze),
         "task.get" => OpSpec.new("task.get", "task", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent task_id include_per_item].freeze, %w[org namespace task_id].freeze),
         "task.heartbeat" => OpSpec.new("task.heartbeat", "task", "heartbeat", true, false, "writer", "experimental", %w[audience org namespace agent task_id fence lease_seconds include_per_item].freeze, %w[org namespace task_id fence].freeze),
-        "task.history" => OpSpec.new("task.history", "task", "history", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent task_id limit include_per_item].freeze, %w[org namespace task_id].freeze),
+        "task.history" => OpSpec.new("task.history", "task", "history", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent task_id since_seq limit include_per_item].freeze, %w[org namespace task_id].freeze),
         "task.list" => OpSpec.new("task.list", "task", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent inbox posted_by_me posted_by statuses kinds owner limit fields newest_first for_me include_per_item].freeze, %w[org namespace].freeze),
         "task.progress" => OpSpec.new("task.progress", "task", "progress", false, false, "writer", "experimental", %w[audience org namespace agent task_id fence note include_per_item].freeze, %w[org namespace task_id fence note].freeze),
         "task.pull" => OpSpec.new("task.pull", "task", "pull", false, false, "writer", "experimental", %w[audience org namespace agent inbox kinds limit wait_seconds lease_seconds status include_per_item].freeze, %w[org namespace inbox].freeze),
@@ -692,6 +692,7 @@ module ClickHouse
         "session.brief_list" => { "branch" => "", "key_prefixes" => "", "repo" => "", "saved_within_days" => "", "state" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "skill.decide" => { "dry_run" => "dry_run", "audience" => "audience" }.freeze,
         "task.counts" => { "question_namespaces" => "", "reply_offset" => "" }.freeze,
+        "task.history" => { "since_seq" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "task.list" => { "for_me" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "agents.connected" => { "reply_offset" => "" }.freeze,
         "assistant.ask" => { "audience" => "audience" }.freeze,
@@ -958,7 +959,6 @@ module ClickHouse
         "task.fail" => { "audience" => "audience" }.freeze,
         "task.get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "task.heartbeat" => { "audience" => "audience" }.freeze,
-        "task.history" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "task.progress" => { "audience" => "audience" }.freeze,
         "task.pull" => { "audience" => "audience" }.freeze,
         "task.reassign" => { "audience" => "audience" }.freeze,
@@ -3682,7 +3682,7 @@ module ClickHouse
         end
 
         # `memory.restore` (writer, Idempotency-Key).
-        # Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+        # Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
         # Required: org, namespace, agent, memory_key.
         def restore(body = nil, request_options: nil, **fields)
           call_op("memory.restore", body, fields, request_options)
