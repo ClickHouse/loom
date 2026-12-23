@@ -13375,9 +13375,11 @@ def built_from(control_plane_url: str, mint_test_token) -> _BuiltFrom:
     source = {"source_uri": s.secret_uri, "title": s.secret_title}
     outside = {**source, "labels": []}  # the bot's content from outside Loom
     s.ok(both, "knowledge.upsert", {**outside, "content": "Bands rise 3 percent."}, secret_ns)
+    # Through knowledge.add, which labels no write: a page knowledge.upsert builds from
+    # the source is stored apart from the reader's namespace (the stored-apart case below).
     s.ok(
         both,
-        "knowledge.upsert",
+        "knowledge.add",
         {
             "source_uri": s.PAGE,
             "content": "# Team handbook\n\nPay reviews happen each spring.\n",
@@ -13421,16 +13423,43 @@ def test_unreadable_source_is_unnamed_everywhere(built_from: _BuiltFrom) -> None
     s.unnamed(s.call(s.reader, "knowledge.upsert", {"source_uri": s.PAGE, "content": text}))
 
 
+def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _BuiltFrom) -> None:
+    """A page `knowledge.upsert` builds from a source its reader cannot read is stored
+    apart from the reader's namespace: the writer of both namespaces finds it under the
+    namespace it named, and the reader finds nothing of it. No answer names the stored
+    name."""
+    s = built_from
+    page, text = "kb/pay-notes.md", "Quarterly pay notes for the review board."
+    built = [{"namespace": s.secret_ns, "source_uri": s.secret_uri, "revision": 2}]
+    wrote = s.call(
+        s.both, "knowledge.upsert", {"source_uri": page, "content": text, "derived_from": built}
+    )
+    assert wrote.status_code == 200 and "~derived" not in wrote.text, wrote.text[:400]
+
+    search = {"query": "quarterly pay notes review board", "top_k": 10}
+    # Positive control: the writer reads every namespace the page was built from.
+    mine = s.call(s.both, "knowledge.search", search)
+    assert mine.status_code == 200 and "~derived" not in mine.text, mine.text[:400]
+    assert page in [h["source_uri"] for h in mine.json()["results"]], mine.text[:400]
+
+    theirs = s.call(s.reader, "knowledge.search", search)
+    assert theirs.status_code == 200, theirs.text[:400]
+    s.unnamed(theirs)
+    assert page not in theirs.text, theirs.text[:400]
+
+
 def test_derived_into_lists_readable_dependants_only(built_from: _BuiltFrom) -> None:
     """A source the reader reads, built into one page they read and one in a namespace
     they cannot: `derived_into` lists the first alone, and does not count the other."""
     s = built_from
     source = "kb/policy.md"
-    s.ok(s.both, "knowledge.upsert", {"source_uri": source, "content": "Reviews each spring."})
+    policy = {"source_uri": source, "content": "Reviews each spring.", "labels": []}
+    s.ok(s.both, "knowledge.upsert", policy)  # `labels: []`: content from outside Loom
     built = {"derived_from": [{"namespace": s.page_ns, "source_uri": source, "revision": 1}]}
     s.ok(s.both, "knowledge.upsert", {"source_uri": "kb/open.md", "content": "One.", **built})
+    # Through knowledge.add, which labels no write, so the page stays in the namespace.
     hidden_page = {"source_uri": s.secret_uri, "content": "Two.", **built}
-    s.ok(s.both, "knowledge.upsert", hidden_page, s.secret_ns)
+    s.ok(s.both, "knowledge.add", hidden_page, s.secret_ns)
 
     # Positive control: the writer of both namespaces is told both pages.
     (whole,) = s.ok(s.both, "knowledge.inspect", {"source_uri": source})["listed"]

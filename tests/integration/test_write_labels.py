@@ -1,8 +1,8 @@
 """A write's label from the run records and label state in a real ClickHouse
 (`server.memory.app.labels.label_for_write`): a run the writer may not cite is refused in
-one body whatever the reason, a companion writer cites its bot's run, a mirror or too many
-namespaces refuse the write, and a run that read nothing declares content from outside
-Loom."""
+one body whatever the reason, a companion writer cites its bot's run and its write carries
+the run's reads, a mirror or too many namespaces refuse the write, and a run that read
+nothing declares content from outside Loom."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import machines, namespace_labels
 from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationUnknownError, DerivedFromMirrorError, LabelTooWideError
@@ -33,6 +33,10 @@ MIRROR = "acl-0123456789abcdef01234567"
 
 async def _no_machine(name: str, **_: Any) -> None:
     return None
+
+
+async def _ready() -> bool:
+    return True
 
 
 @pytest.fixture
@@ -91,9 +95,10 @@ async def test_a_companion_writer_cites_its_bots_run(
     await run_reads.begin(org, "x0", X)
     await _read(org, "run:x0", X, "r1")
     assert (await run_reads.cited(org, "x0", Y)).entries == frozenset({"r1#0"})
-    with pytest.raises(LabelTooWideError) as e:
-        await _label(org, Y, run="x0")
-    assert e.value.extra["cause"] == "unstored" and e.value.extra["namespaces"] == ["r1"]
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", _ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", _ready)
+    got = await _label(org, Y, run="x0")
+    assert (got.entries, got.names, got.derived_from_run) == (("r1#0",), ("r1",), "x0")
 
 
 async def test_a_cited_own_run_that_read_nothing_is_external(client: Any) -> None:
