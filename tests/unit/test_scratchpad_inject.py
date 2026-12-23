@@ -50,7 +50,8 @@ def test_render_empty_when_nothing_has_content() -> None:
 
 
 class _CH:
-    """Rows keyed by run_id; records the predicates each query used."""
+    """Rows keyed by run_id, each read in the namespace "ns"; records the predicates each
+    query used."""
 
     def __init__(self, by_run: dict[str, list[dict[str, Any]]]) -> None:
         self.by_run = by_run
@@ -62,7 +63,7 @@ class _CH:
         params = params or {}
         self.queries.append((sql, params))
         run = params["run"] if "run_id = {run:String}" in sql else params.get("norun", SENTINEL)
-        return list(self.by_run.get(run, []))
+        return [{"namespace": "ns", **r} for r in self.by_run.get(run, [])]
 
 
 def _load(ch: _CH, **kw: Any) -> sp.ScratchpadBlocks | None:
@@ -125,7 +126,7 @@ def test_load_run_only_reads_agent_scope_rows() -> None:
     out = _load(ch, run_id="cc-1")
     assert out is not None and out.block_keys == ["scratchpad", "session:loom"]
     run_sql, _ = ch.queries[0]
-    assert "session_id" not in run_sql and "agent" not in run_sql  # run id is the scope
+    assert "session_id =" not in run_sql and "agent =" not in run_sql  # run id is the scope
     _, wide_params = ch.queries[1]
     assert wide_params["sid"] == SENTINEL
 

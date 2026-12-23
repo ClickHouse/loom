@@ -23451,6 +23451,12 @@ export interface WebhookRemoveOutput {
 }
 
 export interface WorkingMemoryAppendInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Namespaces the content came from beyond the run's reads; [] for content from outside Loom. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from derived_from and labels alone. Default false. */
+  derived_from_complete?: boolean;
   org: string;
   namespace: string;
   agent: string;
@@ -23463,6 +23469,12 @@ export interface WorkingMemoryAppendInput {
 }
 
 export interface WorkingMemoryMutationOutput {
+  /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: the refusal a later release applies. */
+  label_unchecked_reason?: string;
+  /** Namespaces the stored label names; empty when the write is stored in the namespace itself. */
+  input_namespaces?: string[];
   block_key: string;
   version: number;
   char_limit: number;
@@ -23541,6 +23553,12 @@ export interface WorkingMemoryRenderOutput {
 }
 
 export interface WorkingMemoryReplaceInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Namespaces the content came from beyond the run's reads; [] for content from outside Loom. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from derived_from and labels alone. Default false. */
+  derived_from_complete?: boolean;
   org: string;
   namespace: string;
   agent: string;
@@ -23553,6 +23571,12 @@ export interface WorkingMemoryReplaceInput {
 }
 
 export interface WorkingMemorySetInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Namespaces the content came from beyond the run's reads; [] for content from outside Loom. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from derived_from and labels alone. Default false. */
+  derived_from_complete?: boolean;
   org: string;
   namespace: string;
   agent: string;
@@ -25306,12 +25330,12 @@ export const OPS: readonly OpSpec[] = [
   { name: "webhook.list", group: "webhook", method: "list", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "webhook.register", group: "webhook", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "webhook.remove", group: "webhook", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
+  { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked"} },
   { name: "working_memory.delete", group: "working_memory", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
   { name: "working_memory.get", group: "working_memory", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "working_memory.render", group: "working_memory", method: "render", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
-  { name: "working_memory.replace", group: "working_memory", method: "replace", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
-  { name: "working_memory.set", group: "working_memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 160, audit: false, readOnly: false },
+  { name: "working_memory.replace", group: "working_memory", method: "replace", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked"} },
+  { name: "working_memory.set", group: "working_memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked"} },
 ] as const;
 
 export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(

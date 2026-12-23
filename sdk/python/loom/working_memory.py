@@ -17,6 +17,23 @@ DEFAULT_BLOCK_KEY = "scratchpad"
 DEFAULT_CHAR_LIMIT = 4096
 
 
+def _label_fields(
+    payload: dict[str, Any],
+    derived_from_run: str | None,
+    labels: list[str] | None,
+    derived_from_complete: bool,
+) -> None:
+    """Add the label fields a write sends: the run it derives from, the namespaces its
+    content came from beyond its run's reads (`[]` for content from outside Loom), and a
+    registered bot's declaration that these are all."""
+    if derived_from_run:
+        payload["derived_from_run"] = derived_from_run
+    if labels is not None:
+        payload["labels"] = list(labels)
+    if derived_from_complete:
+        payload["derived_from_complete"] = True
+
+
 class WorkingMemoryClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -67,6 +84,9 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        derived_from_run: str | None = None,
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
     ) -> dict[str, Any]:
         payload = self._payload(
             user_id=user_id,
@@ -81,6 +101,7 @@ class WorkingMemoryClient:
                 "char_limit": char_limit,
             }
         )
+        _label_fields(payload, derived_from_run, labels, derived_from_complete)
         return await self._agent.transport.post("/v1/working_memory.set", payload)
 
     async def append(
@@ -93,6 +114,9 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        derived_from_run: str | None = None,
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
     ) -> dict[str, Any]:
         payload = self._payload(
             user_id=user_id,
@@ -107,6 +131,7 @@ class WorkingMemoryClient:
                 "separator": separator,
             }
         )
+        _label_fields(payload, derived_from_run, labels, derived_from_complete)
         return await self._agent.transport.post("/v1/working_memory.append", payload)
 
     async def replace(
@@ -119,6 +144,9 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        derived_from_run: str | None = None,
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
     ) -> dict[str, Any]:
         payload = self._payload(
             user_id=user_id,
@@ -133,6 +161,7 @@ class WorkingMemoryClient:
                 "new": new,
             }
         )
+        _label_fields(payload, derived_from_run, labels, derived_from_complete)
         return await self._agent.transport.post("/v1/working_memory.replace", payload)
 
     async def delete(

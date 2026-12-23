@@ -801,7 +801,10 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_628
+    # `labels` on working_memory.set and working_memory.append (51 tokens each): a note
+    # written from content its run did not record names where that content came from,
+    # and a bot's append that declares no derivation is refused.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_730
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

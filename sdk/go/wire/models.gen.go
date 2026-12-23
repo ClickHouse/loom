@@ -25964,15 +25964,18 @@ type WorkerUnlinkOutput struct {
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
 type WorkingMemoryAppendInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	BlockKey  *string `json:"block_key,omitempty"`
-	Addition  string  `json:"addition"`
-	Separator *string `json:"separator,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	BlockKey            *string            `json:"block_key,omitempty"`
+	Addition            string             `json:"addition"`
+	Separator           *string            `json:"separator,omitempty"`
 }
 
 // WorkingMemoryAppendOutput is the response from working_memory.append.
@@ -26039,15 +26042,18 @@ type WorkingMemoryGetOutput struct {
 
 // WorkingMemoryMutationOutput is a model used by Loom operations.
 type WorkingMemoryMutationOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	BlockKey    string             `json:"block_key"`
-	Version     int64              `json:"version"`
-	CharLimit   int64              `json:"char_limit"`
-	ValueLength int64              `json:"value_length"`
-	FillRatio   *float64           `json:"fill_ratio,omitempty"`
+	IgnoredArgs          *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored             *bool              `json:"mirrored,omitempty"`
+	Degraded             *[]string          `json:"degraded,omitempty"`
+	LabelChecked         Optional[bool]     `json:"label_checked,omitempty"`
+	LabelUncheckedReason *string            `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string          `json:"input_namespaces,omitempty"`
+	BlockKey             string             `json:"block_key"`
+	Version              int64              `json:"version"`
+	CharLimit            int64              `json:"char_limit"`
+	ValueLength          int64              `json:"value_length"`
+	FillRatio            *float64           `json:"fill_ratio,omitempty"`
 }
 
 // WorkingMemoryRenderInput is the request to working_memory.render.
@@ -26080,15 +26086,18 @@ type WorkingMemoryRenderOutput struct {
 
 // WorkingMemoryReplaceInput is the request to working_memory.replace.
 type WorkingMemoryReplaceInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	BlockKey  *string `json:"block_key,omitempty"`
-	Old       string  `json:"old"`
-	New       *string `json:"new,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	BlockKey            *string            `json:"block_key,omitempty"`
+	Old                 string             `json:"old"`
+	New                 *string            `json:"new,omitempty"`
 }
 
 // WorkingMemoryReplaceOutput is the response from working_memory.replace.
@@ -26096,15 +26105,18 @@ type WorkingMemoryReplaceOutput = WorkingMemoryMutationOutput
 
 // WorkingMemorySetInput is the request to working_memory.set.
 type WorkingMemorySetInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	BlockKey  *string `json:"block_key,omitempty"`
-	Content   *string `json:"content,omitempty"`
-	CharLimit *int64  `json:"char_limit,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	BlockKey            *string            `json:"block_key,omitempty"`
+	Content             *string            `json:"content,omitempty"`
+	CharLimit           *int64             `json:"char_limit,omitempty"`
 }
 
 // WorkingMemorySetOutput is the response from working_memory.set.

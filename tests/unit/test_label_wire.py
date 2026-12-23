@@ -92,7 +92,17 @@ def test_the_mcp_refusal_names_only_the_fields_mcp_lists() -> None:
     assert unknown is not None and unknown["message"] == "why"
 
 
-@pytest.mark.parametrize("op", ["memory.set", "memory.pin", "knowledge.upsert"])
+@pytest.mark.parametrize(
+    "op",
+    [
+        "memory.set",
+        "memory.pin",
+        "knowledge.upsert",
+        "working_memory.set",
+        "working_memory.append",
+        "working_memory.replace",
+    ],
+)
 def test_the_label_fields_are_proven_by_label_checked(op: str) -> None:
     row = APPLIED_FIELDS[op]
     for name in ("derived_from_complete", "derived_from_run", "labels"):
@@ -102,12 +112,22 @@ def test_the_label_fields_are_proven_by_label_checked(op: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("toolset", "listed"), [("core", True), ("atomic", True), ("coding", False)]
+    ("toolset", "tool_name", "listed"),
+    [
+        ("core", "loom_memory_set", True),
+        ("atomic", "loom_memory_set", True),
+        ("coding", "loom_memory_set", False),
+        ("atomic", "loom_working_memory_set", True),
+        ("atomic", "loom_working_memory_append", True),
+        ("coding", "loom_working_memory_set", False),
+    ],
 )
-def test_mcp_lists_labels_alone_except_on_the_coding_tier(toolset: str, listed: bool) -> None:
+def test_mcp_lists_labels_alone_except_on_the_coding_tier(
+    toolset: str, tool_name: str, listed: bool
+) -> None:
     from tests.unit.test_mcp_listing_budget import _listing
 
-    tool = next(t for t in _listing(toolset, False) if t["name"] == "loom_memory_set")
+    tool = next(t for t in _listing(toolset, False) if t["name"] == tool_name)
     props = tool["inputSchema"]["properties"]
     assert ("labels" in props) is listed
     assert not {"derived_from", "derived_from_run", "derived_from_complete"} & set(props)
@@ -120,5 +140,12 @@ def test_the_ops_that_take_label_fields_store_content() -> None:
         if "labels" in op.input_model.model_fields
         and "label_checked" in op.output_model.model_fields
     }
-    assert labelled == {"memory.set", "memory.pin", "knowledge.upsert"}
+    assert labelled == {
+        "memory.set",
+        "memory.pin",
+        "knowledge.upsert",
+        "working_memory.set",
+        "working_memory.append",
+        "working_memory.replace",
+    }
     assert labelled == {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}

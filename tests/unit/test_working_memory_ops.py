@@ -31,21 +31,23 @@ _SETTING_WAIT = wm_handlers._admission_wait_s
 
 
 class StubCH:
+    """`block_rows` answers the reads of one block's rows under both its names, in order;
+    `query_all_returns` every other read."""
+
     def __init__(self) -> None:
-        self.query_one_returns: list[dict[str, Any] | None] = []
+        self.block_rows: list[list[dict[str, Any]]] = []
         self.query_all_returns: list[list[dict[str, Any]]] = []
-        self.query_one_calls: list[tuple[str, dict[str, Any]]] = []
+        self.block_reads: list[tuple[str, dict[str, Any]]] = []
         self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
         self.insert_calls: list[tuple[str, list[dict[str, Any]]]] = []
         self.insert_raises: BaseException | None = None
         self.events: list[tuple[Any, ...]] = []
 
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None):
-        self.query_one_calls.append((sql, params or {}))
-        self.events.append(("read", sequential_reads_active(), "tombstoned_at IS NULL" in sql))
-        return self.query_one_returns.pop(0) if self.query_one_returns else None
-
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+        if "{names:Array(String)}" in sql:
+            self.block_reads.append((sql, params or {}))
+            self.events.append(("read", sequential_reads_active(), "tombstoned_at IS NULL" in sql))
+            return self.block_rows.pop(0) if self.block_rows else []
         self.query_all_calls.append((sql, params or {}))
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 
@@ -98,14 +100,17 @@ async def test_working_memory_set_inserts_table_row_identity(monkeypatch) -> Non
 @pytest.mark.asyncio
 async def test_working_memory_append_preserves_existing_char_limit(monkeypatch) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(
-        {
-            "block_key": "scratchpad",
-            "content": "one",
-            "char_limit": 64,
-            "version": 1,
-            "updated_at": None,
-        }
+    ch.block_rows.append(
+        [
+            {
+                "namespace": "n",
+                "block_key": "scratchpad",
+                "content": "one",
+                "char_limit": 64,
+                "version": 1,
+                "updated_at": None,
+            }
+        ]
     )
     _patch_ch(monkeypatch, ch)
 
@@ -134,14 +139,17 @@ async def test_working_memory_append_preserves_existing_char_limit(monkeypatch) 
 async def test_working_memory_get_reports_fill_ratio(monkeypatch) -> None:
     """A caller sees the block filling before the 422 at char_limit."""
     ch = StubCH()
-    ch.query_one_returns.append(
-        {
-            "block_key": "scratchpad",
-            "content": "x" * 3000,
-            "char_limit": 4096,
-            "version": 1,
-            "updated_at": None,
-        }
+    ch.block_rows.append(
+        [
+            {
+                "namespace": "n",
+                "block_key": "scratchpad",
+                "content": "x" * 3000,
+                "char_limit": 4096,
+                "version": 1,
+                "updated_at": None,
+            }
+        ]
     )
     _patch_ch(monkeypatch, ch)
     from server.memory.api.models_working_memory import WorkingMemoryGetInput
@@ -164,7 +172,7 @@ async def test_working_memory_get_reports_fill_ratio(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_working_memory_append_missing_block_creates_it(monkeypatch) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(None)
+    ch.block_rows.append([])
     _patch_ch(monkeypatch, ch)
 
     await wm_handlers.handle_working_memory_append(
@@ -188,14 +196,17 @@ async def test_working_memory_append_missing_block_creates_it(monkeypatch) -> No
 @pytest.mark.asyncio
 async def test_working_memory_replace_missing_substring_returns_422(monkeypatch) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(
-        {
-            "block_key": "scratchpad",
-            "content": "seed",
-            "char_limit": DEFAULT_CHAR_LIMIT,
-            "version": 1,
-            "updated_at": None,
-        }
+    ch.block_rows.append(
+        [
+            {
+                "namespace": "n",
+                "block_key": "scratchpad",
+                "content": "seed",
+                "char_limit": DEFAULT_CHAR_LIMIT,
+                "version": 1,
+                "updated_at": None,
+            }
+        ]
     )
     _patch_ch(monkeypatch, ch)
 
@@ -222,6 +233,7 @@ async def test_working_memory_render_filters_and_escapes_xml(monkeypatch) -> Non
     ch.query_all_returns.append(
         [
             {
+                "namespace": "n",
                 "block_key": 'plan"',
                 "content": "A & B < C",
                 "char_limit": DEFAULT_CHAR_LIMIT,
@@ -255,14 +267,17 @@ async def test_working_memory_render_filters_and_escapes_xml(monkeypatch) -> Non
 @pytest.mark.asyncio
 async def test_working_memory_delete_writes_tombstone_row(monkeypatch) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(
-        {
-            "block_key": "scratchpad",
-            "content": "done",
-            "char_limit": DEFAULT_CHAR_LIMIT,
-            "version": 1,
-            "updated_at": None,
-        }
+    ch.block_rows.append(
+        [
+            {
+                "namespace": "n",
+                "block_key": "scratchpad",
+                "content": "done",
+                "char_limit": DEFAULT_CHAR_LIMIT,
+                "version": 1,
+                "updated_at": None,
+            }
+        ]
     )
     _patch_ch(monkeypatch, ch)
 
@@ -307,6 +322,7 @@ _FENCE = _DIGEST[:8] + "/0"
 
 def _head(version: int = 1, *, content: str = "old", tombstoned: bool = False) -> dict[str, Any]:
     return {
+        "namespace": "n",
         "block_key": "scratchpad",
         "content": content,
         "char_limit": DEFAULT_CHAR_LIMIT,
@@ -353,7 +369,7 @@ _OPS = ["set", "append", "replace", "delete"]
 @pytest.mark.parametrize("op", _OPS)
 async def test_each_block_write_reads_its_top_row_inside_the_block_lease(monkeypatch, op) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head())
+    ch.block_rows.append([_head()])
     _patch_ch(monkeypatch, ch)
     _record_lease(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers, "_admission_wait_s", _SETTING_WAIT)
@@ -380,7 +396,7 @@ async def test_a_write_over_a_tombstone_stamps_above_it(monkeypatch) -> None:
     _patch_ch(monkeypatch, ch)
     _record_lease(monkeypatch, ch)
 
-    ch.query_one_returns.append(top)
+    ch.block_rows.append([top])
     await _call("append")
     (row,) = ch.insert_calls[0][1]
     assert row["content"] == "more" and row["char_limit"] == DEFAULT_CHAR_LIMIT
@@ -388,12 +404,12 @@ async def test_a_write_over_a_tombstone_stamps_above_it(monkeypatch) -> None:
     assert row["created_at"] == row["updated_at"]
 
     ch.insert_calls.clear()
-    ch.query_one_returns.append(top)
+    ch.block_rows.append([top])
     with pytest.raises(HTTPException) as missing:
         await _call("replace")
     assert missing.value.status_code == 404
 
-    ch.query_one_returns.append(top)
+    ch.block_rows.append([top])
     out = await _call("delete")
     assert out.deleted is False
     assert ch.insert_calls == []
@@ -403,7 +419,7 @@ async def test_a_write_over_a_tombstone_stamps_above_it(monkeypatch) -> None:
 @pytest.mark.parametrize("op", _OPS)
 async def test_a_write_over_a_head_from_a_clock_ahead_stamps_two_above(monkeypatch, op) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head(10**19))
+    ch.block_rows.append([_head(10**19)])
     _patch_ch(monkeypatch, ch)
     _record_lease(monkeypatch, ch)
 
@@ -419,7 +435,7 @@ async def test_a_failed_send_answers_outcome_unknown_and_leaves_the_lease_uncert
     monkeypatch, failure
 ) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head())
+    ch.block_rows.append([_head()])
     ch.insert_raises = failure
     _patch_ch(monkeypatch, ch)
     _record_lease(monkeypatch, ch)
@@ -436,7 +452,7 @@ async def test_a_failed_send_leaves_the_block_lease_to_expire_and_logs_its_id(
     monkeypatch, memory_insert_keeper, caplog
 ) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head())
+    ch.block_rows.append([_head()])
     ch.insert_raises = TimeoutError()
     _patch_ch(monkeypatch, ch)
 
@@ -451,7 +467,7 @@ async def test_a_failed_send_leaves_the_block_lease_to_expire_and_logs_its_id(
 @pytest.mark.parametrize("op", ["replace", "append"])
 async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head())
+    ch.block_rows.append([_head()])
     _patch_ch(monkeypatch, ch)
     _record_lease(monkeypatch, ch)
 
@@ -486,7 +502,7 @@ async def test_a_contended_block_is_refused_after_the_lease_wait(
     monkeypatch, memory_insert_keeper, op
 ) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head())
+    ch.block_rows.append([_head()])
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers, "_admission_wait_s", lambda: 0.3)
     memory_insert_keeper.seed(_LEASE, "another-writer")
@@ -500,14 +516,14 @@ async def test_a_contended_block_is_refused_after_the_lease_wait(
     assert refused.value.extra["outcome_unknown"] is False
     # Refused before any write, so the same call may be sent again, append included.
     assert refused.value.extra["retryable"] is True
-    assert ch.insert_calls == [] and ch.query_one_calls == []
+    assert ch.insert_calls == [] and ch.block_reads == []
 
 
 async def test_a_resend_after_an_uncertain_send_is_refused_and_writes_nothing(
     monkeypatch, memory_insert_keeper
 ) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head())
+    ch.block_rows.append([_head()])
     ch.insert_raises = TimeoutError()
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers, "_admission_wait_s", lambda: 0.3)

@@ -230,10 +230,11 @@ The other labelled tables follow the same placement:
   shared with the writes and reads every report; `report_refs.served_report` applies
   `admits` to the one report a get serves. A Postgres report head holds no label column,
   so there is nothing to test there.
-- A working-memory get applies `admits` to the block's newest row, which the writes share;
-  a render and the scratchpad reads take the condition after `FINAL`. The Postgres blocks
-  hold the label columns as columns, and their reads apply `admits` after the fetch: a
-  hidden block reads as missing and takes a place of the read's limit.
+- A working-memory get reads the block's newest row under each name, which the writes
+  share, and serves the one the scope admits ([working memory](#working-memory)); a render
+  and the scratchpad reads take the condition after `FINAL`. The Postgres blocks hold the
+  label columns as columns, and their reads apply `admits` after the fetch: a hidden block
+  reads as missing and takes a place of the read's limit.
 - A read at a past record time, the change feed and the upstream reads judge the version
   that decides by its own label columns, so a hidden version reads as absent where it
   decides, one withheld for its unstated start too. A hidden delete below a readable head
@@ -466,10 +467,10 @@ Each such fallback is counted (`loom.run.reads_label_fallback{kind}`, `shadow` o
 `target`), so a read path that does not select the columns shows there. A set or summary
 that cannot be read refuses the record, which fails closed as any record does.
 
-MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
-`derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
-call that sends it is still served. Over MCP the `derivation_required` refusal names only
-`labels`.
+MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
+`derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves
+out `labels` on `memory.set` and `working_memory.set` too, and a call that sends it is still
+served. Over MCP the `derivation_required` refusal names only `labels`.
 
 ## One current version per key
 
@@ -517,6 +518,42 @@ live version; the newest served one wins.
   `loom.shared` carries no label column, so the copy would reach readers the label
   excludes.
 
+## Working memory
+
+`working_memory.set`, `working_memory.append` and `working_memory.replace` take the label
+fields but `derived_from`, and compute the block's label once, before the block's lease
+(`labels.label_for_write`, then `labels.record_write`). A block whose label names a
+namespace is stored in the target's shadow, so a hook's note written after a restricted
+read reaches only readers of that read, `context.pack` included. A block has one head
+across the two names:
+
+- **Read.** A get reads the block's newest row under each name (`_block_rows`, the pair
+  read that does not take the label condition) and serves the newest one the request's
+  scope admits, a live row before a tombstone of the same version; a tombstone served
+  reads as a missing block. A render and the scratchpad reads keep, per block, the newest
+  row the condition admits (`LIMIT 1 BY` after `FINAL`) and drop it when it is a
+  tombstone. Each served block is noted with its label columns, so a run that reads a
+  labelled block carries its label into its record, and no reply names the shadow.
+- **Write.** Under the block's lease a write reads both rows and builds on the served
+  head alone. `set` stores its own label; `append` and `replace` keep the head's text, so
+  they store the head's label with theirs (`labels.stored_label`), and a label set that
+  union makes is stored before the row. The row lands under the name its label selects,
+  and a live row under the other name is tombstoned at the row's version in the same
+  insert; a reader admitted to one name alone then reads the block as missing. A hidden
+  head is tombstoned, never merged: a writer who cannot read it starts from the head it
+  is served.
+- **Delete.** `working_memory.delete` tombstones the block under both names. With no
+  head served it still removes a hidden one and answers `deleted: false`, as for a missing
+  block.
+- **Postgres.** A write locks the block's row under the target first, so writes under
+  either name queue on one row, then stores the row under its name and deletes the
+  other name's row in the same transaction; a label set the union makes commits with the
+  row. The boot copy from ClickHouse carries the label columns, and leaves out a shadow's
+  blocks while an erasure of its namespace is unfinished, as it does the namespace's.
+
+A label that holds a person's entry makes the block that person's (`user_id`), as for a
+memory write.
+
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
@@ -559,6 +596,10 @@ A build that does not compute write labels names the label fields in `ignored_ar
 (`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
 writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs
 report the fields as not applied (`server/operations/applied_fields.py`).
+
+A build that does not label working-memory blocks reads and writes a block under its
+target alone and serves no shadow row: its write over a block stored in the shadow starts
+from the target's row, and a reader of both names is served the newer of the two.
 
 `ops.capabilities` and `GET /v1/auth/whoami` answer `write_labels: "enforced"` once every
 live build stores labelled writes, and `"pending"` before: a client that must not store a

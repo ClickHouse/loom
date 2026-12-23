@@ -681,10 +681,19 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
     except Exception as e:  # any failure: an entry not stored stores no row, the caller retries
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if new_set:
-        _known_sets.put(set_key, True)
-        namespace_labels.drop_shadow_sets(org, shadow)
+        set_stored(org, target, label)
     for k in new_keys:
         _known_removals.put((org, target, k), True)
+
+
+def set_stored(org: str, target: str, label: LabelSet) -> None:
+    """Note that `label`'s set is stored under `target`'s shadow: a later write of it
+    stores it no more, and this process reads the shadow's sets again. Called once the
+    set's insert is acknowledged, by `record_write` or after the commit of a Postgres
+    transaction that stored it with its row."""
+    shadow = naming.shadow_of(target)
+    _known_sets.put((org, shadow, label.label_set_id), True)
+    namespace_labels.drop_shadow_sets(org, shadow)
 
 
 async def _nothing() -> None:

@@ -1,10 +1,10 @@
 """The fields a labelled write takes and answers (docs/architecture/labels.md).
 
-A write that stores content (`memory.set`, `knowledge.upsert`) may say what it came from
-beyond what its run recorded: a run it derives from (`derived_from_run`) and the namespaces
-of content its run did not record (`labels`, `[]` for content from outside Loom). The
-answer says whether the server computed the write's label (`label_checked`) and the
-namespaces it names (`input_namespaces`).
+A write that stores content (`memory.set`, `knowledge.upsert`, the working-memory writes)
+may say what it came from beyond what its run recorded: a run it derives from
+(`derived_from_run`) and the namespaces of content its run did not record (`labels`, `[]`
+for content from outside Loom). The answer says whether the server computed the write's
+label (`label_checked`) and the namespaces it names (`input_namespaces`).
 """
 
 from __future__ import annotations

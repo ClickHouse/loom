@@ -15189,6 +15189,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"tracker.release":                        {{"audience", "audience"}},
 	"tracker.similar":                        {{"audience", "audience"}},
 	"tracker.test_signal":                    {{"audience", "audience"}},
+	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"working_memory.get":                     {{"audience", "audience"}},
 	"working_memory.render":                  {{"audience", "audience"}},
+	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 }

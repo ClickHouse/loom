@@ -27,11 +27,11 @@ from server.knowledge.app import report_refs
 from server.knowledge.store import conversations
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
-from server.memory.app import kind_records, snapshot_rows
+from server.memory.api.models_working_memory import WorkingMemoryGetInput
+from server.memory.app import kind_records, snapshot_rows, working_memory
 from server.memory.store import (
     pg_memory,
     pg_records,
-    pg_working_memory,
     record_query,
     session_briefs,
     upstream_reads,
@@ -340,7 +340,7 @@ async def test_a_postgres_block_the_scope_hides_reads_as_missing(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a Postgres working-memory read serves a block the scope leaves out, or
-    returns its label columns with the block."""
+    reads it without its label columns."""
     at = datetime(2026, 1, 2, 3, 4, 5)
     block = {
         "block_key": "notes",
@@ -355,25 +355,20 @@ async def test_a_postgres_block_the_scope_hides_reads_as_missing(
     }
     sent: list[str] = []
 
-    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append(sql)
-        return dict(block)
+        return [dict(block)]
 
-    monkeypatch.setattr(pg, "fetchrow", fetchrow)
-    identity = {
-        "org": ORG,
-        "namespace": NS,
-        "agent": "a",
-        "user_id": "u",
-        "session_id": "s",
-        "run_id": "-",
-    }
-    assert await pg_working_memory.get(identity, "notes") is None
-    assert "reach_removed" in sent[0]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    read = WorkingMemoryGetInput(
+        org=ORG, namespace=NS, agent="a", user_id="u", session_id="s", block_key="notes"
+    )
+    assert not (await working_memory.handle_working_memory_get(read)).found
+    assert "reach_removed" in sent[0] and "label_set_id" in sent[0]
     block["reach_removed"] = []
-    got = await pg_working_memory.get(identity, "notes")
-    assert got is not None and got["content"] == "hello"
-    assert not {"namespace", "label_set_id", "reach_removed"} & set(got)
+    got = await working_memory.handle_working_memory_get(read)
+    assert got.found and got.content == "hello"
 
 
 async def test_a_snapshot_exports_only_the_heads_the_scope_admits(

@@ -22,6 +22,11 @@ _LABEL_FIELDS: dict[str, str] = {
     "labels": "label_checked",
 }
 
+# The same, for a write that cites no item (`derived_from`).
+_RUN_LABEL_FIELDS: dict[str, str] = {
+    name: proof for name, proof in _LABEL_FIELDS.items() if name != "derived_from"
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
@@ -313,4 +318,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
+    # A server that labels working-memory blocks answers `label_checked`; one a release
+    # behind names these fields in `ignored_args` and stores the block unlabelled.
+    "working_memory.append": _RUN_LABEL_FIELDS,
+    "working_memory.replace": _RUN_LABEL_FIELDS,
+    "working_memory.set": _RUN_LABEL_FIELDS,
 }
