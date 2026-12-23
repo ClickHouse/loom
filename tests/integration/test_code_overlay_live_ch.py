@@ -116,6 +116,28 @@ async def test_a_removed_definition_leaves_its_callers_unresolved(indexed: str) 
     assert got == [("pkg.app::run", "pkg.util::store", APP, 6, False)]
 
 
+async def test_the_declined_calls_of_a_sent_file_are_counted_in_its_text(indexed: str) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+    from server.code.app.symbol.graph import handle_code_callers
+
+    call = "def {}(thing):\n    thing.save()\n"
+    one, two = "pkg/one.py", "pkg/two.py"
+    stores = "class A:\n    def save(self): pass\n\n\nclass B:\n    def save(self): pass\n"
+    await _ingest(indexed, {"pkg/stores.py": stores, one: call.format("f"), two: call.format("g")})
+
+    async def declined(**sent: Any) -> tuple[int, int]:
+        name = "pkg.stores::A::save"
+        out = await handle_code_callers(
+            CodeCallersInput(org=indexed, namespace=NS, name=name, **sent)
+        )
+        return out.ambiguous_calls, out.unresolved_calls
+
+    assert await declined() == (2, 0)
+    twice = call.format("f") + "\n\n" + call.format("h")
+    for text, count in (("def f(thing):\n    return 1\n", 1), (twice, 3)):
+        assert await declined(pr_number=10, pr_files={one: text}) == (count, 0)
+
+
 async def test_a_table_keeps_the_callers_whose_sql_is_in_the_sent_files(
     indexed: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -634,8 +634,14 @@ in the new text (`server/code/domain/index/overlay_merge.py`):
 Steps 3 and 4 also look for the names that the file's imports give the callee. A row found
 keeps the target the index gave it, at its new line; one not found is removed. A function that
 moved or was renamed keeps its calls. An `overrides` row moves with its method, whose text does
-not name the base. A parsed edge that answers to no row is new, unless it is below 0.8 and the
-index declined that call: it stays a candidate site.
+not name the base. A Go type does not name an interface that it satisfies, so that `inherits`
+row stays too; the row of a type that it embeds is removed with the embedding. A parsed edge
+that answers to no row is new, unless it is below 0.8 and the index declined that call: it
+stays a candidate site.
+
+The declined calls of a replaced file are those of its new text, in the counts as in the
+candidate sites. The compiler tier never read that text, so a starting point of the walk in
+such a file makes the answer `lower_bound`, with the cause `treesitter_only_files`.
 
 The caller of a table is the SQL statement in a string, named by its number in the file
 (`jobs.store::stmt_0002`). A statement added above it changes that number, so its rows are
@@ -669,10 +675,12 @@ can define it too.
 While a changed source file is unread, a definition counts as removed only when its name holds
 its module (`pkg.util::store`): any other (`DB::load`) can be in that file now.
 
-A bare name follows its definition. When the pull request removes a definition that the index
-has for the name, or the file of one, the definitions of that name in the changed files are
-starting points of the walk too: a function that moved to another module, file or class, and a
-type with its methods. The old qualified name stands for the removed definition alone.
+A bare name of `code.callers` or `code.callees` follows its definition. When the pull request
+removes a definition that the index has for the name, or the file of one, the definitions of
+that name in the changed files are starting points of the walk too: a function that moved to
+another module, file or class, and a type that moved. For `code.callers` the methods of a type
+are starting points as well, with those the pull request adds to it. The old qualified name
+stands for the removed definition alone.
 
 A call follows the import of its file to another module, whether the definition moves there or
 both modules define the name. The imports of a Python, TypeScript or JavaScript file decide

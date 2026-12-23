@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -50,7 +51,7 @@ def _definitions(path: str, text: str, *, indexed: bool) -> list[Definition]:
     assert pf is not None and not err
     defs = [po._sent_definition(s) for s in pf.symbols]
     if indexed:  # the ids `_row` gives the index
-        defs = [Definition(d.name, f"id:{d.name}", d.kind, d.start, d.end) for d in defs]
+        defs = [replace(d, symbol_id=f"id:{d.name}") for d in defs]
     return defs
 
 
@@ -105,6 +106,45 @@ def test_pair_lines_pairs_the_whole_shorter_side_with_the_nearest() -> None:
     assert pair_lines([], [3], 0) == []
     many = list(range(1, 101))  # past the bound of the exact pairing: in order
     assert pair_lines(many, [500], 0) == [(1, 500)]
+
+
+@pytest.mark.parametrize("tag", ["", "//go:build linux\n\n"])
+@pytest.mark.parametrize(
+    ("was", "now", "stays"),
+    [
+        ("type A struct{ B }", "type A struct{}", False),
+        ("type A struct{ B }", "type A struct{ b B }", False),  # a named field
+        ("type A struct{ x.B }", "// a note\ntype A struct{ x.B }", True),
+        ("type A interface{ B }", "type A interface{ Run() }", False),
+        ("type A interface{ B }", "type A interface{ B; Run() }", True),
+        # the row of an interface that `A` satisfies, whose name it does not write
+        ("type A struct{}", "// a note\ntype A struct{ n int }", True),
+    ],
+)
+def test_the_base_of_a_go_type_leaves_with_its_embedding(
+    was: str, now: str, stays: bool, tag: str
+) -> None:
+    head = f"{tag}package jobs\n\n"
+    row = ("m.jobs::A", "x.x::B", head.count("\n") + 1, "inherits")
+    m = _merge("m/a.go", f"{head}{was}\n", f"{head}{now}\n", [row])
+    line = row[2] + now.count("\n")
+    assert _edges(m) == ([("m.jobs::A", "x.x::B", line)] if stays else [])
+
+
+def test_a_go_type_that_embeds_a_namesake_leaves_its_old_base() -> None:
+    was = "package jobs\n\ntype A struct{ x.B }\n"
+    now = "package jobs\n\ntype A struct{ B }\n\ntype B struct{}\n"
+    m = _merge("m/a.go", was, now, [("m.jobs::A", "x.x::B", 3, "inherits")])
+    assert _edges(m) == [("m.jobs::A", "m.jobs::B", 3)]
+
+
+def test_a_go_interface_keeps_the_types_of_other_files_that_satisfy_it() -> None:
+    """The index writes such a row in the file of the interface, on its line."""
+    was = "package jobs\n\ntype Store interface{ Get() }\n"
+    rows = [("x.x::Disk", "m.jobs::Store", 3, "inherits")]
+    m = _merge("m/a.go", was, was.replace("type", "// a note\ntype"), rows)
+    assert _edges(m) == [("x.x::Disk", "m.jobs::Store", 4)]
+    assert _edges(_merge("m/a.go", was, "package jobs\n", rows)) == []
 
 
 def test_names_are_compared_as_the_source_writes_them() -> None:

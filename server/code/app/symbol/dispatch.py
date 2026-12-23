@@ -11,7 +11,6 @@ from server.code.app.candidates import overrides_of
 from server.code.app.symbol.resolve import walk_ids
 from server.code.domain.anchor import unnumbered
 from server.code.domain.extract.name_scope import SCRIPT, qualified_name_class
-from server.code.domain.index.overlay_merge import OVERLAY_TIER
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
 from server.core.errors import caller_text
@@ -240,18 +239,18 @@ async def _member_seeds(
 ) -> list[dict[str, Any]]:
     """The direct members of every container seed: a class is used through its methods,
     so their callers are its callers. Empty for a function seed, whose payload is
-    unchanged. Those of a class that an open PR adds or moves are in its `overlay` alone."""
+    unchanged. The members an open PR adds, those of a class it moves among them, are in
+    its `overlay` alone."""
 
-    containers = [
+    containers = dict.fromkeys(
         str(r["qualified_name"]) for r in seeds if str(r.get("kind", "")) in _MEMBER_FOLD_KINDS
-    ]
+    )
     if not containers:
         return []
-    rows = await repo.members_of(org, ns, list(dict.fromkeys(containers)))
+    rows = await repo.members_of(org, ns, list(containers))
     if overlay is None:
         return rows
-    own = {str(r["qualified_name"]) for r in seeds if r["tier"] == OVERLAY_TIER}
-    return [*rows, *(r for s in overlay.symbols if _member_owner(r := s.row()) in own)]
+    return [*rows, *(r for s in overlay.added if _member_owner(r := s.row()) in containers)]
 
 
 async def _dispatch_seeds(

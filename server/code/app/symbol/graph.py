@@ -45,6 +45,7 @@ from server.code.app.symbol.coverage import (
     _expanded_stale,
     _has_ctor_seed,
     _marked_stale,
+    _replaced,
     _scip_coverage,
     _scip_stale,
 )
@@ -339,6 +340,7 @@ async def graph_walk(
         direction,
         dispatch_rows,
         dispatch_attempted,
+        overlay,
     )
     # A constructor with no edge at all: until the tier that answers for it carries
     # constructor calls through factories, the empty answer is a lower bound with a named
@@ -352,7 +354,7 @@ async def graph_walk(
         unresolved=unresolved_n,
         ambiguous=ambiguous_n,
         seed_paths=seed_paths,
-        scip_paths=scip_paths,
+        scip_paths=scip_paths - _replaced(overlay),
         dispatch_missing=dispatch_missing,
         ctor_edges_absent=ctor_absent,
         scip_stale=bool(stale_paths),
@@ -496,6 +498,7 @@ async def _floor_reads(
     direction: str,
     dispatch_rows: Any,
     dispatch_attempted: Any,
+    overlay: Any,
 ) -> tuple[tuple[int, int], set[str], bool, Any]:
     """((unresolved, ambiguous), scip-covered seed paths, dispatch seeds missing, stale
     paths), gathered so a cancelled call takes every read down. The declined count is the
@@ -511,7 +514,7 @@ async def _floor_reads(
     expanded_stale: set[str] = set()
     if direction == "callers":
         declined, scip_paths, dispatch_missing, stale_paths, marked = await asyncio.gather(
-            _declined_safe(repo, org, ns, seeds),
+            _declined_safe(repo, org, ns, seeds, overlay),
             coverage,
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=dispatch_attempted),
             stale,
@@ -519,7 +522,7 @@ async def _floor_reads(
         )
     else:
         declined, scip_paths, stale_paths, expanded_stale = await asyncio.gather(
-            _declined_outgoing_safe(repo, org, ns, seeds),
+            _declined_outgoing_safe(repo, org, ns, seeds, overlay),
             coverage,
             stale,
             _expanded_stale(repo, org, ns, expanded),

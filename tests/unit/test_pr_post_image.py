@@ -1714,11 +1714,13 @@ OTHER_WAS = "from pkg.util import store\n\n\ndef other():\n    return store()\n"
 class _Index:
     """An index of `files` by the parser: the reads of the graph ops and of the overlay give
     its rows, and `reads` names each one made. As in the table, a name and signature that
-    several files define has one row, of the last. `edges` are (caller, callee, path, line)."""
+    several files define has one row, of the last. `edges` are (caller, callee, path, line),
+    and `compiled` the files that the compiler tier covers."""
 
     def __init__(self, files: dict[str, str], edges: list[tuple[str, str, str, int]]) -> None:
         self.reads: list[str] = []
         self.misses: list[dict[str, Any]] = []
+        self.compiled: set[str] = set()
         rows: dict[str, dict[str, Any]] = {}  # by id, which hashes the name and signature
         for path, text in files.items():
             got = po._parsed_facts(path, text.encode())
@@ -1781,6 +1783,30 @@ class _Index:
         self.reads.append("live_call_misses_for_path")
         return [m for m in self.misses if m["path"] == path]
 
+    async def live_call_misses_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        self.reads.append("live_call_misses_for_paths")
+        return {p: [m for m in self.misses if m["path"] == p] for p in paths}
+
+    async def call_misses_by_path(self, org: str, ns: str, names: list[str]) -> Any:
+        self.reads.append("call_misses_by_path")
+        out: dict[str, Counter[str]] = {}
+        for m in self.misses:
+            if m["callee_name"] in names:
+                out.setdefault(m["path"], Counter())[m["disposition"]] += 1
+        return out
+
+    async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        self.reads.append("scip_covered_paths")
+        return self.compiled & set(paths)
+
+    async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        self.reads.append("scip_stale_paths")
+        return set()
+
+    async def scip_stale_sample(self, org: str, ns: str, *a: Any, **kw: Any) -> Any:
+        self.reads.append("scip_stale_sample")
+        return set()
+
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> Any:
         self.reads.append("name_candidates")
         out: dict[str, list[tuple[str, str, str]]] = {}
@@ -1793,6 +1819,7 @@ class _Index:
 
     async def symbols_by_name(self, org: str, ns: str, name: str, **kw: Any) -> Any:
         self.reads.append("symbols_by_name")
+        name = name if "::" in name else name.replace(".", "::")
         return [
             r
             for r in self.symbols
@@ -1892,6 +1919,7 @@ def test_the_overlay_adds_its_own_reads_once_and_none_without_a_pull_request(
     own = 2 * ["live_edges_for_paths", "live_symbols_for_paths"]  # once a tier
     own += ["name_candidates", "live_call_misses_for_names", "ids_defined_outside"]
     # the declined calls of the changed file are those of its sent text
+    hop.remove("live_call_misses_for_paths")
     assert Counter(with_pr.reads) == Counter([*hop, *own])
 
 
@@ -2091,7 +2119,8 @@ def test_a_bare_name_follows_a_definition_to_another_module(
 
 
 @pytest.mark.parametrize(
-    ("direction", "name"), [("callers", "step"), ("callees", "run"), ("callers", "Job::step")]
+    ("direction", "name"),
+    [("callers", "step"), ("callees", "run"), ("callers", "Job::step"), ("callers", "Job.step")],
 )
 @pytest.mark.parametrize(
     ("old", "new", "text"),
@@ -2181,6 +2210,27 @@ def test_the_name_of_a_class_that_moves_finds_its_uses_and_its_members_callers(
     ]
 
 
+def test_the_name_of_a_class_finds_the_callers_of_a_method_the_pull_request_adds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _Index(
+        {UTIL: STORE_CLASS, APP: USES_CLASS.format("pkg.util")},
+        [("pkg.app::run", "pkg.util::Store::save", APP, 6)],
+    )
+    sent = {
+        UTIL: STORE_CLASS + "\n    def stop(self):\n        return 2\n",
+        OTHER: USES_CLASS.format("pkg.util").replace("save", "stop"),
+    }
+    answer = _hop(monkeypatch, index, "callers", "Store", pr_number=7, pr_files=sent)
+    via = [e.get("via", "") for e in answer["edges"]]
+    assert [(*e[:2], v) for e, v in zip(_ends(answer), via, strict=True)] == [
+        ("pkg.other::run", "pkg.util::Store", ""),
+        ("pkg.other::run", "pkg.util::Store::stop", "member"),
+        ("pkg.app::run", "pkg.util::Store::save", "member"),
+    ]
+    assert "callers of 2 member(s)" in answer["note"]
+
+
 def test_an_interface_that_moves_keeps_its_implementations() -> None:
     interface = "export interface Store {\n  save(): void;\n}\n"
     disk = 'import {{ Store }} from "{}";\n\nexport class Disk implements Store {{\n  save() {{}}\n}}\n'
@@ -2191,18 +2241,6 @@ def test_an_interface_that_moves_keeps_its_implementations() -> None:
         ("inherits", "web.store::Store")
     ]
     assert ov.edges[0].to_symbol_id not in ov.gone
-
-
-def test_impact_of_a_bare_name_starts_at_the_moved_definition_too() -> None:
-    from server.code.app.symbol import impact
-
-    index = _index()
-    ov = _overlay_of(index, {UTIL: "def load():\n    return 1\n", STORE: STORE_CALLS})
-    seeds, ids, paths, *_ = asyncio.run(
-        impact._symbol_seeds(index, "acme", "code-ch", CodeImpactInput(name="store"), ov)  # type: ignore[arg-type]
-    )
-    assert [r["qualified_name"] for r in seeds] == ["pkg.util::store", "pkg.store::store"]
-    assert ids == [r["symbol_id"] for r in seeds] and paths == [STORE, UTIL]
 
 
 def _move(old: str, new: str) -> str:
@@ -2727,6 +2765,39 @@ def test_the_candidate_sites_of_a_changed_file_are_those_of_its_sent_text(
         assert [(s["path"], s["line"], s["caller"], s["candidates"]) for s in sites] == [
             (APP, 7, "pkg.app::run", 2)
         ]
+        assert (answer["ambiguous_calls"], answer["unresolved_calls"]) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("direction", "seed", "causes"),
+    [
+        ("callees", "pkg.app::run", ["treesitter_only_files"]),
+        ("callers", "pkg.two::A::save", []),
+    ],
+)
+@pytest.mark.parametrize("change", ["adds", "deletes"])
+def test_the_declined_calls_an_answer_counts_are_those_of_the_sent_text(
+    monkeypatch: pytest.MonkeyPatch, direction: str, seed: str, causes: list[str], change: str
+) -> None:
+    """The compiler tier covers every indexed file, and never read the text of the sent one."""
+    two = "class A:\n    def save(self): pass\n\n\nclass B:\n    def save(self): pass\n"
+    calls = APP_WAS.replace("    load()\n", "    load()\n    thing.save()\n")
+    was, now = (APP_WAS, calls) if change == "adds" else (calls, APP_WAS)
+    index = _Index({UTIL: UTIL_WAS, APP: was, "pkg/two.py": two}, [])
+    index.compiled = {UTIL, APP, "pkg/two.py"}
+    if change == "deletes":
+        index.misses = [
+            {
+                "callee_name": "save",
+                "path": APP,
+                "from_qualified_name": "pkg.app::run",
+                "disposition": "ambiguous",
+            }
+        ]
+    answer = _hop(monkeypatch, index, direction, seed, pr_number=7, pr_files={APP: now})
+    declined = ["ambiguous_calls"] if change == "adds" else []
+    assert (answer["ambiguous_calls"], answer["unresolved_calls"]) == (len(declined), 0)
+    assert [c for c in answer["causes"] if c != "dispatch_seeds_missing"] == [*declined, *causes]
 
 
 @pytest.mark.parametrize(

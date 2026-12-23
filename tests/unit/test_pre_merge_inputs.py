@@ -9,7 +9,7 @@ byte for byte what it was."""
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from unittest.mock import patch
 
@@ -428,6 +428,24 @@ def _patch_overlay(intel, overlay: po.PrOverlay):
         return overlay
 
     return patch.object(intel, "_pr_overlay", fake)
+
+
+async def test_impact_counts_the_declined_calls_of_a_replaced_file_in_its_sent_text(intel) -> None:
+    from server.code.api.models_symbol import CodeImpactInput
+
+    class Declines(_Repo):
+        async def call_misses_by_path(self, org, ns, names):
+            assert "old" in names
+            return {"src/A.cpp": {"ambiguous": 3}, "src/X.cpp": {"unresolved": 1}}
+
+    path = "src/A.cpp"
+    sites = tuple(po.CallSite("DB::A::fresh", n, 55, n, "ambiguous", 2) for n in ("old", "other"))
+    ov = replace(OVERLAY, replaced=frozenset({path}), misses={path: sites})
+    with patch.object(intel, "CodeRepo", return_value=Declines()), _patch_overlay(intel, ov):
+        out = await intel.handle_code_impact(CodeImpactInput(org=ORG, namespace=NS, pr_number=77))
+    assert (out.ambiguous_calls, out.unresolved_calls) == (1, 1)
+    # the compiler tier covers the file, and never read the text the pull request sends
+    assert out.causes[:3] == ["unresolved_calls", "ambiguous_calls", "treesitter_only_files"]
 
 
 async def test_impact_with_pr_number_seeds_added_functions_and_counts_pr_call_sites(intel) -> None:

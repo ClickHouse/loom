@@ -24,8 +24,10 @@ index rows, and `PrOverlay.unused` says why. A call that still names a definitio
 removes stays, with `resolved: false`.
 
 Nothing is written. The read paths put the overlay's rows in place of the index's at
-request time (`apply_overlay`) and say so (`overlay: true`); `epistemic` is untouched: an
-overlay edge is a parser-tier edge like any other.
+request time (`apply_overlay`) and say so (`overlay: true`). An overlay edge is a
+parser-tier edge like any other: a seed in a replaced file is one the compiler tier does
+not cover (`treesitter_only_files`), and the declined calls of that file are those of its
+new text.
 """
 
 from __future__ import annotations
@@ -200,8 +202,9 @@ class PrOverlay:
         return [s for s in self.symbols if s.status == "added"]
 
     def symbols_named(self, name: str) -> list[OverlaySymbol]:
-        """Definitions the PR's post-image holds under `name`: the exact
-        qualified name, a `::`-suffix of it, or the bare name."""
+        """Definitions the PR's post-image holds under `name`: the exact qualified name, a
+        `::`-suffix of it, the bare name, or `Job.step` for `Job::step`, as
+        `CodeRepo.symbols_by_name` reads one."""
         name = name.strip()
         if not name:
             return []
@@ -211,6 +214,8 @@ class PrOverlay:
             out = [s for s in defined if s.qualified_name.endswith("::" + name)]
         if not out and "::" not in name:
             out = [s for s in defined if s.name == name]
+            if not out and "." in name:
+                return self.symbols_named(name.replace(".", "::"))
         return out
 
     def disclosure(self) -> dict[str, Any]:
@@ -523,7 +528,7 @@ def parsable_paths(
 # functions and binds the calls; the scope and the cut fix which files and how much of the
 # diff is read. A posted post-image keys on
 #   ("posted:<org>/<ns>", PR, content digest, head, base, indexed commit, state generation,
-#    path scope, diff cut)
+#    path scope)
 # An overlay whose indexed commit or state generation did not read is not kept; a mirror
 # read whose indexed commit does not read is not placed (`history_bound.pull_tips`).
 _CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
@@ -622,7 +627,8 @@ async def load_pr_overlay(
     ov.diff, cut = cut_diff(raw, diff_max_bytes)
     ov.hunks = new_side_hunks(ov.diff)
     if cut:
-        ov.unused = _past_cut(raw, ov.hunks, path_prefixes)
+        # the whole diff has no bound: off the event loop
+        ov.unused = await asyncio.to_thread(_past_cut, raw, ov.hunks, path_prefixes)
 
     async def from_mirror(path: str) -> bytes | None:
         # a file over the cap raises BlobTooLarge, which `_capped_read` catches
@@ -677,7 +683,6 @@ async def load_posted_overlay(
     img: PostImage,
     *,
     path_prefixes: tuple[str, ...] = (),
-    diff_max_bytes: int = MAX_DIFF_BYTES,
 ) -> PrOverlay:
     """The overlay of one PR from the post-image its caller sent: no git read.
     The sent files are the post-image; the diff's hunks classify `modified` and
@@ -697,7 +702,6 @@ async def load_posted_overlay(
             index_head,
             generation,
             path_prefixes,
-            diff_max_bytes,
         )
         if index_head is not None and generation is not None
         else None
@@ -709,14 +713,12 @@ async def load_posted_overlay(
         pr_number=int(img.pr_number),
         head_sha=img.head_sha or f"{POSTED_PREFIX}{digest[:12]}",
         base_sha=img.base_sha,
+        diff=img.diff,  # `PR_DIFF_MAX_CHARS` bounds it
+        hunks=new_side_hunks(img.diff),
     )
-    ov.diff, cut = cut_diff(img.diff, diff_max_bytes)
-    ov.hunks = new_side_hunks(ov.diff)
     for path in img.files:
         ov.hunks.setdefault(path, [])  # a sent file is a post-image, in the diff or not
-    if cut:
-        ov.unused = _past_cut(img.diff, ov.hunks, path_prefixes)
-    ov.changed_paths = list(dict.fromkeys([*img.files, *diff_paths(ov.diff)]))
+    ov.changed_paths = list(dict.fromkeys([*img.files, *diff_paths(img.diff)]))
 
     async def from_request(path: str) -> bytes | None:
         text = img.files.get(path)
@@ -1382,6 +1384,7 @@ def _indexed_definition(r: Mapping[str, Any]) -> Definition:
         kind=str(r["kind"]),
         start=int(r["start_line"]),
         end=int(r["end_line"]),
+        embeds=_embeds(str(r["signature"])),
     )
 
 
@@ -1394,7 +1397,16 @@ def _sent_definition(s: Any) -> Definition:
         kind=s.kind,
         start=int(s.start_line),
         end=int(s.end_line),
+        embeds=_embeds(s.signature),
     )
+
+
+def _embeds(signature: str) -> frozenset[str]:
+    """The bare names of the types that a Go struct's or interface's signature lists."""
+    from server.code.domain.extract.go_implementors import interface_method_names, struct_embeds
+
+    listed = signature.partition(" [go:build")[0]
+    return frozenset(bare(n) for n in (*struct_embeds(listed), *interface_method_names(listed)[1]))
 
 
 async def _capped_read(

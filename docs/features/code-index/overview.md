@@ -651,7 +651,8 @@ generated from the same schemas.
   without it, in a namespace a group holds beside another repository, they end with
   `cross_repo_not_searched:<group>`
   ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
-  History answers are always `lower_bound`. No static index sees dispatch through
+  History answers are always `lower_bound`. With `pr_number`, the compiler tier covers no
+  file that is read at the pull request's head. No static index sees dispatch through
   function pointers.
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.

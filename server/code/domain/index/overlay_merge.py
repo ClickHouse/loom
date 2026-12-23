@@ -109,6 +109,7 @@ class Definition:
     kind: str
     start: int  # lines from 1, both ends inclusive
     end: int
+    embeds: frozenset[str] = frozenset()  # the bare names of the types a Go type embeds
 
 
 @dataclass(frozen=True, slots=True)
@@ -678,10 +679,11 @@ class _Merge:
         """The lines of the caller's own text that hold one of `names` and no edge of the
         group."""
         caller = group.caller
+        if group.kind == "inherits" and self.path.endswith(".go"):
+            return self._go_bases(group)
         if isinstance(caller, str):
             start, end = 1, len(self._words.lines)
-        elif group.kind == "overrides" or (group.kind == "inherits" and self.path.endswith(".go")):
-            # a method does not write what it overrides, nor a Go type its interfaces
+        elif group.kind == "overrides":  # a method does not write what it overrides
             return [call.line + group.shift for call in group.calls]
         elif not (self.text.code or self.text.quoted):
             return []  # a lane without a syntax tree
@@ -694,6 +696,20 @@ class _Merge:
         if isinstance(caller, str) or caller.kind not in _FUNCTIONS:
             held = {n for n in held if self.now.function_at(n) is None}
         return sorted(held)
+
+    def _go_bases(self, group: _Group) -> list[int]:
+        """The lines of the rows from a Go type to its bases. A type writes what it embeds,
+        and not the interfaces it satisfies: the row of one stays, on the type's line or, for
+        a type of another file, on the interface's."""
+        caller, was = group.caller, group.was
+        if isinstance(caller, str):
+            targets = [(norm(str(c.rows[0]["to_qualified_name"])), c.line) for c in group.calls]
+            return [d.start for t in targets if (d := self.now.spelled(*t)) is not None]
+        if isinstance(was, Definition) and group.name in was.embeds:
+            # an edge the group has is that of the embedding now: of a namesake elsewhere
+            if group.name not in caller.embeds or group.used():
+                return []
+        return [call.line + group.shift for call in group.calls]
 
     def _keep(self, call: _Call, line: int, group: _Group) -> None:
         """The call's rows at `line`, with the index's ids and names. A caller the change
