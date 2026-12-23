@@ -1318,6 +1318,7 @@ async def _scrub_shared_copies(
     carried: Sequence[tuple[str, int, int]] = (),
     bounds: Sequence[tuple[str, int, int]] = (),
     used: set[tuple[str, int]] | None = None,
+    named_only: bool = False,
 ) -> tuple[bool, set[str]]:
     """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
     `content_sha256`, or that an earlier run scrubbed, and their search rows; return
@@ -1331,7 +1332,8 @@ async def _scrub_shared_copies(
     (every scrubbed copy of the key the record names, those an earlier call took included)
     names is bounded by the earlier of the store's next version, which a later promotion
     the copy lacks moved, and the copy's, a promotion since the record was written. `used`
-    gets the (key, version) of each copy of `carried` it takes either way."""
+    gets the (key, version) of each copy of `carried` it takes either way. With
+    `named_only`, only the copies `carried` names."""
     import server.memory.store as memory_repo
     from server.memory.store.redaction import SharedCopy, earliest_next_shared, next_shared_after
 
@@ -1340,6 +1342,7 @@ async def _scrub_shared_copies(
     org, namespace, source = key[0], key[1], promotion_source(*key)
     copies = await memory_repo.shared_copies(org, namespace, source)
     bound = {(k, v): after for k, v, after in (*bounds, *carried)}
+    named = {(k, v) for k, v, _ in carried}
     shared = [
         c._replace(
             next_shared_version=earliest_next_shared(
@@ -1347,7 +1350,8 @@ async def _scrub_shared_copies(
             )
         )
         for c in copies
-        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256
+        if (c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256)
+        and (not named_only or (c.memory_key, c.version) in named)
     ]
     in_copy = {(c.memory_key, c.version) for c in copies}
     if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
@@ -1362,7 +1366,6 @@ async def _scrub_shared_copies(
             for k, v, after in absent
         ]
     if used is not None:
-        named = {(k, v) for k, v, _ in carried}
         used.update((c.memory_key, c.version) for c in shared if (c.memory_key, c.version) in named)
     if not shared:
         return False, set()
@@ -1371,6 +1374,35 @@ async def _scrub_shared_copies(
         # A mutation moves no write mark: an answer from before the scrub is not reused.
         await namespace_write_marks.bump(org, namespace, "memory")
     return any(held.values()), {c.memory_key for c in shared}
+
+
+async def scrub_recorded_shared(
+    key: IdentityKey,
+    content_sha256: str,
+    *,
+    apply: bool,
+    carried: Sequence[tuple[str, int, int]],
+    bounds: Sequence[tuple[str, int, int]] = (),
+    used: set[tuple[str, int]] | None = None,
+) -> tuple[bool, set[str]]:
+    """For `loom restore-carry`, of a redaction whose version the copy keeps as its head
+    while the store's head serves the same text: the shared copies of `key` the record
+    names as the store's redaction scrubbed (`carried`), scrubbed under the store's bound
+    (`bounds`) whatever the head holds; whether any of their rows held text, and the
+    copies' keys, whose cached answers the redaction deleted too. A copy of the text the
+    record does not name is left: one promoted after the redaction holds it. Without
+    `apply`, counted and left (`_scrub_shared_copies`)."""
+    return await _scrub_shared_copies(
+        key,
+        content_sha256,
+        None,
+        apply=apply,
+        restored=True,
+        carried=carried,
+        bounds=bounds,
+        used=used,
+        named_only=True,
+    )
 
 
 async def scrub_absent_version(

@@ -3087,6 +3087,84 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
     assert (row["subject"]["memory_id"], row["subject"]["version"]) == (entry["memory_id"], 4)
 
 
+def test_the_copy_s_head_kept_still_loses_the_shared_copies_the_record_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The store redacted v4 after promoting it to s1, then wrote v4's value again at the
+    private key, unpromoted: its head serves v4's text, and its shared search serves none.
+    The copy's head is v4, which stays, and the shared copy the record names goes whatever
+    the head keeps, with the cached answers of its key, which the store's redaction
+    deleted too: the dry run counts it, the apply scrubs it, and the `memory.redact` row
+    names it, which a later export carries."""
+    import server.memory.store as memory_repo
+    from server.memory.app import curation
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"mid": m, "version": v, "redacted_at": None, "kept": 0} for m, v in params["pairs"]
+        ]
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        same = {"holds_quotes": 0, "holds_terms": 0, "quotes": "", "terms": ""}
+        return [
+            {"mid": m, "version": v, "served": '"approved"', **same} for m, v in params["pairs"]
+        ]
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    entry = _redaction(AFTER) | {"head_keeps": 1, "shared": [["s1", 3, 5]]}
+    target = SimpleNamespace(
+        memory_id=entry["memory_id"],
+        namespace="n",
+        agent="a",
+        user_id="u1",
+        session_id="-",
+        memory_key="k",
+        redacted_at=None,
+        memory_type="semantic",
+        tags=[],
+    )
+    scrubs: list[tuple[bool, list[tuple[str, int, int]]]] = []
+    cleared: list[str] = []
+
+    async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
+        return target
+
+    async def scrub_shared(key: Any, sha: str, head: Any, **kwargs: Any) -> Any:
+        assert (key, sha, head, kwargs["named_only"]) == (
+            ("o", "n", "a", "u1", "-", "k"),
+            "c" * 64,
+            None,
+            True,
+        )
+        scrubs.append((kwargs["apply"], list(kwargs["carried"])))
+        return True, {"s1"}
+
+    async def delete(org: str, memory_key: str, *, apply: bool = True, **_: Any) -> int:
+        if apply:
+            cleared.append(memory_key)
+        return 0
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    monkeypatch.setattr(curation, "_scrub_shared_copies", scrub_shared)
+    for name in (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    ):
+        monkeypatch.setattr(memory_repo, name, delete)
+    path = _record(tmp_path, entry)
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert scrubs == [(False, [("s1", 3, 5)])] and cleared == [] and copy.audits == []
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: issued, its value kept, which the store's head still " in out
+    assert scrubs[1:] == [(False, [("s1", 3, 5)]), (True, [("s1", 3, 5)])]
+    assert cleared == ["k"] * 3 + ["s1"] * 3
+    ((op, row),) = copy.audits
+    assert op == "memory.redact" and row["subject"]["shared"] == [["s1", 3, 5]]
+
+
 @pytest.mark.parametrize(
     ("store_holds", "dropped"),
     [

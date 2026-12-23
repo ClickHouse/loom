@@ -3774,10 +3774,10 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     key's head, the write that replaced it lost with the restore, it is scrubbed in place
     with its derived rows, unless the store's head still serves its text, which a
     redaction leaves: then only what the redaction cleared beside the value that the
-    store's head does not hold the same of, the version's typed records it deleted, and
-    the key's cached answers and precedents, which it deleted whatever it cleared, on
-    every apply (`_scrub_beside`). When the copy does not hold the version, what its key
-    and text select (`_absent_version`)."""
+    store's head does not hold the same of, the version's typed records it deleted, the
+    shared copies the record names, and the key's cached answers and precedents, which it
+    deleted whatever it cleared, on every apply (`_scrub_beside`). When the copy does not
+    hold the version, what its key and text select (`_absent_version`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
@@ -3886,32 +3886,56 @@ async def _scrub_beside(
     value: the value stays, and of what the redaction cleared beside it, its quotes
     (evidence, rejection reason and set-aside note) and its terms, which equal values need
     not share, the part the copy's head holds other than the store's head is cleared, and
-    the typed `records` of the version it deleted are deleted. The cached answers and
-    precedents of the key, which `memory.redact` deleted, are deleted with none of those
-    left: a copy holds those of its backup. The version's `memory.redact` row is written
-    before the head's rows, which a run again reads: a repeated row is harmless, a missing
-    one is not, and a later export carries the head by it (`_KEPT_HEADS`). A run after an
-    apply of the record wrote that row (`applied`), which leaves nothing to clear and
-    finds no cache to delete, issues nothing: a restore of the cache tables alone brings
-    back caches it deletes again. A head whose history row the copy lacks gets one, as the
-    head holds it once cleared (`_keep_history`). The dry run counts the caches, and
-    lists what it would issue as the apply decides it."""
+    the typed `records` of the version it deleted are deleted. The shared copies of its
+    key the record names as the store's redaction scrubbed are scrubbed whatever the head
+    keeps (`scrub_recorded_shared`): the store's head is no promotion. The cached answers
+    and precedents of the key and of those copies' keys, which `memory.redact` deleted,
+    are deleted with none of those left: a copy holds those of its backup. The version's
+    `memory.redact` row, naming those shared copies, is written before the head's rows,
+    which a run again reads: a repeated row is harmless, a missing one is not, and a later
+    export carries the head and the copies by it (`_KEPT_HEADS`, `_APPLY_SHARED`). A run
+    after an apply of the record wrote that row (`applied`), which leaves nothing to clear
+    and finds no cache to delete nor a shared copy holding text, issues nothing: a restore
+    of the cache tables alone brings back caches it deletes again. A head whose history
+    row the copy lacks gets one, as the head holds it once cleared (`_keep_history`). The
+    dry run counts the caches and the shared copies, and lists what it would issue as the
+    apply decides it."""
     import server.memory.store as memory_repo
-    from server.memory.app.curation import record_schemas, redaction_removal
+    from server.memory.app.curation import (
+        record_schemas,
+        redaction_removal,
+        scrub_recorded_shared,
+    )
 
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
     run.taken.update(("record", *key, r) for r in records)  # a later entry's are gone
+    # The shared copies the store's redaction scrubbed go whatever the head keeps.
+    entry, sha = _entry_key(e), str(e["sha"])
+    shared_left, bounds = _shared_left(run, e), run.shared.get(entry, [])
+    used: set[tuple[str, int]] = set()
+    shared, copy_keys = False, set[str]()
+    if shared_left:
+        shared, copy_keys = await scrub_recorded_shared(
+            entry, sha, apply=False, carried=shared_left, bounds=bounds, used=used
+        )
+    _take_shared(run, used, e)
+    cached = [target.memory_key, *sorted(copy_keys - {target.memory_key})]
     # Counted first: a run again that finds nothing to clear writes no record.
-    removed = await _key_caches(run, org, target.memory_key, count=True)
-    if held["applied"] and not (quotes or terms or records) and not removed:
+    removed = False
+    for cache_key in cached:
+        removed = await _key_caches(run, org, cache_key, count=True) or removed
+    if held["applied"] and not (quotes or terms or records or removed or shared):
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
         return f"{WOULD}, {_VALUE_KEPT}"
     async with redaction_removal(org, target, memory_id, version):
-        await _key_caches(run, org, target.memory_key)
-        await _redacted(e)
+        for cache_key in cached:
+            await _key_caches(run, org, cache_key)
+        await _redacted(e, bounds)
+        if shared:
+            await scrub_recorded_shared(entry, sha, apply=True, carried=shared_left, bounds=bounds)
         if records:
             await _purge_records(run, key, records, record_schemas(target))
         if quotes or terms:

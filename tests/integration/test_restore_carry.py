@@ -2308,6 +2308,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     assert not await traced("shared"), out
 
 
+@pytest.mark.parametrize("rewritten", [False, True])
 async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_restore(
     control_plane_url: str,
     mint_test_token: Any,
@@ -2316,14 +2317,16 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    rewritten: bool,
 ) -> None:
     """The backup copied the shared tables before the version was written, the memory
     tables after and before its promotion, and the search rows after it, the shared
-    copy's among them. The store then replaced the version and redacted it. The copy holds
-    the version: the apply's redaction call scrubs the shared copy's search row the record
-    names, and its `memory.redact` row names that copy, so a record of the applied copy
-    carries it, and an apply of that record to another restore of the backup scrubs it
-    again."""
+    copy's among them. The store then replaced the version and redacted it, and may have
+    written its value again at the private key, unpromoted. The copy holds the version:
+    the apply's redaction call scrubs the shared copy's search row the record names, even
+    where the store's head holds the version's text, which keeps the private head, and its
+    `memory.redact` row names that copy, so a record of the applied copy carries it, and
+    an apply of that record to another restore of the backup scrubs it again."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2361,6 +2364,8 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     await o.set("u", key, "the second head")
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
+    if rewritten:  # the store's head holds the version's text again, and no shared copy
+        await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     assert not shared_held()  # the store's scrub
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
 
@@ -2368,6 +2373,8 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         body = {"query": _HEAD_SECRET, "top_k": 20, "scope": "shared"}
         hits = (await o.call("memory.search_trace", body))["results"]
         return [h["content_excerpt"] for h in hits if _HEAD_SECRET in h["content_excerpt"]]
+
+    assert not await traced()
 
     record = tmp_path / "carry.jsonl"
     for n in range(2):  # the store's record, then one of the applied copy

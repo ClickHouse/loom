@@ -1762,9 +1762,12 @@ store's head still serves its text, which a redaction leaves: that head keeps it
 and loses its evidence, rejection reason and set-aside note, and its extracted terms, each
 where the store's head holds others, since equal values need not share them, and the typed
 records of the version (a decision's, requirement's, hypothesis's or experiment's) the
-store's redaction did not keep, since equal text need not name the same maker. The cached
-answers and precedents of its key go whether or not any of those differ, as the store's
-redaction deleted them, and a later export carries that head by the apply's audit row,
+store's redaction did not keep, since equal text need not name the same maker. The shared
+copies of its key the store's redaction scrubbed, as the file names them, are scrubbed
+too, whatever that head keeps, and no other copy of the text: one promoted after the
+redaction holds it. The cached answers and precedents of its key, and of those copies'
+keys, go whether or not any of those differ, as the store's redaction deleted them, and a
+later export carries that head, and the copies, by the apply's audit row,
 with what its version holds as its history row keeps it, so a restore of the same backup
 again clears them again after a later write replaced the head. A head the copy holds
 without its history row gets one, as the head holds it once cleared. A record a pin copied
