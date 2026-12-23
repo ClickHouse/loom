@@ -113,7 +113,7 @@ async def resolve_code_source(
         # A scope of another org says where the checkout is indexed, so this org not
         # holding it does not make it unindexed.
         unindexed = bool(scoped or (checkout and scope is None))
-        if default := _default(org):
+        if default := served_default(org):
             return CodeSource(
                 default,
                 "deployment_default",
@@ -252,8 +252,9 @@ def _branch(org: str, namespace: str) -> str:
     return cfg.git_branch
 
 
-def _default(org: str) -> str:
-    """The deployment's default code namespace; "" for one it refuses."""
+def served_default(org: str) -> str:
+    """The deployment's default code namespace, which a code tool that names none reads;
+    "" for one it refuses."""
     try:
         return default_code_namespace(org)
     except ValidationError:

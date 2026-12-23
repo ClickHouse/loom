@@ -583,6 +583,11 @@ fn memory_clear() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.clear:locked_skipped"
     );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.clear:skipped_protected"
+    );
 }
 #[test]
 fn memory_keys() {
@@ -1750,6 +1755,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:skipped_pinned"
     );
     assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.bulk_set:skipped_protected"
+    );
+    assert_eq!(
         encoded["skipped_locked"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.bulk_set:skipped_locked"
@@ -1841,6 +1851,11 @@ fn memory_append_batch() {
         encoded["skipped_pinned"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.append_batch:skipped_pinned"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.append_batch:skipped_protected"
     );
     assert_eq!(
         encoded["skipped_locked"],
@@ -1983,6 +1998,11 @@ fn memory_set_from_messages() {
         encoded["forgotten_keys"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set_from_messages:forgotten_keys"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set_from_messages:skipped_protected"
     );
     assert_eq!(
         encoded["forget_requests"],
@@ -2262,6 +2282,11 @@ fn memory_touch() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.touch:touched_count"
     );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.touch:skipped_protected"
+    );
 }
 #[test]
 fn memory_lock() {
@@ -2427,6 +2452,11 @@ fn memory_apply() {
         encoded["refused"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.apply:refused"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.apply:skipped_protected"
     );
     assert_eq!(
         encoded["noop"],
@@ -3991,6 +4021,11 @@ fn memory_consolidate() {
         "memory.consolidate:examined"
     );
     assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.consolidate:skipped_protected"
+    );
+    assert_eq!(
         encoded["clusters_found"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.consolidate:clusters_found"
@@ -4041,6 +4076,11 @@ fn memory_consolidate_apply() {
         encoded["clusters"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.consolidate_apply:clusters"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.consolidate_apply:skipped_protected"
     );
 }
 #[test]
@@ -4194,6 +4234,11 @@ fn memory_import_curated() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.import_curated:audience"
     );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_curated:skipped_protected"
+    );
 }
 #[test]
 fn memory_import() {
@@ -4216,6 +4261,11 @@ fn memory_import() {
         encoded["valid_to_written"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.import:valid_to_written"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import:skipped_protected"
     );
 }
 #[test]
@@ -9795,6 +9845,11 @@ fn blacklist_add() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "blacklist.add:sweep_error"
     );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "blacklist.add:skipped_protected"
+    );
 }
 #[test]
 fn blacklist_list() {
@@ -9846,6 +9901,11 @@ fn blacklist_sweep() {
         encoded["error"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "blacklist.sweep:error"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "blacklist.sweep:skipped_protected"
     );
 }
 #[test]
@@ -10162,6 +10222,11 @@ fn conflicts_bulk_accept() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "conflicts.bulk_accept:skipped_protected"
+    );
 }
 #[test]
 fn conflicts_allowlist_list() {
@@ -11756,6 +11821,11 @@ fn namespace_register() {
         "namespace.register:review_policy"
     );
     assert_eq!(
+        encoded["memory_protection"],
+        serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
+        "namespace.register:memory_protection"
+    );
+    assert_eq!(
         encoded["document_rules"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:document_rules"
@@ -11996,6 +12066,21 @@ fn namespace_get() {
         encoded["review_policy"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:review_policy"
+    );
+    assert_eq!(
+        encoded["memory_protection"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:memory_protection"
+    );
+    assert_eq!(
+        encoded["memory_protection_ready"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:memory_protection_ready"
+    );
+    assert_eq!(
+        encoded["protected_counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:protected_counts"
     );
     assert_eq!(
         encoded["tag_registry"],
@@ -12261,6 +12346,11 @@ fn namespace_rollback() {
         encoded["skipped_already_gone"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "namespace.rollback:skipped_already_gone"
+    );
+    assert_eq!(
+        encoded["skipped_protected"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.rollback:skipped_protected"
     );
     assert_eq!(
         encoded["truncated"],

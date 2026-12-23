@@ -3023,6 +3023,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document_review", "document_rules"),
             ("dry_run", ""),
             ("link_suggestions", ""),
+            ("memory_protection", "memory_protection"),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
         ],
@@ -11568,6 +11569,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub protected: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub said_by: Option<MemoryGetOutputSaidBy>,
     #[serde(
         default,
@@ -12218,6 +12225,8 @@ pub struct MemorySearchHit {
     pub upstream_changed: Option<bool>,
     #[serde(default = "default_memory_search_hit_upstream_change")]
     pub upstream_change: Option<UpstreamFlag>,
+    #[serde(default = "default_memory_search_hit_protected")]
+    pub protected: bool,
     #[serde(default = "default_memory_search_hit_explanation")]
     pub explanation: String,
     #[serde(default = "default_memory_search_hit_session_id")]
@@ -16110,6 +16119,8 @@ pub struct BlacklistAddOutput {
     pub swept_truncated: bool,
     #[serde(default = "default_blacklist_add_output_sweep_error")]
     pub sweep_error: String,
+    #[serde(default = "default_blacklist_add_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16516,6 +16527,8 @@ pub struct BlacklistSweepOutput {
     pub truncated: bool,
     #[serde(default = "default_blacklist_sweep_output_error")]
     pub error: String,
+    #[serde(default = "default_blacklist_sweep_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37583,6 +37596,8 @@ pub struct ConflictsBulkAcceptOutput {
     pub resolved: Integer,
     pub stale: Integer,
     pub failed: Integer,
+    #[serde(default = "default_conflicts_bulk_accept_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84309,6 +84324,8 @@ pub struct MemoryBulkSetOutput {
     pub written: Vec<BulkSetResult>,
     #[serde(default = "default_memory_bulk_set_output_skipped_pinned")]
     pub skipped_pinned: Vec<String>,
+    #[serde(default = "default_memory_bulk_set_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_skipped_locked")]
     pub skipped_locked: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_skipped_blacklisted")]
@@ -84567,6 +84584,8 @@ pub struct MemoryApplyOutput {
     pub would_apply: Integer,
     #[serde(default = "default_memory_apply_output_refused")]
     pub refused: Integer,
+    #[serde(default = "default_memory_apply_output_skipped_protected")]
+    pub skipped_protected: Integer,
     #[serde(default = "default_memory_apply_output_noop")]
     pub noop: Integer,
     #[serde(default = "default_memory_apply_output_failed")]
@@ -88080,6 +88099,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub protected: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub said_by: Option<MemoryBulkGetOutputMemoryGetOutputSaidBy>,
     #[serde(
         default,
@@ -89622,6 +89647,8 @@ pub struct MemoryClearOutput {
     pub total: Integer,
     #[serde(default = "default_memory_clear_output_locked_skipped")]
     pub locked_skipped: Integer,
+    #[serde(default = "default_memory_clear_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89729,6 +89756,8 @@ pub struct MemoryConsolidateOutput {
     pub consolidated: Vec<MemoryConsolidateResult>,
     #[serde(default = "default_memory_consolidate_output_examined")]
     pub examined: Integer,
+    #[serde(default = "default_memory_consolidate_output_skipped_protected")]
+    pub skipped_protected: Integer,
     #[serde(default = "default_memory_consolidate_output_clusters_found")]
     pub clusters_found: Integer,
     #[serde(default = "default_memory_consolidate_output_clusters_failed")]
@@ -89926,6 +89955,8 @@ pub struct ConsolidateApplyResult {
 pub struct MemoryConsolidateApplyOutput {
     #[serde(default = "default_memory_consolidate_apply_output_clusters")]
     pub clusters: Vec<ConsolidateApplyResult>,
+    #[serde(default = "default_memory_consolidate_apply_output_skipped_protected")]
+    pub skipped_protected: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95170,6 +95201,8 @@ pub enum MemoryImportResultReason {
     Blacklist,
     #[serde(rename = "blacklist_unchecked")]
     BlacklistUnchecked,
+    #[serde(rename = "memory_protected")]
+    MemoryProtected,
     #[serde(rename = "pinned")]
     Pinned,
     #[serde(rename = "locked")]
@@ -95252,6 +95285,8 @@ pub struct MemoryImportOutput {
     pub dry_run: bool,
     #[serde(default = "default_memory_import_output_valid_to_written")]
     pub valid_to_written: Option<Integer>,
+    #[serde(default = "default_memory_import_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95474,6 +95509,8 @@ pub struct MemoryImportCuratedOutput {
     pub merged: Integer,
     pub rejected: Integer,
     pub skipped: Integer,
+    #[serde(default = "default_memory_import_curated_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97852,6 +97889,12 @@ pub struct MemoryListEntry {
         deserialize_with = "present_value"
     )]
     pub verification: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub protected: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -105332,6 +105375,8 @@ pub struct MemorySetFromMessagesOutput {
     pub forgotten: Integer,
     #[serde(default = "default_memory_set_from_messages_output_forgotten_keys")]
     pub forgotten_keys: Vec<String>,
+    #[serde(default = "default_memory_set_from_messages_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
     #[serde(default = "default_memory_set_from_messages_output_forget_requests")]
     pub forget_requests: Integer,
     #[serde(default = "default_memory_set_from_messages_output_about_other")]
@@ -107199,6 +107244,8 @@ pub struct MemoryTouchOutput {
     pub results: Vec<MemoryTouchResult>,
     #[serde(default = "default_memory_touch_output_touched_count")]
     pub touched_count: Integer,
+    #[serde(default = "default_memory_touch_output_skipped_protected")]
+    pub skipped_protected: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110677,6 +110724,13 @@ pub enum NamespaceGetOutputCodeChangePolicy {
     Revise,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProtectedCounts {
+    pub pinned: Integer,
+    pub verified: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum NamespaceGetOutputClassification {
@@ -110769,6 +110823,12 @@ pub struct NamespaceGetOutput {
     pub curator_mode: Option<String>,
     #[serde(default = "default_namespace_get_output_review_policy")]
     pub review_policy: Option<String>,
+    #[serde(default = "default_namespace_get_output_memory_protection")]
+    pub memory_protection: Option<String>,
+    #[serde(default = "default_namespace_get_output_memory_protection_ready")]
+    pub memory_protection_ready: bool,
+    #[serde(default = "default_namespace_get_output_protected_counts")]
+    pub protected_counts: Option<ProtectedCounts>,
     #[serde(default = "default_namespace_get_output_tag_registry")]
     pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_namespace_get_output_classification")]
@@ -110843,6 +110903,12 @@ pub struct NamespaceGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub protected_counts: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -110862,6 +110928,7 @@ impl NamespaceGetInput {
             reply_set: None,
             org: None,
             namespace: None,
+            protected_counts: None,
             include_per_item: None,
         }
     }
@@ -110911,6 +110978,10 @@ impl NamespaceGetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn protected_counts(mut self, protected_counts: bool) -> Self {
+        self.protected_counts = Some(protected_counts);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -112138,6 +112209,8 @@ pub struct NamespaceEntry {
     pub curator_mode: String,
     #[serde(default = "default_namespace_entry_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_entry_memory_protection")]
+    pub memory_protection: String,
     #[serde(default = "default_namespace_entry_user_corrections")]
     pub user_corrections: Option<bool>,
     #[serde(default = "default_namespace_entry_link_suggestions")]
@@ -113242,6 +113315,8 @@ pub struct NamespaceRegisterOutput {
     pub retention_applies_by: Option<String>,
     #[serde(default = "default_namespace_register_output_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_register_output_memory_protection")]
+    pub memory_protection: String,
     #[serde(default = "default_namespace_register_output_document_rules")]
     pub document_rules: Option<DocumentRulesOut>,
     #[serde(default = "default_namespace_register_output_attribution_preview")]
@@ -113721,6 +113796,15 @@ pub enum NamespaceRegisterInputReviewPolicy {
     Independent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputMemoryProtection {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "people")]
+    People,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInput {
@@ -113976,6 +114060,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub memory_protection: Option<Option<NamespaceRegisterInputMemoryProtection>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub archived_on: Option<Option<String>>,
     #[serde(
         default,
@@ -114059,6 +114149,7 @@ impl NamespaceRegisterInput {
             code_change_policy: None,
             curator_mode: None,
             review_policy: None,
+            memory_protection: None,
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
@@ -114394,6 +114485,17 @@ impl NamespaceRegisterInput {
     }
     pub fn review_policy_null(mut self) -> Self {
         self.review_policy = Some(None);
+        self
+    }
+    pub fn memory_protection(
+        mut self,
+        memory_protection: NamespaceRegisterInputMemoryProtection,
+    ) -> Self {
+        self.memory_protection = Some(Some(memory_protection));
+        self
+    }
+    pub fn memory_protection_null(mut self) -> Self {
+        self.memory_protection = Some(None);
         self
     }
     pub fn archived_on(mut self, archived_on: impl Into<String>) -> Self {
@@ -116097,6 +116199,8 @@ pub struct NamespaceRollbackOutput {
     pub skipped_no_head: Integer,
     #[serde(default = "default_namespace_rollback_output_skipped_already_gone")]
     pub skipped_already_gone: Integer,
+    #[serde(default = "default_namespace_rollback_output_skipped_protected")]
+    pub skipped_protected: Integer,
     #[serde(default = "default_namespace_rollback_output_truncated")]
     pub truncated: bool,
     #[serde(default = "default_namespace_rollback_output_sample")]
@@ -145749,6 +145853,9 @@ fn default_upstream_flag_more() -> Integer {
 fn default_memory_search_hit_upstream_change() -> Option<UpstreamFlag> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_protected() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_search_hit_explanation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -146416,6 +146523,9 @@ fn default_blacklist_add_output_swept_truncated() -> bool {
 fn default_blacklist_add_output_sweep_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_blacklist_add_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_blacklist_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -146427,6 +146537,9 @@ fn default_blacklist_remove_output_removed_at() -> Option<String> {
 }
 fn default_blacklist_sweep_output_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_blacklist_sweep_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_calibration_get_output_embedder_model() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -150044,6 +150157,9 @@ fn default_allowlist_row_bound() -> bool {
 }
 fn default_conflict_bulk_result_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conflicts_bulk_accept_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_conflicts_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -157421,6 +157537,9 @@ fn default_bulk_set_result_pinned_blocker_id() -> String {
 fn default_memory_bulk_set_output_skipped_pinned() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_bulk_set_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_bulk_set_output_skipped_locked() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -157492,6 +157611,9 @@ fn default_memory_apply_output_would_apply() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_apply_output_refused() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_apply_output_skipped_protected() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_apply_output_noop() -> Integer {
@@ -158086,6 +158208,9 @@ fn default_memory_clean_up_output_degraded() -> Vec<String> {
 fn default_memory_clear_output_locked_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_clear_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_consolidate_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -158102,6 +158227,9 @@ fn default_memory_consolidate_output_consolidated() -> Vec<MemoryConsolidateResu
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_consolidate_output_examined() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_consolidate_output_skipped_protected() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_consolidate_output_clusters_found() -> Integer {
@@ -158136,6 +158264,9 @@ fn default_consolidate_apply_result_retired_keys() -> Vec<String> {
 }
 fn default_memory_consolidate_apply_output_clusters() -> Vec<ConsolidateApplyResult> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_consolidate_apply_output_skipped_protected() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
@@ -159221,6 +159352,9 @@ fn default_memory_import_output_dry_run() -> bool {
 fn default_memory_import_output_valid_to_written() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_import_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_import_curated_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -159229,6 +159363,9 @@ fn default_memory_import_curated_row_rejection_reason() -> String {
 }
 fn default_memory_import_curated_row_pinned_blocker_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_import_curated_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_evidence_output_chunks_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -160306,6 +160443,9 @@ fn default_memory_set_from_messages_output_forgotten() -> Integer {
 fn default_memory_set_from_messages_output_forgotten_keys() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_set_from_messages_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_set_from_messages_output_forget_requests() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -160578,6 +160718,9 @@ fn default_memory_touch_output_results() -> Vec<MemoryTouchResult> {
 }
 fn default_memory_touch_output_touched_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_touch_output_skipped_protected() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_unlock_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -161122,6 +161265,15 @@ fn default_namespace_get_output_curator_mode() -> Option<String> {
 fn default_namespace_get_output_review_policy() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_memory_protection() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_memory_protection_ready() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_get_output_protected_counts() -> Option<ProtectedCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_tag_registry(
 ) -> Option<Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("null").expect("schema default")
@@ -161298,6 +161450,9 @@ fn default_namespace_entry_curator_mode() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_entry_memory_protection() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_user_corrections() -> Option<bool> {
@@ -161505,6 +161660,9 @@ fn default_namespace_register_output_retention_applies_by() -> Option<String> {
 fn default_namespace_register_output_review_policy() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
+fn default_namespace_register_output_memory_protection() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
 fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -161536,6 +161694,9 @@ fn default_namespace_rollback_output_skipped_no_head() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_rollback_output_skipped_already_gone() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_rollback_output_skipped_protected() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_rollback_output_truncated() -> bool {

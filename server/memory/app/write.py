@@ -971,6 +971,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         policy=policy,
     )
     review = await _review_outcome(w, ch)
+    pin_step = await _agents_pin_step(w, ch)
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     finally:
@@ -980,6 +981,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             await kind_status.after_set([w.memory_row], [head])
     if not out.noop:
         out._row = w.memory_row
+        if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
+            out.next = out.next or pin_step
     if review and _waits_for_review(out):
         out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
     out.advisories = [*out.advisories, *advice]
@@ -1006,6 +1009,16 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
         return False
     w.input = input.model_copy(update={"proposed": True})
     return True
+
+
+async def _agents_pin_step(w: _SetWrite, ch: Any) -> str:
+    """The `next` of a pin an agent makes where only people change protected memories; '' for
+    any other write. Asked before the commit, which takes the same read of the rule."""
+    input = w.input
+    if input.dry_run or not input.pinned or w.hold_mark != protection.AGENT:
+        return ""
+    guarded = await protection_gate.of(input.org, input.namespace, ch=ch)
+    return protection.AGENTS_PIN if guarded else ""
 
 
 def _waits_for_review(out: MemorySetOutput) -> bool:

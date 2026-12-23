@@ -31,8 +31,7 @@ from typing import Any, Final
 
 from server import __version__
 from server.cli._apply import add_apply_flags
-from server.cli._ch import disconnect, run_connected, writes
-from server.cli._proc import run_interruptible
+from server.cli._ch import run_connected, run_restore_step, writes
 from server.cli.restore import StepTime, timed
 from server.core import backup_points, patch_parts, replicas
 from server.core.backup_groups import (
@@ -832,7 +831,7 @@ def restore_groups(
         print(f"loom migrate --target {head} failed: nothing was restored", file=sys.stderr)
         return 1
     with timed(steps, "restore"):
-        code = _run_step(lambda ch: _restore_tables(ch, parsed))
+        code = run_restore_step(lambda ch: _restore_tables(ch, parsed))
     if code:
         return code
     for line in _next_steps(parsed):
@@ -907,26 +906,6 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     for line in _next_steps(parsed):
         print(line)
     print("would run: loom migrate")
-
-
-def _run_step(step: Callable[[Any], Awaitable[int]]) -> int:
-    """`step(ch)` on its own loop and client, disconnected on every path."""
-    from server.core.ch import get_client
-
-    async def _go() -> int:
-        ch = get_client()
-        try:
-            await ch.connect()
-        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
-            print(f"loom backup restore: could not connect to ClickHouse: {e}", file=sys.stderr)
-            return 1
-        try:
-            set_query_tag("backup.restore")
-            return await step(ch)
-        finally:
-            await disconnect(ch)
-
-    return run_interruptible(_go())
 
 
 def _target_refusal() -> int:
