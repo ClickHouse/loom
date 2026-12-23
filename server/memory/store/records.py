@@ -239,12 +239,11 @@ LIMIT 1000"""
 # one tuple, so a NULL among them is kept.
 _DECISION_HISTORY_VERSIONS = """
 SELECT rid, memory_key, v.1 AS record_json, v.2 AS valid_at, v.3 AS created_at,
-  v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id, v.9 AS reach_removed,
-  v.10 AS label_set_id
+  v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id
 FROM (
   SELECT namespace, toString(record_id) AS rid, memory_key,
     argMax((record_json, valid_at, created_at, identity_agent, user_id, session_id, status,
-            tombstoned_at, reach_removed, label_set_id), version) AS v
+            tombstoned_at), version) AS v/*newest_label*/
   FROM loom.memory_record_versions
   WHERE org = {org:String}
     AND /*key*/
@@ -299,18 +298,18 @@ LIMIT {lim:UInt32}"""
 # Under Postgres, the keys of records no head holds and when each was made: every version of
 # a record holds its key, and `made` is the newest version's. No FINAL: the label condition
 # applies to the newest version's label columns, in the HAVING.
-_DEPARTED_STATES = f"""
+_DEPARTED_STATES = """
 SELECT toString(record_id) AS rec, any(memory_key) AS memory_key,
   argMax(ifNull(valid_at, created_at), version) AS made, false AS current,
-  namespace, {label_scope.NEWEST_LABEL}
+  namespace/*newest_label*/
 FROM loom.memory_records
-PREWHERE org = {{org:String}}
+PREWHERE org = {org:String}
   AND /*key*/
-  AND schema_name = {{schema:String}}
-  AND record_id IN {{ids:Array(UUID)}}
+  AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)}
 GROUP BY namespace, record_id
 HAVING /*label*/
-LIMIT {{lim:UInt32}}"""
+LIMIT {lim:UInt32}"""
 
 # The assessed fields of one record holding each experiment assessment id named, by the
 # id's field rows (the sort-key prefix plus the bloom index on value_string) and then
@@ -364,7 +363,8 @@ LIMIT {lim:UInt32}"""
 # is the same (record_id, version). No Nullable column is an argMax argument: argMax skips
 # a NULL one. The names alone prune the versions (`/*key*/`); the label condition applies
 # to the newest record's label columns once the key is resolved (`/*label*/`), so a hidden
-# newest record hides the key and never brings back the record before it.
+# newest record hides the key and never brings back the record before it. Each level
+# selects those columns only while the condition reads them (`/*newest_label*/`).
 _DECISION_RECORD_HISTORY = """
 SELECT memory_key,
   if(max(revision) > 0, max(revision), count()) AS ordinal,
@@ -373,21 +373,17 @@ SELECT memory_key,
   argMax(rec_at, newest) AS newest_at,
   argMax(rec_uid, newest) AS newest_user_id,
   argMax(rec_sid, newest) AS newest_session_id,
-  namespace,
-  argMax(rec_removed, newest) AS reach_removed,
-  argMax(rec_set, newest) AS label_set_id
+  namespace/*newest_label:newest*/
 FROM (
   SELECT namespace, memory_key, record_id,
     argMax(record_json, version) AS rec_json,
     argMax(created_at, version) AS rec_at,
     argMax(user_id, version) AS rec_uid,
     argMax(session_id, version) AS rec_sid,
-    argMax(reach_removed, version) AS rec_removed,
-    argMax(label_set_id, version) AS rec_set,
     min(version) AS first_version,
     JSONExtractUInt(rec_json, 'revision') AS revision,
     (argMax(status = 'active' AND tombstoned_at IS NULL, version),
-     argMax(ifNull(valid_at, created_at), version), first_version) AS newest
+     argMax(ifNull(valid_at, created_at), version), first_version) AS newest/*newest_label*/
   FROM loom.memory_record_versions
   WHERE org = {org:String}
     AND /*key*/

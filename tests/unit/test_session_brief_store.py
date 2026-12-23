@@ -36,14 +36,19 @@ def test_marks_for_and_branch_rows_filter_on_the_sort_key_prefix_and_bind_every_
 
     marks = ch.statements("FROM loom.session_brief_marks")[0]
     history = ch.statements("FROM loom.session_brief_revisions")[0]
-    bound = {"org": "o", "ns": "ns", "keys": keys}
     since = [created[k] for k in keys]
-    for stmt, params in (
-        (marks, bound | {"lim": 2}),
-        (history, bound | {"since": since, "lim": 128}),
+    # The marks hold no label column; each revision is a version of its brief, read under
+    # the label condition.
+    for stmt, names, params in (
+        (marks, "namespace = {ns:String}", {"org": "o", "ns": "ns", "keys": keys, "lim": 2}),
+        (
+            history,
+            "(namespace = {ls_t0:String})",
+            {"org": "o", "ls_t0": "ns", "keys": keys, "since": since, "lim": 128},
+        ),
     ):
         sql = _flat(stmt.sql)
-        where = "WHERE org = {org:String} AND namespace = {ns:String} AND "
+        where = f"WHERE org = {{org:String}} AND {names} AND "
         assert where + "brief_key IN {keys:Array(String)}" in sql
         assert sql.endswith("LIMIT {lim:UInt32}")
         assert stmt.params == params
@@ -130,12 +135,14 @@ def test_every_phase_filters_on_the_sort_key_prefix_and_carries_a_limit() -> Non
     names_prefix = (
         f"WHERE org = {{org:String}} AND namespace IN {{lk_n:Array(String)}} AND {ranges}"
     )
+    labelled_prefix = f"WHERE org = {{org:String}} AND (namespace = {{ls_t0:String}}) AND {ranges}"
     # The heads, the branch's revisions and the marks each read only the requested ranges:
-    # the heads by the label scope's names, the side tables, with no label column, by the
-    # namespace's.
+    # the heads by the label scope's names, each revision under the whole condition, and
+    # the marks, with no label column, by the namespace's name.
     assert f"FROM loom.session_briefs {names_prefix}" in sql
-    for table in ("loom.session_brief_revisions", "loom.session_brief_marks"):
-        assert f"FROM {table} {key_prefix}" in sql
+    assert f"FROM loom.session_brief_revisions {labelled_prefix}" in sql
+    assert f"FROM loom.session_brief_marks {key_prefix}" in sql
+    assert "AS b ON b.namespace = h.namespace AND b.brief_key = h.brief_key" in sql
     # The newest version of each brief is chosen before a column off the key is filtered,
     # the label condition first among them.
     assert (

@@ -15,9 +15,11 @@ and answers only the skills whose every act the request's label scope admits: a 
 the acts left after a hidden `publish` or `delete` would serve the revision before it. A
 read of every act tests them after the read (`_readable`); `last_acts_but`, which reads a
 few acts of each skill, leaves out in its statement each skill with an act the condition
-hides. A read of the rows a fold named (`origins`, `contents`, `body`) and `first_acts`
-take the condition on each row. A write's reads (`held_namespace_acts`,
-`held_skill_acts`) read every act, so the act it writes follows the last one stored.
+hides. Both name a label column only while the condition reads one
+(`LabelScope.reads_labels`), so under a scope with nothing to leave out no statement does.
+A read of the rows a fold named (`origins`, `contents`, `body`) and `first_acts` take the
+condition on each row. A write's reads (`held_namespace_acts`, `held_skill_acts`) read
+every act, so the act it writes follows the last one stored.
 """
 
 from __future__ import annotations
@@ -46,8 +48,6 @@ _SKILL_COLUMNS = (
     "seq, act, revision, content_sha256, description, listed, op_names, contributors, "
     "note, origin, actor, source_class, at"
 )
-# What `_readable` tests of each act a folded read answers.
-_LABEL_COLUMNS = "namespace, reach_removed, label_set_id"
 
 
 async def insert_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -72,7 +72,7 @@ async def namespace_acts(
     params: dict[str, Any] = {"org": org}
     label = await label_scope.scope(org, namespaces)
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_LIST_COLUMNS}, reach_removed, label_set_id FROM loom.skills "
+        f"SELECT {_LIST_COLUMNS}{_tested(label)} FROM loom.skills "
         f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
         "ORDER BY namespace, name, seq",
         params=params,
@@ -80,10 +80,22 @@ async def namespace_acts(
     return _readable(rows, label)
 
 
+def _tested(label: label_scope.LabelScope, *keys: str) -> str:
+    """The columns `_readable` reads, for a statement's select list: `keys` (those of
+    `namespace` and `name` the statement does not select already), then the label columns,
+    each after a comma; nothing while `label` reads no label column, so a scope with nothing
+    to leave out selects none."""
+    if not label.reads_labels:
+        return ""
+    return "".join(f", {c}" for c in (*keys, *label_scope.DEPENDENT_COLUMNS))
+
+
 def _readable(rows: list[dict[str, Any]], label: label_scope.LabelScope) -> list[dict[str, Any]]:
     """`rows`, every act read of some skills, less those of each skill an act of which
     `label` hides: such a skill reads as missing to the request, as one whose newest
-    version is hidden does."""
+    version is hidden does. A scope that reads no label column hides none."""
+    if not label.reads_labels:
+        return rows
     hidden = {(r["namespace"], r["name"]) for r in rows if not label_scope.admits(r, label)}
     return [r for r in rows if (r["namespace"], r["name"]) not in hidden] if hidden else rows
 
@@ -113,7 +125,7 @@ async def usage_acts(
     params: dict[str, Any] = {"org": org}
     label = await label_scope.scope(org, [namespace])
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_LIST_COLUMNS}, op_names, reach_removed, label_set_id FROM loom.skills "
+        f"SELECT {_LIST_COLUMNS}, op_names{_tested(label)} FROM loom.skills "
         f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
         "ORDER BY name, seq",
         params=params,
@@ -173,7 +185,7 @@ async def last_acts_but(
         scope += " AND name IN {names:Array(String)}"
         params["names"] = list(names)
     hidden = ""
-    if label.narrows or label.shadows:
+    if label.reads_labels:
         # The names read an act the condition leaves out: the skills that hold one are
         # left out whichever act it is, as the reads that fold every act leave them out
         # (`_readable`).
@@ -221,7 +233,7 @@ async def skill_acts(
     params: dict[str, Any] = {"org": org, "name": name}
     label = await label_scope.scope(org, [namespace])
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_SKILL_COLUMNS}, {_LABEL_COLUMNS}, name FROM loom.skills "
+        f"SELECT {_SKILL_COLUMNS}{_tested(label, 'namespace', 'name')} FROM loom.skills "
         f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
         "AND name = {name:String} ORDER BY seq",
         params=params,
@@ -254,7 +266,7 @@ async def acts_of(
     label = await label_scope.scope(org, [namespace])
     rows = await query_all_sliced(
         ch,
-        f"SELECT name, {_SKILL_COLUMNS}, {_LABEL_COLUMNS} FROM loom.skills "
+        f"SELECT name, {_SKILL_COLUMNS}{_tested(label, 'namespace')} FROM loom.skills "
         f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
         "AND name IN {names:Array(String)} ORDER BY name, seq",
         params,

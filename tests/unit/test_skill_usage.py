@@ -595,10 +595,10 @@ async def test_skill_usage_statement_shape() -> None:
 
     columns = acts.split(" FROM ", 1)[0].removeprefix("SELECT ").split(", ")
     assert "op_names" in columns and not {"content", "files", "origin", "note"} & set(columns)
-    # The acts are read by the namespace's names, with their label columns: a skill one
-    # act of which the label scope hides is left out whole after the read.
+    # The acts are read by the namespace's names. A scope with nothing to leave out hides no
+    # act, so the read selects no label column to test them on.
     assert "WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} " in acts
-    assert {"reach_removed", "label_set_id"} <= set(columns)
+    assert not {"reach_removed", "label_set_id"} & set(columns)
     assert acts_params == {"org": ORG, "lk_n": [NAMESPACE]} and NAMESPACE not in acts
 
 

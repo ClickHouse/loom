@@ -217,10 +217,13 @@ async def by_revision(
     scope: ReadFilters,
     snapshot: tuple[int, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Read a revision written after the last delete. Version orders writes
-    even when concurrent saves reuse or move the revision number backwards.
+    """Read a revision written after the last delete, when the request's label scope admits
+    it: a revision row is a version of its brief, so a hidden one reads as missing. Version
+    orders writes even when concurrent saves reuse or move the revision number backwards.
+    The last delete is found by the namespace names alone, so even a hidden delete ends
+    the revisions before it.
     """
-    params: dict[str, Any] = {"org": org, "ns": namespace, "key": brief_key, "rev": int(revision)}
+    params: dict[str, Any] = {"org": org, "key": brief_key, "rev": int(revision)}
     snapshot_clause = ""
     if snapshot is not None:
         params["snapshot"], params["digest"] = snapshot
@@ -231,38 +234,41 @@ async def by_revision(
             "toString(length(rendered)), ':', rendered, "
             "toString(length(sections)), ':', sections)) = unhex({digest:String})"
         )
+    sql = f"""
+        SELECT brief_key, revision, agent, user_id, session_id, head_sha, trigger,
+               author, sections, rendered, events_total, source_chars, brief_chars,
+               actor, updated_at, tombstoned_at, version
+        FROM {REVISIONS}
+        WHERE org = {{org:String}} AND /*label*/
+          AND brief_key = {{key:String}} AND revision = {{rev:UInt32}}{snapshot_clause}
+          AND version > (
+              SELECT max(version) FROM {REVISIONS}
+              WHERE org = {{org:String}} AND /*key*/
+                AND brief_key = {{key:String}} AND tombstoned_at IS NOT NULL
+          )
+          {scope_and(scope, params)}
+        ORDER BY version DESC
+        LIMIT 1
+        """
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
     with own_write_reads():
-        row = await ch.query_one(
-            f"""
-            SELECT brief_key, revision, agent, user_id, session_id, head_sha, trigger,
-                   author, sections, rendered, events_total, source_chars, brief_chars,
-                   actor, updated_at, tombstoned_at, version
-            FROM {REVISIONS}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND brief_key = {{key:String}} AND revision = {{rev:UInt32}}{snapshot_clause}
-              AND version > (
-                  SELECT max(version) FROM {REVISIONS}
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND brief_key = {{key:String}} AND tombstoned_at IS NOT NULL
-              )
-              {scope_and(scope, params)}
-            ORDER BY version DESC
-            LIMIT 1
-            """,
-            params=params,
-        )
+        row = await ch.query_one(sql, params=params)
     return dict(row) if row else None
 
 
 async def revision_count(ch: Any, org: str, namespace: str, brief_key: str) -> int:
+    """How many revision numbers the brief's revisions hold that the request's label scope
+    admits: a hidden revision is not counted."""
+    params: dict[str, Any] = {"org": org, "key": brief_key}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         f"""
         SELECT uniqExact(revision) AS n
         FROM {REVISIONS}
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND brief_key = {{key:String}}
         """,
-        params={"org": org, "ns": namespace, "key": brief_key},
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 
@@ -275,21 +281,22 @@ async def branch_rows(
     deleted and re-created name starts fresh, and the LIMIT counts only its current life.
     A tombstone always ends an earlier life, so it is left out even when the re-create
     shares its millisecond; an earlier life's save in that millisecond still counts.
-    A detached checkout's `HEAD` and a revision saved before the columns existed name none."""
+    A detached checkout's `HEAD` and a revision saved before the columns existed name none.
+    Only the revisions the request's label scope admits name a branch."""
     keys = list(since)
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": keys,
         "since": [since[k] for k in keys],
         "lim": min(64 * len(keys), 3200),
     }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     with own_write_reads():
         rows = await ch.query_all(
             f"""
             SELECT brief_key, repo, branch, min(updated_at) AS first_at
             FROM {REVISIONS}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {names}
               AND brief_key IN {{keys:Array(String)}}
               AND updated_at
                   >= {{since:Array(DateTime64(3))}}[indexOf({{keys:Array(String)}}, brief_key)]
@@ -399,8 +406,9 @@ def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[s
     """The join to each brief's newest revision from `f.branch` (and `f.repo`) and its
     predicates: that revision is no older than the head's `created_at`, so a name deleted
     and re-created never matches on its earlier life, and within `f.saved_within_days`.
-    It reads revisions alone and matches `HEAD`, unlike `branch_history`, as the `branch`
-    input field states."""
+    It reads revisions alone, each under the whole label condition (`/*label*/`), so a
+    hidden revision matches no branch, and matches `HEAD`, unlike `branch_history`, as the
+    `branch` input field states."""
     params["branch"] = f.branch
     preds = ["b.branch_at >= h.created_at"]
     if f.saved_within_days:
@@ -413,12 +421,12 @@ def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[s
     return (
         f"""
         INNER JOIN (
-            SELECT brief_key, max(updated_at) AS branch_at
+            SELECT namespace, brief_key, max(updated_at) AS branch_at
             FROM {REVISIONS}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} {ranges}
+            WHERE org = {{org:String}} AND /*label*/ {ranges}
               AND branch = {{branch:String}}{repo} AND tombstoned_at IS NULL
-            GROUP BY brief_key
-        ) AS b ON b.brief_key = h.brief_key""",
+            GROUP BY namespace, brief_key
+        ) AS b ON b.namespace = h.namespace AND b.brief_key = h.brief_key""",
         preds,
     )
 
@@ -440,26 +448,19 @@ def _state_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[st
     )
 
 
-def _listing_sql(
-    f: ListFilters,
-    scope: ReadFilters,
-    params: dict[str, Any],
-    *,
-    namespace: str,
-    names: str,
-    key: str,
-) -> str:
-    """Phase 1 of the list: the newest version of each brief, small columns only. `key`,
-    the namespace names alone, prunes the inner read; `names`, the whole label condition
-    over `h`, applies to each brief's newest version. The joined revisions and marks hold
-    no label column: they read `namespace` by its name."""
+def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any], namespace: str) -> str:
+    """Phase 1 of the list: the newest version of each brief, small columns only, with the
+    places of the label condition (`label_scope.fill`). The names alone (`/*key*/`) prune
+    the inner read, and the whole condition over `h` (`/*label:h*/`) applies to each
+    brief's newest version, whose label columns the inner read selects while the condition
+    reads them (`/*label_columns*/`). The branch join reads revisions under the whole
+    condition; the marks hold no label column and are read by the namespace's name."""
     ranges = _prefix_ranges(f, params)
-    where = [names, *_head_where(f, scope, params)]
+    where = ["/*label:h*/", *_head_where(f, scope, params)]
     branch_col = ", b.branch_at AS branch_saved_at" if f.branch else ""
     joined = [_branch_join(f, ranges, params)] if f.branch else []
     if f.state != "any":
         joined.append(_state_join(f, ranges, params))
-    if joined:
         params["ns"] = namespace
     joins = "".join(sql for sql, _ in joined)
     where += [p for _, preds in joined for p in preds]
@@ -474,9 +475,9 @@ def _listing_sql(
         FROM (
             SELECT brief_key, revision, project, repo, branch, agent, user_id, session_id,
                    goal, author, actor, brief_chars, created_at, updated_at,
-                   tombstoned_at, namespace, reach_removed, label_set_id{sessions}
+                   tombstoned_at, namespace/*label_columns*/{sessions}
             FROM {TABLE}
-            WHERE org = {{org:String}} AND {key} {ranges}
+            WHERE org = {{org:String}} AND /*key*/ {ranges}
             ORDER BY brief_key, version DESC
             LIMIT 1 BY namespace, brief_key
         ) AS h{joins}
@@ -494,14 +495,8 @@ async def listing(
     without `sections` or `rendered`.
     With `filters.branch` each row carries `branch_saved_at`."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    label = await label_scope.scope(org, [namespace])
-    sql = _listing_sql(
-        filters,
-        scope,
-        params,
-        namespace=namespace,
-        names=label_scope.namespaces_sql(label, params, alias="h"),
-        key=label_scope.key_sql(label, params),
+    sql = await label_scope.filled(
+        _listing_sql(filters, scope, params, namespace), params, org=org, targets=[namespace]
     )
     with own_write_reads():
         rows = await ch.query_all(sql, params=params)

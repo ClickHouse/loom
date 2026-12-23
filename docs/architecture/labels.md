@@ -162,8 +162,13 @@ admits it to the removed namespace now (`authz.row_reach`) at the incarnation th
 names. For each target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
-an org-wide read), so a read in an org with no removal entry tests no label column. One
-read selects a label column all the same: the rows a hypothesis's status is derived from
+an org-wide read), so a read in an org with no removal entry tests no label column, and a
+read that selects the label columns only to test them selects none
+(`LabelScope.reads_labels`). A read of whole rows selects them as it selects every other
+column and tests none: a namespace snapshot copies each row whole, so a restore keeps a
+hidden row hidden; the report queue reads every column of a report but its search
+reference; and a keyed read selects the row it then judges with `admits`. One read selects
+a label column to decide what it derives: the rows a hypothesis's status is derived from
 (`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
 experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
 the status is the same whoever reads it.
@@ -216,8 +221,10 @@ condition. A read that resolves versions with `argMax` tests the condition in it
 `HAVING`, and selects the newest version's label columns under their own names only while
 the condition reads them (`LabelScope.reads_labels`), so a scope with nothing to leave out
 renders no label column. A statement kept as text marks those label columns
-`/*newest_label*/`, which `label_scope.fill` renders along with the condition's own places
-(below).
+`/*newest_label*/` (`/*newest_label:newest*/` for a group's row with the greatest
+`newest`), and a select list whose outer level tests the condition marks the row's own
+label columns `/*label_columns*/`; `label_scope.fill` renders both along with the
+condition's own places (below).
 
 A history, and the version chain `memory.backlinks` lists, reads each version under the
 condition, so a hidden version is absent from it; a decision record's history does too,
@@ -352,9 +359,11 @@ The other labelled tables follow the same placement:
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
-  count and carries the label columns. The reads of a brief's revisions (a get by
-  revision, the revision count, the branches a brief names and the listing's branch
-  filter) still read `session_brief_revisions` under the plain namespace filter.
+  count and carries the label columns. A revision row is a version of its brief, so a get
+  by revision, the revision count, the branches a brief names and the listing's branch
+  filter take the whole condition on each revision: a hidden revision is not served,
+  counted or named by its branch. The last delete is found by the names alone, so even a
+  hidden delete ends the revisions before it.
 - The skill reads that serve read a skill's acts by the names alone and, before they fold
   them, leave out every act of a skill one act of which the condition hides, so such a
   skill reads as missing: leaving out only a hidden delete or a hidden newest publish

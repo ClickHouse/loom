@@ -96,7 +96,7 @@ class MemoryRef:
 
 
 # The namespaces by their names before the versions are resolved, and the whole label
-# condition on the newest tagged version, in HAVING.
+# condition on the newest tagged version, in HAVING, with the label columns it tests.
 _LOCATE_SQL = """
 SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(memory_id, version)             AS head_id,
@@ -105,8 +105,7 @@ SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(tombstoned_at IS NULL, version) AS head_live,
        argMax(pinned, version)                AS head_pinned,
        argMax(reinforcement_count, version)   AS head_reinforcement,
-       max(updated_at)                        AS last_updated,
-       {newest_label}
+       max(updated_at)                        AS last_updated/*newest_label*/
 FROM loom.memory
 WHERE org = {{org:String}}
   AND /*key*/
@@ -140,11 +139,7 @@ async def locate_repo_keys(
     if prefixes:
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
-    sql = _LOCATE_SQL.format(
-        prefixes=prefix_clause,
-        scope=scope_and(scope, params),
-        newest_label=label_scope.NEWEST_LABEL,
-    )
+    sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
     sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
     ceiling = settings.memory_instructions_locate_max_rows_to_read
     try:

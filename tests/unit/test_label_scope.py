@@ -176,6 +176,21 @@ def test_a_scope_reads_labels_exactly_when_its_condition_holds_a_label_column(
     assert scope.reads_labels == ("reach_removed" in sql or "label_set_id" in sql)
 
 
+def test_a_select_list_carries_the_label_columns_only_while_the_condition_reads_them() -> None:
+    """Fails when a scope with nothing to leave out selects a label column, or when a
+    group's newest label columns are not taken by the order its place names."""
+    sql = "SELECT k/*newest_label*/, j/*newest_label:newest*/, r/*label_columns*/"
+    assert label_scope.fill(sql, LabelScope(targets=("t",)), {}) == "SELECT k, j, r"
+    hiding = LabelScope(targets=("t",), unheld={"t": ("r#0:public",)})
+    assert label_scope.fill(sql, hiding, {}) == (
+        "SELECT k, argMax(reach_removed, version) AS reach_removed,"
+        " argMax(label_set_id, version) AS label_set_id,"
+        " j, argMax(reach_removed, newest) AS reach_removed,"
+        " argMax(label_set_id, newest) AS label_set_id,"
+        " r, label_set_id, reach_removed"
+    )
+
+
 def _rendered(scope: LabelScope) -> str:
     params: dict[str, Any] = {}
     return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))

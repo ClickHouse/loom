@@ -454,10 +454,12 @@ class _MemCH:
             return {"n": len({r["revision"] for r in self.revisions if r["brief_key"] == p["key"]})}
         if "FROM loom.session_brief_revisions" in sql:
             assert "version > (" in sql
+            # A scope with nothing to leave out is the plain filter of the one namespace.
+            ns = p["ls_t0"]
             history = [
                 r
                 for r in self.revisions
-                if (r["org"], r["namespace"], r["brief_key"]) == (p["org"], p["ns"], p["key"])
+                if (r["org"], r["namespace"], r["brief_key"]) == (p["org"], ns, p["key"])
             ]
             last_delete = max(
                 (r["version"] for r in history if r["tombstoned_at"] is not None), default=0

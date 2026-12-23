@@ -76,7 +76,8 @@ _IDENT_JOIN = (
 _KEYS = "(empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})"
 # Where a check names its namespaces: the whole label condition of the request
 # (`/*label*/`) where versions are resolved, the names alone (`/*key*/`) before an argMax
-# that tests the condition in its HAVING. `_validate` fills both into each statement
+# that tests the condition in its HAVING, which selects the label columns it tests at
+# `/*newest_label*/`. `_validate` fills each place into each statement
 # (`label_scope.fill`).
 _LIVE = (
     f"FROM loom.memory FINAL WHERE org = {{org:String}} AND /*label*/ "
@@ -127,14 +128,14 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         f"""
         WITH m AS (
             SELECT {_IDENT}, argMax(status, version) AS ms,
-                   argMax(memory_id, version) AS mid, {label_scope.NEWEST_LABEL}
+                   argMax(memory_id, version) AS mid/*newest_label*/
             FROM loom.memory
             WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
             GROUP BY {_IDENT}
             HAVING /*label*/),
         e AS (
-            SELECT {_IDENT}, argMax(status, version) AS es, {label_scope.NEWEST_LABEL}
+            SELECT {_IDENT}, argMax(status, version) AS es/*newest_label*/
             FROM loom.memory_embeddings
             WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
@@ -332,7 +333,9 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         """,
     ),
 }
-# Each check's detail sentence.
+# Each check's detail sentence apart from its statement: `meaning` serves the sentence
+# alone, and a function that names `_CHECKS` holds the reads of its statements, which
+# the label scope check then holds to the condition (tests/unit/test_label_scope_reads.py).
 _DETAILS = {name: detail for name, (_, detail, _) in _CHECKS.items()}
 
 

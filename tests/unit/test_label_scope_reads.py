@@ -72,7 +72,6 @@ _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
     "rewrites or deletes: it covers every row of its scope, whatever a reader may see"
 )
-# Apart from _PLAIN: when the memory tables join CONVERTED_TABLES these reads stay exempt.
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
     "it must reach every copy of the key whatever a reader may see; nothing is scrubbed "
@@ -117,10 +116,6 @@ _JUDGED_HEADS = (
 _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
     "condition; its own read of the writer's live row only sets `proposed`"
-)
-_PLAIN = (
-    "a read of a session brief's revisions: it keeps the plain namespace filter until every "
-    "revision read takes the condition"
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
@@ -394,6 +389,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.review_queue:queue_keys_sql",
+            "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",
             "server.memory.store.sql:final_sql",
             "server.memory.store.sql:heads_sql",
@@ -714,15 +710,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.memory.store.session_briefs:_branch_join",
-            "server.memory.store.session_briefs:branch_rows",
-            "server.memory.store.session_briefs:by_revision",
-            "server.memory.store.session_briefs:revision_count",
-        ),
-        _PLAIN,
-    ),
-    **dict.fromkeys(
-        (
             "server.memory.store.inspect:view_newest",
             "server.memory.store.proposals:fetch_previews",
             "server.memory.store.reads:fetch_holds",
@@ -889,23 +876,6 @@ def test_every_exempt_entry_names_an_unguarded_read(server: dict[str, Module]) -
     list."""
     unguarded = {fn.key for _, fn in _reads(server) if not fn.guarded}
     assert sorted(set(LABEL_SCOPE_EXEMPT) - unguarded) == []
-
-
-# The tables every read of which takes the condition: no read of them alone keeps the plain
-# filter.
-CONVERTED_TABLES = frozenset({"documents", "chunks"})
-
-
-def test_a_plain_filter_is_kept_only_for_a_table_not_yet_converted(
-    server: dict[str, Module],
-) -> None:
-    """Fails when a read listed as keeping the plain filter reads documents or chunks
-    alone: such a read takes the condition, or names the reason it reads every row."""
-    plain = {key for key, reason in LABEL_SCOPE_EXEMPT.items() if reason == _PLAIN}
-    converted = sorted(
-        fn.key for _, fn in _reads(server) if fn.key in plain and fn.tables <= CONVERTED_TABLES
-    )
-    assert converted == []
 
 
 def test_a_count_kept_for_every_reader_counts_no_row_that_carries_a_removal(

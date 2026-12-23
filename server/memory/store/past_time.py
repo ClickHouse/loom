@@ -966,8 +966,7 @@ async def holders_at(
                    argMax({SERVED_ROWS} AND (expires_at IS NULL
                           OR toUInt64(toUnixTimestamp(expires_at)) * 1000000000 > {{k:UInt64}}),
                           version) AS served,
-                   argMax(tombstoned_at IS NULL, version) AS kept,
-                   {label_scope.NEWEST_LABEL}
+                   argMax(tombstoned_at IS NULL, version) AS kept/*newest_label*/
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND /*key*/
               AND memory_key IN {{keys:Array(String)}}{identity_clause}{scope_and(scope, params)}

@@ -15,8 +15,12 @@ carries one, from every reader (docs/architecture/labels.md). A document set of
 The reads of a conversation turn, a record, a session brief, a skill, a report, a
 working-memory block, a namespace snapshot, the evidence export and the run manifest
 leave such a row out too, and their statements over the labelled table test
-`reach_removed`. A hidden version of a memory reads as absent where it decides: a read at
-a past record time, the history and the change feed never serve the version before it.
+`reach_removed`; under the plain filter none of those statements names a label column,
+but for the reads that select whole rows (the snapshot and the report queue), which test
+none. The reads of the rows a hypothesis's status is derived from select their removals
+under the plain filter too, and test none. A hidden version of a memory reads as absent
+where it decides: a read at a past record time, the history and the change feed never
+serve the version before it.
 
 Seeds the label columns and the removal entries straight to the store: no op writes them
 yet. A server process adopts the entries within one grant cache TTL. Skips without
@@ -206,6 +210,8 @@ def _unconditioned(s: Statement) -> bool:
 # neither.
 _REMOVALS_TERM = re.compile(r"hasAny\((?:\w+\.)?reach_removed\b")
 _UNREAD_TERM = re.compile(r"empty\((?:\w+\.)?reach_removed\)")
+# A label column, tested or selected.
+_LABEL_COLUMN = re.compile(r"\b(?:reach_removed|label_set_id)\b")
 
 
 def _removals_tested(s: Statement) -> bool:
@@ -1013,7 +1019,10 @@ def _write_record(base: str, token: str, org: str, target: str) -> None:
 class _Plane:
     """One labelled table: a write of its row, a seed of the entry on that row, and the read
     op that serves it. `tested` says a statement of the read tests the removals; a read
-    that names the rows by the names alone applies the condition to the rows it fetched."""
+    that names the rows by the names alone applies the condition to the rows it fetched.
+    `whole_rows` says the read selects every column of a row, the label columns among
+    them, whatever its scope, so under the plain filter it tests them and names them
+    nowhere else."""
 
     table: str
     write: Callable[[str, str, str, str], object]  # (base, token, org, namespace)
@@ -1023,6 +1032,7 @@ class _Plane:
     served: Callable[[dict[str, Any]], bool]
     role: str = "viewer"
     tested: bool = True
+    whole_rows: bool = False
 
 
 _PLANES = {
@@ -1109,6 +1119,8 @@ _PLANES = {
         "knowledge.reports.list",
         {},
         lambda out: bool(out["reports"]),
+        # The queue reads every column of a report but its search reference.
+        whole_rows=True,
     ),
     "working_memory": _Plane(
         "loom.working_memory",
@@ -1131,6 +1143,8 @@ _PLANES = {
         {},
         lambda out: any(m["memory_key"] == _KEY for m in out["memories"]),
         role="admin",
+        # A snapshot copies each row whole, so a restore keeps a hidden row hidden.
+        whole_rows=True,
     ),
     "evidence_export": _Plane(
         "loom.memory_chunks",
@@ -1174,16 +1188,36 @@ _PLANES = {
 }
 
 
+def _over(
+    ch_client: Any, calls: dict[str, httpx.Response], tables: frozenset[str]
+) -> dict[str, list[Statement]]:
+    """Per op, its statements over `tables`."""
+    out: dict[str, list[Statement]] = {}
+    for op, r in calls.items():
+        rid = r.headers["X-Request-Id"]
+        stmts = statements_by_call(ch_client, op, [rid])[rid]
+        out[op] = [s for s in stmts if s.kind == "Select" and tables & s.tables]
+    return out
+
+
 def _carried(
     ch_client: Any, calls: dict[str, httpx.Response], tables: frozenset[str]
 ) -> dict[str, list[bool]]:
     """Per op, whether each of its statements over `tables` tests the removals."""
-    out: dict[str, list[bool]] = {}
-    for op, r in calls.items():
-        rid = r.headers["X-Request-Id"]
-        stmts = statements_by_call(ch_client, op, [rid])[rid]
-        out[op] = [_removals_tested(s) for s in stmts if s.kind == "Select" and tables & s.tables]
-    return out
+    return {
+        op: [_removals_tested(s) for s in stmts]
+        for op, stmts in _over(ch_client, calls, tables).items()
+    }
+
+
+def _labelled_plain(stmts: list[Statement], *, whole_rows: bool) -> list[str]:
+    """The statements of a read under the plain filter that name a label column: one that
+    tests it, or, unless the read selects whole rows, one that selects it."""
+    return [
+        s.query[:200]
+        for s in stmts
+        if _conditioned(s.query) or (not whole_rows and _LABEL_COLUMN.search(s.query))
+    ]
 
 
 @pytest.mark.slow
@@ -1194,7 +1228,8 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
     """The read leaves the row out for a reader who does not hold the removed namespace, and
     one of its statements over the table tests the removals (`tested`); a reader who holds
     it, and a reader of another org with the same names and no removal entry, read the row
-    under the plain filter."""
+    under the plain filter, whose statements over the table name no label column
+    (`_labelled_plain`)."""
     _skip_under_postgres(control_plane_url)
     p = _PLANES[plane]
     label = plane.replace("_", "-")
@@ -1228,8 +1263,8 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
 
     calls = read(holding)
     assert p.served(calls[p.op].json()), plane
-    carried = _carried(ch_client, calls, frozenset({p.table}))[p.op]
-    assert not any(carried), (plane, carried)
+    stmts = _over(ch_client, calls, frozenset({p.table}))[p.op]
+    assert not _labelled_plain(stmts, whole_rows=p.whole_rows), plane
 
     other = unique_org(f"label-plain-{label}")
     p.write(
@@ -1242,8 +1277,59 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
     wait_until(
         lambda: served(plain, other), max_wait=30.0, description=f"the other org's {plane} row"
     )
-    carried = _carried(ch_client, read(plain, other), frozenset({p.table}))[p.op]
-    assert carried and not any(carried), (plane, carried)
+    stmts = _over(ch_client, read(plain, other), frozenset({p.table}))[p.op]
+    assert stmts and not _labelled_plain(stmts, whole_rows=p.whole_rows), plane
+
+
+# The read of the rows a hypothesis's status is derived from (`reads.kind_heads`), which
+# selects each row's removals whatever the caller reads: whether an experiment counts for a
+# hypothesis compares the entries both carry.
+_KIND_HEADS = re.compile(r"AS head_value,\s*reach_removed\s+FROM loom\.memory FINAL")
+
+
+@pytest.mark.slow
+def test_the_kind_heads_select_their_removals_and_test_none_under_the_plain_filter(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """In an org with no removal entry, each op that reads the rows a hypothesis's status is
+    derived from selects their removals in that read's select list alone, and none of its
+    statements over memory rows tests a label column."""
+    _skip_under_postgres(control_plane_url)
+    org, ns = unique_org("label-plain-kinds"), f"k-{uuid.uuid4().hex[:6]}"
+    token = mint_test_token(org=org, namespaces=[ns], roles=["admin"])
+    hypothesis, experiment = "hyp:plan-latency", "exp:plan-run"
+
+    def call(op: str, **body: Any) -> httpx.Response:
+        r = post(
+            control_plane_url, token, op, {"org": org, "namespace": ns, "agent": "bot", **body}
+        )
+        assert r.status_code == 200, f"{op}: {r.text[:300]}"
+        return r
+
+    call("hypothesis.record", memory_key=hypothesis, name="plan latency", claim=_TEXT)
+    calls = {
+        "experiment.record": call(
+            "experiment.record",
+            memory_key=experiment,
+            name="plan run",
+            tried="Replayed the plan review",
+            status="done",
+            tests=[{"key": hypothesis, "outcome": "refutes"}],
+        ),
+        "memory.link": call(
+            "memory.link", from_key=experiment, to_key=hypothesis, relation="refutes"
+        ),
+        "memory.chain": call("memory.chain", memory_key=hypothesis),
+        "memory.set_aside": call("memory.set_aside", memory_key=hypothesis, reason="priority"),
+    }
+    for op, stmts in _over(ch_client, calls, _MEMORY).items():
+        heads = [s.query for s in stmts if _KIND_HEADS.search(s.query)]
+        assert heads, op
+        for query in heads:
+            listed, _, rest = query.partition("FROM loom.memory FINAL")
+            assert _LABEL_COLUMN.findall(listed) == ["reach_removed"], (op, query[:300])
+            assert not _LABEL_COLUMN.search(rest), (op, query[:300])
+        assert not [s.query[:200] for s in stmts if _conditioned(s.query)], op
 
 
 def _postgres_dsn(base: str) -> str:

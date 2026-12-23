@@ -165,7 +165,7 @@ async def _load_key_embeddings(
         """,
         params,
         org=org,
-        targets=keys_by_ns,
+        targets=keys_by_ns.keys(),
     )
     rows = await get_client().query_all(sql, params)
     out: dict[tuple[str, str], list[float]] = {}

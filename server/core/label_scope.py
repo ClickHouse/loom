@@ -84,12 +84,15 @@ DEPENDENT_COLUMNS_DDL: Final = (
 )
 
 
-# The label columns of a group's newest version, each under its column's name: a read that
-# resolves versions with argMax tests the label condition (`namespaces_sql`) in its HAVING,
-# where these names stand for the aggregates.
-NEWEST_LABEL: Final = (
-    "argMax(reach_removed, version) AS reach_removed, argMax(label_set_id, version) AS label_set_id"
-)
+def newest_label(order: str = "version") -> str:
+    """The label columns of a group's row with the greatest `order` (its newest version),
+    each under its column's name: a read that resolves versions with argMax tests the label
+    condition (`namespaces_sql`) in its HAVING, where these names stand for the
+    aggregates."""
+    return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
+
+
+NEWEST_LABEL: Final = newest_label()
 
 
 def head_defaults() -> dict[str, Any]:
@@ -394,9 +397,10 @@ def _key_width(target: str) -> tuple[int]:
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
-# condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`),
-# and `/*newest_label*/` for the label columns of an argMax read's newest version.
-_PLACE: Final = re.compile(r"/\*(label|key|newest_label)(?::(\w+))?\*/")
+# condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
+# `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
+# or by the column after a colon), and `/*label_columns*/` for the columns themselves.
+_PLACE: Final = re.compile(r"/\*(label_columns|newest_label|label|key)(?::(\w+))?\*/")
 
 
 def fill(sql: str, scope: LabelScope, params: dict[str, Any]) -> str:
@@ -405,17 +409,25 @@ def fill(sql: str, scope: LabelScope, params: dict[str, Any]) -> str:
     `WHERE` after `FINAL`, the outer level or `HAVING` of an `argMax` read, each row of an
     append-only table), and the names alone (`key_sql`) at `/*key*/`, before that or on a
     table that holds no label column. `/*label:m*/` and `/*key:m*/` render over the alias
-    `m`. `/*newest_label*/`, after a select list that resolves versions with argMax, adds
-    `NEWEST_LABEL` while the condition reads it."""
+    `m`. A select list whose outer level or `HAVING` tests the condition carries the label
+    columns it tests only while the condition reads them (`reads_labels`), so a scope with
+    nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
+    of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`), and
+    `/*label_columns*/` the columns of the row itself."""
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
         if place[0] not in rendered:
-            if place[1] == "newest_label":
-                rendered[place[0]] = f", {NEWEST_LABEL}" if scope.reads_labels else ""
+            kind, arg = place[1], place[2] or ""
+            if kind in ("label", "key"):
+                render = namespaces_sql if kind == "label" else key_sql
+                rendered[place[0]] = render(scope, params, alias=arg)
+            elif not scope.reads_labels:
+                rendered[place[0]] = ""
+            elif kind == "newest_label":
+                rendered[place[0]] = f", {newest_label(arg or 'version')}"
             else:
-                render = namespaces_sql if place[1] == "label" else key_sql
-                rendered[place[0]] = render(scope, params, alias=place[2] or "")
+                rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"
         return rendered[place[0]]
 
     return _PLACE.sub(term, sql)
