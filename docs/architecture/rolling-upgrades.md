@@ -16164,6 +16164,35 @@ in ClickHouse as before.
      the same purge rows, so N's read finds the rows N-1 wrote. Nothing is stored, so a
      rollback needs no step. `tests/unit/test_audit_mirror_purges.py` checks N's side;
      the mixed-version gate does not check this rule.
+705. **Who holds a memory, when its code changed and what a namespace protects**
+     (migrations `364_context_plane_columns.sql` and, on Postgres,
+     `153_namespace_governance.sql`): each column's default is what a row without it
+     means, so N reads every row N-1 writes. What N-1's writes do to a value N stored
+     depends on the table:
+     - `memory_protection` and `clean_up_auto` of `loom.namespaces`: under the ClickHouse
+       authority a `namespace.register` that N-1 serves writes the row without them, which
+       turns both off, as it does a curator mode (rule 80). Postgres keeps them. So set
+       them once every replica runs N, and check them after a rollback.
+     - `pinned_by`, `verified_via` and `confirmed_at` of a memory: ClickHouse rows keep
+       them (rule 2). N-1's rewrite of a Postgres head drops them: the pin and the
+       verification then read as a person's, and the text as never confirmed. In
+       ClickHouse N-1's own pin or verification over an agent's would keep the word
+       `agent`. N writes no `agent`, and a build that does waits until every live process
+       runs the migration (`server.core.ifc.HOLD_COLUMNS_MIGRATION`).
+     - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
+       `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
+       of a mark without one as the link's last check, and an empty `deps_checked_commit`
+       as not computed.
+     - `plugin_version`, `recall_mode` and `recall_arm` of `cost.record_turns`: N-1
+       ignores them (rule 12), so a turn it records, one N recorded before included, reads
+       `''`. N-1 also drops them, `recall_gate` and `subagents` when it cuts a run's
+       metadata.
+
+     The session index is read by either build. `tests/unit/test_memory_hold_columns.py`,
+     `tests/unit/test_memory_code_links_store.py`,
+     `tests/unit/test_namespace_governance_columns.py` and
+     `tests/unit/test_agent_turn_usage.py` check N's side; the mixed-version gate checks
+     the carry of an unknown column (rule 2) and no more of this rule.
 
 ## What checks them
 

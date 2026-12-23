@@ -41816,6 +41816,24 @@ pub struct CostRecordTurnsInput {
     )]
     pub consumer: Option<String>,
     pub turns: Vec<TurnUsage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub plugin_version: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recall_mode: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recall_arm: Option<String>,
 }
 impl CostRecordTurnsInput {
     pub fn new(session_id: impl Into<String>, turns: Vec<TurnUsage>) -> Self {
@@ -41827,6 +41845,9 @@ impl CostRecordTurnsInput {
             session_id: session_id.into(),
             consumer: None,
             turns,
+            plugin_version: None,
+            recall_mode: None,
+            recall_arm: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41847,6 +41868,18 @@ impl CostRecordTurnsInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn plugin_version(mut self, plugin_version: impl Into<String>) -> Self {
+        self.plugin_version = Some(plugin_version.into());
+        self
+    }
+    pub fn recall_mode(mut self, recall_mode: impl Into<String>) -> Self {
+        self.recall_mode = Some(recall_mode.into());
+        self
+    }
+    pub fn recall_arm(mut self, recall_arm: impl Into<String>) -> Self {
+        self.recall_arm = Some(recall_arm.into());
         self
     }
     pub async fn send(
@@ -112532,6 +112565,12 @@ pub struct SnapshotMemoryRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pinned_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub expires_at: Option<Option<String>>,
@@ -112595,6 +112634,18 @@ pub struct SnapshotMemoryRow {
         deserialize_with = "present_value"
     )]
     pub verified_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub verified_via: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub confirmed_at: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -112838,6 +112889,7 @@ impl SnapshotMemoryRow {
             confidence: required.confidence,
             source_trace: required.source_trace,
             pinned: required.pinned,
+            pinned_by: None,
             expires_at: None,
             entities: None,
             version: None,
@@ -112849,6 +112901,8 @@ impl SnapshotMemoryRow {
             verified_by: None,
             verified_at: None,
             verified_sha256: None,
+            verified_via: None,
+            confirmed_at: None,
             grounding: None,
             evidence: None,
             tags: None,
@@ -112888,6 +112942,10 @@ impl SnapshotMemoryRow {
             files: None,
             concepts: None,
         }
+    }
+    pub fn pinned_by(mut self, pinned_by: impl Into<String>) -> Self {
+        self.pinned_by = Some(pinned_by.into());
+        self
     }
     pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
         self.expires_at = Some(Some(expires_at.into()));
@@ -112939,6 +112997,18 @@ impl SnapshotMemoryRow {
     }
     pub fn verified_sha256(mut self, verified_sha256: impl Into<String>) -> Self {
         self.verified_sha256 = Some(verified_sha256.into());
+        self
+    }
+    pub fn verified_via(mut self, verified_via: impl Into<String>) -> Self {
+        self.verified_via = Some(verified_via.into());
+        self
+    }
+    pub fn confirmed_at(mut self, confirmed_at: impl Into<String>) -> Self {
+        self.confirmed_at = Some(Some(confirmed_at.into()));
+        self
+    }
+    pub fn confirmed_at_null(mut self) -> Self {
+        self.confirmed_at = Some(None);
         self
     }
     pub fn grounding(mut self, grounding: impl Into<String>) -> Self {
@@ -113669,6 +113739,8 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub confidence: f64,
     pub source_trace: String,
     pub pinned: bool,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_pinned_by")]
+    pub pinned_by: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_expires_at")]
     pub expires_at: Option<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_entities")]
@@ -113691,6 +113763,10 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub verified_at: Option<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_verified_sha256")]
     pub verified_sha256: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_verified_via")]
+    pub verified_via: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_confirmed_at")]
+    pub confirmed_at: Option<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_grounding")]
     pub grounding: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_evidence")]
@@ -158344,6 +158420,9 @@ fn default_namespace_search_categories_output_audience() -> Option<String> {
 fn default_namespace_snapshot_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_snapshot_output_snapshot_memory_row_pinned_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_namespace_snapshot_output_snapshot_memory_row_expires_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -158376,6 +158455,12 @@ fn default_namespace_snapshot_output_snapshot_memory_row_verified_at() -> Option
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_verified_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_verified_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_confirmed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_grounding() -> String {
     serde_json::from_str("\"\"").expect("schema default")

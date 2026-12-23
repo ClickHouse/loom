@@ -6685,13 +6685,16 @@ type CostBudgetStatusOutput = BudgetStatusOutput
 
 // CostRecordTurnsInput is the request to cost.record_turns.
 type CostRecordTurnsInput struct {
-	Org       string      `json:"org"`
-	Namespace string      `json:"namespace"`
-	Agent     *string     `json:"agent,omitempty"`
-	UserID    *string     `json:"user_id,omitempty"`
-	SessionID string      `json:"session_id"`
-	Consumer  *string     `json:"consumer,omitempty"`
-	Turns     []TurnUsage `json:"turns"`
+	Org           string      `json:"org"`
+	Namespace     string      `json:"namespace"`
+	Agent         *string     `json:"agent,omitempty"`
+	UserID        *string     `json:"user_id,omitempty"`
+	SessionID     string      `json:"session_id"`
+	Consumer      *string     `json:"consumer,omitempty"`
+	Turns         []TurnUsage `json:"turns"`
+	PluginVersion *string     `json:"plugin_version,omitempty"`
+	RecallMode    *string     `json:"recall_mode,omitempty"`
+	RecallArm     *string     `json:"recall_arm,omitempty"`
 }
 
 // CostRecordTurnsOutput is the response from cost.record_turns.
@@ -25497,6 +25500,7 @@ type SnapshotMemoryRow struct {
 	Confidence                 float64          `json:"confidence"`
 	SourceTrace                string           `json:"source_trace"`
 	Pinned                     bool             `json:"pinned"`
+	PinnedBy                   *string          `json:"pinned_by,omitempty"`
 	ExpiresAt                  Optional[string] `json:"expires_at,omitempty"`
 	Entities                   *[]string        `json:"entities,omitempty"`
 	Version                    *int64           `json:"version,omitempty"`
@@ -25508,6 +25512,8 @@ type SnapshotMemoryRow struct {
 	VerifiedBy                 *string          `json:"verified_by,omitempty"`
 	VerifiedAt                 Optional[string] `json:"verified_at,omitempty"`
 	VerifiedSHA256             *string          `json:"verified_sha256,omitempty"`
+	VerifiedVia                *string          `json:"verified_via,omitempty"`
+	ConfirmedAt                Optional[string] `json:"confirmed_at,omitempty"`
 	Grounding                  *string          `json:"grounding,omitempty"`
 	Evidence                   *string          `json:"evidence,omitempty"`
 	Tags                       *[]string        `json:"tags,omitempty"`

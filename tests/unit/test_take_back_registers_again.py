@@ -1,7 +1,7 @@
 """A repository or tracker source that takes a name back from a soft-deleted directory
 row writes it again before its entry or source: live, built as a first row from this add,
-never behind the soft-deleted one, with the retention, review rule, cost caps and capture
-choice the name had, and a restriction the name held stays. Every other caller of the
+never behind the soft-deleted one, with the retention, review rule, memory protection,
+clean-up, cost caps and capture choice the name had, and a restriction the name held stays. Every other caller of the
 directory writers leaves a soft-deleted row as it is."""
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ KEPT = {
     "retention_lowered_at": LATER - timedelta(days=2),
     "retention_lengthened_at": LATER - timedelta(days=9),
     "review_policy": "on",
+    "memory_protection": "people",
+    "clean_up_auto": "misleading",
     "daily_cost_cap_usd": 5.0,
     "daily_user_cost_cap_usd": 1.0,
     "capture_generation_io": False,

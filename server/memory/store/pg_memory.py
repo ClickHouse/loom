@@ -174,6 +174,7 @@ DATETIME_COLS = frozenset(
         "last_reinforced_at",
         "mentioned_at",
         "verified_at",
+        "confirmed_at",
         "lock_until",
         "locked_at",
     }
