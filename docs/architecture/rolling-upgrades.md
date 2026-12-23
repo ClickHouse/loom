@@ -15706,8 +15706,8 @@ in ClickHouse as before.
      gate checks N's refusal of both while N-1 serves, N-1's 404, and N's plan and pack
      once N-1 stops.
 
-685. **A Slack channel waiting for the notice that names decision mining**
-     (`358_slack_mining_notice_gate.sql`, no statement; `SLACK_MINING_NOTICE_MIGRATION`).
+687. **A Slack channel waiting for the notice that names decision mining**
+     (`359_slack_mining_notice_gate.sql`, no statement; `SLACK_MINING_NOTICE_MIGRATION`).
      N records on each read channel's entry whether the notice its members were told
      named mining (`mining_notice`), and its mining leg holds back the documents of a
      channel that is not `named` (`slack.mining_hold`). N-1's mining leg mines every

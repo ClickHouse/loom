@@ -435,7 +435,7 @@ def test_the_journal_files() -> None:
         "356_source_recheck_age_gate.sql",
         "357_consent_audiences.sql",
         "358_compliance_exports.sql",
-        "358_slack_mining_notice_gate.sql",
+        "359_slack_mining_notice_gate.sql",
     ]
 
 
