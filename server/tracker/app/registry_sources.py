@@ -186,10 +186,11 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
 
 
 async def read_registry(*, ch: Any | None = None) -> bool:
-    """A forced refresh that says whether its read landed, for a change that decides
-    from the rows as stored: False when the read failed and the snapshot is the last one
-    read, which can miss a write another process made. True with self-service off."""
-    return not bool(settings.tracker_self_service_enabled) or await _read(force=True, ch=ch)
+    """A forced read of the registry that says whether it landed, for a change that
+    decides from the rows as stored: False when the read failed and the snapshot is the
+    last one read, which can miss a write another process made. Its caller has required
+    self-service (`tracker_self_service_enabled`), which is not read here."""
+    return await _read(force=True, ch=ch)
 
 
 async def _read(*, force: bool, ch: Any | None) -> bool:

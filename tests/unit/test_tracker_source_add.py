@@ -13,9 +13,11 @@ import dataclasses
 import json
 import re
 import time
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -32,10 +34,14 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo, Role
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     GrantBusyError,
     ValidationError,
+    classified,
+    handler_failure_detail,
     register_exception_handler,
 )
+from server.core.secrets_at_rest import resealed, sealed_root
 from server.identity.app import namespace_classification as nc
 from server.settings import settings
 from server.tracker.api.models import (
@@ -65,6 +71,7 @@ from server.tracker.app.sources import (
     handle_tracker_source_set_mapping,
 )
 from server.tracker.domain import contract as rc
+from server.tracker.domain.scope import Audience
 from server.tracker.store.source import contract_reports as reports
 from server.tracker.store.source import source_health
 from tests.unit._hosts import resolves
@@ -2610,7 +2617,9 @@ async def test_an_add_of_a_name_registered_during_its_probe_is_refused(_cfg, mon
 @pytest.mark.parametrize("op", sorted(_CHANGES))
 async def test_a_change_that_cannot_read_the_registry_writes_nothing(_cfg, monkeypatch, op) -> None:
     """Fails when a change writes from the snapshot its process holds after the registry
-    could not be read: the snapshot can miss a change another process made."""
+    could not be read: the snapshot can miss a change another process made. Fails also
+    when the refusal is not the one of a store that did not answer, which a caller may
+    follow with the same call on an op that is not idempotent too: nothing was written."""
     ch = _cfg
     await handle_tracker_source_add(_add_input())
     deleted = _namespaces_deleted(monkeypatch)
@@ -2623,8 +2632,14 @@ async def test_a_change_that_cannot_read_the_registry_writes_nothing(_cfg, monke
         return await read(sql, params)
 
     monkeypatch.setattr(ch, "query_all", _unread)
-    with pytest.raises(GrantBusyError, match="registry cannot be read"):
+    with pytest.raises(BackendUnavailableError, match="registry could not be read") as unread:
         await _CHANGES[op]()
+    detail = unread.value.to_detail()
+    assert (detail["code"], unread.value.status_code) == ("BACKEND_UNAVAILABLE", 503)
+    assert (detail["reason"], detail["retryable"]) == ("sources_registry_unread", True)
+    assert "nothing was written" in detail["message"]
+    # As the transports answer it on an op that is not idempotent (add, rotate).
+    assert classified(handler_failure_detail(detail, 503, False), 503)["retryable"] is True
     assert ch.inserted == written and deleted == []
     monkeypatch.setattr(ch, "query_all", read)
     await rs.refresh_db_sources(force=True)
@@ -2686,3 +2701,164 @@ async def test_a_change_is_written_past_a_version_ahead_of_the_clock(_cfg, monke
     assert again["version"] > retired["version"]
     assert rs.find(ORG, "clickstack") is not None
     assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+async def test_an_audience_change_beside_a_reseals_copy_is_the_newer_row(_cfg, monkeypatch) -> None:
+    """Fails when an audience change, which carries the password as stored, is not the
+    newest row once `loom secrets reseal` wrote its copy of the row the change read: the
+    copy takes no claim and lands, one version past that row, between the change's reads
+    under the claim and its write. Fails also when the change's row holds the password
+    sealed under the previous root, which opens no more once that root is removed."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    rows = ch.inserted["loom.qa_sources"]
+    added = rows[-1]
+    added["version"] += 3600 * 10**9  # written on a clock an hour ahead
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "the-next-root-secret")
+    copy = {
+        **added,
+        "password_enc": resealed(rs._PASSWORD_PURPOSE, added["password_enc"]),
+        "version": added["version"] + 1,
+    }
+    insert = ch.insert
+
+    async def _after_the_copy(
+        table: str, written: list[dict[str, Any]], *a: Any, **kw: Any
+    ) -> None:
+        if table == "loom.qa_sources":
+            rows.append(copy)  # the change has read the row and the newest version
+        await insert(table, written, *a, **kw)
+
+    monkeypatch.setattr(ch, "insert", _after_the_copy)
+    assert (await _audience_change()).written
+    _, resealed_copy, changed = rows
+    assert resealed_copy is copy and changed["version"] > copy["version"]
+    assert sealed_root(rs._PASSWORD_PURPOSE, added["password_enc"]) == "sealing_previous"
+    assert sealed_root(rs._PASSWORD_PURPOSE, changed["password_enc"]) == "sealing"
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    await rs.refresh_db_sources(force=True)
+    stored = rs.find(ORG, "clickstack")
+    assert stored is not None
+    assert stored.namespaces[PRIVATE]["audience"]["containers"] == ["acme/a"]
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+def _slowed(ch: _Ch, step: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each `step` of `ch` on the registry from here on takes twice a change's bound, so
+    the bound of a change that runs it under a claim is reached while it is in flight."""
+    real = getattr(ch, step)
+
+    async def _slow(target: str, *a: Any, **kw: Any) -> Any:
+        if "loom.qa_sources" in target:
+            await asyncio.sleep(2 * grant_claims.CHANGE_S)
+        return await real(target, *a, **kw)
+
+    monkeypatch.setattr(ch, step, _slow)
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["its-row-landed", "nothing-written"])
+async def test_a_removal_cut_off_once_its_row_landed_deletes_its_namespaces(
+    _cfg, monkeypatch, landed
+) -> None:
+    """Fails when a removal whose claim's bound was reached while its retired row landed
+    answers that it did not finish: the same call sent again finds no source, so nothing
+    deletes the source's namespaces. It deletes them and answers as a removal that was
+    not cut off. One cut off at its read of the registry, before any write, answers that
+    it did not finish, deletes no namespace and leaves the source registered."""
+    ch = _cfg
+    claims = _claims(monkeypatch)
+    await handle_tracker_source_add(_add_input())
+    deleted = _namespaces_deleted(monkeypatch)
+    written = _written(ch)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
+    read = ch.query_all
+    _slowed(ch, "insert" if landed else "query_all", monkeypatch)
+    if not landed:
+        with pytest.raises(BackendUnavailableError, match="did not finish in time"):
+            await asyncio.wait_for(_removal(), BOUND_S)
+        assert ch.inserted == written and deleted == [] and claims.held == set()
+        monkeypatch.setattr(ch, "query_all", read)
+        await rs.refresh_db_sources(force=True)
+        assert rs.find(ORG, "clickstack") is not None
+        return
+    out = await asyncio.wait_for(_removal(), BOUND_S)
+    assert out.deactivated and out.namespaces_retired == ["tracker-clickstack", PRIVATE]
+    assert deleted == ["tracker-clickstack", PRIVATE] and claims.held == set()
+    assert [row["active"] for row in ch.inserted["loom.qa_sources"]] == [True, False]
+    assert rs.find(ORG, "clickstack") is None and KEY not in qs.endpoints()
+    with pytest.raises(ValidationError) as again:
+        await _removal()
+    assert again.value.to_detail()["code"] == "NOT_A_SOURCE"
+
+
+def _first_authority_held(monkeypatch: pytest.MonkeyPatch) -> _InFlight:
+    """The first call from here on is held in flight once its caller's authority over
+    the source was decided, before it takes the source's claim."""
+    held = _InFlight()
+    authority = sources_app._authority
+
+    async def _authority(*a: Any, **kw: Any) -> Any:
+        decided = await authority(*a, **kw)
+        if not held.entered.is_set():
+            await held.hold()
+        return decided
+
+    monkeypatch.setattr(sources_app, "_authority", _authority)
+    return held
+
+
+def _namespaces_soft_deleted(ch: _Ch, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A removal's namespace deletes leave the directory rows soft-deleted, and an add
+    from here on may take the names back. Returns the namespaces deleted."""
+    deleted: list[str] = []
+
+    async def _delete(inp: Any) -> Any:
+        deleted.append(inp.namespace)
+        for row in ch.namespace_rows:
+            if row["namespace"] == inp.namespace:
+                row["active"] = False
+        return SimpleNamespace(deleted=True)
+
+    monkeypatch.setattr("server.identity.app.namespace.handle_namespace_delete", _delete)
+    monkeypatch.setattr(sources_app, "_namespace_taken", AsyncMock(return_value=False))
+    return deleted
+
+
+@pytest.mark.parametrize("change", ["remove", "rotate", "set_audience", "set_mapping"])
+async def test_a_change_in_flight_while_its_source_is_registered_again_writes_nothing(
+    _cfg, monkeypatch, change
+) -> None:
+    """Fails when a change whose checks ran on one registration of a name is written to
+    the next one: a removal ended and an add registered the name again, with the same
+    namespaces and its own audience, while the change was in flight. The caller's
+    authority and the change's probe or check were decided on the source that is gone,
+    so the change would replace the audience, the credential or the mapping of the one
+    registered since, or remove it. Each answers that the source was registered again
+    and writes nothing. Neither source stores a password, so their rows differ in
+    nothing a mapping change or a rotation probed, only in when they were registered."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input(password=""))
+    deleted = _namespaces_soft_deleted(ch, monkeypatch)
+    hold = {"remove": _first_authority_held, "set_audience": _first_check_held}
+    held = hold.get(change, _first_probe_held)(monkeypatch)
+    task = asyncio.create_task(_CHANGES[change]())
+    await held.began()
+    assert (await _removal()).deactivated
+    first = ch.inserted["loom.qa_sources"][0]
+    later = first["created_at"] + timedelta(seconds=5)
+    monkeypatch.setattr(rs, "_now", lambda: later)
+    public, private = _add_input().namespaces
+    own = private.model_copy(update={"audience": Audience(containers=["acme/own"])})
+    await handle_tracker_source_add(_add_input(password="", namespaces=[public, own]))
+    written = _written(ch)
+    held.release.set()
+    with pytest.raises(GrantBusyError, match="was registered again while this call ran") as busy:
+        await asyncio.wait_for(task, BOUND_S)
+    assert busy.value.to_detail()["code"] == "GRANT_BUSY" and busy.value.status_code == 503
+    assert ch.inserted == written and deleted == ["tracker-clickstack", PRIVATE]
+    await rs.refresh_db_sources(force=True)
+    registered = rs.find(ORG, "clickstack")
+    assert registered is not None and registered.created_at == later
+    assert registered.namespaces[PRIVATE]["audience"]["containers"] == ["acme/own"]
+    assert (registered.user, registered.password, registered.mapping_json) == ("loom_ro", "", "")

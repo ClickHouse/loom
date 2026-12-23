@@ -15922,7 +15922,7 @@ in ClickHouse as before.
      check this rule.
 
 697. **A tracker source's changes take turns** (no migration; no stored form; wire
-     change: a refusal on `tracker.source.add`, `tracker.source.set_mapping`,
+     change: two refusals on `tracker.source.add`, `tracker.source.set_mapping`,
      `tracker.source.set_audience`, `tracker.source.rotate` and `tracker.source.remove`).
      N writes a row of `loom.qa_sources` under a claim on the source
      (`grant_claims.source_change`), after the call's checks: it reads the row again
@@ -15930,11 +15930,14 @@ in ClickHouse as before.
      call made during the checks is kept, one add of a name finds it free, and a call
      whose source was removed meanwhile answers `NOT_A_SOURCE`. N answers 503
      `GRANT_BUSY` and writes nothing when another change held the claim past its 10 s
-     wait, when the registry could not be read under the claim, when a mapping change or
-     a rotation finds the source's endpoint, credential or mapping replaced since its
+     wait, when a change finds the name registered again since the call read the source
+     (the row holds another `created_at`, a time in whole seconds), when a mapping change
+     or a rotation finds the source's endpoint, credential or mapping replaced since its
      probe, or when one of those two or a removal finds the source's namespaces are not
      the ones its caller was checked for; the same call sent again checks the row as it
-     is. N-1 answers none of these, takes no claim and writes the row it read before its
+     is. N answers 503 `BACKEND_UNAVAILABLE` with `reason: "sources_registry_unread"` and
+     `retryable: true`, and writes nothing, when the registry could not be read under the
+     claim. N-1 answers none of these, takes no claim and writes the row it read before its
      checks, so two changes of one source made at once through different builds, or both
      through N-1, can write one over the other until every replica is N. N writes
      each row at a version past the newest stored for the name, on ClickHouse's clock

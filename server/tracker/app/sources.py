@@ -31,6 +31,7 @@ from server.core import governance_journal, pg, pg_registry
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     GrantBusyError,
     LegalHoldError,
     ValidationError,
@@ -1278,7 +1279,7 @@ async def handle_tracker_source_set_mapping(
     )
     if not dry_run:
         async with source_change(input.org, name):
-            stored = await _stored(input.org, name)
+            stored = await _stored(src)
             _require_as_checked(stored, src, probed=True)
             remapped = dataclasses.replace(
                 stored, mapping_json=mp.to_json() if mp is not None else ""
@@ -1323,7 +1324,7 @@ async def handle_tracker_source_set_audience(
         async with source_change(input.org, name):
             # The check can take seconds: a write another admin made meanwhile (another
             # namespace's audience, a rotation) is in the row read here, and is kept.
-            stored = await _stored(input.org, name)
+            stored = await _stored(src)
             spec = _restricted_spec(stored, name, ns)
             kept = {k: v for k, v in spec.items() if k != "audience"}
             if input.audience is not None:
@@ -1611,20 +1612,36 @@ def _registered(org: str, name: str) -> DbSource:
 async def _read_registry_or_refuse() -> None:
     """Read the registry into the snapshot for a change that holds a source's claim
     (`source_change`) and decides from the rows as stored. A read that failed keeps the
-    last snapshot, which can miss a change another process made: the call is refused and
-    writes nothing."""
+    last snapshot, which can miss a change another process made: the call is refused
+    (BackendUnavailableError) before it wrote anything, so any of the ops may be resent."""
     from server.tracker.app import registry_sources
 
     if not await registry_sources.read_registry():
-        raise GrantBusyError("the tracker source registry cannot be read; retry shortly")
+        raise BackendUnavailableError(
+            "the tracker source registry could not be read, so nothing was written; "
+            "send the call again",
+            operation="qa_sources",
+            reason="sources_registry_unread",
+            retryable=True,
+        )
 
 
-async def _stored(org: str, name: str) -> DbSource:
-    """The registry row of `name` as the store holds it, for the change that holds the
-    source's claim; a source removed since the call began is refused as an unknown one."""
+async def _stored(checked: DbSource) -> DbSource:
+    """The registry row of the source `checked`, the row the call read before its checks,
+    as the store holds it, for the change that holds the source's claim. A source removed
+    since is refused as an unknown one. One removed and registered again since is refused
+    (GrantBusyError): the call's checks were made on a registration that is gone. Every
+    version of a registration carries its `created_at`, which holds whole seconds, so a
+    name registered twice within one second reads as one registration."""
     await _read_registry_or_refuse()
     # No await between the read and the lookup: any request's refresh replaces the snapshot.
-    return _registered(org, name)
+    stored = _registered(checked.org, checked.name)
+    if stored.created_at != checked.created_at:
+        raise GrantBusyError(
+            f"tracker source {quoted_name(stored.name)} was registered again while this call "
+            "ran; send it again"
+        )
+    return stored
 
 
 def _probed(src: DbSource) -> tuple[Any, ...]:
@@ -1926,7 +1943,7 @@ async def handle_tracker_source_rotate(
         mapping=_parsed_mapping(src.mapping_json) if src.mapping_json else None,
     )
     async with source_change(input.org, name):
-        stored = await _stored(input.org, name)
+        stored = await _stored(src)
         _require_as_checked(stored, src, probed=True)
         # Only the credential changes: the new version row carries every other
         # column (the mapping above all) forward
@@ -1977,13 +1994,24 @@ async def handle_tracker_source_remove(
     # Retiring deletes every namespace of the source without `namespace.delete`'s
     # own ADMIN gate, so the caller must administer all of them.
     key, src = await _authority(input.org, name, "every")
-    async with source_change(input.org, name):
-        stored = await _stored(input.org, name)
-        _require_as_checked(stored, src, probed=False)
-        await to_its_end_within_claims(
-            registry_sources.deactivate_source(stored), name=f"tracker.source.remove {name}"
-        )
-        await registry_sources.refresh_db_sources(force=True)
+    landed = False
+
+    async def _retire(row: DbSource) -> None:
+        nonlocal landed
+        await registry_sources.deactivate_source(row)
+        landed = True
+
+    try:
+        async with source_change(input.org, name):
+            stored = await _stored(src)
+            _require_as_checked(stored, src, probed=False)
+            await to_its_end_within_claims(_retire(stored), name=f"tracker.source.remove {name}")
+    except BackendUnavailableError:
+        # The claim's bound can fire while the retired row lands. The source is removed
+        # then, and the call sent again would find none: its namespaces are deleted now.
+        if not landed:
+            raise
+    await registry_sources.refresh_db_sources(force=True)
     await qa_intel.forget(key)
     await _forget_feed(input.org, name)
     retired: list[str] = []

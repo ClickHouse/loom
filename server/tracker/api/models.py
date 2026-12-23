@@ -997,7 +997,8 @@ class TrackerSourceRemoveInput(BaseModel):
 class TrackerSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # True when the source's registry row was marked inactive; False when unknown.
+    # Always true: the source's registry row was retired; a name that is not a registered
+    # source is refused `NOT_A_SOURCE`.
     deactivated: bool = False
     # The source's tracker namespaces that were deleted; one that failed is left out.
     namespaces_retired: list[str] = Field(default_factory=list)
