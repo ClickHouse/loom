@@ -1,4 +1,5 @@
-"""The mark of a served memory that only a person may change."""
+"""The mark of a served memory that only a person may change, and the counts of those
+memories in a namespace that its administrator is answered."""
 
 from __future__ import annotations
 
@@ -46,7 +47,5 @@ async def mark_protected(
 
 
 async def protected_counts(org: str, namespace: str) -> tuple[int, int] | None:
-    """The memories the protection covers in the namespace, whether or not it is on: those
-    a person pinned, and the others a person verified (`protected_reads.counts`). None when
-    too many keys ever held a pin or a person's attestation to count."""
+    """`protected_reads.counts` on the shared client."""
     return await protected_reads.counts(get_client(), org, namespace)
