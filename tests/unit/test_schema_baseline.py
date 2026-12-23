@@ -430,7 +430,7 @@ def test_the_journal_files() -> None:
         "351_group_consents.sql",
         "352_slack_name_rules_gate.sql",
         "353_read_receipts_reserved_names.sql",
-        "353_audit_chain_receipts.sql",
+        "354_audit_chain_receipts.sql",
     ]
 
 

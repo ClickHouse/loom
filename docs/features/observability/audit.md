@@ -215,7 +215,7 @@ value named and prefixed by its length, its time as Unix seconds; a value holdin
 type's zero (`''`, `0`, an empty list) is left out, so a column added with that default
 leaves every stored receipt's hash as it was (`server/insights/domain/audit_chain.py`).
 The receipt stream starts with the first window that starts at or after the time
-migration `353_audit_chain_receipts.sql` was applied, and only once every live process
+migration `354_audit_chain_receipts.sql` was applied, and only once every live process
 runs it: no older build is left that deletes a receipt without the marker below. A
 window sealed before then has no receipt seal (`receipts_digest` is empty) and is
 recounted on its audit rows alone. So is a window whose receipts could not be read when
@@ -259,7 +259,7 @@ kept.
 
 ### Signed checkpoints
 
-Once every live process runs migration 353 and the
+Once every live process runs migration 354 and the
 [audit key](../../architecture/security.md#audit-key) is loaded, each checkpoint carries
 a note in the signed-note format over its window, its position in the chain, its
 `checkpoint_hash`, its receipt seal and its `receipts_chain`, and the id of the key that
