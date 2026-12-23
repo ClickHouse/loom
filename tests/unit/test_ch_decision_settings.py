@@ -47,13 +47,14 @@ from server.code.app.index import registry as code_registry
 from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
-from server.erasure.domain.held_scope import include
+from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import (
     census,
     hold_waits,
     removal_markers,
     speaker_code_rows,
+    steps_held,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -371,6 +372,21 @@ async def _hold_release_residue(client: _SettingsRecorder) -> None:
     assert doc_filter is not None
     keys = ReleaseKeys(doc_filter, versions={11: "doc://a"})
     await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
+
+
+async def _erasable_pages(client: _SettingsRecorder) -> None:
+    """The pages of a held namespace's unheld documents, which an erasure beside a legal
+    hold deletes under include filters: the read of the first page, which lists none."""
+    pages = steps_held.erasable_pages(
+        "acme",
+        "user_id",
+        "ada",
+        HeldScope(namespaces=("legal",)),
+        user_id="ada",
+        spellings=["ada"],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [page async for page in pages] == []
 
 
 async def _held_originals(client: _SettingsRecorder) -> None:
@@ -743,6 +759,48 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The reads of the legal holds an erasure works beside (`steps_held._read`), whose
+    # answers say which documents and originals its steps keep. First the two at the
+    # addresses of the held heads committed in Postgres and not yet published: where a
+    # row of the user's is stored, and the originals the versions stored there name.
+    "user rows at unpublished held heads": lambda c: steps_held._users_rows_at(
+        "acme",
+        ["legal"],
+        ["ada"],
+        [("legal", "doc://held")],
+        owners={},
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "versions stored at unpublished held heads": lambda c: steps_held._stored_at(
+        "acme",
+        steps_held.Unpublished([("legal", "doc://held", "", "", "")], []),
+        user=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held namespaces": lambda c: steps_held._holders("acme", ["legal"], ch=c),  # type: ignore[arg-type]
+    "hold targets": lambda c: steps_held.held_sets("acme", ["legal"], owners={}, ch=c),  # type: ignore[arg-type]
+    "held scope": lambda c: steps_held.held_scope(
+        "acme",
+        "user_id",
+        "ada",
+        user_id="ada",
+        spellings=["ada"],
+        holders=(["legal"], {}),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erasable pages beside a hold": _erasable_pages,
+    "hold release keys": lambda c: steps_held.release_keys(
+        "acme",
+        "legal",
+        ["doc://held"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "hold release vectors": lambda c: steps_held.released_have_vectors(
+        "acme",
+        "legal",
+        ["doc://held"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
     "erasure catalog walk": _catalog_walk,

@@ -836,6 +836,66 @@ def test_a_slack_source_names_its_waiting_channels_and_the_command_that_confirms
     assert "waits for its notice" not in capsys.readouterr().err
 
 
+def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shlex
+
+    from server.cli.knowledge_source_inspect import SETTLE_UNOFFERED, SETTLE_UNREAD
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from tests.unit.test_cli_knowledge_source import _command
+
+    since = "2026-12-14T09:00:00+00:00"
+    hint = "add the app to the channel: /invite @loom"
+    channels = [
+        KnowledgeSourceChannel(
+            id="C0000ENG1", name="eng-api", follow="pending_notice", pending_since=since
+        ),
+        KnowledgeSourceChannel(
+            id="C0000ENG2",
+            name="eng-web",
+            follow="proposed",
+            origin="propose",
+            proposed_since=since,
+        ),
+        KnowledgeSourceChannel(
+            id="C0000ENG3",
+            name="eng-ops",
+            follow="awaiting_member",
+            origin="propose",
+            confirmed_at=since,
+            hint=hint,
+        ),
+    ]
+    notice = "Loom now reads the public messages of this channel."
+    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=channels, notice=notice))
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err.strip().split("\n")
+    at = err.index(f"#eng-api (C0000ENG1) waits for its notice since {since}")
+    assert err[at + 1] == f"#eng-web (C0000ENG2) proposed since {since}"
+    said, _, command = err[at + 2].partition("Post the notice in each, then run: ")
+    assert said == "" and _command(shlex.split(command)[1:]).confirm_channel == [
+        "C0000ENG1",
+        "C0000ENG2",
+    ]
+    assert err[at + 3 : at + 6] == [
+        SETTLE_UNREAD,
+        SETTLE_UNOFFERED,
+        f"#eng-ops (C0000ENG3) confirmed; {hint}",
+    ]
+    # Offers alone, one back to its notice among them: no line about removing the app,
+    # which is not in an offered channel.
+    rewaiting = channels[1].model_copy(
+        update={"id": "C0000ENG4", "follow": "pending_notice", "pending_since": since}
+    )
+    offers = [channels[1], rewaiting]
+    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=offers))
+    assert _run(INSPECT) == 0
+    err = capsys.readouterr().err
+    assert f"#eng-web (C0000ENG4) waits for its notice since {since}" in err
+    assert SETTLE_UNOFFERED in err and SETTLE_UNREAD not in err
+
+
 def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

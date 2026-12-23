@@ -553,7 +553,8 @@ async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
-    document, the held scope's four reads, the census's held addresses, a page of
+    document, the held scope's four reads, the census's held addresses, for a user
+    their rows at given addresses, a page of
     erasable documents, a release runner's keys, and for a namespace the originals the
     held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held
@@ -578,6 +579,11 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, scope_type, scope, user_id=uid, spellings=spellings, holders=holders, ch=ch
     )
     await steps_held.held_addresses(ORG, scope_type, scope, spellings=spellings, ch=ch)
+    if user:
+        # The user's rows at the address of another writer's held head not yet published.
+        await steps_held._users_rows_at(
+            ORG, holders[0], spellings, [("n", "doc://b")], owners=holders[1], ch=ch
+        )
     pages = [
         p
         async for p in steps_held.erasable_pages(

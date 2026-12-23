@@ -15435,6 +15435,64 @@ in ClickHouse as before.
      the writes' gates, and `tests/unit/test_consent.py` that a person's consent is read by
      kind; `scripts/gates/mixed_version.py` checks both builds' answers.
 
+676. **A Slack source's propose item** (`352_slack_name_rules_gate.sql`, no statement;
+     `SLACK_NAME_RULES_MIGRATION`). N-1 knows no propose item: its turn lists no public
+     channel and reads no channel an offer holds, and it keeps only the follow item's
+     entries and stopped ones, so its state write drops the offers, a source that also
+     holds a follow item has the propose item's read channels taken as followed ones,
+     and the copies of a channel read through the propose item are retired (restorable).
+     So N stores a propose item, on add or update, and takes `confirm_channels` on a
+     source that holds one, only once `machines.fleet_at` says every live process runs
+     the gate migration: until then the call answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing
+     (`source_gates.gate_of`). A call whose items after it hold no propose item is not
+     gated by it, so removing the item is accepted while N-1 serves. The state keys N
+     writes (`propose_listed_at`, `propose_tried_at`, `propose_read`, `propose_count`,
+     `propose_skipped_count`, `bot_name`) are kept by N-1's state writes, which keep
+     keys they do not know; N-1 clears `follow_confirmed` on a turn of a source with no
+     follow item, so an offer confirmed before such a turn is confirmed again. The entry
+     keys (`origin`, `proposed_since`, `in_channel`) go with the entries N-1 drops, and
+     an entry it keeps holds them as stored, since its `channel_entry` and
+     `stored_entry` keep a key they do not know, so N reads the entry as the propose
+     item's again. The answer fields (`propose`, `proposed_channels`, each channel's
+     `origin`, `proposed_since` and `hint`) and the work-list kind `channel_proposed`
+     are additive. Rolled back to N-1, remove each propose item first (`remove_items`);
+     under N again its channels are offered anew, and a read one restores its retired
+     copies once it is confirmed and read again.
+     `tests/unit/test_knowledge_source_slack_propose.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+677. **An erasure beside a legal hold keeps what the address of a held head not yet
+     published holds** (`steps_held._unpublished` and `steps_held._stored_at` under the
+     Postgres authority; no migration, no stored form, no step name): where a document
+     is held only through a head committed in Postgres and not yet published, N keeps
+     the originals that the versions ClickHouse stores at its address name, for a
+     user's erasure every stored version's and for a namespace's the stored head's.
+     At the address of a held head not yet published N also keeps an original that a
+     delivery not yet settled there names, any writer's.
+     Where another writer wrote that head and it does not name the user, N takes the
+     document as a held document of a user erasure's scope when a row of the user's is
+     stored at its address, in ClickHouse or as a delivery not yet settled in Postgres:
+     N's document steps skip the rows there, its record of held documents writes the
+     document's wait row, and the release of the hold erases them. A server of N-1
+     reads such a head as none of the user's scope and those originals as erasable.
+     Each step is checkpointed, and the record and the census run at every run of an
+     erasure, so for an erasure whose document steps N ran and that a server of N-1
+     resumes, that server's record writes no wait row for such an address and its
+     census counts the user's rows there while the head is not yet published. An
+     erasure N-1 began and N resumes is recorded by N. Once every server runs N,
+     request again each user or namespace erasure beside a legal hold that ran during
+     the rollout: the new request skips the held documents as N does and writes the
+     wait row of each, of a document whose head was published since as of one not yet
+     published, and the release of its hold erases the rows kept there. Both builds
+     store rows of one form, and a wait row N wrote is a row N-1's release leg reads as
+     any other, so a rollback needs no step of its own: an erasure that ran while the
+     builds were mixed is requested again the same way once every server runs N.
+     `tests/unit/test_held_statements.py`, `tests/unit/test_legal_holds_local_ch.py`,
+     `tests/integration/test_document_catalog_pg.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 676. **Receipt seals, removal markers and signed checkpoints**
      (`352_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N

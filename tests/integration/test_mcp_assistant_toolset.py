@@ -356,6 +356,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             ("document_draft", "role"),
             ("suite_draft", "role"),
             ("channel_pending_notice", "role"),
+            ("channel_proposed", "role"),
             ("correction", "role"),
         ]
 
@@ -378,6 +379,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             "skill_draft",
             "suite_draft",
             "channel_pending_notice",
+            "channel_proposed",
             "correction",
         }
         assert not withheld & set(kinds)
