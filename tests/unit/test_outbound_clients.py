@@ -574,17 +574,19 @@ def _class_named(tree: ast.Module, name: str) -> ast.ClassDef | None:
 
 
 def _bare_fields(cls: ast.ClassDef | None) -> list[str]:
-    """Each name dataclass `cls` annotates without a default, in order; none without a
-    class. A base or pin without a default is the instance's own however it is annotated:
-    as a `ClassVar` the maker's keyword is refused, and as an `InitVar` the instance holds
-    none, so its first read raises, where a default would have been read instead."""
+    """Each name dataclass `cls` annotates with nothing assigned, by its last annotation,
+    which is the one the dataclass reads (a `field(..)` counts as assigned, default or not);
+    none without a class. A base or pin with nothing assigned is the instance's own however
+    it is annotated: as a `ClassVar` the maker's keyword is refused, and as an `InitVar` the
+    instance holds none, so its first read raises, where a default would be read instead."""
     if cls is None:
         return []
-    return [
-        s.target.id
+    last = {
+        s.target.id: s.value
         for s in cls.body
-        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name) and s.value is None
-    ]
+        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
+    }
+    return [name for name, value in last.items() if value is None]
 
 
 def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
@@ -635,13 +637,14 @@ def _frozen_with_slots(tree: ast.Module, cls: ast.ClassDef) -> bool:
 
 
 def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
-    """In a live engine: a target class name bound more than once; a target class without a
-    base and a pin, that is not a plain frozen dataclass with slots (`_frozen_with_slots`),
-    or that holds more than a docstring and its fields (a method could make or change a
-    target); each target builder that is missing, takes no one `Pinned` pin, binds it again
-    or passes another pin on; and the maker making no target, making one other than by
-    `base=` and `pin=` keywords alone (a position would depend on the class's fields), or
-    one with another pin or on a base that does not read its pin's address."""
+    """In a live engine: a target class name bound more than once; a target class whose base
+    or pin is missing or has something assigned (`_bare_fields`), that is not a plain frozen
+    dataclass with slots (`_frozen_with_slots`), or that holds more than a docstring and its
+    fields (a method could make or change a target); each target builder that is missing,
+    takes no one `Pinned` pin, binds it again or passes another pin on; and the maker making
+    no target, making one other than by `base=` and `pin=` keywords alone (a position would
+    depend on the class's fields), or one with another pin or on a base that does not read
+    its pin's address."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     node = _class_named(tree, target_class)
     shaped = {"base", "pin"} <= set(_bare_fields(node))
@@ -1228,7 +1231,8 @@ def _row_target(row, opts, pin: Pinned, address):
 """
 # A target class whose pin and base have defaults: a pin the class supplies when a maker
 # passes none, and a base under an aliased `InitVar`, whose default the class keeps while
-# no instance holds one.
+# no instance holds one. With its first line made `base: str`, the base is annotated twice,
+# and the dataclass reads the second.
 _PLANTED_DEFAULTS = """
 from dataclasses import dataclass, InitVar as Init
 @dataclass(frozen=True, slots=True)
@@ -1329,6 +1333,8 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
     ]
     defaults = ast.parse(_PLANTED_DEFAULTS)
     assert _bare_fields(_class_named(defaults, "_Target")) == ["headers"]
+    reannotated = ast.parse(_PLANTED_DEFAULTS.replace("    headers: dict\n", "    base: str\n"))
+    assert _bare_fields(_class_named(reannotated, "_Target")) == []
     assert _live_builder_faults(defaults, rule) == [
         "no class _Target holds a base and a pin without a default",
         "no function _row_target",
@@ -1431,10 +1437,7 @@ def _guarded(tree: ast.Module) -> set[ast.AST]:
     return {
         n.args[0]
         for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute | ast.Name)
-        and (n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id) == "guard_boto_client"
-        and n.args
+        if isinstance(n, ast.Call) and _call_name(n) == "guard_boto_client" and n.args
     }
 
 
