@@ -205,8 +205,7 @@ GENERIC_SQL_EXCLUSIONS = {
     # Freeing a repository's store deletes rows of the code chunk tables, and a pin writes and
     # drops chunk rows of the branch's own.
     "server/code/app/index/store_sweep.py": {
-        ("_free_claimed", "DELETE FROM", "{table}"): 1,
-        ("_free_claimed", "DELETE FROM", "{_DOC_STATS}"): 1,
+        ("_free_claimed", "DELETE FROM", "{table}"): 2,
     },
     # An index with rows of its own is held in its repository's store: the copy of its rows.
     "server/code/app/index/store_fill.py": {("_copy_rows", "INSERT INTO", "{table}"): 1},

@@ -185,7 +185,7 @@ async def reembed_namespace(
                 for r, vec in zip(embed, vecs, strict=True)
             ] + [_target_row(r, [], org=org, ns=ns, target=target) for r in keep]
             t1 = time.perf_counter()
-            await content_store.write_chunk_rows(repo, org, ns, new=out)
+            await content_store.write_model_rows(repo, org, ns, out)
             stats.insert_seconds += time.perf_counter() - t1
             stats.rows_written += len(out)
         if progress is not None:

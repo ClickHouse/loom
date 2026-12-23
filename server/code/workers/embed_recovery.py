@@ -460,8 +460,9 @@ async def _live_page(
     floor: int,
 ) -> tuple[list[dict[str, Any]], int, bool]:
     """The live stubs of the first page above `floor` that holds any, chaining past pages
-    of superseded stub versions, the floor of the scan that read them, and whether the
-    backlog ended there; the table's watermark ends at the newest version read."""
+    of superseded stub versions and of store stubs no branch that names them embeds
+    (`_wanted`), the floor of the scan that read them, and whether the backlog ended there;
+    the table's watermark ends at the newest version read."""
     page_floor = floor
     ended = False
     limit = _batch() * max(1, len(repos))
@@ -505,8 +506,12 @@ async def _live_page(
             )
         for i in range(0, len(live), _KEYS_PER_READ):
             rows.extend(
-                await repo.pending_embed_rows_by_keys(
-                    table, embedder.model_name, live[i : i + _KEYS_PER_READ], max_attempts
+                await _wanted(
+                    repo,
+                    table,
+                    await repo.pending_embed_rows_by_keys(
+                        table, embedder.model_name, live[i : i + _KEYS_PER_READ], max_attempts
+                    ),
                 )
             )
         ended = len(keys) < limit
@@ -665,6 +670,23 @@ async def _embed_rows(
         embedded - sum(1 for r in [*waiting, *unnamed] if r["embedding_dim"]),
         [*unanswered, *waiting, *unsent, *unnamed],
     )
+
+
+async def _wanted(repo: Any, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` less the stubs of a store that no branch naming them embeds (`_named`): such a
+    stub is no work, as a superseded stub version is none, and a page of them does not stand
+    in front of the stubs after it."""
+    if table != "code_chunks":
+        return rows
+    stores: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        if is_store_name(str(r["namespace"])):
+            stores.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
+    wanted = {id(r) for r in rows if not is_store_name(str(r["namespace"]))}
+    for (org, store), held in stores.items():
+        kept, _branches = await _named(repo, org, store, held)
+        wanted |= {id(r) for r in kept}
+    return [r for r in rows if id(r) in wanted]
 
 
 async def _eligible(org: str, store: str) -> dict[str, Denylist]:

@@ -423,3 +423,40 @@ async def test_a_pin_of_a_configuration_entry_is_refused_whatever_rows_it_has(
         await repo_admin.handle_code_repo_pin(CodeRepoPinInput(org=ORG, namespace="code-api-main"))
     assert refused.value.to_detail()["code"] == "NOT_A_REPO"
     pin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("versions", "decided"),
+    [([], True), ([10**6], True), ([10**6, 1], False)],
+)
+async def test_a_new_entry_shares_once_no_live_replica_is_behind(
+    versions: list[int], decided: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new entry (no rows of its own, no member rows) is decided to share when every live
+    replica reads the shared form, and also when none is live (`loom code backfill` with no
+    server up); a replica that is behind leaves it undecided."""
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index import content_stores
+    from server.code.store.index import content_store
+    from server.core import instances
+
+    cfg = repo_config(org="o", namespace="code-new", repo="x/y")
+
+    async def nothing(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def live(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{"schema_version": v} for v in versions]
+
+    monkeypatch.setattr(content_store, "holds_own_rows", nothing)
+    monkeypatch.setattr(content_store, "holds_member_rows", nothing)
+    monkeypatch.setattr(instances, "read_live", live)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+
+    found = await reg._read_routes(object(), [cfg])
+
+    assert bool(found) is decided
+    if decided:
+        assert found == [(cfg, (False, False))]
+        assert content_stores.CONTENT_STORE_MIGRATION < 10**6

@@ -76,6 +76,9 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/content_store.py:write_chunk_rows": (
         "the write: member rows and the store's rows of new chunks for a shared branch"
     ),
+    "server/code/store/index/content_store.py:write_model_rows": (
+        "the write of a re-embed: the store's rows alone for a shared branch"
+    ),
     "server/code/store/index/content_store.py:naming_branches": (
         "reads the member rows of the branches it is given that name the store rows it is given"
     ),

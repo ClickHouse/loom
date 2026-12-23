@@ -604,3 +604,88 @@ async def test_a_stub_whose_store_is_held_is_given_back_and_not_counted_as_writt
     assert (call.embedded, result.rows_written) == (0, 0)
     assert [str(r["chunk_id"]) for r in call.unanswered] == [IDS[0]]
     assert len(await repo.pending_embed_chunks(ORG, A, MODEL, 3, 10)) == 1
+
+
+async def _terms(repo: Any) -> set[str]:
+    rows = await repo._ch.query_all(
+        "SELECT DISTINCT term FROM loom.code_term_freq WHERE org = {o:String}"
+        " AND namespace = {s:String}",
+        {"o": ORG, "s": STORE},
+    )
+    return {str(r["term"]) for r in rows}
+
+
+async def test_a_term_no_chunk_a_branch_names_holds_goes_with_the_freeing(repo: Any) -> None:
+    """The insert view keeps a row per term of the store: a term only a freed chunk held goes,
+    one a named chunk holds stays."""
+    kept, gone = (
+        {**_row(A, i, "a.py", 1 + 5 * i, t), "lexemes": f"{t} sharedword {w}"}
+        for i, (t, w) in enumerate([("zero", "keptword"), ("one", "uniqueword")])
+    )
+    await write_chunk_rows(repo, ORG, A, new=[kept, gone])
+    assert {"keptword", "uniqueword", "sharedword"} <= await _terms(repo)
+    await write_chunk_rows(repo, ORG, A, gone=[CodeRepo.tombstone_of("code_chunks", gone)])
+
+    assert await store_sweep.free_store(ORG, STORE) == 1
+    terms = await _terms(repo)
+    assert "uniqueword" not in terms and {"keptword", "sharedword"} <= terms
+
+
+class _Cut:
+    """The client of the freeing, cut short at its `n`th DELETE."""
+
+    def __init__(self, ch: Any, n: int) -> None:
+        self._ch, self._left = ch, n
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ch, name)
+
+    async def execute(self, sql: str, *a: Any, **k: Any) -> Any:
+        if sql.startswith("DELETE"):
+            if not self._left:
+                raise RuntimeError("cut short")
+            self._left -= 1
+        return await self._ch.execute(sql, *a, **k)
+
+
+@pytest.mark.parametrize("cut", [0, 1, 2])
+async def test_a_freeing_cut_short_at_any_delete_is_finished_by_the_next(
+    repo: Any, monkeypatch: pytest.MonkeyPatch, cut: int
+) -> None:
+    """The last member row of a one-chunk store is gone. The freeing stops before its first,
+    second or third delete; the next finds the store and leaves it without a chunk row, a
+    statistics row or a term."""
+    global REG
+    row = {**_row(A, 0, "a.py", 1, "zero"), "lexemes": "zero lonelyword"}
+    await write_chunk_rows(repo, ORG, A, new=[row])
+    await write_chunk_rows(repo, ORG, A, gone=[CodeRepo.tombstone_of("code_chunks", row)])
+    REG = []
+
+    with pytest.raises(RuntimeError):
+        await store_sweep.free_org(ORG, ch=_Cut(repo._ch, cut))
+    assert (ORG, STORE) in await store_sweep.held_stores(repo._ch, ORG)
+    await store_sweep.free_org(ORG)
+
+    assert await _store_ids(repo) == set()
+    assert await _terms(repo) == set()
+    left = await repo._ch.query_one(
+        "SELECT count() AS n FROM loom.code_doc_stats WHERE org = {o:String}"
+        " AND namespace = {s:String}",
+        {"o": ORG, "s": STORE},
+    )
+    assert int(left["n"]) == 0
+
+
+async def test_an_access_row_lets_go_of_nothing(repo: Any) -> None:
+    """A maintainer's access row restricting an operator entry decides nothing of the entry's
+    route: the member rows of the entry, which shares, keep what they name."""
+    global REG
+    await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
+    REG = [
+        {**_reg(A, ""), "pinned": False, "classification": "restricted", "row_kind": "access"},
+        _reg(B, STORE),
+    ]
+
+    assert await store_sweep.free_store(ORG, STORE) == 0
+    assert await _store_ids(repo) == {IDS[0]}
+    assert await _read(repo, A) == ["zero"]

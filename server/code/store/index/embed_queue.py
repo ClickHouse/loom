@@ -46,22 +46,24 @@ class EmbedQueueMixin(CodeRepoBase):
             if include_poisoned
             else "AND embed_attempts < {max_attempts:UInt16} AND embed_failed_at IS NULL"
         )
-        # A reference fixture's row is unembedded BY DESIGN: neither a stub to
-        # fill nor a poisoned row to retry, under either filter.
-        poison_filter += " AND NOT startsWith(embed_last_error, {unembedded:String})"
         # A shared branch holds no chunk rows: its stubs are the store's rows of the chunks it
         # names. Both phases read them there with their own versions (a view would stand the
         # member's version in for the row's), and the rows come back as the store's, which is
         # where the vector goes.
         src = content_store.chunk_source(org, ns)
         scope = src.namespace_sql()
+        # A reference fixture's row is unembedded BY DESIGN: neither a stub to
+        # fill nor a poisoned row to retry, under either filter. So is a row of a path the
+        # branch's `embed_exclude` names, by its marker, or for a shared branch by its globs.
+        unembedded, rule = content_store.unembedded_sql(src)
+        poison_filter += f" AND NOT {unembedded}"
         params = {
             "org": org,
             "ns": ns,
             "model": model,
             "max_attempts": max_attempts,
             "limit": limit,
-            "unembedded": UNEMBEDDED_BY_DESIGN,
+            **rule,
             **src.params(),
         }
         # Two phases, as the memory store's find_embedding_stubs: a FINAL read
@@ -88,7 +90,7 @@ class EmbedQueueMixin(CodeRepoBase):
             GROUP BY path, chunk_id
             HAVING argMax(embedding_dim, version) = 0
               AND argMax(tombstoned_at IS NULL, version) = 1
-              AND NOT startsWith(argMax(embed_last_error, version), {{unembedded:String}})
+              AND NOT {content_store.unembedded_sql(src, "argMax(embed_last_error, version)")[0]}
               {newest_poison}
             LIMIT {{cand_lim:UInt32}}
             """,

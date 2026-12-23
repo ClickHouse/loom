@@ -263,7 +263,8 @@ async def settle_operator_routes(ch: Any | None = None) -> None:
     entry is decided by its own read: one whose read fails stays undecided, and its writes
     wait, until the next registry read or its next writer decides it; the others are not held
     up. Nothing is decided before the registry's first read: its access rows may restrict
-    an entry."""
+    an entry. With self-service off there is no registry to read, and a new entry has rows of
+    its own."""
     if registry_unread():
         return
     try:
@@ -312,10 +313,8 @@ async def _read_routes(
 ) -> list[tuple[RepoConfig, tuple[bool, bool]]]:
     """(entry, (rows of its own, member rows)) of each entry of `todo` whose read succeeded;
     one whose read failed stays undecided. A new entry that would share is read only once every
-    live server reads the shared form, as an add from the page waits for it; until then it is
-    left out, and its writes wait."""
-    from server.auth import machines
-    from server.code.domain.index import content_stores
+    live server reads the shared form, or none is live, as an add from the page waits for it;
+    until then it is left out, and its writes wait."""
     from server.code.store.index import content_store
     from server.core.ch import get_client, sequential_reads
 
@@ -331,15 +330,31 @@ async def _read_routes(
                     continue
                 own = await content_store.holds_own_rows(ch, c.org, c.namespace)
                 member = not own and await content_store.holds_member_rows(ch, c.org, c.namespace)
-                if not own and not await machines.fleet_at(
-                    ch, content_stores.CONTENT_STORE_MIGRATION
-                ):
+                if not own and not member and not settings.code_self_service_enabled:
+                    # With self-service off a new entry has rows of its own, as before the
+                    # store; one that shared goes on reading it.
+                    found.append((c, (True, False)))
+                    continue
+                if not own and not await _fleet_reads_store(ch):
                     continue
             except Exception:  # this entry stays undecided; the rest are not
                 logger.warning("code_repos: %s: its route is not decided", c.label, exc_info=True)
                 continue
             found.append((c, (own, member)))
     return found
+
+
+async def _fleet_reads_store(ch: Any) -> bool:
+    """Every live replica, in every deployment, reads the shared form (`machines.fleet_at`),
+    or none is live (`loom code backfill` with no server up), so none is behind. Heartbeats
+    that cannot be read raise, and the entry stays undecided."""
+    from server.auth import machines
+    from server.code.domain.index import content_stores
+    from server.core import instances
+
+    if await machines.fleet_at(ch, content_stores.CONTENT_STORE_MIGRATION):
+        return True
+    return not await instances.read_live(ch, all_deployments=True)
 
 
 # The (org, namespace) of each configuration entry refused its route whose warning was logged.
@@ -368,6 +383,7 @@ async def refresh_db_repos(
     snapshot. Never raises: a directory that cannot be read keeps the last snapshot. With
     ``strict``, for a caller that routes writes by the snapshot, it raises."""
     if not settings.code_self_service_enabled:
+        await settle_operator_routes(ch)  # no registry: the operator entries' routes alone
         return []
     if force or time.monotonic() - _LOADED_AT >= settings.code_repos_refresh_seconds:
         await read_registry(ch, strict=strict)
@@ -455,9 +471,12 @@ async def read_registry(
     """Read loom.code_repos into the snapshot now; under the Postgres authority every org's
     rows with `whole`, not only those changed since the last read (a token that did not
     open then may open now). False when that read failed and the last snapshot was kept,
-    noted (with ``strict`` it raises instead); True with self-service off."""
+    noted (with ``strict`` it raises instead); True with self-service off, where the routes of
+    the operator entries are decided all the same: an entry that shared its repository's store
+    keeps reading it."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
+        await settle_operator_routes(ch)
         return True
     try:
         if pg.enabled():

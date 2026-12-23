@@ -79,4 +79,5 @@ async def test_the_count_after_the_head_joins_the_repair_evidence_instead_of_pro
     await CodeRepo(ch).rows_after_head("o", "n", "h" * 40, "src/", PLAIN)
     (count,) = [q for q in ch.sql if "code_files" in q and "code_symbols" in q]
     assert "cover[" not in count and "mapFromArrays" not in count
-    assert count.count("JOIN") == 3
+    # files, symbols, chunks; and the chunks again for a member row's receipt (no model)
+    assert count.count("JOIN") == 4

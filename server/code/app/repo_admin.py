@@ -1965,6 +1965,23 @@ async def _snapshot(org: str) -> None:
         raise _classification_unread() from e
 
 
+async def _shares_store(ch: Any, cfg: Any, current: dict[str, Any] | None) -> bool:
+    """Whether the branch reads its repository's store, read under the caller's claim: a
+    registry branch by its row (`current`), which a pin or a re-add since the snapshot may have
+    changed; a configuration entry by its data, as its route is decided
+    (`repo_registry.settle_operator_routes`): member rows and no rows of its own, also while
+    its route is undecided in this process."""
+    from server.code.store.index import content_store
+
+    if cfg.source == "registry":
+        return bool((current or {}).get("content_store"))
+    if cfg.content_store:
+        return True
+    return await content_store.holds_member_rows(
+        ch, cfg.org, cfg.namespace
+    ) and not await content_store.holds_own_rows(ch, cfg.org, cfg.namespace)
+
+
 @pg_registry.landing()
 async def handle_code_repo_set_access(input: Any) -> Any:
     """The repository's maintainer (the transport's ADMIN gate
@@ -2181,11 +2198,15 @@ async def _write_access(
         _require_not_restricted_open(cls, pol)
         # Read under the claim: whether the branch still shares its repository's store, which
         # a pin or a re-add since the snapshot may have changed.
-        shares = (current or {}).get("content_store") if cfg.source == "registry" else None
-        if cls == "restricted" and (cfg.content_store if shares is None else shares):
+        if cls == "restricted" and await _shares_store(ch, cfg, current):
             raise ValidationError(
                 f"{quoted_name(cfg.namespace)} shares its repository's chunk content with its "
-                "other branches: pin it first (code.repo.pin)",
+                + (
+                    "other branches: pin it first (code.repo.pin)"
+                    if cfg.source == "registry"
+                    else "other branches, and an entry of the deployment's configuration keeps "
+                    "it: remove the entry and add it again to restrict it"
+                ),
                 code="PIN_FIRST",
             )
         if was_class == "restricted" and cls == "standard" and not opened:

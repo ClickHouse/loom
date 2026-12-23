@@ -978,3 +978,154 @@ async def test_a_store_stub_marked_by_a_branch_that_excludes_it_is_embedded_for_
 
 async def _never(_org: str, _ns: str) -> bool:
     return False
+
+
+async def test_a_second_models_campaign_leaves_what_a_branch_published_settled(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The branch publishes a later head after its chunks were written; a re-embed of `a.py`
+    under a second model writes that model's rows and leaves the branch's member rows as they
+    were, so nothing of the served model reads as written after the head."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import reembed_model
+
+    store, a = "crs-" + "8" * 24, "camp-pub"
+    _branches(monkeypatch, store, a)
+
+    async def vectors(_embedder: Any, texts: list[str], path: str) -> list[list[float]]:
+        return [[1.0] + [0.0] * 3071 for _ in texts]
+
+    async def clip(texts: list[str], _embedder: Any) -> list[str]:
+        return list(texts)
+
+    monkeypatch.setattr(reembed_model, "document_vectors", vectors)
+    monkeypatch.setattr(reembed_model, "clip_for_embedding", clip)
+    await write_chunk_rows(
+        repo, ORG, a, new=[_row(a, 0, "a.py", 1, "zero"), _row(a, 1, "b.py", 1, "one")]
+    )
+    await repo.set_state(ORG, a, "git_head", "b" * 40)
+    assert not await repo.rows_after_head(ORG, a, "b" * 40, "", MODEL)
+
+    with content_store.routed(ORG, a, store):
+        await reembed_model.reembed_namespace(
+            repo,
+            ORG,
+            a,
+            source_model=MODEL,
+            embedder=SimpleNamespace(model_name="fake-target-model"),
+            path_prefix="a.py",
+        )
+
+    assert not await repo.rows_after_head(ORG, a, "b" * 40, "", MODEL)
+
+
+def _excluding(monkeypatch: pytest.MonkeyPatch, store: str, excl: str, plain: str) -> None:
+    """`excl` and `plain` share `store`; `excl` leaves `test_*.py` unembedded."""
+    from server.code.workers import embed_recovery as er
+
+    entries = [
+        repo_config(
+            org=ORG, namespace=excl, repo="x/y", content_store=store, embed_exclude=("test_*.py",)
+        ),
+        repo_config(org=ORG, namespace=plain, repo="x/y", content_store=store),
+    ]
+    for c in entries:
+        monkeypatch.setitem(repos._content_stores, (ORG, c.namespace), store)
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(er.erasing, "being_erased", _never)
+
+
+def _marked(ns: str, i: int, path: str, text: str, id_: str, marker: str) -> dict:
+    return {**_stub(ns, i, text, id_), "path": path, "embed_last_error": marker}
+
+
+async def test_each_branch_counts_and_lists_a_store_stub_by_its_own_rules(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`excl` wrote the stub of `pkg/test_x.py` with its marker; `plain` names it and embeds
+    its path: it counts the stub as one to embed and lists it, `excl` does neither. A reference
+    fixture is unembedded for both."""
+    from server.code.domain.extract.lang_reference import (
+        UNEMBEDDED_BY_DESIGN,
+        UNEMBEDDED_EMBED_EXCLUDE,
+    )
+
+    store, excl, plain = "crs-" + "7" * 24, "rules-excl", "rules-plain"
+    _excluding(monkeypatch, store, excl, plain)
+    test_x = _marked(
+        excl, 0, "pkg/test_x.py", "a test", "00000000-0000-4000-8000-0000000000c1",
+        UNEMBEDDED_EMBED_EXCLUDE,
+    )  # fmt: skip
+    fixture = _marked(
+        excl, 1, "tests/queries/0_x.reference", "1", "00000000-0000-4000-8000-0000000000c2",
+        UNEMBEDDED_BY_DESIGN,
+    )  # fmt: skip
+    await write_chunk_rows(repo, ORG, excl, new=[test_x, fixture])
+    await write_chunk_rows(
+        repo, ORG, plain, new=[{**test_x, "namespace": plain}, {**fixture, "namespace": plain}]
+    )
+
+    assert await repo.chunk_embed_coverage(ORG, plain) == (1, 0)
+    assert [r["path"] for r in await repo.pending_embed_chunks(ORG, plain, MODEL, 3, 10)] == [
+        "pkg/test_x.py"
+    ]
+    assert await repo.chunk_embed_coverage(ORG, excl) == (0, 0)
+    assert await repo.pending_embed_chunks(ORG, excl, MODEL, 3, 10) == []
+
+
+async def test_store_stubs_no_naming_branch_embeds_do_not_hold_back_the_stub_after_them(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With one key a page, two older stubs only `excl` names, of paths it excludes, come
+    before `plain`'s `src/a.py`. A pass that reads from the start goes past them and sends the
+    eligible stub."""
+    from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
+    from server.code.workers import embed_recovery as er
+    from server.embedding.embedder import get_embedder
+    from server.settings import settings
+
+    store, excl, plain = "crs-" + "6" * 24, "page-excl", "page-plain"
+    _excluding(monkeypatch, store, excl, plain)
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", 1)
+    for i, path in enumerate(["pkg/test_a.py", "pkg/test_b.py"]):
+        await write_chunk_rows(
+            repo,
+            ORG,
+            excl,
+            new=[
+                _marked(
+                    excl,
+                    i,
+                    path,
+                    f"excluded {i}",
+                    f"00000000-0000-4000-8000-0000000000d{i}",
+                    UNEMBEDDED_EMBED_EXCLUDE,
+                )  # fmt: skip
+            ],
+        )
+    await write_chunk_rows(
+        repo,
+        ORG,
+        plain,
+        new=[_marked(plain, 2, "src/a.py", "eligible", "00000000-0000-4000-8000-0000000000d9", "")],
+    )
+    embedder = _Counting(get_embedder())
+
+    for _ in range(3):
+        await er._recover_table(
+            "code_chunks",
+            [(ORG, store)],
+            repo,
+            embedder,
+            3,
+            er.CodeEmbedRecoveryResult(),
+            calls=er.OrgCalls(),
+            text_of=lambda r: str(r["content"]),
+            from_zero=True,
+            refused=[],
+        )
+        if embedder.sent:
+            break
+
+    assert embedder.sent == ["eligible"]

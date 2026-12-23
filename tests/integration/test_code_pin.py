@@ -370,3 +370,185 @@ async def _members(repo: Any, ns: str, chunk_id: str) -> list[dict[str, Any]]:
         " AND chunk_id = {c:UUID} AND tombstoned_at IS NULL",
         {"o": ORG, "n": ns, "c": chunk_id},
     )
+
+
+async def test_a_repair_settled_by_its_member_receipts_stays_settled_after_a_pin(
+    pin_env: Any,
+) -> None:
+    """A repair of the shared branch retires a chunk at the head and records its member row's
+    tombstone, which names no model. After the pin the retirement is a tombstone of the
+    branch's own row under its model; the receipt settles it as before."""
+    from server.code.store.index.repair_evidence import RetiredRow
+
+    repo, cfg, _written, monkeypatch = pin_env
+    ns = cfg.namespace
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    kept, retired = _row(ns, 0, "a.py", 1, "zero"), _row(ns, 1, "a.py", 5, "one")
+    await write_chunk_rows(repo, ORG, ns, new=[kept, retired])
+    tombstones = [
+        CodeRepo.tombstone_of("code_chunk_members", m) for m in await _members(repo, ns, IDS[1])
+    ]
+    await write_chunk_rows(repo, ORG, ns, gone=tombstones)
+    await repo.set_repair_done(
+        ORG,
+        ns,
+        "a" * 40,
+        {
+            RetiredRow("a.py", "code_chunks", "", "", str(t["chunk_id"]), int(t["version"]))
+            for t in tombstones
+        },
+    )
+
+    async def after_head() -> bool:
+        return await repo.rows_after_head(ORG, ns, "a" * 40, "", MODEL)
+
+    assert not await after_head(), "the receipt settles the shared branch's retirement"
+    await store_pin.pin(cfg)
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
+
+    assert not await after_head(), "and the pinned branch's"
+
+
+async def test_a_retried_pin_clears_a_copy_left_in_a_table_the_mapping_no_longer_names(
+    pin_env: Any,
+) -> None:
+    """A first try copies a `small` chunk into its mapped table and fails to publish; the
+    member is retired and the mapping removed before the retry. With the mapping back, the
+    branch holds no live row of the retired chunk there."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    name = f"loom.code_chunks_mixed_{TAG}"
+    await chunk_clone(repo._ch, name, coded=False)
+    mapped = json.dumps({"small": {"table": name, "dim": 3}})
+    mp.setattr(settings, "code_vector_tables", mapped)
+    code_tables.reset()
+    try:
+        small = {
+            **_row(ns, 1, "a.py", 1, "one"),
+            "embedding_model": "small",
+            "embedding": [1.0, 0.0, 0.0],
+            "embedding_dim": 3,
+        }
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 5, "zero"), small])
+        failed = AsyncMock(side_effect=RuntimeError("the registry write failed"))
+        with mp.context() as m:
+            m.setattr(store_pin, "_publish", failed)
+            with pytest.raises(RuntimeError):
+                await store_pin.pin(cfg)
+        await write_chunk_rows(
+            repo,
+            ORG,
+            ns,
+            gone=[
+                CodeRepo.tombstone_of("code_chunk_members", r)
+                for r in await _members(repo, ns, IDS[1])
+            ],
+        )
+        mp.setattr(settings, "code_vector_tables", "")
+        code_tables.reset()
+        await store_pin.pin(cfg)
+        mp.setattr(settings, "code_vector_tables", mapped)
+        code_tables.reset()
+
+        left = await repo._ch.query_all(
+            f"SELECT content FROM {name} FINAL WHERE org = {{o:String}}"
+            " AND namespace = {n:String} AND tombstoned_at IS NULL",
+            {"o": ORG, "n": ns},
+        )
+        assert left == []
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
+
+
+async def test_a_prefix_twin_is_filled_from_the_table_its_model_is_mapped_to(
+    pin_env: Any,
+) -> None:
+    """The served model's rows are in a clone of the chunk table and its three-wide prefix in
+    `loom.code_chunks_prefix`: after the pin the branch has its prefix rows, as after a write."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    name = f"loom.code_chunks_served_{TAG}"
+    twin = f"prefix:3:{MODEL}"
+    await chunk_clone(repo._ch, name, coded=False)
+    mp.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps(
+            {
+                MODEL: {"table": name, "dim": 0},
+                twin: {"table": "loom.code_chunks_prefix", "dim": 3},
+            }
+        ),
+    )
+    code_tables.reset()
+
+    async def twins(namespace: str) -> int:
+        row = await repo._ch.query_one(
+            "SELECT count() AS n FROM loom.code_chunks_prefix FINAL WHERE org = {o:String}"
+            " AND namespace = {n:String} AND embedding_model = {m:String}"
+            " AND tombstoned_at IS NULL AND embedding_dim > 0",
+            {"o": ORG, "n": namespace, "m": twin},
+        )
+        return int(row["n"])
+
+    try:
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+        assert await twins(STORE) == 1, "a write fills the twin"
+        await store_pin.pin(cfg)
+        assert await twins(ns) == 1
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
+
+
+@pytest.mark.parametrize("pinned_excludes", [True, False])
+async def test_a_pinned_branchs_stub_carries_its_own_exclusion(
+    pin_env: Any, pinned_excludes: bool
+) -> None:
+    """Two branches name the unembedded `pkg/test_x.py`; one excludes `test_*.py`, and the
+    other branch wrote the store row last. The pinned branch's own stub is one its recovery
+    sends when it embeds the path, and is not when it excludes it."""
+    from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
+
+    repo, cfg, _written, monkeypatch = pin_env
+    ns = cfg.namespace
+    other = f"{ns}-other"
+    excluding = ns if pinned_excludes else other
+    entries = [
+        repo_config(
+            org=ORG,
+            namespace=n,
+            repo="x/y",
+            content_store=STORE,
+            embed_exclude=("test_*.py",) if n == excluding else (),
+        )
+        for n in (ns, other)
+    ]
+    monkeypatch.setitem(repos._content_stores, (ORG, other), STORE)
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    stub = {**_row(ns, 0, "pkg/test_x.py", 1, "a test"), "embedding": [], "embedding_dim": 0}
+    for n in (ns, other):  # the other branch writes last
+        marker = UNEMBEDDED_EMBED_EXCLUDE if n == excluding else ""
+        await write_chunk_rows(
+            repo, ORG, n, new=[{**stub, "namespace": n, "embed_last_error": marker}]
+        )
+
+    await store_pin.pin(cfg)
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
+
+    pending = await repo.pending_embed_chunks(ORG, ns, MODEL, 3, 10)
+    assert [r["path"] for r in pending] == ([] if pinned_excludes else ["pkg/test_x.py"])

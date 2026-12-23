@@ -74,14 +74,32 @@ _UNNAMED = (
     " AND tombstoned_at IS NULL)"
 )
 
+# The lexical leg's tables an insert view fills from a store's rows: one row per chunk
+# (`code_doc_stats`), and one per term with the chunks that hold it (`code_term_freq`).
 _DOC_STATS = "loom.code_doc_stats"
+_TERM_FREQ = "loom.code_term_freq"
+
+# A term of the store that no chunk a branch names holds, as the insert view splits `lexemes`.
+_UNUSED_TERM = (
+    "org = {org:String} AND namespace = {store:String} AND term NOT IN"
+    " (SELECT DISTINCT term FROM loom.code_chunks"
+    " ARRAY JOIN arrayDistinct(arrayFilter(t -> length(t) >= 2, splitByChar(' ', lexemes)))"
+    " AS term WHERE org = {org:String} AND namespace = {store:String}"
+    " AND lexemes != '' AND tombstoned_at IS NULL AND chunk_id IN"
+    " (SELECT chunk_id FROM loom.code_chunk_members FINAL"
+    " WHERE org = {org:String} AND namespace NOT IN {dropped:Array(String)}"
+    " AND tombstoned_at IS NULL))"
+)
 
 
 def _lets_go(row: dict[str, Any]) -> bool:
     """A registry row of a branch the store does not hold: its rows are its own by choice
-    (pinned) or because it is restricted."""
-    return not row["content_store"] and (
-        bool(row.get("pinned")) or row.get("classification") == "restricted"
+    (pinned) or because it is restricted. A maintainer's access row of an operator entry is
+    not one: it decides nothing of the entry's route, which `_letting_go_entries` reads."""
+    return (
+        row.get("row_kind") != "access"
+        and not row["content_store"]
+        and (bool(row.get("pinned")) or row.get("classification") == "restricted")
     )
 
 
@@ -230,6 +248,16 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
     for name in names:
         check_held()  # every claim the freeing holds, each branch's too
         await CodeRepo(ch).set_state(org, name, content_stores.COPY_MARKER_KEY, "0")
+    # The lexical leg's rows go before the chunk rows they are made from: a freeing cut short
+    # leaves the chunk rows, by which the store is listed and freed again (`held_stores`).
+    # `code_term_freq` holds no row per chunk: a term goes once no chunk a branch names holds
+    # it, and a term still held keeps the freed chunks in its document count, as a term of a
+    # branch with rows of its own keeps the chunks it retired.
+    for table, unnamed in ((_DOC_STATS, _UNNAMED), (_TERM_FREQ, _UNUSED_TERM)):
+        row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {unnamed}", params)
+        if row and int(row["n"]):
+            check_held()
+            await ch.execute(f"DELETE FROM {table} WHERE {unnamed}", params)
     freed = 0
     for table in await store_tables(ch):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {_UNNAMED}", params)
@@ -237,14 +265,6 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
             check_held()
             await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
             freed += n
-    # The lexical leg's statistics of a chunk the store no longer holds, which an insert view
-    # fills (`code_doc_stats`), go with it. `code_term_freq` holds no row per chunk: a term's
-    # document count keeps a freed chunk, as it keeps a chunk a branch with rows of its own
-    # retired.
-    row = await ch.query_one(f"SELECT count() AS n FROM {_DOC_STATS} WHERE {_UNNAMED}", params)
-    if row and int(row["n"]):
-        check_held()
-        await ch.execute(f"DELETE FROM {_DOC_STATS} WHERE {_UNNAMED}", params)
     if names:
         check_held()
         await ch.execute(
@@ -256,13 +276,13 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
 
 
 async def held_stores(ch: Any, org: str | None = None) -> list[tuple[str, str]]:
-    """The (org, store) of every namespace of the reserved store form that holds chunk rows, in
-    `org` or in every org. The full name says it is a store; a repository that is gone, or a
-    branch whose member rows are gone, leaves its store listed here until it is freed."""
+    """The (org, store) of every namespace of the reserved store form that holds chunk rows, or
+    rows of the lexical leg, in `org` or in every org. The full name says it is a store; a
+    repository that is gone, or a branch whose member rows are gone, leaves its store listed
+    here until it is freed."""
     found: set[tuple[str, str]] = set()
-    for table in await store_tables(
-        ch
-    ):  # a model mapped to its own table holds its rows there alone
+    # A model mapped to its own table holds its rows there alone.
+    for table in [*await store_tables(ch), _DOC_STATS, _TERM_FREQ]:
         rows = await ch.query_all(
             f"SELECT DISTINCT org, namespace FROM {table}"
             f" WHERE {store_name_sql()}" + ("" if org is None else " AND org = {org:String}"),

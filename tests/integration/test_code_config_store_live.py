@@ -378,3 +378,58 @@ async def test_a_restricted_entry_keeps_its_rows_and_never_reaches_the_store(
     assert await _held(repo, cfgs["secret"].namespace) > 0
     assert await _held(repo, cfgs["secret"].namespace, "loom.code_chunk_members") == 0
     assert await _held(repo, cfgs["main"].namespace) == 0
+
+
+async def test_an_entry_that_shared_keeps_its_store_with_self_service_off(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`main` is built into the store; the process restarts with self-service off. The
+    registry read decides its route as before: it reads the store, and writes go there."""
+    from server.code.app.index import repo_registry as reg
+    from server.embedding.embedder import get_embedder
+    from server.settings import settings
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+    await _backfill(e, main)
+    model = get_embedder().model_name
+    before = await repo.chunks_for_paths(e.org, main.namespace, model, ["src/a.py"])
+    assert [r["path"] for r in before] == ["src/a.py"]
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    repos.reset_for_tests()
+    assert await reg.read_registry()
+
+    assert repos.content_store_of(e.org, main.namespace) == e.store
+    after = await repo.chunks_for_paths(e.org, main.namespace, model, ["src/a.py"])
+    assert [r["path"] for r in after] == ["src/a.py"]
+
+
+async def test_an_access_row_restricting_an_undecided_entry_frees_none_of_its_rows(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`main` shared, then is listed restricted and left undecided; a maintainer writes a
+    restricting access row for it. The freeing keeps every store row its member rows name."""
+    from server.code.app.index import repo_registry as reg
+    from server.code.app.index import store_sweep
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+    await _backfill(e, main)
+    before = await _held(repo, e.store)
+    cfgs = await e.configure(monkeypatch, e.entry("main", "main", classification="restricted"))
+    assert repos.route_undecided(e.org, cfgs["main"].namespace)
+
+    await reg.upsert_access(
+        cfgs["main"],
+        classification="restricted",
+        join_policy="closed",
+        created_by="t",
+        current=None,
+    )
+    await store_sweep.free_store(e.org, e.store)
+
+    assert await _held(repo, e.store) == before
+    assert await _held(repo, main.namespace, "loom.code_chunk_members") > 0

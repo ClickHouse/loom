@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration.store_writes import write_chunk_rows
 
 pytestmark = pytest.mark.asyncio
 
@@ -659,10 +660,10 @@ async def test_a_commit_that_only_deletes_files_written_at_the_head_is_not_stabl
     differ; the pair is not stable until `git_head` names the deleting commit."""
     from server.code.api.models_branch import CodeBranchDiffInput
     from server.code.app.branch_diff import handle_code_branch_diff
-    from server.code.app.index.ingest import tombstone_file
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     await get_client().connect()
     root, commits = await _two_branches(tmp_path, "deleting", "\n\ndef later():\n    return 8\n")
@@ -701,12 +702,12 @@ async def test_a_previous_build_deletion_is_not_stable_whatever_the_clocks_say(
 
     from server.code.api.models_branch import CodeBranchDiffInput
     from server.code.app.branch_diff import handle_code_branch_diff
-    from server.code.app.index.ingest import tombstone_file
     from server.code.app.index.pass_stream import SLICE_KEY
     from server.code.store.index import CodeRepo, base
     from server.core.ch import get_client
     from server.core.datetimes import naive_utc_now
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     await get_client().connect()
     root, commits = await _two_branches(tmp_path, "gone", "\n\ndef later():\n    return 8\n")
@@ -754,11 +755,11 @@ async def test_a_previous_build_delete_is_unstable_before_its_file_row(
     from server.code.api.models_branch import CodeBranchDiffInput
     from server.code.app.branch_diff import handle_code_branch_diff
     from server.code.app.index import mirrors
-    from server.code.app.index.ingest import tombstone_file
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.core.datetimes import naive_utc_now
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     await get_client().connect()
     root, commits = await _two_branches(
@@ -818,10 +819,10 @@ async def test_a_settled_constant_keeps_its_untagged_chunk(
 ) -> None:
     from server.code.api.models_branch import CodeBranchDiffInput
     from server.code.app.branch_diff import handle_code_branch_diff
-    from server.code.app.index.ingest import ingest_file
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import ingest_file
 
     await get_client().connect()
     root = tmp_path / "settled-constant"
@@ -866,10 +867,10 @@ async def test_a_deletion_the_head_names_stays_stable(ch_client, tmp_path, monke
     tombstone is the head's own deletion and the pair is stable, with the diff showing it."""
     from server.code.api.models_branch import CodeBranchDiffInput
     from server.code.app.branch_diff import handle_code_branch_diff
-    from server.code.app.index.ingest import tombstone_file
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     await get_client().connect()
     root, commits = await _two_branches(tmp_path, "named", "\n\ndef later():\n    return 8\n")
@@ -953,7 +954,7 @@ async def test_chunk_rows_of_a_commit_the_head_does_not_name_make_the_pair_unsta
         indexed_commit=nxt,
         version=version_now(),
     )
-    await repo.insert_rows("code_chunks", [chunk])
+    await write_chunk_rows(repo, ORG, ns["main"], new=[chunk])
     out = await handle_code_branch_diff(ask)
     assert out.base.git_head == commits["main"] and not out.heads_stable
     await repo.set_state(ORG, ns["main"], "git_head", nxt)
@@ -1046,10 +1047,10 @@ async def test_a_file_the_branch_refuses_at_its_published_head_stays_stable(
     the head names the commit whose rules refuse the file, it is."""
     from server.code.api.models_branch import CodeBranchDiffInput
     from server.code.app.branch_diff import handle_code_branch_diff
-    from server.code.app.index.ingest import tombstone_file
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     await get_client().connect()
     root, commits = await _two_branches(tmp_path, "refused", "\n\ndef later():\n    return 8\n")
@@ -1104,6 +1105,7 @@ async def _repair(monkeypatch: Any, how: str, repo: Any, ns: str, head: str) -> 
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.domain.index import repos as repos_mod
+    from server.code.store.index import content_store
 
     if how == "heal":
         paths = ["src/old.py", "src/lib.py"]
@@ -1113,7 +1115,9 @@ async def _repair(monkeypatch: Any, how: str, repo: Any, ns: str, head: str) -> 
     monkeypatch.setattr(ingest_pass.settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(ingest_pass.settings, "code_reconcile_interval_seconds", 0)
     result = CodeIngestResult()
-    await ingest_pass._maybe_reconcile(repo, cfg, head, result)
+    # The claim the worker pass holds around it routes the writes of a shared branch.
+    with content_store.routed(ORG, ns, repos_mod.content_store_of(ORG, ns)):
+        await ingest_pass._maybe_reconcile(repo, cfg, head, result)
     assert not result.errors
 
 
@@ -1122,7 +1126,7 @@ async def test_a_tombstone_after_the_head_settles_once_a_repair_at_that_head_fin
     ch_client, tmp_path, monkeypatch, how: str
 ) -> None:
     from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
-    from server.code.app.index.ingest import tombstone_file
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, f"settle-{how}")
     main, model = ns["main"], _chunk_model()
@@ -1160,8 +1164,8 @@ async def test_a_repair_of_another_head_does_not_settle_a_tombstone(
     ch_client, tmp_path, monkeypatch
 ) -> None:
     from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
-    from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, "other")
     main, model = ns["main"], _chunk_model()
@@ -1185,9 +1189,9 @@ async def _heal_at(
     says how the heal then fails: `file` (that file's ingest raises: counted, the heal
     returns), `heal` (the next round's read raises: the heal raises), or `none`."""
     from server.code.app.index import reconcile
-    from server.code.app.index.ingest import tombstone_file
     from server.code.domain.index import repos as repos_mod
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     cfg = next(c for c in repos_mod.configured_repos() if c.namespace == ns)
 
@@ -1250,7 +1254,7 @@ async def test_even_a_clean_reconcile_watermark_does_not_attest_to_a_tombstone(
     import json
 
     from server.code.app.branch_diff import _chunk_model
-    from server.code.app.index.ingest import tombstone_file
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "reconcile-no-proof")
     main, model = ns["main"], _chunk_model()
@@ -1293,8 +1297,8 @@ async def test_a_later_repair_keeps_the_paths_an_earlier_one_named(
     one of `src/old.py` leaves `src/old.py`'s tombstone settled, and a tombstone written
     on `src/lib.py` after its repair is not settled by a later repair of `src/old.py`."""
     from server.code.app.branch_diff import _chunk_model
-    from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "path-cover")
     main, model = ns["main"], _chunk_model()
@@ -1320,10 +1324,11 @@ async def test_a_reconcile_that_ran_out_of_budget_with_a_missing_path_leaves_the
 
     from server.code.app import branch_diff
     from server.code.app.index import ingest_pass
-    from server.code.app.index.ingest import tombstone_file
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.domain.index import repos as repos_mod
+    from server.code.store.index import content_store
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, _head, _ask = await _repair_world(tmp_path, monkeypatch, "owed-pass")
     main, model = ns["main"], branch_diff._chunk_model()
@@ -1338,14 +1343,16 @@ async def test_a_reconcile_that_ran_out_of_budget_with_a_missing_path_leaves_the
     monkeypatch.setattr(ingest_pass.settings, "code_reconcile_interval_seconds", 0)
     budget = ingest_pass.settings.code_reconcile_heal_per_pass
     monkeypatch.setattr(ingest_pass.settings, "code_reconcile_heal_per_pass", 0)
-    await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
+    with content_store.routed(ORG, main, repos_mod.content_store_of(ORG, main)):
+        await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
     row = (await repo.all_state(ORG, main))["reconcile"]
     detail = json.loads(row["detail"])
     assert row["value"] == "0" and detail["heal_errors"] == 0 and not detail["truncated"]
     assert detail["missing"] == 1
     assert await repo.rows_after_head(ORG, main, head, "", model)
     monkeypatch.setattr(ingest_pass.settings, "code_reconcile_heal_per_pass", budget)
-    await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
+    with content_store.routed(ORG, main, repos_mod.content_store_of(ORG, main)):
+        await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
     detail = json.loads((await repo.all_state(ORG, main))["reconcile"]["detail"])
     assert detail["missing"] == 0
     assert await repo.rows_after_head(ORG, main, head, "", model)
@@ -1361,10 +1368,10 @@ async def test_a_reconcile_that_could_not_read_the_head_tree_does_not_settle(
 
     from server.code.app import branch_diff
     from server.code.app.index import gitrepo, ingest_pass
-    from server.code.app.index.ingest import tombstone_file
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.domain.index import repos as repos_mod
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "tree-failed")
     main, model = ns["main"], branch_diff._chunk_model()
@@ -1459,10 +1466,10 @@ async def test_a_listed_path_whose_blob_reads_missing_stays_owed_and_never_settl
 
     from server.code.app import branch_diff
     from server.code.app.index import gitrepo, ingest_pass
-    from server.code.app.index.ingest import tombstone_file
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.domain.index import repos as repos_mod
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, _head, _ask = await _repair_world(tmp_path, monkeypatch, "blob-missing")
     main, model = ns["main"], branch_diff._chunk_model()
@@ -1494,10 +1501,10 @@ async def test_repair_evidence_does_not_settle_another_write_on_the_same_path(
     ch_client, tmp_path, monkeypatch
 ) -> None:
     from server.code.app.branch_diff import _chunk_model
-    from server.code.app.index.ingest import tombstone_file
     from server.code.store.index.repair_evidence import capture_repair
     from server.code.store.index.rows import build_row
     from server.core.datetimes import naive_utc_now
+    from tests.integration.store_writes import tombstone_file
 
     repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "foreign-tombstone")
     main, model = ns["main"], _chunk_model()

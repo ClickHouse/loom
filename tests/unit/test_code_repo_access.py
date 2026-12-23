@@ -1329,3 +1329,68 @@ async def test_whether_a_restriction_needs_a_pin_first_is_read_under_the_claim(
     else:
         await h.handle_code_repo_set_access(inp)
         assert written == ["code-weave"]
+
+
+class _HoldsCH(_CH):
+    """`_CH`, with an entry that holds member rows (`members`) and no chunk row of its own."""
+
+    def __init__(self, members: bool) -> None:
+        super().__init__({"org": ORG, "namespace": "code-weave", "classification": "standard"})
+        self.members = members
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        if "loom.code_chunk_members" in sql:
+            return {"found": 1} if self.members else None
+        if "FROM loom.code_chunks" in sql:
+            return None
+        return await super().query_one(sql, params)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("members", [True, False])
+async def test_a_configuration_entry_that_shares_is_refused_a_restriction_by_its_data(
+    members: bool, monkeypatch
+) -> None:
+    """An operator entry whose route is not decided in this process reads as one with rows of
+    its own in the snapshot; its member rows say it shares, and a restriction is refused."""
+    from server.code.app import repo_admin as h
+    from server.identity.app import namespace_classification as nc
+
+    cfg = _cfg("code-weave", classification="standard")
+    ch = _HoldsCH(members)
+    written: list[str] = []
+
+    async def refresh(*a, **k):
+        return []
+
+    async def upsert(c, **_):
+        written.append(c.namespace)
+
+    async def enforced(*a, **k):
+        return None
+
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr(h, "_settle", enforced)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.repo_for_namespace",
+        lambda org, ns: cfg if ns == "code-weave" else None,
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(nc, "reset", lambda: None)
+    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
+    inp = CodeRepoSetAccessInput(
+        org=ORG,
+        namespace="code-weave",
+        classification="restricted",
+        join_policy="approval",
+        confirm="",
+    )
+    if members:
+        with pytest.raises(ValidationError) as refused:
+            await h.handle_code_repo_set_access(inp)
+        assert refused.value.to_detail()["code"] == "PIN_FIRST"
+        assert written == [] and ch.inserts == []
+    else:
+        await h.handle_code_repo_set_access(inp)
+        assert written == ["code-weave"]

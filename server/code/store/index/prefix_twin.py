@@ -10,8 +10,9 @@ from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
 
-def fill_sql(table: str, dim: int) -> str:
-    """The one-statement fill of a namespace's twin from its served rows:
+def fill_sql(table: str, dim: int, source: str = "loom.code_chunks") -> str:
+    """The one-statement fill of a namespace's twin from its served rows in `source`, the
+    table the base model's rows are in:
     live, embedded rows whose twin is not yet there at their version (the placeholder a stub
     left is an older version of the row, which the row with its vector replaces), projected
     inside ClickHouse.
@@ -27,7 +28,7 @@ FROM (
     SELECT org, namespace, path, chunk_id, scope, kind, start_line, end_line,
            indexed_commit, tombstoned_at, created_at, version,
            arraySlice(CAST(embedding AS Array(Float32)), 1, {{dim:UInt16}}) AS head
-    FROM loom.code_chunks FINAL
+    FROM {source} FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND embedding_model = {{base:String}} AND embedding_dim > 0
       AND tombstoned_at IS NULL
@@ -53,7 +54,7 @@ async def fill_twin(ch: Any, org: str, ns: str, label: str) -> int:
     dim, base = parsed
     table = code_vector_table(label)
     params = {"org": org, "ns": ns, "label": label, "base": base, "dim": dim}
-    await ch.execute(fill_sql(table, dim), params)
+    await ch.execute(fill_sql(table, dim, code_vector_table(base)), params)
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM {table} FINAL

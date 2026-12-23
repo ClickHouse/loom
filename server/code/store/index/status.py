@@ -11,9 +11,9 @@ import logging
 import time
 from typing import Any
 
-from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index.state import IndexState, StateEntry
+from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.code_tables import code_vector_table
@@ -530,19 +530,22 @@ class StatusMixin(CodeRepoBase):
         """Live chunks of one namespace: `n` (all), `embedded` (a vector is
         stored) and `embeddable` (all but the reference fixtures that are
         unembedded by design). One aggregate scan of the
-        UInt16 / String columns; the vector is not read."""
+        UInt16 / String columns; the vector is not read. A shared branch reads a store stub as
+        unembedded by its own rules (`content_store.unembedded_sql`), and a vector another
+        branch's rules wrote as one it holds."""
+        unembedded, params = content_store.unembedded_sql(content_store.chunk_source(org, ns))
         row = await self.chunk_query_one(
             org,
             ns,
-            """
+            f"""
             SELECT count() AS n,
                    countIf(embedding_dim > 0) AS embedded,
-                   countIf(NOT startsWith(embed_last_error, {unembedded:String})) AS embeddable
+                   countIf(embedding_dim > 0 OR NOT {unembedded}) AS embeddable
             FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL
             """,
-            {"org": org, "ns": ns, "unembedded": UNEMBEDDED_BY_DESIGN},
+            {"org": org, "ns": ns, **params},
         )
         if not row:
             return {"n": 0, "embedded": 0, "embeddable": 0}

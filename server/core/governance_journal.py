@@ -684,6 +684,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.code_chunks_prefix",
                 "loom.code_chunk_members",
                 "loom.code_doc_stats",
+                "loom.code_term_freq",
             }
         ),
         "worker",

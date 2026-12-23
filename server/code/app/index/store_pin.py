@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.grant_claims import account_change
-from server.code.app.index import grants
+from server.code.app.index import grants, store_sweep
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.entry_lock import check_held, entry_lock, pass_lease
 from server.code.store.index import CodeRepo, content_store
@@ -63,8 +63,10 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             # try cut short copied, and a commit may have deleted a chunk since. They go
             # before the copy. A claim or lease lost from here on stops the pin: nothing is
             # written or published after it.
+            # Every table that holds or held chunk rows, an unmapped one too: a mapping
+            # changed since that try leaves its copy where it was (`store_sweep.store_tables`).
             with governance_journal.not_journalled("code.repo.pin"):
-                for table in content_store.chunk_tables():
+                for table in await store_sweep.store_tables(ch):
                     check_held()
                     await content_store.drop_chunk_rows(repo, org, ns, table)
             for table in content_store.own_tables():

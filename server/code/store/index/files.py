@@ -746,6 +746,9 @@ class FilesMixin(CodeRepoBase):
         cannot settle them. This time comparison is an exclusion check, not a clock
         fence. The branch diff also re-reads its definition rows and tests them against
         the pinned Git tree. The symbol scan covers the namespace's tree-sitter key range.
+        A receipt of a shared branch's member row carries no model (`content_store.NO_MODEL`):
+        it settles the chunk's retirement under every model, also after a pin wrote the
+        retirement as tombstones of the branch's own rows (`content_store.own_tombstones`).
         """
         table, model = _own_chunk_rows(org, ns, embedding_model)
         mark = await self._ch.query_one(
@@ -786,6 +789,9 @@ class FilesMixin(CodeRepoBase):
                  LEFT ANTI JOIN done AS d ON d.path = t.path AND d.version = t.version
                    AND d.source = 'code_chunks' AND d.model = t.embedding_model
                    AND d.row_id = toString(t.chunk_id)
+                 LEFT ANTI JOIN (SELECT * FROM done WHERE model = '') AS e
+                   ON e.path = t.path AND e.version = t.version
+                   AND e.source = 'code_chunks' AND e.row_id = toString(t.chunk_id)
                  WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
                    AND t.embedding_model = {{model:String}}
                    AND startsWith(t.path, {{prefix:String}}) AND {unsettled}) AS n

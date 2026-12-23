@@ -261,12 +261,26 @@ def own_tables() -> list[str]:
 async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -> int:
     """Write the rows of `ns`'s view of `store` in `table` as rows of its own, versions
     included (the member's, so that a head the branch finished stays finished); the rows
-    copied."""
-    sql, params = ChunkSource(org, ns, store).bind(
+    copied. A stub's marker is the branch's own (`unembedded_sql`), not the one of the branch
+    that wrote the store row: the `embed_exclude` marker where its globs name the path, none
+    where they do not; a reference fixture keeps its marker."""
+    from server.code.domain.extract.lang_reference import UNEMBEDDED_EMBED_EXCLUDE
+
+    src = ChunkSource(org, ns, store)
+    sql, params = src.bind(
         f"SELECT * FROM {table} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
         " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns, "twins": twin_labels()},
     )
+    unembedded, rule = unembedded_sql(src)
+    sql = (
+        "SELECT * REPLACE (if(embedding_dim > 0 OR (startsWith(embed_last_error,"
+        " {unembedded:String}) AND embed_last_error != {own_excluded:String}), embed_last_error,"
+        f" if({unembedded}, {{own_excluded:String}}, if(embed_last_error = {{own_excluded:String}},"
+        " '', embed_last_error))) AS embed_last_error)"
+        f" FROM ({sql})"
+    )
+    params = {**params, **rule, "own_excluded": UNEMBEDDED_EMBED_EXCLUDE}
     from server.code.store.index.base import _fenced
 
     row = await repo._ch.query_one(f"SELECT count() AS n FROM ({sql})", params)
@@ -328,6 +342,34 @@ async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:
         f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
         {"org": org, "ns": ns},
     )
+
+
+def unembedded_sql(
+    src: ChunkSource, marker: str = "embed_last_error"
+) -> tuple[str, dict[str, Any]]:
+    """A term over a chunk row that `src` reads, and its parameters: the row is left without a
+    vector by design for that branch. A branch with rows of its own reads its marker
+    (`embed_last_error`) as written. A store row's `embed_exclude` marker is the rule of the
+    branch that wrote it: a shared branch reads a store row as a reference fixture by its
+    marker, and as excluded by its own `embed_exclude` globs, by the row's path."""
+    from server.code.domain.extract.lang_reference import (
+        UNEMBEDDED_BY_DESIGN,
+        UNEMBEDDED_EMBED_EXCLUDE,
+    )
+    from server.code.domain.index.path_globs import embed_exclude_re2
+
+    params: dict[str, Any] = {"unembedded": UNEMBEDDED_BY_DESIGN}
+    if not src.store:
+        return f"startsWith({marker}, {{unembedded:String}})", params
+    params["embed_excluded"] = UNEMBEDDED_EMBED_EXCLUDE
+    term = (
+        f"(startsWith({marker}, {{unembedded:String}}) AND {marker} != {{embed_excluded:String}})"
+    )
+    cfg = repos.repo_for_namespace(src.org, src.namespace)
+    if rule := embed_exclude_re2(cfg.embed_exclude if cfg is not None else ()):
+        params["embed_rule"] = rule
+        term = f"({term} OR match(path, {{embed_rule:String}}))"
+    return term, params
 
 
 def chunk_source(org: str, namespace: str) -> ChunkSource:
@@ -411,9 +453,7 @@ async def write_chunk_rows(
     to take. A new chunk's store row is written as it is: a row without a vector never wins over
     one with a vector of the same chunk (`ranked_version`), so no read of the store before the
     write is needed, and none could be protected from a write another branch has buffered."""
-    src = chunk_source(org, ns)
-    if granted_route(org, ns) is None and (src.shared or repos.route_undecided(org, ns)):
-        raise NotGranted(f"{quoted_name(ns)}: no claim routes its chunk rows")
+    src = _write_source(org, ns)
     if not src.shared:
         await repo.insert_rows("code_chunks", [*new, *moved, *gone])
         return
@@ -421,6 +461,25 @@ async def write_chunk_rows(
     if members:
         await repo.insert_rows("code_chunk_members", members)
     await repo.insert_rows("code_chunks", [{**r, "namespace": src.store} for r in new])
+
+
+async def write_model_rows(repo: Any, org: str, ns: str, rows: Sequence[dict[str, Any]]) -> None:
+    """Write `rows`, the chunks `ns` holds already under another model (a re-embed), without
+    changing what it holds: a branch with rows of its own writes them as rows of its own, as
+    upstream's re-embed does; a shared branch writes the store rows alone, since its member
+    rows name each chunk under every model, and they keep their lines and versions."""
+    src = _write_source(org, ns)
+    if src.shared:
+        rows = [{**r, "namespace": src.store} for r in rows]
+    await repo.insert_rows("code_chunks", list(rows))
+
+
+def _write_source(org: str, ns: str) -> ChunkSource:
+    """Where a write of `ns`'s chunk rows goes; `NotGranted` without a claim to route it."""
+    src = chunk_source(org, ns)
+    if granted_route(org, ns) is None and (src.shared or repos.route_undecided(org, ns)):
+        raise NotGranted(f"{quoted_name(ns)}: no claim routes its chunk rows")
+    return src
 
 
 # The bit of a store row's version that says it holds a vector. A clock version is far below it
