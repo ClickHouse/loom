@@ -8,8 +8,8 @@ commands under server/cli/ run on an operator's machine, not in a server process
 - A pinned send (the `sni_hostname` extension), which the hook does not check again, is
   made only where the same function vetted its host (`pinned_target` or `vet_host`). A live
   engine's pinned send sets the host of its target's pin, and each function that builds
-  that target asked `registrations.pin` or `checklist.reach` for the pin, which vet its
-  host (`vet_host_addresses`), and refuses a refused one.
+  that target took the pin from `registrations.pin` or `checklist.reach`, which vet its
+  host (`vet_host_addresses`), and returns on a refused pin before building it.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -32,11 +32,13 @@ _HELPERS = {"get", "post", "put", "patch", "delete", "head", "options", "stream"
 _SENDERS = _CLIENTS | _HELPERS
 _PINNED = {"server/auth/issuer_keys.py", "server/memory/app/classify.py", "server/core/webhooks.py"}
 _VETTERS = {"pinned_target", "vet_host"}
-# A live engine's module and the functions that build a target from a pin: its send goes
-# to the address of a pin a live vetter returned.
-_LIVE_PINNED = {"server/live/app/engines/promql.py": frozenset({"_target", "_row_target"})}
-# Each live vetter, (module, function), and how a caller sees its refusal: the pin's
-# `refusal` read, or the pin compared with None.
+# A live engine's module and what builds a target from a pin there, the target class
+# included: its sends go to the address of a pin a live vetter returned.
+_LIVE_PINNED = {
+    "server/live/app/engines/promql.py": frozenset({"_Target", "_target", "_row_target"})
+}
+# Each live vetter, (module, function), and the test that refuses its pin: the pin's
+# `refusal`, or the pin compared with None.
 _LIVE_VETTERS = {("registrations", "pin"): "refusal", ("checklist", "reach"): None}
 _BOTO_GUARDED = {"server/core/object_store.py", "server/insights/app/analytics_export.py"}
 _BOTO_CREDENTIALS_ONLY = {"server/clients/bedrock.py"}
@@ -117,12 +119,6 @@ def _functions(tree: ast.Module) -> Iterator[tuple[str | None, ast.AST]]:
                     yield node.name, sub
 
 
-def _sets_sni(node: ast.AST) -> bool:
-    """Whether `node` sets the `sni_hostname` extension: a dict key, an item assignment or
-    a keyword of that name."""
-    return bool(_sni_values(node))
-
-
 def test_only_the_two_factories_build_an_httpx_client() -> None:
     found = {
         name: sites
@@ -155,6 +151,12 @@ def _is_sni(e: ast.AST | None) -> bool:
     return isinstance(e, ast.Constant) and e.value == "sni_hostname"
 
 
+def _sets_sni(node: ast.AST) -> bool:
+    """Whether `node` sets the `sni_hostname` extension: a dict key, an item assignment or
+    a keyword of that name."""
+    return bool(_sni_values(node))
+
+
 def _is_pin_host(e: ast.expr) -> bool:
     """Whether `e` reads `<target>.pin.host`."""
     return (
@@ -165,66 +167,208 @@ def _is_pin_host(e: ast.expr) -> bool:
     )
 
 
+def _live_sni_faults(tree: ast.Module) -> list[str]:
+    """Each function of a live engine that sets `sni_hostname` to anything but its
+    target's pin host."""
+    return [
+        f"{fn.name} pins a host other than its target's pin"  # type: ignore[attr-defined]
+        for _cls, fn in _functions(tree)
+        if not all(_is_pin_host(v) for v in _sni_values(fn))
+    ]
+
+
 def test_a_pinned_send_is_made_only_where_its_host_was_vetted() -> None:
     pinning: dict[str, list[str]] = {}
     for name, tree in _modules():
         for cls, fn in _functions(tree):
             if _sets_sni(fn):
                 where = f"{cls}.{fn.name}" if cls else fn.name  # type: ignore[attr-defined]
-                if name in _LIVE_PINNED:
-                    assert all(_is_pin_host(v) for v in _sni_values(fn)), (
-                        f"{name}::{where} pins a host other than its target's pin"
-                    )
-                else:
+                if name not in _LIVE_PINNED:
                     assert _called(fn) & _VETTERS, f"{name}::{where} pins an unvetted host"
                 pinning.setdefault(name, []).append(where)
         if _sets_sni(tree) and name not in pinning:
             pinning[name] = ["<module>"]
+        if name in _LIVE_PINNED:
+            assert _live_sni_faults(tree) == [], name
     assert set(pinning) == _PINNED | set(_LIVE_PINNED), pinning
 
 
-def _vetter_calls(node: ast.AST) -> set[tuple[str, str]]:
-    """Each live vetter `node` calls as `<module>.<function>`."""
-    return {
-        (sub.func.value.id, sub.func.attr)
-        for sub in ast.walk(node)
-        if isinstance(sub, ast.Call)
-        and isinstance(sub.func, ast.Attribute)
-        and isinstance(sub.func.value, ast.Name)
-        and (sub.func.value.id, sub.func.attr) in _LIVE_VETTERS
-    }
+def _call_name(call: ast.Call) -> str | None:
+    f = call.func
+    return f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
 
 
-def _sees_refusal(node: ast.AST, attr: str | None) -> bool:
-    """Whether `node` reads `.<attr>`, or with no attr, compares something with None."""
-    for sub in ast.walk(node):
-        if attr is not None and isinstance(sub, ast.Attribute) and sub.attr == attr:
-            return True
-        if (
-            attr is None
-            and isinstance(sub, ast.Compare)
-            and any(isinstance(c, ast.Constant) and c.value is None for c in sub.comparators)
+def _vetted_names(fn: ast.AST) -> dict[str, tuple[str | None, int]]:
+    """Each name a live vetter's pin is bound to in `fn` (`pin = await registrations.pin(..)`,
+    or the last name of `results, pin = await checklist.reach(..)`): its refusal test and
+    the line it is bound on."""
+    out: dict[str, tuple[str | None, int]] = {}
+    for sub in ast.walk(fn):
+        if not (isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Await)):
+            continue
+        call = sub.value.value
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and (call.func.value.id, call.func.attr) in _LIVE_VETTERS
         ):
-            return True
+            continue
+        target = sub.targets[0]
+        if isinstance(target, ast.Tuple):
+            target = target.elts[-1]
+        if isinstance(target, ast.Name):
+            out[target.id] = (_LIVE_VETTERS[(call.func.value.id, call.func.attr)], sub.lineno)
+    return out
+
+
+def _refuses(test: ast.expr, name: str, attr: str | None) -> bool:
+    """Whether an `if` test refuses pin `name`: `<name>.<attr>`, or `<name> is None`."""
+    if attr is not None:
+        return isinstance(test, ast.Attribute) and test.attr == attr and _is_name(test.value, name)
+    return (
+        isinstance(test, ast.Compare)
+        and _is_name(test.left, name)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Is)
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value is None
+    )
+
+
+def _is_name(e: ast.AST, name: str) -> bool:
+    return isinstance(e, ast.Name) and e.id == name
+
+
+def _blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """The statement lists directly inside `stmt`."""
+    out = [
+        block
+        for field in ("body", "orelse", "finalbody")
+        if isinstance(block := getattr(stmt, field, None), list)
+        and block
+        and isinstance(block[0], ast.stmt)
+    ]
+    out += [h.body for h in getattr(stmt, "handlers", [])]
+    out += [c.body for c in getattr(stmt, "cases", [])]
+    return out
+
+
+def _path(block: list[ast.stmt], node: ast.AST) -> list[tuple[list[ast.stmt], int]]:
+    """(block, index) from `block` down to the innermost statement list holding `node`."""
+    for i, stmt in enumerate(block):
+        if any(sub is node for sub in ast.walk(stmt)):
+            for inner in _blocks(stmt):
+                if deeper := _path(inner, node):
+                    return [(block, i), *deeper]
+            return [(block, i)]
+    return []
+
+
+def _refused_before(fn: ast.AST, call: ast.Call, name: str, attr: str | None, after: int) -> bool:
+    """Whether an `if` that refuses pin `name` and ends in a return or raise runs before
+    `call` on its way through `fn`'s blocks, after the line the pin is bound on."""
+    for block, i in _path(fn.body, call):  # type: ignore[attr-defined]
+        for stmt in block[:i]:
+            if (
+                isinstance(stmt, ast.If)
+                and stmt.lineno > after
+                and _refuses(stmt.test, name, attr)
+                and isinstance(stmt.body[-1], ast.Return | ast.Raise)
+            ):
+                return True
     return False
+
+
+def _live_target_faults(tree: ast.Module, builders: frozenset[str]) -> list[str]:
+    """Each function of a live engine that builds a target from a pin it did not take from
+    a live vetter, or before refusing that pin; and any pin made or swapped in the module."""
+    faults = []
+    for _cls, fn in _functions(tree):
+        fname = fn.name  # type: ignore[attr-defined]
+        if fname in builders:
+            continue
+        vetted = _vetted_names(fn)
+        for call in ast.walk(fn):
+            if not (isinstance(call, ast.Call) and _call_name(call) in builders):
+                continue
+            args = [*call.args, *(k.value for k in call.keywords)]
+            used = [a.id for a in args if isinstance(a, ast.Name) and a.id in vetted]
+            if not used:
+                faults.append(f"{fname} builds a pinned target from a pin it did not vet")
+            elif not any(_refused_before(fn, call, n, *vetted[n]) for n in used):
+                faults.append(f"{fname} builds a pinned target before refusing a refused pin")
+    calls = sorted((c for c in ast.walk(tree) if isinstance(c, ast.Call)), key=lambda c: c.lineno)
+    for call in calls:
+        if _call_name(call) == "Pinned" or (
+            _call_name(call) == "replace" and any(k.arg == "pin" for k in call.keywords)
+        ):
+            faults.append(f"line {call.lineno} makes a pin no live vetter returned")
+    return faults
 
 
 def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> None:
     modules = dict(_modules())
     for name, builders in _LIVE_PINNED.items():
-        building = []
-        for _cls, fn in _functions(modules[name]):
-            fname = fn.name  # type: ignore[attr-defined]
-            if fname in builders or not _called(fn) & builders:
-                continue
-            asked = _vetter_calls(fn)
-            assert asked, f"{name}::{fname} builds a pinned target from a pin it did not vet"
-            for vetter in asked:
-                assert _sees_refusal(fn, _LIVE_VETTERS[vetter]), (
-                    f"{name}::{fname} builds a pinned target without refusing a refused pin"
-                )
-            building.append(fname)
-        assert building, f"{name}: no function builds a pinned target"
+        assert _live_target_faults(modules[name], builders) == [], name
+        assert any(
+            _call_name(c) in builders
+            for _cls, fn in _functions(modules[name])
+            if fn.name not in builders  # type: ignore[attr-defined]
+            for c in ast.walk(fn)
+            if isinstance(c, ast.Call)
+        ), f"{name}: no function builds a pinned target"
+
+
+# Each fault the live rule must find: a send pinned to another host, a target built from
+# an unvetted pin, behind a test that refuses nothing, before its refusal, inline, and
+# with its pin swapped.
+_PLANTED_ENGINE = """
+async def by_header(client, target):
+    await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
+
+async def unvetted(row, opts):
+    return _row_target(row, opts, other_pin(row), "")
+
+async def unrefused(row, opts):
+    pin = await registrations.pin(row)
+    if not pin.host:
+        return None
+    detail = pin.refusal
+    return _row_target(row, opts, pin, detail)
+
+async def refused_late(c, opts):
+    results, pin = await checklist.reach(c)
+    target = _target(opts, pin)
+    if pin is None:
+        return None
+    return target
+
+async def inline(row, headers):
+    pin = await registrations.pin(row)
+    if pin.refusal:
+        return None
+    return _Target(row.host, headers, Pinned(row.host, "", "", ()))
+
+async def swapped(row, opts, other):
+    pin = await registrations.pin(row)
+    if pin.refusal:
+        return None
+    return replace(_row_target(row, opts, pin, ""), pin=other)
+"""
+
+
+def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
+    planted = ast.parse(_PLANTED_ENGINE)
+    assert _live_sni_faults(planted) == ["by_header pins a host other than its target's pin"]
+    assert _live_target_faults(planted, _LIVE_PINNED["server/live/app/engines/promql.py"]) == [
+        "unvetted builds a pinned target from a pin it did not vet",
+        "unrefused builds a pinned target before refusing a refused pin",
+        "refused_late builds a pinned target before refusing a refused pin",
+        "inline builds a pinned target from a pin it did not vet",
+        "line 26 makes a pin no live vetter returned",
+        "line 32 makes a pin no live vetter returned",
+    ]
 
 
 def _boto_opens(tree: ast.Module) -> list[ast.Call]:
