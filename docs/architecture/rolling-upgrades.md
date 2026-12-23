@@ -16000,18 +16000,18 @@ in ClickHouse as before.
      answers it deleted or moved to another repository, and retires the issues an ignore
      list leaves out or whose repository left the items or the installation. Either
      build's turn keeps the sync state keys it does not know, so N's per-repository
-     `phase: sweep`, `swept_after`, `in_installation` and `withdrawn_listings`, and the
-     detail's `github_installation_listed_at` and `no_access`, outlive an N-1 turn. N-1
-     reads a `sweep` phase as no listing under way and starts its next full listing over
-     it, so N sweeps that repository after the following full listing; N-1 reads a
-     repository status of `withdrawn_pending` as a status its sync block shows as `""`,
-     and its next read of the repository writes `ok` or `no_access` again, which only
-     delays the second listing that retires it. N-1 refuses a retention on a `github`
-     source and decodes a stored one as unreadable controls, which stops its turns of the
-     source (`retention_unreadable`). So `knowledge.source.set_retention` and a governed
-     source add or update store a positive retention on a `github` source only once
-     `machines.fleet_at` says every live process runs the gate migration (503
-     `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
+     `phase: sweep`, `swept_after`, `ruled`, `in_installation` and `withdrawn_listings`,
+     and the detail's `github_installation_listed_at` and `no_access`, outlive an N-1
+     turn. N-1 reads a `sweep` phase as no listing under way and starts its next full
+     listing over it, so N sweeps that repository after the following full listing; N-1
+     reads a repository status of `withdrawn_pending` as a status its sync block shows as
+     `""`, and its next read of the repository writes `ok` or `no_access` again, which
+     only delays the second listing that retires it. N-1 refuses a retention on a
+     `github` source and decodes a stored one as unreadable controls, which stops its
+     turns of the source (`retention_unreadable`). So `knowledge.source.set_retention`
+     and `knowledge.source.add` with `retention` store a positive retention on a `github`
+     source only once `machines.fleet_at` says every live process runs the gate migration
+     (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
      answered), and no N-1 process is live when the first such row exists. The
      `ops.incidents` field `no_access` is additive: N-1 serves none, and an older SDK
      ignores it. Rolled back to N-1 with a retention stored on a `github` source: that

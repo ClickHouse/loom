@@ -139,15 +139,12 @@ T = TypeVar("T")
 # ======================================================================================
 
 
-async def require_controls_fleet() -> None:
+async def require_controls_fleet(kind: str = "", retention_days: int = 0) -> None:
     """A write of source controls is refused until every live replica runs the controls
-    migration: a build before it would fetch an item past a retention it does not read."""
+    migration: a build before it would fetch an item past a retention it does not read.
+    One of a retention above 0 on a `kind` of `RETENTION_GATES` waits for that kind's
+    migration too: an older build reads the row as unreadable."""
     await machines.require_fleet(ch.get_client(), SOURCE_CONTROLS_MIGRATION)
-
-
-async def require_retention_fleet(kind: str, retention_days: int) -> None:
-    """A write of retention above 0 on a kind of `RETENTION_GATES` is refused until every
-    live replica runs its migration: an older build reads the row as unreadable."""
     if retention_days and (at := RETENTION_GATES.get(kind)):
         await machines.require_fleet(ch.get_client(), at)
 
@@ -759,8 +756,7 @@ async def handle_knowledge_source_set_retention(
     if not state.changes_readable:
         raise _change_unreadable(state)
     if not input.dry_run:
-        await require_controls_fleet()
-        await require_retention_fleet(src.kind, input.retention_days or 0)
+        await require_controls_fleet(src.kind, input.retention_days or 0)
     stored = state.stored or StoredControls(defaults(src.kind, src.source_id), "")
     before = stored.controls
     after = merge(src.kind, stored, _request(input))

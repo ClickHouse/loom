@@ -1,6 +1,7 @@
 """ops.incidents over the transport against the real store: the caller org's failing
-document sources and its sources with a channel waiting too long for its notice, read
-from their sync states, and nothing of another org's; under auth,
+document sources, with the repositories a failing one could not read, and its sources
+with a channel waiting too long for its notice, read from their sync states, and nothing
+of another org's; under auth,
 nothing for a member and no collection the caller holds no grant for; and the org's
 objectives from the SLI rollup on a ClickHouse-only server, none under the Postgres
 authority; and, in this process, a rate limiter that raises while `ratelimit_on_error`
@@ -54,7 +55,15 @@ def test_the_answer_lists_the_callers_failing_sources_only(
     for each in (org, other):
         for name in ("decks", "notes", "wiki"):
             seed_source(ch_client, each, NS, name)
-    _sync_state(ch_client, org, "decks", "credential_invalid", "2026-01-02T00:00:00+00:00")
+    # The repositories its turns could not read are named with it.
+    _sync_state(
+        ch_client,
+        org,
+        "decks",
+        "credential_invalid",
+        "2026-01-02T00:00:00+00:00",
+        no_access=["acme/api"],
+    )
     _sync_state(ch_client, org, "wiki", "rate_limited", "2026-01-03T00:00:00+00:00")
     # A channel has waited for its notice since long before the incident bound.
     oldest = {"id": "C0123API0", "name": "eng-api", "since": "2026-01-01T00:00:00+00:00"}
@@ -74,8 +83,13 @@ def test_the_answer_lists_the_callers_failing_sources_only(
     assert _sources(control_plane_url, org, admin) == {
         "failing": 2,
         "sample": [
-            {"namespace": NS, "name": "wiki", "status": "rate_limited"},
-            {"namespace": NS, "name": "decks", "status": "credential_invalid"},
+            {"namespace": NS, "name": "wiki", "status": "rate_limited", "no_access": []},
+            {
+                "namespace": NS,
+                "name": "decks",
+                "status": "credential_invalid",
+                "no_access": ["acme/api"],
+            },
         ],
         "notice_waiting": 1,
         "notice_waiting_sample": [
@@ -108,7 +122,7 @@ def test_a_member_reads_none_and_an_ungranted_collection_is_left_out(
     # An org admin reaches a collection only through a grant, and holds none on the board.
     assert _sources(control_plane_url, org, admin) == {
         "failing": 1,
-        "sample": [{"namespace": NS, "name": "wiki", "status": "failed"}],
+        "sample": [{"namespace": NS, "name": "wiki", "status": "failed", "no_access": []}],
         "notice_waiting": 0,
         "notice_waiting_sample": [],
         "read": "read",

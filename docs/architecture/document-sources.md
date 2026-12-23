@@ -4312,7 +4312,8 @@ installation of a GitHub App that the deployment's operator creates and installs
   cursor, phase (`list`, then `sweep`) and start (`full_started_at`), the start of its
   last one that reached its end (`full_listed_at`), its sweep's cursor (`swept_after`),
   whether the installation listed it (`in_installation`) and how many complete whole
-  lists lacked it since (`withdrawn_listings`), the digest of its ignore lists, and its
+  lists lacked it since (`withdrawn_listings`), the digest of its ignore lists, the
+  numbers of the stored issues they leave out that no turn retired yet (`ruled`), and its
   stored copies; keys this build does not write are kept. The entry of a repository that
   is no longer an item stays while a copy of it is left, then goes. List and inspect serve
   it as the sync block's `repositories`. The source's `no_access` holds the names of the
@@ -4323,7 +4324,9 @@ installation of a GitHub App that the deployment's operator creates and installs
 - **Retirement.** A stored issue is retired only on evidence of its own, once a turn,
   after every repository was read, through `source_sync.retire_absent`, so a copy under a
   legal hold gets a `deferred` record instead and every removal records how it was
-  decided (`mechanism`, never a listing's count or digest):
+  decided (`mechanism`, never a listing's count or digest). The stored issues the turn
+  listed are passed as listed, also on a turn with no candidate, so a deferred one listed
+  again at its own address has its record cancelled:
   - _Deleted or transferred_ (`lookup`). A full listing that reaches its end is followed
     by a sweep (`phase: sweep`) of the repository's stored issues the turn's listings did
     not name, in number order from `swept_after`, 100 at a time
@@ -4339,20 +4342,29 @@ installation of a GitHub App that the deployment's operator creates and installs
     again.
   - _Ignored_ (`rule`). A listed issue an ignore list leaves out (`ignore_labels`,
     `ignore_issue_authors`) is retired if a copy of it is stored; adding a label changes
-    the issue, so the next listing of changes names it. A change of the item's lists lists
-    the repository whole at once (`phase: list`), which retires the issues the lists now
-    leave out and writes again those they no longer do. An ignored commenter's comments
-    are left out of the issue (`ignore_comment_authors`); the issue stays.
+    the issue, so the next listing of changes names it. The listing's stamp moves past the
+    issue on that turn, so one the turn does not retire, or whose repository is
+    `no_access` on it, is kept in the repository's `ruled` and retired by a later turn
+    while its copy is stored, unless a listing names it again outside the lists. A change
+    of the item's lists empties `ruled` and lists the repository whole at once
+    (`phase: list`), which retires the issues the lists now leave out and writes again
+    those they no longer do. An ignored commenter's comments are left out of the issue
+    (`ignore_comment_authors`); the issue stays.
   - _Out of scope_ (`scope_change`). Every copy of a repository no longer an item is
     retired. So is every copy of one that two complete whole lists of the installation, a
     full interval apart, lacked: one the installation listed, or one outside it that
     GitHub answered for before and answers 404 to now. The first complete list that lacks
     it makes it `withdrawn_pending` (reason `withdrawn`), and the turns between whole lists
-    do not ask for it; a whole list cut short counts nothing. A repository listed or answered again is
-    `ok` with the count reset, and one whose issues were retired is listed whole again.
-  - _A turn that stops._ A rate limit or a refused credential drops the turn's lookups,
-    and the retirements an ignore list or the item list decided still run; a turn the
-    pass bound cuts retires nothing, and the next one finds the same candidates.
+    do not ask for it; a whole list cut short counts nothing. A repository listed or
+    answered again is `ok` with the count reset, and one whose issues were retired is
+    listed whole again. Both recur from the repository's state, so a turn that leaves them
+    undecided leaves them to the next.
+  - _A turn that stops._ The rule's and the scope's candidates are judged before any
+    lookup's, so a rate limit or a refused credential a lookup meets leaves them decided;
+    a turn that such a stop ended earlier drops its lookups and still retires them, since
+    they need no answer from GitHub. A turn the pass bound cuts retires nothing: the next
+    one finds the same candidates, from the sweep's cursor, `ruled` and the repositories'
+    states.
 - **Access.** A turn reads the installation's whole list once a full interval
   (`github_installation_listed_at`), which counts the withdrawn repositories; the turns
   between read it only as far as it names the source's: they stop once it named each of

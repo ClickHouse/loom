@@ -2571,8 +2571,7 @@ async def _require_governance_fleet(
     from server.knowledge.app import source_controls, source_rules  # they import this module
 
     if controls is not None:
-        await source_controls.require_controls_fleet()
-        await source_controls.require_retention_fleet(kind, controls[0].retention_days)
+        await source_controls.require_controls_fleet(kind, controls[0].retention_days)
     if rules:
         await source_rules.require_rules_fleet(rules)
 

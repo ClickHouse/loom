@@ -22,6 +22,8 @@ from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.settings import settings
 from tests.unit.github_issues_fake import INSTALLATION, FakeGitHub, at, credential, pem
+from tests.unit.hold_deferral_fakes import Records
+from tests.unit.hold_deferral_fakes import records as records  # the fixture
 from tests.unit.test_knowledge_source_sync import _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -308,8 +310,9 @@ def test_a_repository_removed_from_the_items_has_its_issues_retired_then_its_ent
     assert address not in world.docs and github.address(API, 1) in world.docs
     assert _removals(world) == {address: "scope_change"}
     assert f"/repos/{WEB}/issues" not in hub.paths() and hub.lookups() == []
-    # Its entry stays while the turn's read of the copies held one of its issues.
-    assert WEB in _repositories(world)
+    # Its entry stays while the turn's read of the copies held one of its issues, and
+    # counts what the turn left of them.
+    assert _repositories(world)[WEB]["documents"] == 0
     _sync()
     assert WEB not in _repositories(world)
 
@@ -943,6 +946,7 @@ def test_an_issue_an_ignored_label_leaves_out_is_retired_by_the_rule_and_written
     _sync()
     assert address not in world.docs and github.address(API, 2) in world.docs
     assert _removals(world) == {address: "rule"} and hub.lookups() == []
+    assert _repositories(world)[API]["documents"] == 1
     # The label removed: the issue is written again.
     hub.issue(API, 1, updated=30)
     _sync()
@@ -1225,3 +1229,117 @@ def test_a_held_issue_its_lookup_answers_gone_is_deferred_with_the_lookup_s_mech
     [(uris, decided)] = deferred
     assert uris == [address]
     assert (decided.mechanism, decided.listing_count, decided.listing_digest) == ("lookup", 0, "")
+
+
+def test_an_ignored_issue_a_cut_turn_left_standing_is_retired_by_a_later_turn(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index.pass_budget import PassBudget
+
+    items = [_item(API, ignore_labels=["wontfix"]), _item(WEB)]
+    world.sources = [dataclasses.replace(world.sources[0], items=items)]
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=10)
+    _sync()
+    address = github.address(API, 1)
+    # Labelled upstream, on the page of a later change: the stamp moves past both.
+    hub.issue(API, 1, updated=20, labels=("wontfix",))
+    hub.issue(API, 3, updated=30)
+    # The time runs out once that page was handled: acme/web is not reached.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: github.address(API, 3) in world.docs)
+    _sync()
+    assert address in world.docs and _removals(world) == {}
+    assert _repositories(world)[API]["ruled"] == [1]
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: False)
+    hub.requests.clear()
+    _sync()
+    # The listing starts past the issue; its repository's state still names it.
+    assert _listings(hub, API) == ["2026-01-01T00:29:00.000Z"]
+    assert address not in world.docs and _removals(world) == {address: "rule"}
+    assert "ruled" not in _repositories(world)[API]
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        (httpx.Response(429, headers={"retry-after": "30"}), "rate_limited"),
+        (httpx.Response(401, json={"message": "Bad credentials"}), "credential_invalid"),
+    ],
+)
+def test_a_stop_a_lookup_meets_leaves_the_rule_s_retirement_made_and_the_sweep_where_it_was(
+    world: _World, hub: FakeGitHub, answer: httpx.Response, status: str
+) -> None:
+    world.sources = [
+        dataclasses.replace(world.sources[0], items=[_item(API, ignore_labels=["wontfix"])])
+    ]
+    for n in (1, 2, 3):
+        hub.issue(API, n, updated=n)
+    _sync()
+    # 1 deleted upstream, 3 labelled: the swept candidate comes first in address order.
+    hub.issues[API] = [i for i in hub.issues[API] if i["number"] != 1]
+    hub.issue(API, 3, updated=20, labels=("wontfix",))
+    hub.queue(f"/repos/{API}/issues/1", answer)
+    _ask_full(world)
+    _sync()
+    detail = _detail(world)
+    state = detail["github_repositories"][API]
+    assert detail["status"] == status and hub.lookups() == [f"/repos/{API}/issues/1"]
+    # The rule needs no answer of GitHub: it was decided before the lookup that stopped.
+    assert _removals(world) == {github.address(API, 3): "rule"} and "ruled" not in state
+    assert github.address(API, 1) in world.docs
+    assert (state["phase"], state["swept_after"]) == ("sweep", 0)
+
+
+def test_a_deferred_issue_listed_again_has_its_deferral_cancelled(
+    world: _World, hub: FakeGitHub, records: Records
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    _sync()
+    address = github.address(API, 1)
+    # A hold kept it when its repository left the items; the repository is back.
+    records.add(address, "store_retired", source_name="decks", mechanism="scope_change")
+    _ask_full(world)
+    hub.requests.clear()
+    _sync()
+    # The full listing named it at its own address: no candidate, and nothing to run on
+    # the hold's release.
+    assert _listings(hub, API)[-1] == "" and hub.exist_batches() == []
+    assert records.state(address) == "cancelled" and address in world.docs
+
+
+def test_a_repository_the_installation_lists_by_its_id_under_another_name_keeps_its_issues(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=10)
+    _sync()
+    # Renamed upstream: the installation names its id as acme/new, the item acme/api.
+    hub.repos["acme/new"] = hub.repos.pop(API)
+    hub.issues["acme/new"] = hub.issues.pop(API)
+    hub.requests.clear()
+    result = _sync()
+    state = _repositories(world)[API]
+    assert (state["status"], state["status_reason"]) == ("no_access", "renamed: acme/new")
+    detail = _detail(world)
+    assert (detail["status"], detail["no_access"]) == ("failed", [API]) and result.failed == 1
+    assert github.address(API, 1) in world.docs and _removals(world) == {}
+    assert not [p for p in hub.paths() if p.startswith(("/repos/acme/api", "/repos/acme/new"))]
+
+
+def test_a_turn_that_ends_before_its_repositories_names_those_its_items_recorded_unreadable(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(WEB, 2, updated=10)
+    hub.queue(f"/repos/{API}/issues", httpx.Response(403))
+    _sync()
+    assert _detail(world)["no_access"] == [API]
+    # acme/api leaves the items, then the credential is refused before any repository is
+    # read: the states stand, named as far as the items still hold them.
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(WEB)])]
+    mint = f"/app/installations/{INSTALLATION}/access_tokens"
+    hub.queue(mint, httpx.Response(401, json={"message": "Bad credentials"}))
+    _sync()
+    detail = _detail(world)
+    assert detail["status"] == "credential_invalid" and detail["no_access"] == []
+    assert detail["github_repositories"][API]["status"] == "no_access"

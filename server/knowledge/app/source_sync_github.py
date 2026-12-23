@@ -52,9 +52,12 @@ repository the installation no longer lists, or that GitHub no longer answers fo
 complete whole lists of the installation lacked it (`withdrawn_pending` until then). The
 retirements run once a turn, after every repository was read, through
 `sync.retire_absent`, so one under legal hold is deferred and every removal records how it
-was decided. A rate limit or a refused credential drops the turn's lookups, and a turn the
-pass bound cut retires nothing; the sweep's cursor moves past an issue only once the turn
-decided it.
+was decided; a rule's and a scope's go before any lookup's. A rate limit or a refused
+credential drops the turn's lookups, and a turn the pass bound cut retires nothing; the
+sweep's cursor moves past an issue only once the turn decided it, and an issue an ignore
+list left out that the turn did not retire, or whose repository it could not read, is kept
+in its repository's state (`ruled`) for a later turn, since the listing that named it moved
+on. A deferred issue the turn listed again has its deferral cancelled.
 """
 
 from __future__ import annotations
@@ -106,7 +109,6 @@ _MECHANISM: Final[Mapping[Why, Mechanism]] = {
     "rule": "rule",
     "scope": "scope_change",
 }
-_STOPS = frozenset({"rate_limited", "credential_invalid"})  # turn endings no lookup follows
 # How far before the latest change of a page the next page is asked from: GitHub's times
 # are to the second, and the issues of that second the page held are passed over.
 _PAGE_OVERLAP = timedelta(seconds=1)
@@ -136,7 +138,9 @@ class _Repository:
     counts: Counter[str] = field(default_factory=Counter)
     # The repository's stored copies as the turn read them, by file id.
     copies: Mapping[str, dict[str, str]] = field(default_factory=dict)
-    ruled: set[str] = field(default_factory=set)  # stored issues an ignore list leaves out
+    # Its stored issues an ignore list leaves out: those the turn's listings named so, and
+    # those an earlier turn's did that no turn retired yet.
+    ruled: set[str] = field(default_factory=set)
     lookups: list[str] = field(default_factory=list)  # stored issues its sweep found missing
     sweep: _Swept | None = None  # how far its sweep got on this turn
 
@@ -170,33 +174,24 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     detail = json_object(state.get("detail", ""))
     result = sync.TurnResult()
     sync.start_waits(result, detail)
-    stored_states = detail.get(REPOSITORIES)
-    kept: dict[str, Any] = (
-        {k: v for k, v in stored_states.items() if isinstance(v, dict)}
-        if isinstance(stored_states, dict)
-        else {}
-    )
+    kept = _states_of(detail)
     items = [i for i in src.items if i.get("type") == "repository" and i.get("id")]
     keys = [str(i["id"]) for i in items]
     whole = sync.full_due({"full_listed_at": detail.get(INSTALLATION_LISTED, "")})
     opened = await _installation(src, run, result, keys, whole=whole)
     if opened is None:
+        # The repositories' states stand as recorded, and so does the list that names them.
+        result.kind_state[NO_ACCESS] = _unreadable(keys, kept)
         return result
     inst, installed = opened
     if whole:
         result.kind_state[INSTALLATION_LISTED] = utc_now().isoformat()
     stored = await sync.stored_copies_with_room(src, result)
-    copies = Counter(_repository_of(k) for k in stored)
     by_repo = _by_repository(result.copies or ())
     # A held issue a required suite released is named by a full listing alone.
     released = {_repository_of(k) for k in result.checks_released}
-    # No listing names an issue of a repository no longer an item: its waits and held
-    # writes say nothing any more, and its entry goes once none of its copies is left.
     named = set(keys)
-    recorded = (*result.waits, *result.checks_held)
-    sync.forget_files(result, [k for k in recorded if _repository_of(k) not in named])
-    for key in [k for k in kept if k not in named and k not in by_repo]:
-        del kept[key]
+    _forget_unnamed(result, kept, named, by_repo)
     start = keys.index(detail[NEXT]) if detail.get(NEXT) in keys else 0
     next_key = keys[start] if keys else ""
     ended = False  # a repository's full listing ended on this turn
@@ -220,23 +215,19 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         ended = ended or repo.state.get("full_listed_at") != listed
         if result.unchanged > unchanged:
             repo.counts["unchanged"] = result.unchanged - unchanged
-        _counted(repo, copies, stored)
-        _logged(src, repo)
         # Each repository keeps its own cursor: one the turn stopped in resumes from it
         # when the rotation reaches it again, and the ones after it are not held back.
         next_key = keys[(start + n + 1) % len(keys)]
         if not go_on:
             break
     candidates = _candidates(read, kept, named, by_repo, lookups=go_on)
-    decided = await _retire(src, inst, kept, run, result, candidates, read, by_repo)
-    settled = go_on and decided
+    decided = await _retire(src, run, result, candidates, read, by_repo, inst=inst, states=kept)
+    retired = _retired(candidates, by_repo, result.addresses_touched)
     for repo in read:
-        _swept(repo, settled=settled)
-    result.kind_state[REPOSITORIES] = kept
-    result.kind_state[NEXT] = next_key
-    result.kind_state[NO_ACCESS] = sorted(
-        k for k in keys if (kept.get(k) or {}).get("status") == "no_access"
-    )[:NO_ACCESS_SHOWN]
+        _settled(src, repo, decided, retired, stored)
+    for key in kept.keys() - named:
+        kept[key]["documents"] = _held(by_repo[key], stored, retired)
+    result.kind_state |= {REPOSITORIES: kept, NEXT: next_key, NO_ACCESS: _unreadable(keys, kept)}
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
@@ -287,6 +278,29 @@ async def _installation(
     return inst, _Installed(by_name, by_id, complete, counting=whole and complete)
 
 
+def _states_of(detail: Mapping[str, Any]) -> dict[str, Any]:
+    """Each repository's state as the sync state records it, by `owner/name`."""
+    stored = detail.get(REPOSITORIES)
+    return (
+        {k: v for k, v in stored.items() if isinstance(v, dict)} if isinstance(stored, dict) else {}
+    )
+
+
+def _forget_unnamed(
+    result: sync.TurnResult,
+    states: dict[str, Any],
+    named: Collection[str],
+    by_repo: Mapping[str, Mapping[str, dict[str, str]]],
+) -> None:
+    """No listing names an issue of a repository no longer an item (`named`): its waits
+    and held writes say nothing any more, and its entry goes once none of its copies is
+    left."""
+    recorded = (*result.waits, *result.checks_held)
+    sync.forget_files(result, [k for k in recorded if _repository_of(k) not in named])
+    for key in [k for k in states if k not in named and k not in by_repo]:
+        del states[key]
+
+
 def _by_repository(copies: Iterable[dict[str, str]]) -> dict[str, dict[str, dict[str, str]]]:
     """The turn's read of every stored copy, by repository and file id."""
     found: defaultdict[str, dict[str, dict[str, str]]] = defaultdict(dict)
@@ -298,18 +312,23 @@ def _by_repository(copies: Iterable[dict[str, str]]) -> dict[str, dict[str, dict
 
 
 def _follow_lists(repo: _Repository) -> None:
-    """Record the item's ignore lists by their digest. Once the repository has a stamp, a
-    change of them changed every issue's revision: a full listing of it starts afresh, so
-    each issue is written again under the lists as they are now. A listing from no stamp
-    names every issue anyway."""
+    """Record the item's ignore lists by their digest, and take up the stored issues they
+    leave out that no turn retired yet (`ruled`, by number). Once the repository has a
+    stamp, a change of the lists changed every issue's revision: a full listing of it
+    starts afresh, so each issue is written again under the lists as they are now, and
+    judged again before any is retired by them. A listing from no stamp names every issue
+    anyway."""
     state = repo.state
-    if str(state.get("ignore_digest") or "") == repo.digest:
-        return
-    state["ignore_digest"] = repo.digest
-    if sync.valid_stamp(str(state.get("stamp") or "")):
-        _list_again(state)
-        # A first listing still under way named its earlier issues under the old lists.
-        state.pop("first_listing_at", None)
+    if str(state.get("ignore_digest") or "") != repo.digest:
+        state["ignore_digest"] = repo.digest
+        state.pop("ruled", None)
+        if sync.valid_stamp(str(state.get("stamp") or "")):
+            _list_again(state)
+            # A first listing still under way named its earlier issues under the old lists.
+            state.pop("first_listing_at", None)
+    ruled = state.get("ruled")
+    numbers = map(_number, ruled if isinstance(ruled, list) else ())
+    repo.ruled = {github.file_id(repo.key, n) for n in numbers if n} & repo.copies.keys()
 
 
 def _follow_request(state: dict[str, Any], detail: Mapping[str, Any]) -> None:
@@ -550,15 +569,15 @@ def _dropped(repo: _Repository) -> None:
         repo.sweep.reached, repo.sweep.ended = repo.sweep.clean, False
 
 
-def _swept(repo: _Repository, *, settled: bool) -> None:
+def _swept(repo: _Repository, decided: Collection[str]) -> None:
     """Move the repository's sweep cursor after the turn: past every batch asked once the
-    turn's retirement decided its candidates (`settled`), else only before the first of
+    turn's retirement `decided` each of its candidates, else only before the first of
     them, so a candidate the turn did not decide is asked again. A sweep past its last
     batch ends."""
     sweep = repo.sweep
     if sweep is None:
         return
-    if settled or not repo.lookups:
+    if all(f in decided for f in repo.lookups):
         reached, ended = sweep.reached, sweep.ended
     else:
         reached, ended = sweep.clean, False
@@ -567,6 +586,52 @@ def _swept(repo: _Repository, *, settled: bool) -> None:
         repo.state.pop("swept_after", None)
     else:
         repo.state["swept_after"] = reached
+
+
+def _retired(
+    candidates: Collection[str],
+    by_repo: Mapping[str, Mapping[str, dict[str, str]]],
+    touched: Collection[str],
+) -> set[str]:
+    """The candidates the turn's retirement removed: none is written on the turn that
+    names it, so each whose address the turn `touched` is one `retire_absent` retired."""
+    return {f for f in candidates if by_repo[_repository_of(f)][f]["source_uri"] in touched}
+
+
+def _held(copies: Collection[str], stored: Collection[str], retired: Collection[str]) -> int:
+    """How many of a repository's `copies` the turn read searchable (`stored`) and did
+    not retire."""
+    return sum(f in stored and f not in retired for f in copies)
+
+
+def _settled(
+    src: KnowledgeSource,
+    repo: _Repository,
+    decided: Collection[str],
+    retired: Collection[str],
+    stored: Collection[str],
+) -> None:
+    """The repository after the turn's retirement: its sweep's cursor (`_swept`), the
+    ignored issues left (`_rules_left`), its stored copies (those it held and did not
+    retire, and those it wrote new) and its log line."""
+    _swept(repo, decided)
+    _rules_left(repo, decided)
+    if count := sum(f in retired for f in repo.copies):
+        repo.counts["retired"] = count
+    written = sum(f not in stored for f in repo.written)
+    repo.state["documents"] = _held(repo.copies, stored, retired) + written
+    _logged(src, repo)
+
+
+def _rules_left(repo: _Repository, decided: Collection[str]) -> None:
+    """Keep the repository's stored issues an ignore list leaves out that the turn's
+    retirement has not `decided` (`ruled`): the listing that named them moved on, so a
+    later turn retires them from there, as long as a copy is stored and no listing names
+    the issue again outside the lists."""
+    if left := sorted(_number_of(f) for f in repo.ruled if f not in decided):
+        repo.state["ruled"] = left
+    else:
+        repo.state.pop("ruled", None)
 
 
 def _number(value: Any) -> int:
@@ -637,7 +702,7 @@ async def _access(
     though it was read, is withdrawn (`_withdrawn`); one GitHub lists under another name by
     its id was renamed, and the item names the old one."""
     state = repo.state
-    known = github.repo_id_in({REPOSITORIES: {repo.key: state}}, repo.key)
+    known = github.repo_id_of(state)
     found = installed.by_name.get(repo.key)
     renamed = installed.by_id.get(known) if found is None and known is not None else None
     if renamed is not None:
@@ -737,6 +802,7 @@ async def _issue(
         if f["id"] in repo.copies:
             repo.ruled.add(f["id"])  # its stored copy is retired by the rule
         return True
+    repo.ruled.discard(f["id"])  # left out no longer: written again, never retired
     meta = ItemMeta(
         item_id=f["id"],
         address=f["uri"],
@@ -863,8 +929,9 @@ def _candidates(
 ) -> dict[str, Why]:
     """The stored issues the turn retires, by file id, and why: every copy of a repository
     no longer an item, or withdrawn WITHDRAWN_AFTER times (`scope`); each one an ignore
-    list leaves out (`rule`); and with `lookups`, each one a sweep found missing (`lookup`),
-    which its own lookup decides."""
+    list leaves out, unless its repository is `no_access` or withdrawn on this turn, which
+    retires nothing of it (`rule`); and with `lookups`, each one a sweep found missing
+    (`lookup`), which its own lookup decides."""
     candidates: dict[str, Why] = {}
     for key, copies in by_repo.items():
         state = states.get(key) or {}
@@ -874,7 +941,8 @@ def _candidates(
         if key not in named or withdrawn:
             candidates.update(dict.fromkeys(copies, "scope"))
     for repo in read:
-        candidates.update(dict.fromkeys(repo.ruled, "rule"))
+        if repo.state.get("status") not in ("no_access", WITHDRAWN):
+            candidates.update(dict.fromkeys(repo.ruled, "rule"))
         if lookups:
             candidates.update(dict.fromkeys(repo.lookups, "lookup"))
     return candidates
@@ -882,25 +950,21 @@ def _candidates(
 
 async def _retire(
     src: KnowledgeSource,
-    inst: Installation,
-    states: Mapping[str, dict[str, Any]],
     run: sync.Pass,
     result: sync.TurnResult,
     candidates: Mapping[str, Why],
     read: Iterable[_Repository],
     by_repo: Mapping[str, Mapping[str, dict[str, str]]],
-) -> bool:
+    *,
+    inst: Installation,
+    states: Mapping[str, dict[str, Any]],
+) -> Collection[str]:
     """Retire the turn's `candidates` through `sync.retire_absent`, each recorded with its
-    own mechanism: the issues the turn listed are passed as listed (a deferred one listed
-    again has its record cancelled), and no other copy is judged. True when every candidate
-    was decided: none was left to the pass bound, a rate limit or a refused credential."""
-    if not candidates:
-        return True
-    if result.hold_stops:
-        return False  # a dependency holds the turn: the next one retires them
-    if bound := run.cut_by():
-        result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
-        return False
+    own mechanism, a rule's and a scope's before any a lookup decides, so a stop a lookup
+    meets leaves none of them undecided. The stored issues the turn listed are passed as
+    listed, also on a turn with no candidate, so a deferred one listed again has its
+    record cancelled; no other copy is judged. Answers the candidates decided: every one
+    once `retire_absent` decided all it judged, else those it had answered."""
     every = {f: copy for copies in by_repo.values() for f, copy in copies.items()}
     listed = {
         f: every[f]["source_uri"]
@@ -908,10 +972,19 @@ async def _retire(
         for f in repo.handled
         if f in every and f not in candidates
     }
-    judged = [copy for f, copy in every.items() if f in candidates or f in listed]
+    if not (candidates or listed) or result.hold_stops:
+        return ()  # nothing to judge, or a dependency holds the turn: the next one judges
+    if bound := run.cut_by():
+        if candidates:
+            result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+        return ()
+    judged = sorted(
+        (copy for f, copy in every.items() if f in candidates or f in listed),
+        key=lambda copy: candidates.get(copy["file_id"]) == "lookup",
+    )
     lookups = _Lookups(inst, states, result, candidates)
     removed, deferred = result.removed, result.deferred
-    await sync.retire_absent(
+    whole = await sync.retire_absent(
         src,
         listed,
         lookups.gone,
@@ -920,37 +993,47 @@ async def _retire(
         copies=judged,
         mechanism_of=lambda f: _MECHANISM[candidates[f]],
     )
-    log.info(
-        "knowledge_source_sync: github source %s retirement: %s retired=%d deferred=%d lookups: %s",
-        src.source_id,
-        " ".join(f"{k}={v}" for k, v in sorted(Counter(candidates.values()).items())),
-        result.removed - removed,
-        result.deferred - deferred,
-        " ".join(f"{k}={v}" for k, v in sorted(lookups.answers.items())) or "none",
-    )
-    return not run.cut_by() and result.status not in _STOPS
+    if candidates:
+        log.info(
+            "knowledge_source_sync: github source %s retirement: %s retired=%d deferred=%d "
+            "lookups: %s",
+            src.source_id,
+            " ".join(f"{k}={v}" for k, v in sorted(Counter(candidates.values()).items())),
+            result.removed - removed,
+            result.deferred - deferred,
+            " ".join(f"{k}={v}" for k, v in sorted(lookups.answers.items())) or "none",
+        )
+    return candidates.keys() if whole else lookups.decided
 
 
 @dataclass
 class _Lookups:
     """Whether each retirement candidate is gone, as `sync.retire_absent` asks: a rule's
     or a scope's is; a sweep's only when its own lookup answers it deleted or moved to
-    another repository. The answers are counted for the log line."""
+    another repository. The candidates answered are `decided`, and the lookups' answers
+    are counted for the log line."""
 
     inst: Installation
     states: Mapping[str, dict[str, Any]]
     result: sync.TurnResult
     candidates: Mapping[str, Why]
+    decided: set[str] = field(default_factory=set)
     answers: Counter[str] = field(default_factory=Counter)
 
     async def gone(self, file_id: str) -> bool | None:
+        answer = await self._answer(file_id)
+        if answer is not None:
+            self.decided.add(file_id)
+        return answer
+
+    async def _answer(self, file_id: str) -> bool | None:
         why = self.candidates.get(file_id)
         if why is None:
             return False  # not a candidate: no evidence
         if why != "lookup":
             return True  # the item's lists or the source's items asked for it
         key, number = _repository_of(file_id), _number_of(file_id)
-        repo_id = github.repo_id_in({REPOSITORIES: self.states}, key)
+        repo_id = github.repo_id_of(self.states.get(key) or {})
         if repo_id is None or not number:
             self.answers["unknown"] += 1
             return False  # no id to tell a transfer from a rename by: no evidence
@@ -974,10 +1057,10 @@ def _repository_of(file_id: str) -> str:
     return file_id.rpartition("#")[0]
 
 
-def _counted(repo: _Repository, copies: Mapping[str, int], stored: Collection[str]) -> None:
-    """The repository's stored copies after the turn: those it held (`copies`, the turn's
-    count of the `stored` copies by repository) and those it wrote new."""
-    repo.state["documents"] = copies.get(repo.key, 0) + sum(k not in stored for k in repo.written)
+def _unreadable(keys: Iterable[str], states: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """The items whose repository's state is `no_access`, by name, NO_ACCESS_SHOWN at most."""
+    found = sorted(k for k in keys if (states.get(k) or {}).get("status") == "no_access")
+    return found[:NO_ACCESS_SHOWN]
 
 
 def _logged(src: KnowledgeSource, repo: _Repository) -> None:

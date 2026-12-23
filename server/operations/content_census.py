@@ -660,6 +660,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.insights.api.models_ops:OpsCapabilitiesOutput.build_commit": "hash",
     "server.insights.api.models_ops:OpsCapabilitiesOutput.consumer_field": "server_text",
     "server.insights.api.models_ops:OpsCapabilitiesOutput.hidden_text_unchecked": "enum",
+    "server.insights.api.models_ops:OpsFailingSource.no_access": "own_name",
     "server.insights.api.models_ops:OpsHealthCheck.data": "server_text",
     "server.insights.api.models_ops:OpsHealthCheck.detail": "server_text",
     "server.insights.api.models_ops:OpsHealthCheck.repair": "server_text",

@@ -512,7 +512,8 @@ class TurnResult:
     # None after a read of the listed addresses alone, and once the turn is recorded.
     copies: list[dict[str, str]] | None = None
     # The addresses the turn wrote, and those an item moved away from (`_retire_moved`):
-    # `copies` was read before both, so `retire_absent` leaves them.
+    # `copies` was read before both, so `retire_absent` leaves them. It adds those it
+    # retires, so what follows it in the turn leaves them too.
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
@@ -2529,7 +2530,7 @@ async def retire_absent(
     *,
     copies: Sequence[dict[str, str]] | None = None,
     mechanism_of: Callable[[str], Mechanism] | None = None,
-) -> None:
+) -> bool:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
     item's id to its address; `copies` are the documents judged, those of the part of
@@ -2551,14 +2552,17 @@ async def retire_absent(
     are its own candidates; one listed at another address by that lookup. The confirmed
     ones are retired a page at a time once the lookups end, even when the lookups spent
     the pass's time: each already counted in the pass's document bound, which bounds them
-    as it bounds the lookups. A stop asked for ends them (`PassStopped`)."""
+    as it bounds the lookups. A stop asked for ends them (`PassStopped`). The addresses
+    retired join `turn.addresses_touched`. Answers whether every document judged was
+    decided: False when unread holds decided none, or when the pass bound or a stop `gone`
+    answered ended the lookups early."""
     docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
     held = await turn_holds(src, turn)
     if held is None:
-        return
+        return False
     namespace = home(src)[0]
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
@@ -2580,10 +2584,11 @@ async def retire_absent(
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
-        return
+        return False
     decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
     doomed: dict[Decided, list[str]] = {}
+    whole = True  # no bound or stop ended the lookups before the last document
     for doc in absent:
         uri = doc["source_uri"]
         if uri in kept and uri in waiting:
@@ -2591,12 +2596,14 @@ async def retire_absent(
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
+            whole = False
             break
         run.left -= 1
         decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
+                whole = False
                 break
             if not found_gone:
                 continue
@@ -2618,6 +2625,8 @@ async def retire_absent(
                 src, page, cause="store_retired", decided=decided, pass_id=run.pass_id
             )
             turn.removed += len(done)
+            turn.addresses_touched.update(done)
+    return whole
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:

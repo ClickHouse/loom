@@ -61,8 +61,9 @@ channel-day's last message. A GitHub issue's time is its `updated_at`, which a n
 comment, a label or a state change moves, so an old issue with a recent comment is kept.
 Retention on a `github` source is written once every live process runs
 `363_github_retention_gate.sql` (`GITHUB_RETENTION_MIGRATION`): before that,
-`knowledge.source.set_retention` and an add with retention answer 503 `OVERLOADED`, since
-an older build reads the row as unreadable and blocks the source's turns. A document with no item time is never deleted by retention and is counted as
+`knowledge.source.set_retention` and `knowledge.source.add` with `retention` answer 503
+`OVERLOADED`, since an older build reads the row as unreadable and blocks the source's
+turns. A document with no item time is never deleted by retention and is counted as
 `retention_unknown_time`.
 
 A chat thread kept for its newer messages loses those older than the cut-off, as its
@@ -976,13 +977,13 @@ Zoom deletes cloud recordings after the account's retention period, and its list
 only recent meetings, so a recording missing from a listing says nothing. A recording
 source that follows the store (`follow_store` on its controls row) asks Zoom about each
 stored transcript and removes those Zoom answers it deleted. Other kinds follow their
-store always: a document deleted in Drive, Notion, Linear, Slack or GitHub is removed by the sync,
-and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). The check asks
-about the meetings a source names by id, so a recording source that reads people's
-meetings (`config.scope: "users"`) refuses `follow_store: true` and `start_store_check`
-with `BAD_CONFIG` (`store_check_scope`). A source that follows the store refuses an
-update to such a config with `BAD_CONFIG` (`follow_store_on`). One whose confirmed check's
-change waits to turn following on refuses it with `PRECONDITION_FAILED`
+store always: a document deleted in Drive, Notion, Linear, Slack or GitHub is removed by
+the sync, and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). The
+check asks about the meetings a source names by id, so a recording source that reads
+people's meetings (`config.scope: "users"`) refuses `follow_store: true` and
+`start_store_check` with `BAD_CONFIG` (`store_check_scope`). A source that follows the
+store refuses an update to such a config with `BAD_CONFIG` (`follow_store_on`). One whose
+confirmed check's change waits to turn following on refuses it with `PRECONDITION_FAILED`
 (`change_pending`), as does one whose controls or pending changes Loom cannot read
 (`retention_unreadable`, `change_unreadable`). The update tests this before its probe and
 again under the sources lease, and turning following on reads the config again under the

@@ -207,3 +207,14 @@ def test_synced_at_is_the_repository_s_last_listing_start() -> None:
     assert github.synced_at(detail, uri) == datetime(2026, 3, 1, tzinfo=UTC)
     assert github.synced_at(detail, github.address("acme/web", 1)) is None
     assert github.synced_at({}, uri) is None
+
+
+def test_a_repository_s_recorded_id_is_read_only_when_it_is_a_positive_integer() -> None:
+    assert github.repo_id_of({"repo_id": 1000}) == 1000
+    assert github.repo_id_of({"repo_id": "1000"}) == 1000
+    for odd in (0, -1, True, "1e3", "", None, 1.5):
+        assert github.repo_id_of({"repo_id": odd}) is None
+    detail = {"github_repositories": {REPO: {"repo_id": 1000}, "acme/web": "not an entry"}}
+    assert github.repo_id_in(detail, REPO) == 1000
+    assert github.repo_id_in(detail, "acme/web") is None
+    assert github.repo_id_in({}, REPO) is None

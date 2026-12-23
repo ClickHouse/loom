@@ -379,11 +379,11 @@ class TestTimesAndBounds:
 
 
 @pytest.mark.parametrize(
-    ("kind", "days", "asked"),
-    [("github", 365, [sc.GITHUB_RETENTION_MIGRATION]), ("github", 0, []), ("gdrive", 30, [])],
+    ("kind", "days", "gated"),
+    [("github", 365, True), ("github", 0, False), ("gdrive", 30, False)],
 )
 def test_retention_on_a_gated_kind_waits_for_the_fleet(
-    monkeypatch: pytest.MonkeyPatch, kind: str, days: int, asked: list[int]
+    monkeypatch: pytest.MonkeyPatch, kind: str, days: int, gated: bool
 ) -> None:
     """Fails when retention on a `github` source is written while a replica that reads
     the row as unreadable still runs: that replica would block the source's turns."""
@@ -394,17 +394,20 @@ def test_retention_on_a_gated_kind_waits_for_the_fleet(
     from server.knowledge.app import source_controls
 
     seen: list[int] = []
-    ready = {"at": False}
+    behind = {sc.GITHUB_RETENTION_MIGRATION}
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         seen.append(migration)
-        return ready["at"]
+        return migration not in behind
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
-    if asked:
+    controls = sc.SOURCE_CONTROLS_MIGRATION
+    if gated:
         with pytest.raises(OverloadedError):
-            asyncio.run(source_controls.require_retention_fleet(kind, days))
-        ready["at"] = True
-    asyncio.run(source_controls.require_retention_fleet(kind, days))
-    assert seen == asked * (2 if asked else 0)
+            asyncio.run(source_controls.require_controls_fleet(kind, days))
+        assert seen == [controls, sc.GITHUB_RETENTION_MIGRATION]
+        behind.clear()
+        seen.clear()
+    asyncio.run(source_controls.require_controls_fleet(kind, days))
+    assert seen == [controls, sc.GITHUB_RETENTION_MIGRATION] if gated else [controls]
