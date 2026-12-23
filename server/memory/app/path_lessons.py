@@ -336,8 +336,8 @@ async def lessons_for_paths(
     if not namespaces or not paths:
         return Lessons([])
     started = asyncio.get_running_loop().time()
-    # memory.for_file takes two extra namespaces and follows code links only into the
-    # trunk an extra one names: each read names the trunk and two caller namespaces.
+    # memory.for_file takes two extra namespaces and, when one names a trunk, follows code
+    # links only into it: each read names the trunk and two caller namespaces.
     own = [ns for ns in namespaces if ns != trunk_ns] or [trunk_ns]
     groups = [own[i : i + 2] for i in range(0, len(own), 2)]
     reads = [

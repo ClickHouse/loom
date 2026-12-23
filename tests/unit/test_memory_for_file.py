@@ -373,6 +373,88 @@ async def test_links_are_read_from_the_repository_the_first_repo_tag_names(
     assert await mff._linked(unknown, "src/a.cpp", ["ns"]) == {} and len(read) == 3
 
 
+@pytest.fixture
+def trunks_read(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The code namespaces each link read asks for. The org has two repositories indexed:
+    `app` on its trunk and a release branch, and `lib`."""
+    from types import SimpleNamespace
+
+    from server.code.app import memory_links
+    from server.code.domain.index import repos
+    from server.memory.store import code_links as store_links
+
+    entries = [
+        SimpleNamespace(
+            org="o",
+            namespace=namespace,
+            repo=f"acme/{name}",
+            git_remote=f"https://github.com/acme/{name}",
+            git_branch=branch,
+        )
+        for namespace, name, branch in (
+            ("code-app-release", "app", "release"),
+            ("code-app", "app", "main"),
+            ("code-lib", "lib", "main"),
+        )
+    ]
+    read: list[list[str]] = []
+
+    async def no_links(org: str, trunks: list[str], *a: Any, **k: Any) -> list[dict[str, Any]]:
+        read.append(trunks)
+        return []
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(memory_links, "configured_repos", lambda: entries)
+    monkeypatch.setattr(store_links, "for_paths", no_links)
+    return read
+
+
+async def _read_links(namespace: str, *tags: str) -> None:
+    request = MemoryForFileInput(org="o", namespace=namespace, path="src/a.cpp", tags=list(tags))
+    assert await mff._linked(request, "src/a.cpp", [namespace]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_code_namespace_reads_its_own_links(trunks_read: list[list[str]]) -> None:
+    await _read_links("code-app")
+    assert trunks_read == [["code-app"]]
+    # a memory namespace names no repository, and a path alone is in every one
+    await _read_links("team")
+    assert trunks_read == [["code-app"]]
+
+
+@pytest.mark.asyncio
+async def test_a_project_tag_alone_reads_the_namespaces_own_links(
+    trunks_read: list[list[str]],
+) -> None:
+    await _read_links("code-app", "project:app")
+    assert trunks_read == [["code-app"]]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_tag_names_the_repository_in_a_code_namespace_too(
+    trunks_read: list[list[str]],
+) -> None:
+    from server.code.domain.index.remote import repo_tag
+
+    await _read_links("code-app", repo_tag("https://github.com/acme/lib"))
+    assert trunks_read == [["code-lib"]]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_repo_tag_reads_no_links_in_a_code_namespace(
+    trunks_read: list[list[str]],
+) -> None:
+    await _read_links("code-app", "repo:0000000000")
+    assert trunks_read == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_namespace_reads_its_trunk(trunks_read: list[list[str]]) -> None:
+    await _read_links("code-app-release")
+    assert trunks_read == [["code-app"]]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("links_fail", [True, False])
 async def test_listing_rows_says_when_the_links_read_failed_and_keeps_the_file_match(
