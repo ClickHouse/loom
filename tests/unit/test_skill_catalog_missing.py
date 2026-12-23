@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.read_envelope import AudienceEcho
 from server.identity.api.models_skills import SkillGetInput, SkillGetOutput
 from server.identity.app import skills
 from server.settings import settings
@@ -111,7 +112,8 @@ def test_every_missing_answer_is_the_same_bytes() -> None:
     assert {_get(**fields).model_dump_json() for fields in READS} == {
         SkillGetOutput().model_dump_json()
     }
-    assert set(MISSING) == set(SkillGetOutput.model_fields)
+    # The audience echo is left out of an answer whose request sent no audience.
+    assert set(MISSING) == set(SkillGetOutput.model_fields) - set(AudienceEcho.model_fields)
 
 
 def test_the_skill_the_namespace_holds_is_found_so_the_missing_reads_had_one_to_miss() -> None:

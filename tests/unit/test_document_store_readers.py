@@ -341,6 +341,7 @@ APPLIES = frozenset(
         "knowledge.app.source_profile.preview",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
+        "knowledge.app.vector_index_read._left_to_scan",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
     }
@@ -569,6 +570,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 # that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
     "server/cli/authority_mover.py": "offline",
+    # The backup's settings line and a doctor line name the chunks table; neither reads it.
+    "server/cli/backup.py": "text",
+    "server/cli/doctor.py": "text",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
@@ -585,6 +589,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
+    # The copy back-fill's namespace statement, run by `knowledge.store.vector_copy`.
+    "server/core/vectors/index/domain.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents
@@ -625,6 +631,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
     "server/knowledge/app/speaker_documents.py": "text",
+    "server/knowledge/app/vector_copy_backfill.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
