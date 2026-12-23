@@ -801,8 +801,31 @@ async def test_a_function_moved_with_an_edit_is_followed_past_a_new_export_list(
         "fetch_rows",
         "changed",
     )
-    # deleted beside the same export list, its name nowhere else: not called gone
-    assert [(x["path"], x["state"]) for x in await _links(gone)] == [("src/mv/c.py", "unresolved")]
+    # deleted beside the same export list, its name nowhere else: a constant is not it
+    assert [(x["path"], x["state"]) for x in await _links(gone)] == [("src/mv/c.py", "missing")]
+
+
+async def test_a_pass_over_several_commits_names_the_one_that_changed_each_code(env) -> None:
+    repo = env
+    path, fetch = "src/bt.py", "def fetch_rows(n):\n    return list(range(n))\n"
+    count = "\n\ndef count_rows(rows):\n    return sum(1 for _ in rows)\n"
+    c1 = repo.commit({path: fetch + count})
+    await _index(TRUNK, repo, c1, [path])
+    edited = await _remember(MEM, "fetch-rows", "`fetch_rows` returns the first n integers")
+    gone = await _remember(MEM, "count-rows", "`count_rows` counts the rows it is given")
+    await _pass()
+    fetch = fetch.replace("range(n)", "range(1, n)")
+    c2 = repo.commit({path: fetch + count})
+    c3 = repo.commit({path: fetch})
+    later = "\n\ndef ping(host, port):\n    connect(host, port).send(b'ping')\n"
+    c4 = repo.commit({path: fetch + later})
+    await _index(TRUNK, repo, c4, [path])
+    result = await _pass()
+    assert [(x["state"], x["changed_since"]) for x in await _links(edited)] == [("changed", c2)]
+    assert [(x["state"], x["changed_since"]) for x in await _links(gone)] == [("missing", c3)]
+    assert (result.since_walks, result.since_capped) == (1, 0)
+    # deleted code leaves search, the edited stays with its mark
+    assert await _search(MEM, "rows") == {"fetch-rows": "changed"}
 
 
 _LONG_ROWS = (

@@ -162,9 +162,9 @@ class WindowsService:
         if (
             not isinstance(argv, list)
             or not all(isinstance(arg, str) for arg in argv)
-            or len(argv) != 8
+            or len(argv) != 9
             or not Path(argv[0]).is_absolute()
-            or argv[1:4] != ["-m", "server.cli", "lite"]
+            or argv[1:5] != ["-P", "-m", "server.cli", "lite"]
         ):
             raise ValueError("unexpected Windows service command")
         return argv

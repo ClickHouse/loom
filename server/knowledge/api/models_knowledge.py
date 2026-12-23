@@ -560,9 +560,10 @@ class _SearchHit(Evidence):
     # its marks; '' when the section tracks no code. Same names and meaning as on memory
     # hits.
     code_state: SectionCodeState = ""
-    # The commit that put `code_state` at changed, unresolved or missing, and the commit
-    # its worst anchor was anchored at; '' otherwise and for a caller who cannot read the
-    # repository.
+    # The newest commit that changed or removed the code when `code_state` is changed,
+    # unresolved or missing (for code that changes again while marked, the newest that
+    # changed its file), and the commit its worst anchor was anchored at; '' otherwise and
+    # for a caller who cannot read the repository.
     code_changed_since: str = ""
     code_rev: str = ""
     # The section's anchors whose code is now at another path or name, as on memory hits.

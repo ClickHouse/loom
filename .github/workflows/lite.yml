@@ -431,8 +431,8 @@ jobs:
           test -f "service data/loom.key"
           lite_service status | grep 'not installed'
       - name: Start it through the SDK, write, search, ingest, stop
-        # The supervisor runs python -m server.cli. From the checkout that would
-        # load the source package and look for a dashboard outside the wheel.
+        # Outside the checkout, as a user's start is: the wheel serves with no
+        # source tree beside it.
         working-directory: ${{ runner.temp }}
         env:
           PYTHON: ${{ matrix.python }}

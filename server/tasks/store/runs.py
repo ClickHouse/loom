@@ -750,10 +750,11 @@ async def idle_session_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[R
               AND match(run_id, '^mcp-[0-9a-f]{40}$')
         ),
         -- Calls by run and token; a run that records no subject (no auth) stays
-        -- busy while any call reaches it.
+        -- busy while any call reaches it. A worker's row for what it spent is no call.
         recent AS (
             SELECT org, run_id, subject FROM {masked_events}
             WHERE ts >= now64(3) - INTERVAL {idle:UInt32} SECOND AND run_id IN candidates
+              AND kind != 'worker'
         )
         SELECT org, namespace, run_id FROM loom.agent_runs FINAL
         WHERE run_id IN candidates
@@ -786,7 +787,7 @@ async def busy_lately(
             """
         SELECT
             (SELECT count() FROM {masked_events}
-             WHERE org = {org:String} AND run_id = {rid:String}
+             WHERE org = {org:String} AND run_id = {rid:String} AND kind != 'worker'
                AND ts >= now64(3) - INTERVAL {idle:UInt32} SECOND
                AND ({subject:String} = '' OR subject = {subject:String})) > 0
             OR (SELECT max(version) FROM loom.agent_runs
@@ -841,6 +842,7 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
             """
         SELECT maxOrNull(ts) AS last FROM {masked_events}
         WHERE org = {org:String} AND run_id = {rid:String} AND ts >= {since:DateTime64(3)}
+          AND kind != 'worker'
         """
         ).replace("{masked_events}", MASKED_EVENTS),
         params={"org": org, "rid": run_id, "since": since},

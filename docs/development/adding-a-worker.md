@@ -53,7 +53,7 @@ The supervisor tags every pass:
 - ClickHouse queries carry `log_comment` `worker.<name>` (`set_worker_identity` in `server/workers/status.py`);
 - provider spans carry `loom.operation=worker.<name>`;
 - the pass runs in the background traffic class (`bind_background`);
-- its LLM and embedder spend lands in one ledger row, `worker.<name>.pass`.
+- its LLM and embedder spend lands in one ledger row, `worker.<name>.pass`, less what the pass booked to the work it was for (`server/workers/cost_event.py`).
 
 A loop **outside** the supervisor (a task, a thread, a CLI loop) tags itself, or its queries log as `untagged:<module>.<function>`:
 

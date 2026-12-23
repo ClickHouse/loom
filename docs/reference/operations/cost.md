@@ -121,7 +121,7 @@ Cost rollup over a date window.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session, the undeclared group first, then the most recently started), at most 5,000; empty when the caller can read no namespace in the org. |
+| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session: the undeclared group, then those with a call, latest started first), at most 5,000; empty when the caller can read no namespace in the org. |
 | `total_ops` | `int` | Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under its costliest model; grouped by `idp_group`, each op counts once over the scope. |
 | `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows; grouped by `model` or `idp_group`, each failed op counts once, as in `total_ops`. |
 | `total_unpriced_ops` | `int` | Sum of `unpriced_ops` over the returned rows; grouped by `model` or `idp_group`, each op counts once, as in `total_ops`. |
