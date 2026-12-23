@@ -734,6 +734,7 @@
 2080dabbd397	SELECT source_uri, count() AS n FROM loom.dataset_rows WHERE org = {org:String} AND user_id = {uid:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri
 208cd8ce06ff	SELECT session_id FROM loom.session_summaries FINAL WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {uid:String} AND tombstoned_at IS NULL AND session_id
 2092951e3989	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
+2093e72006ca	SELECT toString(memory_id) AS mid, memory_key, memory_type, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND memory_key IN {keys:Array(St
 20a5910a2601	SELECT org, namespace, max(version) AS v FROM loom.document_removals WHERE state = ? GROUP BY org, namespace ORDER BY org, namespace LIMIT {lim:UInt32}
 20c0aa89a2be	SELECT DISTINCT scope_value AS user_id FROM loom.erasure_requests FINAL WHERE org = {org:String} AND requested_at > now() - INTERVAL ? DAY AND (scope_type != ? OR requested_at > now() - INTERVAL ? DAY
 20d9ca900d43	SELECT org, namespace, agent, user_id, session_id, ? AS actor, memory_key, version, toString(value_json) AS value_json, value, (namespace, agent, user_id, session_id, memory_key, version) AS page_key
@@ -2070,7 +2071,6 @@
 578ffeb64ed2	SELECT ? AS found FROM loom.discussion_turns WHERE org = {org:String} AND namespace = {namespace:String} AND source_uri = {uri:String} AND revision = {revision:UInt64} LIMIT ?
 57b280424304	DELETE FROM loom.link_audit_labels WHERE org = {org:String} AND owner_namespace = {ns:String} AND owner_uri IN {uris:Array(String)} AND owner_revision < transform(owner_uri, {uris:Array(String)}, {rev
 57bbb663b675	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
-57cda589e542	SELECT toString(memory_id) AS mid, memory_key, memory_type, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)
 57dfa7aa784b	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, value, ? AS value_truncated, confidence, version, pinned, char_limit, created_at, updated_at, expires_at, valid_a
 57fc18cfd1a4	SELECT pr_number, any(title) AS title, any(files) AS files, any(author) AS author, any(merge_commit_sha) AS merge_sha, min(merged_at) AS merged_at FROM loom.code_pr_history FINAL WHERE org = {org:Stri
 5805dc626bcc	SELECT countIf(NOT startsWith(path, ?)) AS source_files, countIf(NOT startsWith(path, ?) AND path NOT IN ( SELECT src_path FROM loom.code_test_map FINAL WHERE org = {org:String} AND namespace = {ns:St
@@ -4745,6 +4745,7 @@ c827a33392f0	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String}
 c85102c02b9d	SELECT count() AS n FROM loom.item_link_ends WHERE org = {org:String} AND namespace = {ns:String} AND NOT ((namespace, owner_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY JOIN
 c8672e1c142d	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 c86903fae606	DELETE FROM loom.run_state WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
+c86aff9395aa	SELECT toString(memory_id) AS mid, memory_key, memory_type, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND memory_key IN {keys:Array(St
 c86cd6e10e0f	SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired FROM loom.shared FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}
 c86f7d82b9cd	ALTER TABLE loom.operator_edges DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:Str
 c873c5cd3338	SELECT retention_days, dedup_threshold, hot_quota, conflict_policy FROM loom.namespace_types FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_type = {mt:String} LIMIT ?
@@ -4973,7 +4974,6 @@ d2aba3420a15	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 d2ae14012ae5	SELECT count() AS cnt, sum(numeric_value) AS s, avg(numeric_value) AS a, min(occurred_at) AS first_at, max(occurred_at) AS last_at FROM loom.derived_facts WHERE org = {org:String} AND namespace = {ns:
 d2afa93d93cc	DELETE FROM loom.document_parses WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:S
 d2baed45cb38	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
-d2bcc87353ae	SELECT toString(memory_id) AS mid, memory_key, memory_type, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)
 d2c25b45221c	SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version FROM loom.memory_embeddings FINAL WHERE org = {
 d2c964f328e6	SELECT path FROM loom.code_files FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND arrayExists(s -> endsWith(path, s), {suffixes:Array(String)}) ORDER BY path LI
 d2f950855946	SELECT source_uri, count() AS n FROM loom.document_facets WHERE org = {org:String} AND (lowerUTF8(user_id) IN {spellings:Array(String)} OR (value_type = ? AND value IN {person_addresses:Array(String)}
