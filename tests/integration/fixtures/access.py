@@ -363,11 +363,11 @@ def assert_invisible(
     """Fails when a read of any of `principals` names the probe's word, title, either of
     its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
     any value but an echo of one the call sent, or answers or counts other than the same
-    read of the control org (the model input's gap under half the word's length). The
-    source id alone is no leak: the source list shows every reader its address prefix.
-    Without `by_address` the reads of the copy's own address are left out: a copy shared
-    org-wide or by link is served there to every reader its list admits, and hidden only
-    from search and listing."""
+    read of the control org (the model input may differ by less than half the word's
+    length). The source id alone is no leak: the source list shows every reader its
+    address prefix. Without `by_address` the reads of the copy's own address are left
+    out: a copy shared org-wide or by link is served there to every reader its list
+    admits, and hidden only from search and listing."""
     from server.knowledge.domain.sources import mirror_uri_suffix
 
     mark = mirror_uri_suffix(probe.copy_uri.rsplit("#", 1)[1])
