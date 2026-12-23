@@ -51,8 +51,8 @@ class CitationRef(BaseModel):
         default="",
         max_length=NAMESPACE_MAX_LEN,
         description=(
-            "The namespace that holds the document: a knowledge hit's `namespace`; empty "
-            "means the request's; `@me` is the caller's personal namespace."
+            "The namespace that holds the document: a knowledge hit's `namespace`; leave it "
+            "out for the request's; `@me` is the caller's personal namespace."
         ),
     )
     # A document's address has no bound of its own where it is written or fetched: the

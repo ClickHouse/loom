@@ -9,17 +9,28 @@ second statement reads the state and cause of each kind version (`version_states
 namespace without kinds reads no `tags`; a caller that reads no state, or the states it
 needs beside the ladder, turns it off. The value of a version is read only where two
 hashes differ (`past_time.version_rows`). Under the Postgres authority `pg_head_versions`
-reads the heads the history must hold for the read to be caught up. The worklist narrows the
-upstream keys it evaluates to those whose rows changed after the first edge into them
-(`changed_upstreams`), and in a namespace that holds kind rows (`holds_state_rows`) also to
-those whose refuted or set-aside state began after it or before an edge into them was
-declared, or ended after it, but for a decision restored since it was set aside: it holds
-no `set-aside:` tag to find it by. `keys_of_ids` finds the key a row named by id is stored
-at: where a moved row went.
+reads the heads the history must hold for the read to be caught up, and the identities
+whose head the label scope hides. The worklist narrows the upstream keys it evaluates to
+those whose rows changed after the first edge into them (`changed_upstreams`), and in a
+namespace that holds kind rows (`holds_state_rows`) also to those whose refuted or
+set-aside state began after it or before an edge into them was declared, or ended after
+it, but for a decision restored since it was set aside: it holds no `set-aside:` tag to
+find it by. `keys_of_ids` finds the key a row named by id is stored at: where a moved row
+went.
 
 `decision_changes_since` and `decision_lapses_since` read a namespace's decision keys
 whose rows or records took a version, or whose live rows lapsed, since a cursor: a check
 costs the namespace's change rate, whatever number of its keys a caller watches.
+
+The namespace condition comes from `label_scope`. The statements read the namespace by its
+names alone: the ladder judges each version it reads by its label columns
+(`ladder_versions`), and the states, the change reads and the reads that name identities
+or keys only name what the ladder then judges. The rule reads a key's versions as a run
+in time, so a version the request may not read is not dropped from the run, which would
+give its time to the version below it: the identity's list ends above it and reads as cut
+there, and the rule answers unknown where it would need the versions below. Under the
+Postgres authority the heads read beside the ladder are judged the same way, so an identity
+whose head is hidden reads as cut even before the history holds that head.
 """
 
 from __future__ import annotations
@@ -30,10 +41,11 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.background import gather_or_cancel
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import code_change
@@ -60,7 +72,7 @@ from server.memory.domain.upstream import (
     merge_change_reads,
 )
 from server.memory.store import pg_memory
-from server.memory.store.past_time import LADDER_VERSIONS, KeyId
+from server.memory.store.past_time import LADDER_VERSIONS, KeyId, scope_filled
 from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
@@ -71,15 +83,18 @@ _MICROSECOND = timedelta(microseconds=1)
 _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
               SELECT agent, user_id, session_id, memory_key
               FROM loom.memory_versions
-              WHERE org = {org:String} AND namespace = {ns:String}
+              WHERE org = {org:String} AND /*key*/
                 AND memory_key IN {keys:Array(String)}/*scope*/
           )/*scope*/"""
 
-# `past_time._LADDER_SQL` with the columns the rule reads. The move marker is cut out of
-# the trace here, so no trace leaves the server; a `memory.amend` correction is flagged.
+# `past_time._LADDER_SQL` with the columns the rule reads and, while the condition reads
+# them (`/*label_columns*/`), the label columns `ladder_versions` judges each version by.
+# The move marker is cut out of the trace here, so no trace leaves the server; a
+# `memory.amend` correction is flagged.
 _LADDER_VERSIONS_SQL = (
     """
-        SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
+        SELECT namespace, agent, user_id, session_id, memory_key,
+               toString(memory_id) AS memory_id/*label_columns*/,
                version, toString(status) AS status,
                toStringCutToZero(content_sha256) AS sha256, actor, memory_type,
                tombstoned_at, invalid_at, expires_at, valid_to, on_expire, superseded_by,
@@ -92,7 +107,7 @@ _LADDER_VERSIONS_SQL = (
                             position(source_trace, {marker:String}) + length({marker:String})),
                   '') AS moved
         FROM loom.memory_versions FINAL
-        PREWHERE org = {org:String} AND namespace = {ns:String}
+        PREWHERE org = {org:String} AND /*key*/
           AND """
     + _HOLDERS
     + """
@@ -105,13 +120,14 @@ _LADDER_VERSIONS_SQL = (
 # The state and cause of each requirement, hypothesis, experiment and decision version of
 # the identities holding a key, newest first as the ladder reads them: kind versions only,
 # so an identity's `per` newest hold every kind version among the `per` the ladder lists.
-# What `Version.state` and `Version.state_cause` hold.
+# What `Version.state` and `Version.state_cause` hold, set only on the versions the
+# ladder lists and judged.
 _VERSION_STATES_SQL = (
     f"""
         SELECT toString(memory_id) AS memory_id, version,
                {state_sql()} AS kind_state, {cause_sql()} AS state_cause
         FROM loom.memory_versions FINAL
-        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        PREWHERE org = {{org:String}} AND /*key*/
           AND memory_type IN {{kinds:Array(String)}}
           AND """
     + _HOLDERS
@@ -146,6 +162,7 @@ def _version(r: dict[str, Any]) -> Version:
         verified_by=str(r["verified_by"] or ""),
         verified_at=as_aware_utc(r["verified_at"]),
         verified_sha256=str(r["verified_sha256"] or ""),
+        confirmed_at=as_aware_utc(r["confirmed_at"]),
         redacted_at=as_aware_utc(r["redacted_at"]),
         redaction_reason=str(r["redaction_reason"] or ""),
         moved_from=moved_from(MOVE_MARK + r["moved"]) if r["moved"] else None,
@@ -161,6 +178,7 @@ async def ladder_versions(
     keys: Sequence[str],
     *,
     scope: ReadFilters,
+    label: LabelScope | None = None,
     states: bool = True,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, list[Version]], set[KeyId]]:
@@ -168,21 +186,31 @@ async def ladder_versions(
     `LADDER_VERSIONS`, with no value, each kind version with its state unless `states` is
     False; and the identities whose list of a key was cut, so a version older than its
     oldest listed one may be held. A key the history holds no version of maps to an empty
-    list."""
+    list.
+
+    Each version is judged by its label columns under `label`, the request's label scope
+    of the namespace unless a write passes the plain filter of the one it rewrites
+    (`label_scope.every_row`). An identity's list ends above the newest version `label`
+    leaves out, and the identity reads as cut there: a hidden head leaves it no version,
+    and a hidden version below a readable one never lets the version below it stand for
+    its time. A scope with nothing to leave out selects and judges no label column."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return out, set()
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": sorted(set(keys)),
         "per": LADDER_VERSIONS + 1,
         "amend": AMEND_TRACE,
         "marker": MOVE_MARK,
         "aside": SET_ASIDE_TRACE,
     }
+    if label is None:
+        label = await label_scope.scope(org, [namespace])
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = label_scope.fill(sql, label, params)
+    judged = label.reads_labels
     listed: dict[KeyId, int] = {}
     cut: set[KeyId] = set()
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
@@ -191,7 +219,11 @@ async def ladder_versions(
     stated: set[str] = set()
     for r in await query_all_sliced(ch, sql, params, "keys"):
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
-        if listed.get(key_id, 0) >= LADDER_VERSIONS:
+        if key_id in cut:
+            continue
+        if listed.get(key_id, 0) >= LADDER_VERSIONS or (
+            judged and not label_scope.admits(r, label)
+        ):
             cut.add(key_id)
             continue
         listed[key_id] = listed.get(key_id, 0) + 1
@@ -221,17 +253,18 @@ async def version_states(
 ) -> dict[tuple[str, int], VersionState]:
     """The kind state (`record_kinds.state_value`) and cause (`cause_value`) of each
     version of `keys` inside `scope` that holds a state, by (memory_id, version), every
-    identity's newest `LADDER_VERSIONS` kind versions read."""
+    identity's newest `LADDER_VERSIONS` kind versions read. The namespace is read by its
+    names alone: a caller sets a state only on a version its ladder lists, which
+    `ladder_versions` judged by its label columns."""
     if not keys:
         return {}
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": sorted(set(keys)),
         "kinds": sorted(KIND_TYPES),
         "per": LADDER_VERSIONS,
     }
-    sql = _VERSION_STATES_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = await scope_filled(_VERSION_STATES_SQL, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return {
         (str(r["memory_id"]), int(r["version"])): VersionState(
@@ -244,19 +277,30 @@ async def version_states(
 
 async def pg_head_versions(
     org: str, namespace: str, keys: Sequence[str], *, scope: ReadFilters
-) -> dict[KeyId, tuple[str, int]]:
+) -> tuple[dict[KeyId, tuple[str, int]], set[KeyId]]:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
-    inside `scope`, by identity and key; empty under ClickHouse."""
+    inside `scope` that the request's label scope admits, by identity and key, and the
+    identities whose head it hides; both empty under ClickHouse. A caller reads a hidden
+    head's identity as cut with no version, as `ladder_versions` reads one, whatever
+    version of it the history holds yet: one the history has not received would otherwise
+    leave its older version standing for the key."""
     if not pg.enabled():
-        return {}
-    rows = await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope)
-    return {
-        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"])): (
-            str(r["memory_id"]),
-            int(r["version"]),
+        return {}, set()
+    label = await label_scope.scope(org, [namespace])
+    heads: dict[KeyId, tuple[str, int]] = {}
+    hidden: set[KeyId] = set()
+    for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):
+        key_id: KeyId = (
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
         )
-        for r in rows
-    }
+        if label_scope.admits(r, label):
+            heads[key_id] = (str(r["memory_id"]), int(r["version"]))
+        else:
+            hidden.add(key_id)
+    return heads, hidden
 
 
 # Whether the namespace holds a requirement, hypothesis or experiment row, or a decision row
@@ -265,12 +309,12 @@ async def pg_head_versions(
 # reads no granule. Any version counts, which can only add a state leg that finds nothing.
 _HOLDS_STATE_ROWS_SQL = """
         SELECT 1 AS held FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*key*/
           AND memory_type IN {ndk:Array(String)}/*scope*/
         LIMIT 1
         UNION ALL
         SELECT 1 AS held FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*key*/
           AND memory_type = 'decision' AND hasAny(tags, {aside:Array(String)})/*scope*/
         LIMIT 1
         """
@@ -281,12 +325,12 @@ _HOLDS_STATE_ROWS_SQL = """
 # still found, and one restored since is not.
 _STATE_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                   SELECT agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {org:String} AND namespace = {ns:String}
+                  WHERE org = {org:String} AND /*key*/
                     AND memory_key IN {keys:Array(String)}
                     AND memory_type IN {ndk:Array(String)}/*scope*/
                   UNION ALL
                   SELECT agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {org:String} AND namespace = {ns:String}
+                  WHERE org = {org:String} AND /*key*/
                     AND memory_key IN {keys:Array(String)}
                     AND memory_type = 'decision' AND hasAny(tags, {aside:Array(String)})/*scope*/
               )/*scope*/"""
@@ -316,7 +360,7 @@ _CLAIM_CHANGES_SQL = (
                              isNull(tombstoned_at), ifNull(expires_at, toDateTime(0)),
                              ifNull(valid_to, toDateTime(0)), on_expire) AS state
                 FROM loom.memory_versions FINAL
-                PREWHERE org = {org:String} AND namespace = {ns:String}
+                PREWHERE org = {org:String} AND /*key*/
                   AND """
     + _HOLDERS
     + """
@@ -364,7 +408,7 @@ _STATE_CHANGES_SQL = (
     + state_sql()
     + """ AS kind_state
                     FROM loom.memory_versions FINAL
-                    PREWHERE org = {org:String} AND namespace = {ns:String}
+                    PREWHERE org = {org:String} AND /*key*/
                       AND memory_type IN {kinds:Array(String)}
                       AND """
     + _STATE_HOLDERS
@@ -388,18 +432,20 @@ _NEWEST_FIRST = """
         """
 
 
-def _changed_sql(states: bool) -> str:
-    """The claim changes alone, or with the state changes beside them, newest first."""
-    if not states:
-        return _CLAIM_CHANGES_SQL + _NEWEST_FIRST
-    return (
-        "SELECT memory_key, max(newest) AS newest FROM ("
-        + _CLAIM_CHANGES_SQL
-        + " UNION ALL "
-        + _STATE_CHANGES_SQL
-        + ") GROUP BY memory_key"
-        + _NEWEST_FIRST
-    )
+def _changed_sql(states: bool, label: LabelScope, params: dict[str, Any]) -> str:
+    """The claim changes alone, or with the state changes beside them, newest first,
+    under `label`."""
+    sql = _CLAIM_CHANGES_SQL + _NEWEST_FIRST
+    if states:
+        sql = (
+            "SELECT memory_key, max(newest) AS newest FROM ("
+            + _CLAIM_CHANGES_SQL
+            + " UNION ALL "
+            + _STATE_CHANGES_SQL
+            + ") GROUP BY memory_key"
+            + _NEWEST_FIRST
+        )
+    return label_scope.fill(sql, label, params)
 
 
 async def holds_state_rows(
@@ -410,11 +456,10 @@ async def holds_state_rows(
     `changed_upstreams` needs no state leg."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "ndk": sorted(NON_DECISION_KINDS),
         "aside": list(SET_ASIDE_TAGS),
     }
-    sql = _HOLDS_STATE_ROWS_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = await scope_filled(_HOLDS_STATE_ROWS_SQL, scope, params, org=org, namespace=namespace)
     return bool(await (ch or _default_client()).query_all(sql, params))
 
 
@@ -437,12 +482,7 @@ async def changed_upstreams(
     dependent stood behind is listed, unless `limit` cuts it, or it is a decision restored
     since it was set aside: it holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so
     the `reinstated` notes of rows resting on it show on reads only."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "per": LADDER_VERSIONS + 1,
-        "limit": int(limit),
-    }
+    params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1, "limit": int(limit)}
     columns: tuple[str, ...] = ("keys", "sinces")
     rows_in: list[tuple[Any, ...]] = sorted(since.items())
     if states:
@@ -459,7 +499,8 @@ async def changed_upstreams(
         ]
     if not rows_in:
         return []
-    sql = _changed_sql(states).replace(_SCOPE, scope_and(scope, params))
+    label = await label_scope.scope(org, [namespace])
+    sql = _changed_sql(states, label, params).replace(_SCOPE, scope_and(scope, params))
     found: list[tuple[str, datetime]] = []
     for part in chunks_multi(rows_in, widths=lambda r: tuple(map(rendered_width, r))):
         arrays = (list(col) for col in zip(*part, strict=True))
@@ -475,7 +516,7 @@ async def changed_upstreams(
 _ID_KEYS_SQL = """
         SELECT DISTINCT toString(memory_id) AS id, memory_key
         FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*key*/
           AND memory_id IN {ids:Array(UUID)}/*scope*/
         """
 
@@ -493,8 +534,8 @@ async def keys_of_ids(
     wanted = sorted({str(UUID(i)) for i in ids})
     if not wanted:
         return {}
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": wanted}
-    sql = _ID_KEYS_SQL.replace(_SCOPE, scope_and(scope, params))
+    params: dict[str, Any] = {"org": org, "ids": wanted}
+    sql = await scope_filled(_ID_KEYS_SQL, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): str(r["memory_key"]) for r in rows}
 
@@ -509,7 +550,7 @@ async def keys_of_ids(
 _DECISION_ROW_CHANGES_SQL = """
         SELECT memory_key, max(version) AS newest
         FROM loom.memory_versions
-        PREWHERE org = {org:String} AND namespace = {ns:String}
+        PREWHERE org = {org:String} AND /*key*/
           AND version >= {since:UInt64} AND version < {until:UInt64}
         WHERE startsWith(memory_key, {prefix:String})
         GROUP BY memory_key
@@ -523,7 +564,7 @@ _DECISION_ROW_CHANGES_SQL = """
 _DECISION_RECORD_CHANGES_SQL = """
         SELECT memory_key, max(version) AS newest
         FROM loom.memory_record_versions
-        PREWHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+        PREWHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
           AND version >= {since:UInt64} AND version < {until:UInt64}
         GROUP BY memory_key
         HAVING (newest, memory_key) > ({since:UInt64}, {after:String})
@@ -553,7 +594,7 @@ _DECISION_LAPSES_SQL = f"""
         FROM (
             SELECT memory_key, arrayJoin([{_LAPSING_EXPIRY}, valid_to, invalid_at]) AS t
             FROM loom.memory
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+            PREWHERE org = {{org:String}} AND /*key*/
               AND memory_type = {{schema:String}}
               AND ((expires_at >= {{at:DateTime}} AND expires_at < {{until:DateTime}})
                    OR (valid_to >= {{at:DateTime}} AND valid_to < {{until:DateTime}})
@@ -574,7 +615,7 @@ _DECISION_LAPSE_AHEAD_SQL = f"""
                minIf(valid_to, valid_to >= {{until:DateTime}}) AS v,
                minIf(invalid_at, invalid_at >= {{until:DateTime}}) AS i
         FROM loom.memory
-        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        PREWHERE org = {{org:String}} AND /*key*/
           AND memory_type = {{schema:String}}
         WHERE {_LIVE_ROW}
         """
@@ -599,15 +640,17 @@ async def decision_changes_since(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "since": cursor.version,
         "after": cursor.key,
         "until": until,
         "limit": limit,
     }
+    label = await label_scope.scope(org, [namespace])
+    rows_sql = label_scope.fill(_DECISION_ROW_CHANGES_SQL, label, params)
+    records_sql = label_scope.fill(_DECISION_RECORD_CHANGES_SQL, label, params)
     reads = await gather_or_cancel(
-        ch.query_all(_DECISION_ROW_CHANGES_SQL, params | {"prefix": f"{SCHEMA_NAME}:"}),
-        ch.query_all(_DECISION_RECORD_CHANGES_SQL, params | {"schema": SCHEMA_NAME}),
+        ch.query_all(rows_sql, params | {"prefix": f"{SCHEMA_NAME}:"}),
+        ch.query_all(records_sql, params | {"schema": SCHEMA_NAME}),
     )
     return merge_change_reads(
         [
@@ -637,16 +680,18 @@ async def decision_lapses_since(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "schema": SCHEMA_NAME,
         "at": to_naive_utc_second(cursor.at),
         "after": cursor.key,
         "until": to_naive_utc_second(until),
         "limit": limit,
     }
+    label = await label_scope.scope(org, [namespace])
+    lapses_sql = label_scope.fill(_DECISION_LAPSES_SQL, label, params)
+    ahead_sql = label_scope.fill(_DECISION_LAPSE_AHEAD_SQL, label, params)
     rows, ahead = await gather_or_cancel(
-        ch.query_all(_DECISION_LAPSES_SQL, params),
-        ch.query_all(_DECISION_LAPSE_AHEAD_SQL, params),
+        ch.query_all(lapses_sql, params),
+        ch.query_all(ahead_sql, params),
     )
     keys = [(str(r["memory_key"]), r["first"]) for r in rows]
     if len(rows) >= limit:

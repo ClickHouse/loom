@@ -46,10 +46,10 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    prints JSON `checks` in this order, each where it applies: `server`,
    `server version`, `session search`, `token`, `source`, `auth`,
    `namespace`, `out-of-date checks`, `capture review`, `flush`,
-   `instructions`, `hooks`, `pointers`, `prompt recall`,
-   `memory-free subagents`, `repository rules`, `native memory`,
-   `decisions block offers` (`ok` is false when `server`, `token`, `auth` or
-   `namespace` fails).
+   `instructions`, `hooks`, `pointers`, `recall`, `prompt recall`,
+   `error recall`, `memory-free subagents`, `repository rules`,
+   `native memory`, `decisions block offers` (`ok` is false when `server`,
+   `token`, `auth` or `namespace` fails).
    `source` names where the token was found (in Codex, only the lookup).
    It checks the MCP entry's server in Claude Code, the hooks' in Codex
    (reference.md, `server`).
@@ -68,8 +68,8 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
 
 One cause — the first failing step — and one next action from
 [reference.md](reference.md). Do not guess at causes no check reported. If
-everything passes, ask what the user expected to find: the memory may never
-have been written. Or `memory.get` shows it reads `stage=undecided`: an idea
+everything passes, ask what the user expected to find: it may never have
+been written. Or `memory.get` shows it reads `stage=undecided`: an idea
 nobody decided, left out of session start. The user decides it by saying so
 in a session, which the capture adopts, or by pinning it. With memories
 waiting (`capture review`), it may wait for the user's keep: say "review

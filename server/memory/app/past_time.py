@@ -9,11 +9,14 @@ a `high` key past its expiry) with the window's test of each version (`aged_out`
 the erasure fence (an erasure still running, or just finished), the refusal probe (a
 text its writer deleted) and the label check (a key that is `high` in any version is
 `high` in every one). `memory.history` applies the same checks to the versions it
-lists (`history_guard`). `read_scope` answers one page of a namespace's keys the same
-way: one statement names the page's keys in key order, and the keys are then read as
-`read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
-is refused before it is read. A key those checks drop takes no place on a page: the
-page is the one a scope that never held the key answers with.
+lists (`history_guard`). The versions are read with their label columns, those the
+request may not read too, and the request's label scope judges the version that
+decides: one it leaves out hides the key, and no version below it answers instead.
+`read_scope` answers one page of a namespace's keys the same way: one statement names
+the page's keys in key order, and the keys are then read as `read_keys` reads them,
+under the caller-shaped row limit, so a scope too large to read is refused before it is
+read. A key those checks drop takes no place on a page: the page is the one a scope
+that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
@@ -48,7 +51,7 @@ from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Literal
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -56,6 +59,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.naming import named
 from server.core.past_time import (
     KIND_LEVELS,
@@ -332,13 +336,18 @@ def judge(
     *,
     window: Window | None,
     fence: Fence,
+    label: LabelScope,
     stated_dates_only: bool,
     now: datetime,
     rule: ReadRule = KEY_RULE,
 ) -> KeyAnswer:
     """What one key answers: the head check, the fence and the label check, then the
     rule over the versions read. A read by key and a list both ask it, each with the
-    `rule` of its own read."""
+    `rule` of its own read. `rows` hold the versions the request may not read too, and
+    `label`, the request's label scope of the namespace, judges the version that
+    decides, one withheld for its unstated start too: one it leaves out answers as a key
+    that never existed. A delete decides as the delete it is, which serves no version,
+    so a hidden version never gives its place to the version below it."""
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         # As a key that never existed answers: nothing held, or still pending.
@@ -390,6 +399,9 @@ def judge(
     )
     gaps = {"cut"} if decision.cut else set()
     row = decision.row
+    decider = row if row is not None else decision.withheld
+    if decider is not None and not label_scope.admits(decider, label):
+        return absent()
     if row is None:
         return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps))
     return KeyAnswer(
@@ -1059,6 +1071,7 @@ async def _guarded[K](
     text: it reads the versions the answers serve, whole, before the probe inspects
     them."""
     window = _window(content.registration, now)
+    label = await label_scope.scope(org, [namespace])
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
         out: dict[K, KeyAnswer] = {}
@@ -1078,6 +1091,7 @@ async def _guarded[K](
                 asked,
                 window=window,
                 fence=fence,
+                label=label,
                 stated_dates_only=stated_dates_only,
                 now=now,
                 rule=rule,
@@ -1394,6 +1408,7 @@ async def _judged(
         )
     else:
         # Every key is dropped by its head: no ledger and no refusal is read.
+        label = await label_scope.scope(org, [namespace])
         answers = {
             key: judge(
                 key,
@@ -1403,6 +1418,7 @@ async def _judged(
                 page.instants,
                 window=window,
                 fence=Fence(),
+                label=label,
                 stated_dates_only=page.stated_dates_only,
                 now=page.now,
                 rule=page.rule,
@@ -1453,6 +1469,7 @@ async def heads_behind(
     if not heads:
         return ()
     fence = await _fence(query.org, query.namespace, started_s)
+    label = await label_scope.scope(query.org, [query.namespace])
     now = utc_now()
     answers = (
         judge(
@@ -1463,6 +1480,7 @@ async def heads_behind(
             instants,
             window=window,
             fence=fence,
+            label=label,
             stated_dates_only=False,
             now=now,
         )
@@ -1751,6 +1769,7 @@ async def read_ranked(
 
     candidates: list[tuple[KeyId, MemoryRow]] = []
     counted: list[KeyId] = []
+    label = await label_scope.scope(org, [namespace])
     for key in matched:
         answer = judge(
             key,
@@ -1760,6 +1779,7 @@ async def read_ranked(
             instants,
             window=window,
             fence=Fence(),
+            label=label,
             stated_dates_only=stated_dates_only,
             now=now,
             rule=rule,

@@ -173,16 +173,16 @@ head serves its stored text. A history row's `value` is the stored text, so for 
 object under ClickHouse `content_sha256` is not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
-`memory.reject` was called with, or the one stored for a rejected proposal, which is
-the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
-none, or `owner policy:` and the policy for a proposal the namespace's
-`proposal_policy` rejected. Whoever can read the key's history can read it. It is null
-on a version that is not rejected, on one `memory.reject` rejected with no reason, on
-one `memory.update_by_id` wrote with a `value`, changed or not, and on one
-`loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason can
-quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
-the stored reason of each version it scrubs, and the history returns a reason only where
-it returns the version's text: a redacted or anonymized version and one with
+`memory.reject` was called with (at most 512 characters), or the one stored for a
+rejected proposal, which is the reason `memory.proposal_decide` was given,
+`proposal rejected` when it was given none, or `owner policy:` and the policy for a
+proposal the namespace's `proposal_policy` rejected. Whoever can read the key's history
+can read it. It is null on a version that is not rejected, on one `memory.reject` rejected
+with no reason, on one `memory.update_by_id` wrote with a `value`, changed or not, and on
+one `loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason
+can quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact)
+clears the stored reason of each version it scrubs, and the history returns a reason only
+where it returns the version's text: a redacted or anonymized version and one with
 `withheld: "refused"` carry null.
 
 ```python
@@ -228,7 +228,9 @@ by its version, and the drawer shows who wrote each, when, its source and the pe
 stood for, then the difference of the two texts, or why a side has none.
 
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
-reverse an automatic tombstone within 14 days when no permanent refusal exists. The row
+reverse an automatic tombstone, or the tombstone of a version withdrawn by
+`memory.delete_version` with `withdraw_version`, within 14 days when no permanent refusal
+exists. The row
 comes back with the status it had before the delete, read from the version below a
 tombstone that recorded `tombstoned` (`memory.dedup_resolve`, a blacklist sweep, a
 `conflicts.resolve` `contract`). A duplicate whose canonical is no longer served, and a
@@ -441,8 +443,8 @@ published carries the trace `correction:<correction_id>:<item>`, the reviewer as
 grade `cited` with the references to the cited revisions. A `memory.update` that keeps
 the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
 holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
-starts with `memory.delete_version:`, `copy_rule:`, `correction:` or `memory.set_aside:`:
-a caller's write that carries one is refused with 422.
+starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
+`correction:` or `memory.set_aside:`: a caller's write that carries one is refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
@@ -532,11 +534,11 @@ verification went stale, under its `stale_verification` kind, the most read key 
 with who verified each and when
 ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
-- An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
+- An edit makes an attestation `stale` until someone re-verifies, except that a person's
+  own edit of a text a person verified verifies the new text under the editor's name.
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
-  actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
-  names it ([memories made stale by an event](../../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+  actor on an unchanged row too.
 - A row whose `expires_at` has passed answers `found=false`, as `memory.get` reads its
   key: it takes no attestation and no revoke.
 - Without sign-in, a call with no `actor` attests as `human:you` only when it is the
@@ -549,6 +551,35 @@ with who verified each and when
   ([the one user](../../architecture/security.md#the-one-user)).
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
+
+### Still true
+
+An attestation also says that the memory is still true, so it clears the marks that call
+the memory out of date and were made up to that moment. No read shows them any more,
+ranks the memory down or leaves it out for them:
+
+- its [linked code](../../concepts/memory.md#memories-linked-to-code) changed, was not found
+  again or is gone;
+- [a PR or issue](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) it calls
+  unfinished merged or closed;
+- [a memory it rests on](../../concepts/memory.md#when-what-a-fact-rests-on-changes)
+  changed.
+
+A later change marks the memory again, and a code mark then names the later commit. A new
+text ends the confirmation with the text it was of. A revoke brings back the marks that
+still stand, and so does a review that leaves nobody standing behind a decision.
+`marks_cleared` in the answer says whether the memory's code showed a mark before the call.
+`memory.get` keeps the state the last check left each link in under `code`, with
+`confirmed: true` on a link whose mark is cleared; every other read counts that link as
+`fresh`.
+
+A person's attestation is renewed only by a person's own call: one with their own token
+over HTTP, which the dashboard, the CLI and the SDKs make. When an agent or a service
+account passes on that a memory is still true, and a person's attestation binds its text,
+the call clears the marks, leaves `verified_by` and `verified_at` as they were, and answers
+`attestation_kept: true`; the audit row carries the same field. Without sign-in every call
+counts as the owner's own, but an agent's on a single-user server. A decision keeps a
+person's own confirmation in the same way and also answers `attestation_kept`.
 
 ### A decision's review records
 
@@ -569,32 +600,38 @@ decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `memory.chai
 
 How the existing ops map onto records, for every decision:
 
-| Call                                                  | Record                                                  | Repeated                                   |
-| ----------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------ |
-| `memory.verify` by a person                           | `confirm`                                               | No record; `verified_at` moves to now      |
-| `memory.verify` by a service account                  | `process_checked`                                       | No record                                  |
-| `memory.verify revoke=true`                           | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false` |
-| `stewardship.review result=confirmed`                 | `confirm`                                               | No record; `verified_at` moves             |
-| `stewardship.review result=correction_requested`      | `cleared`                                               | Nothing stands: no record                  |
-| `stewardship.review result=needs_evidence`            | `cleared` and `needs_evidence`                          | One record per change of state             |
-| `decision.review action=confirm` by a person          | `confirm`                                               | No record, `changed=false`                 |
-| `decision.review action=confirm` by a service account | `process_checked`                                       | No record, `changed=false`                 |
-| `decision.review action=correct`                      | `correct`, after the reviewer's version                 | 409: the content moved                     |
-| `decision.review action=reject`                       | `reject`, then the status `rejected`                    | No record, `changed=false`                 |
-| `decision.review action=withdraw`                     | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                 |
-| `decision.review action=withdraw` on a rejected row   | `withdraw` of the mark, then the status `active`        | No record, `changed=false`                 |
+| Call                                                            | Record                                                  | Repeated                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `memory.verify` by a person                                     | `confirm`                                               | No record; `verified_at` moves to now                                         |
+| `memory.verify` by an agent with a person's token               | `confirm`, kept as an agent's                           | No record; `verified_at` moves only while no person's own confirmation stands |
+| `memory.verify` by a service account                            | `process_checked`                                       | No record                                                                     |
+| `memory.verify revoke=true`                                     | `cleared`, when something stands at the current content | Nothing stands: no record, `changed=false`                                    |
+| `stewardship.review result=confirmed`                           | `confirm`                                               | No record; `verified_at` moves                                                |
+| `stewardship.review result=correction_requested`                | `cleared`                                               | Nothing stands: no record                                                     |
+| `stewardship.review result=needs_evidence`                      | `cleared` and `needs_evidence`                          | One record per change of state                                                |
+| `decision.review action=confirm` by a person                    | `confirm`                                               | No record, `changed=false`                                                    |
+| `decision.review action=confirm` by a service account           | `process_checked`                                       | No record, `changed=false`                                                    |
+| A person's own confirm after one an agent made with their token | `confirm`, `changed=true`                               | As the rows for a person                                                      |
+| `decision.review action=correct`                                | `correct`, after the reviewer's version                 | 409: the content moved                                                        |
+| `decision.review action=reject`                                 | `reject`, then the status `rejected`                    | No record, `changed=false`                                                    |
+| `decision.review action=withdraw`                               | `withdraw` of the caller's standing confirmation        | No record, `changed=false`                                                    |
+| `decision.review action=withdraw` on a rejected row             | `withdraw` of the mark, then the status `active`        | No record, `changed=false`                                                    |
 
-`verified_by` names the earliest person still standing behind the current content who
-is not the decision's writer; else the writer, when they confirmed it; else the earliest
-service account check. `verified_at` is the newest standing record of that kind. A second
-person's confirmation leaves `verified_by` on the first and moves `verified_at`; a
-withdraw moves `verified_by` to the next person who stands. The writer comes last
-because every reader of `verified_by` (`reviewed_only`, a copy rule's `verified`
-condition) asks whether another person stands behind the row. A correction writes the
-reviewer's version under their name, so they are its writer and its `verified_by` alike:
-`reviewed_only` serves such a decision, when the extractor mined it from a document,
-while its `correct` record's result is the current content. A decision a person recorded
-passes only once another person confirms it
+A person's withdraw undoes their own confirmation and the ones agents made for them of the
+same content.
+
+`verified_by` names the earliest person still standing behind the current content who is
+not the decision's writer; else the writer, when they confirmed it; else the earliest
+service account check. `verified_at` is the newest standing record of that kind.
+Confirmations people made themselves come before those agents made for them, which decide
+the two fields only while no person's own stands. A second person's confirmation leaves
+`verified_by` on the first and moves `verified_at`; a withdraw moves `verified_by` to the
+next person who stands. The writer comes last because every reader of `verified_by`
+(`reviewed_only`, a copy rule's `verified` condition) asks whether another person stands
+behind the row. A correction writes the reviewer's version under their name, so they are
+its writer and its `verified_by` alike: `reviewed_only` serves such a decision, when the
+extractor mined it from a document, while its `correct` record's result is the current
+content. A decision a person recorded passes only once another person confirms it
 ([reviewed rows only](./search-and-ask.md#reviewed-rows-only)). Actors are compared and
 stored case-folded.
 

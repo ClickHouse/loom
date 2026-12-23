@@ -11,6 +11,8 @@ import pytest
 from server.memory.domain.sensitive_retention import sensitive_retention
 
 NOW = datetime(2026, 9, 12, 12, 0, 0, tzinfo=UTC)
+# Naive UTC, as the store reads an expiry back.
+_LATER = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=400)
 
 
 def _s(days: int = 30, on: str = "anonymize") -> Any:
@@ -131,3 +133,65 @@ async def test_memory_set_stamps_the_window_on_a_contact_detail(monkeypatch) -> 
     assert row["expires_at"] is not None and row["on_expire"] == "anonymize"
     delta = row["expires_at"] - datetime.now(UTC).replace(tzinfo=row["expires_at"].tzinfo)
     assert timedelta(days=29, hours=23) < delta <= timedelta(days=30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", [None, _LATER], ids=["no-end", "later-end"])
+@pytest.mark.parametrize(
+    ("own_call", "sent", "windowed"),
+    [
+        (False, {}, False),
+        (False, {"sensitivity": "medium"}, False),  # the level the row has
+        (False, {"sensitivity": "high"}, True),
+        (False, {"ttl_seconds": 500 * 86400}, True),
+        (True, {"sensitivity": "medium"}, True),
+    ],
+    ids=["agent", "same-level", "new-level", "new-end", "own-call"],
+)
+async def test_an_agents_restatement_starts_no_window_on_a_memory_a_person_pinned(
+    monkeypatch: pytest.MonkeyPatch,
+    end: datetime | None,
+    own_call: bool,
+    sent: dict[str, Any],
+    windowed: bool,
+) -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write as write_mod
+    from server.memory.store import protection_gate
+    from server.settings import settings
+    from tests.unit.memory_store import MemoryStore, wire_memory_store
+
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+
+    async def write(*, own: bool, **fields: Any) -> dict[str, Any]:
+        monkeypatch.setattr(protection_gate, "_own_call", lambda: own)
+        await write_mod.handle_memory_set(
+            MemorySetInput(
+                org="test",
+                namespace="personal",
+                agent="cursor",
+                memory_key="on_call",
+                value="Jane leads the on-call rota",
+                classify=False,
+                **fields,
+            )
+        )
+        head = store.head(memory_key="on_call")
+        assert head is not None
+        return head
+
+    # Labelled before the setting was on.
+    held = await write(own=True, pinned=True, sensitivity="medium")
+    held["expires_at"] = end
+    monkeypatch.setattr(settings, "memory_sensitive_retention_days", 30)
+
+    row = await write(own=own_call, **sent)
+    assert row["version"] > held["version"]
+    assert row["sensitivity"] == sent.get("sensitivity", "medium")
+    if windowed:
+        left = row["expires_at"].replace(tzinfo=None) - datetime.now(UTC).replace(tzinfo=None)
+        assert timedelta(days=29, hours=23) < left <= timedelta(days=30)
+    else:
+        assert (row["expires_at"], row["on_expire"]) == (end, "")

@@ -395,7 +395,8 @@ flowchart LR
    the pass takes one commit per entry per round, so a long backlog never holds another
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
-   heals and extractor re-chunks (below).
+   heals, extractor re-chunks (below), then the [registration facts](#registration-facts)
+   of the files that have none yet.
 4. **Brings the Markdown files over as documents** for a repository whose maintainer
    turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
    same budget; an entry that never set the option is not in the step, so a pass the
@@ -591,11 +592,19 @@ commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
 every `code_ingest` pass while reconciliation is off. A
 reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
-the same caps. Before each write it records those files' symbols in their own
-`code_index_state` row (`dependents_owed`), which no queue writer rewrites, adding to any
-record already there. The step reads the change from the rows against that record, then
-drops the files it ran over from it; a worker that dies between the writes and the step,
-or a step that fails, leaves them for the next reconciliation.
+the same caps. Before each write, a commit's round of files and a reconciliation's batch
+record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
+no queue writer rewrites, adding to any record already there. The step reads the change
+from the rows against that record, then drops the files it ran over from it. A worker that
+dies between the writes and the step, a commit sliced across passes, or a step that fails
+leaves them for the next commit's step or the next reconciliation; the watermark moves
+with the commit's last file whether or not its step ran. A commit, and
+`loom code reconcile --heal`, runs a record an earlier step left before it writes anything,
+at the revision whose writes the record holds, which the record keeps (the commit whose
+rounds wrote it, or the branch tip a `--heal` wrote at; the commit the index is at for a
+reconciliation's), sibling texts included, and fails until
+that step has run, so a file it changes again never keeps an older record that misses a
+name added and removed in between.
 
 ### Contract facets
 
@@ -705,6 +714,87 @@ row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ing
 lease, and a file being ingested writes its contract rows before its file row. A failed
 read or batch is counted in the run's `errors` and the index phase still closes.
 
+### Registration facts
+
+`loom.code_registrations` holds where a C or C++ file puts a function in a table and where
+it calls through one: a command table, a struct of callbacks, an array of handlers, a
+macro that registers. A function reached only that way has no caller in `code_edges`. The
+rows are kept apart from the edges because an edge counts in callers, impact, test
+selection and risk, and which function such a call reaches is not in the text: two rows
+that share a key say only that it can be that one. Nothing reads the rows yet.
+
+| `role`       | The file states                          | `key`                                                                         |
+| ------------ | ---------------------------------------- | ----------------------------------------------------------------------------- |
+| `field`      | a member of a struct holds a function    | `T#i`, its position from 0, and `*.member`                                    |
+| `table`      | a function is an entry of a table        | `T.member` (designated), `T#i` (by position), `name[]` (array) or `MACRO()`   |
+| `field_call` | a call through a member                  | `T.member`, or `*.member` when the file does not say the type of the receiver |
+| `list_call`  | a call through an element of an array    | `name[]`                                                                      |
+| `file`       | nothing: the marker that says it is read | empty                                                                         |
+
+`symbol` is the function (for a call, the one that makes it), by its qualified name when
+the file defines it and by its bare name otherwise. `container` is the table's variable, or
+the struct of a member. A struct has its `field` rows under its own name and under each
+typedef of it in the file, since another file writes the type by any of them; one without a
+tag is named by its `using` alias or its first typedef that is no pointer.
+`receiver` is the path for an array
+that no other file can name, so an array of the same name in another file is another table:
+a local variable, a parameter and, outside a header, a `static` array and in C++ one in an
+unnamed namespace or a `const` one that is not written `inline` nor, there or in an earlier
+declaration of the file, `extern`. A header's array has none, since each file that includes
+the header names it. A `const` array of a C++ file that only a header declares `extern`
+counts as the file's own. On a `file` row `symbol` is the blob the facts were read from and
+`facts_version` the rules they were read under; its empty key puts the markers of a
+namespace in one key range.
+
+The extraction (`registrations.py`, `registrations_c.py` in `code/domain/extract/`) finds
+its nodes with one tree-sitter query over the parse the ingest already has. A file with a
+call through a named receiver is walked once more, by the typer of the C++ edges
+(`cpp_receivers.py`), for the receiver's type. A type whose name ends like one of a function
+(`Proc`, `Callback`, `_handler`) is taken for one only when the file does not say what it is.
+The extraction leaves out what may be no function: an ALL-CAPS name, an enumerator or a
+variable of the file, one that points to a function among them, and, in a table a function
+builds on each call, a name that is not a function of the file. An element after a
+designator, a macro or a preprocessor line has no position, nor has a member in or after an
+`#if`, after a macro, an `#include` or a line the grammar cannot read, or of a struct with a
+base class. A table whose struct type has no name (`static struct { ... } t[]`) has no key and
+states nothing.
+
+An array of functions that is a member has the key of the member: `T.member` or `T#i` for
+each function in its list, and `T.member` for the call `x->member[i]()`. A list inside a
+struct's initialiser is read as such an array when the file does not say what the member is.
+It states nothing when the file says that the member is no array or is one of a primitive or
+a `struct` type, and the entries of a struct inside a struct (`.ops = { .read = f }`) state
+nothing.
+
+In a C++ file `x.f()` is mostly a method, so it is a call through a member only when the file
+declares `f` as one or the call is written `(*x.f)()` or `x.f[i]()`. A file over 512 KiB
+states nothing, and one file states at most 2,000 facts.
+
+The per-file ingest key-diffs a file's facts against its live rows, and writes nothing for
+a blob whose marker it finds. A deleted file's rows are tombstoned before its file row. The
+modules are outside the [extractor stamp](#the-extractor-stamp): the fill step
+(`code/app/index/registration_fill.py`), the last of the walk, reads the files whose marker
+is missing, names another blob or has a lower `facts_version`, from the mirror by blob id,
+100 at a time and at most 2,000 a pass, and re-indexes nothing else of them. Once none is
+left it tombstones the rows of paths the index no longer holds, at most 2,000 paths a pass,
+and then does not look again for 24 hours (`registrations_filled` in `code_index_state`).
+
+A file whose parse or extraction fails, or whose blob the mirror lacks, gets a marker of
+version 0: the next ingest of the same bytes writes its facts, and the fill step tries it
+again after a day. An extraction that nests past the recursion limit runs again under a
+higher one, as the edge stage does.
+
+Raising `FACTS_VERSION` reads every file again. The facts also follow from the C++ names in
+`treesitter.py`, from `cpp_receivers.py` and from the grammar, and a re-index under a new
+extractor stamp leaves them as they are, so a change of any of those raises `FACTS_VERSION`
+too. A larger version than a build's own counts as read, so two builds that serve side by
+side do not rewrite each other's rows
+([rolling upgrades](rolling-upgrades.md), rule 718).
+
+An entry another Loom instance indexes has no registration facts: a shipped index does not
+carry them, and this deployment has no mirror to read them from.
+`LOOM_CODE_REGISTRATION_FACTS=false` stops the writes, the reads and the fill step.
+
 ### Embeddings and vector tables
 
 `code_ingest` embeds new chunks inline, memoized by content hash (`embed_reuse.py`),
@@ -811,7 +901,7 @@ delta gives the same live set.
 | `scip-clang`      | C++                     | `scip_commit`     | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (explicit tsconfig file references, or a root that reaches its sources through `include`: the members are the configs whose file lists, as the TypeScript compiler gives them, cover it), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none, except that a project whose compiler file list holds such a file is selected for it. The merge keeps a document from the project whose file list holds it, wherever the file lies. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. A window's delta is bounded to the window's TypeScript files; a config change that reindexes every member converts as a full pass and retires the documents the new index no longer emits. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`) over the window's changed files and the files they import, directly or through other files; a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `scip-jvm`        | Java, Kotlin, Scala     | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven, Gradle or sbt root the window touches once: a Maven root with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents), a Gradle root with scip-java over its wrapper (Java and Kotlin), an sbt root with sbt `Test/compile` and SemanticDB on (Scala 2 and 3); a first run indexes the tree. An upload of the same harness, run where the worker does not run, moves the watermark too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
@@ -1245,6 +1335,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
 | `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
+| `code_registrations`                                           | RMT(`version`), `(org, namespace, key, role, path, line, ordinal)`                            | [Registration facts](#registration-facts) per file; bloom filters on `symbol` and `path`.             |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |
@@ -2767,6 +2858,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                                   | Languages.                                                                                    |
 | `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
 | `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
+| `server/code/domain/extract/registrations.py`, `registrations_c.py`; `server/code/app/index/registration_fill.py`                            | Registration facts and their fill step.                                                       |
 | `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
 | `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |

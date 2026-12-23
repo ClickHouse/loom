@@ -1,10 +1,12 @@
 """The statements on `loom.chunk_ivf`, the narrow coded copy of each document chunk's
 vector (`server/knowledge/domain/vector_copy.py`), that write it: a batch's rows, and the
-rows of the chunks a move, a re-flag or a tag rewrite copies; and those of the copy fill,
-the `ivf` build's samples, rewrites and recall check, and the `ivf` read. Each path that
-removes chunk rows deletes their copy rows beside its own deletes: a delete of versions
-(`chunks.delete_versions`), the retired-version purge (`retired_purge.delete_copies`) and
-the erasure's steps (`server/erasure/store/steps_memory.py`).
+rows of the chunks a move, a re-flag or a tag rewrite copies; and those of the copy fill
+and its back-fill's order and repair check, the `ivf` build's samples, rewrites and
+recall check, and the reads of a search: the `ivf` read and the scan of a complete copy.
+Each path that removes chunk rows deletes their copy rows beside its own deletes: a
+delete of versions (`chunks.delete_versions`), the retired-version purge
+(`retired_purge.delete_copies`) and the erasure's steps
+(`server/erasure/store/steps_memory.py`).
 
 A copy of chunk rows writes their copy rows inside ClickHouse, under the key the chunk
 copy gives them, from the same chunk rows: no vector passes through the process, and the
@@ -16,18 +18,21 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, Final
 
 import numpy as np
 
 from server.core import ch_params, ch_stream, label_scope
 from server.core.ch import CHClient, get_client, own_write_reads, statement_timeout
+from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.vectors.index.domain import COPY_NAMESPACES
 from server.core.vectors.search_settings import vector_search_settings
-from server.knowledge.domain.live_chunks import live_copy_sql
+from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.store.chunks import (
     FLAGGED_HIDDEN,
@@ -263,6 +268,42 @@ CHUNK_ROWS: Final = (
     f"SELECT count() AS n FROM loom.chunks WHERE {_NS} AND {_CARRIES_VECTOR} "
     "AND doc_superseded_at IS NULL"
 )
+# The copy rows a namespace holds of one model, of every set: where a walk's count of
+# its progress starts, and the rows of a complete copy.
+COPY_ROWS: Final = f"SELECT count() AS n FROM {COPY_TABLE} WHERE {_NS}"
+# The chunk rows of the model that carry a vector, written since `{since:DateTime}`:
+# `loom.chunks` is partitioned by month of `created_at`, so they are read from the
+# months since then alone.
+_WRITTEN_SINCE = (
+    f"FROM loom.chunks WHERE {_NS} AND {_CARRIES_VECTOR} AND created_at >= {{since:DateTime}}"
+)
+# One of those that is live and has no copy row: the repair check of a complete copy.
+# The copy is read at their addresses alone, which its `source_bloom` index finds. The
+# namespace's chunk rows of each month since `since` are read whole, since no index on
+# `created_at` narrows a merged part, so the back-fill runs the check hourly.
+MISSING_SINCE: Final = (
+    f"SELECT 1 AS missing {_WRITTEN_SINCE} "
+    f"AND {live_chunk_sql(namespace='ns', model='model')} "
+    "AND (source_uri, chunk_idx, doc_version) NOT IN ("
+    f"SELECT source_uri, chunk_idx, doc_version FROM {COPY_TABLE} WHERE {_NS} "
+    f"AND source_uri IN (SELECT source_uri {_WRITTEN_SINCE})) LIMIT 1"
+)
+# The searches of each namespace over the last `{days:UInt16}` days, which order the
+# back-fill: a namespace read most has its copy first. A receipt is one returned item,
+# so a search is counted by its request; a mirror's receipts are in the private table.
+_SEARCH_RECEIPTS = (
+    "SELECT org, namespace, request_id FROM {table} "
+    "WHERE ts >= now() - toIntervalDay({{days:UInt16}}) "
+    "AND operation IN ('knowledge.search', 'search.query')"
+)
+READ_SHARE: Final = (
+    "SELECT org, namespace, uniq(request_id) AS reads FROM ("
+    + " UNION ALL ".join(
+        _SEARCH_RECEIPTS.format(table=t)
+        for t in ("loom.read_receipts", "loom.read_receipts_private")
+    )
+    + ") GROUP BY org, namespace"
+)
 # Up to `per` live copy rows of each cluster of a generation's id range: a retrain that
 # keeps the ids takes each one's mean, so every cluster that holds a row is sampled. A
 # cluster's rows are picked by their key's hash, about `take` of the rows it holds
@@ -345,12 +386,17 @@ async def missing_copy(
 async def fill_copy(
     org: str, namespace: str, *, model: str, uris: Sequence[str], ch: _CHClient | None = None
 ) -> None:
-    """Copy the rows of `uris` the copy lacks, inside ClickHouse, unclustered."""
+    """Copy the rows of `uris` the copy lacks, inside ClickHouse, unclustered, at the
+    background traffic class: an `INSERT … SELECT` takes no read class of its own."""
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
             FILL_COPY,
             params={**_ns(org, namespace, model), "uris": list(uris)},
-            settings={**committed_insert_settings(), "max_execution_time": FILL_SECONDS},
+            settings={
+                **traffic_class_settings("background"),
+                **committed_insert_settings(),
+                "max_execution_time": FILL_SECONDS,
+            },
         )
 
 
@@ -497,6 +543,49 @@ async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | No
     with statement_timeout(FILL_SECONDS):
         row = await (ch or _default_client()).query_one(CHUNK_ROWS, _ns(org, namespace, model))
     return int((row or {}).get("n") or 0)
+
+
+async def copy_rows(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
+    """The copy rows the namespace holds of `model`, of every set."""
+    with statement_timeout(FILL_SECONDS):
+        row = await (ch or _default_client()).query_one(COPY_ROWS, _ns(org, namespace, model))
+    return int((row or {}).get("n") or 0)
+
+
+async def missing_since(
+    org: str, namespace: str, *, model: str, since: datetime, ch: _CHClient | None = None
+) -> bool:
+    """Whether a live chunk row of `model` written since `since` carries a vector and
+    has no copy row."""
+    with statement_timeout(FILL_SECONDS):
+        row = await (ch or _default_client()).query_one(
+            MISSING_SINCE, {**_ns(org, namespace, model), "since": since}
+        )
+    return row is not None
+
+
+async def read_shares(*, days: int, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
+    """The searches that returned an item of each (org, namespace) over the last `days`
+    days, about: one a request. A read of the whole deployment, given as long as a
+    back-fill statement."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            READ_SHARE, params={"days": days}, settings={"max_execution_time": FILL_SECONDS}
+        )
+    return {(str(r["org"]), str(r["namespace"])): int(r["reads"]) for r in rows}
+
+
+async def copy_namespaces(*, model: str, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
+    """The live chunk rows of `model` that carry a vector, of every (org, namespace)
+    that holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long
+    as a back-fill statement."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            COPY_NAMESPACES,
+            params={"model": model},
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return {(str(r["org"]), str(r["namespace"])): int(r["n"]) for r in rows}
 
 
 async def sample_clusters(
@@ -668,34 +757,38 @@ async def exact_copy_neighbours(
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-async def candidates_ivf(
+async def candidates(
     org: str,
-    namespace: str,
+    namespaces: Sequence[str],
     *,
     model: str,
     vector: Sequence[float],
-    cids: Sequence[int] | None,
     count: int,
-    multiplier: float,
     seconds: int,
+    cids: Sequence[int] | None = None,
+    multiplier: float | None = None,
+    shared_only: bool = False,
+    exact: bool = False,
     ch: _Reads | None = None,
 ) -> list[dict[str, Any]]:
-    """The `count` live, shown copy rows of the namespace nearest `vector` that the
-    request may read, codes first: the rows of the clusters `cids`, or of the whole copy
-    for None. The label condition of the current request over the namespace keeps a row
+    """The `count` live, shown copy rows of `namespaces` nearest `vector` that the
+    request may read: of the clusters `cids`, or of the whole copy for None; for
+    `shared_only` those written for no one user. Codes first, with a shortlist of
+    `count` x `multiplier` (the deployment's for None), or at full precision for
+    `exact`. The label condition of the current request over the namespaces keeps a row
     the reader may not see out of the shortlist; the keyed read of the hits is the
     authority. Each row holds the namespace, key and distance. The read has `seconds`,
     in ClickHouse and in this process."""
     params: dict[str, Any] = {
         "org": org,
         "model": model,
-        "nss": [namespace],
+        "nss": list(namespaces),
         "q": list(vector),
         "c": count,
     }
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=namespaces),
         "embedding_model = {model:String}",
         "set_id = 0",
         "hidden = 0",
@@ -704,11 +797,17 @@ async def candidates_ivf(
     if cids is not None:
         where.append("cid IN {cids:Array(UInt32)}")
         params["cids"] = [int(c) for c in cids]
+    if shared_only:
+        where.append("user_id = '-'")
+    settings = (
+        ""
+        if exact
+        else vector_search_settings(limit=count, fetch_multiplier=multiplier, table=COPY_TABLE)
+    )
     sql = (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
         f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
-        f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} "
-        + vector_search_settings(limit=count, fetch_multiplier=multiplier, table=COPY_TABLE)
+        f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} {settings}"
     )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(sql, params=params)

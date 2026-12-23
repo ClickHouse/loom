@@ -13,6 +13,7 @@ import {
   queuePage,
   queueRow,
   repoGroupsFixture,
+  routeDocumentLinks,
   ROUTES,
 } from "./fixtures";
 
@@ -705,6 +706,25 @@ test.describe("open overlays", () => {
       await field.press("Enter");
       await expect(panel.getByText(unsureLine)).toBeVisible();
       await expect(panel.locator("mark")).toHaveCount(1);
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
+  for (const width of [1400, 375]) {
+    test(`the document view's Links section at two steps with leads at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installApi(page, { knowledgeRows: 4 });
+      const sent = await routeDocumentLinks(page);
+      await page.goto("/documents");
+      await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: /^Links/ }).click();
+      await expect(dialog.getByRole("region", { name: "Directly linked" })).toBeVisible();
+      await dialog.getByRole("radio", { name: "2 steps" }).click();
+      await expect(dialog.getByRole("region", { name: "Two steps away" })).toBeVisible();
+      await dialog.getByRole("checkbox", { name: "Show leads" }).click();
+      await expect(dialog.getByText("Lead", { exact: true })).toBeVisible();
+      expect(sent.at(-1)).toEqual({ depth: 2, authority: "all" });
       expect(await violations(page)).toEqual([]);
     });
   }

@@ -1329,7 +1329,7 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
     except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
         log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
         return True
-    return review_policy.rule_on(rules[(state.org, state.namespace)])
+    return review_policy.rule_on(rules[(state.org, state.namespace)].review)
 
 
 async def _adopt_one(
@@ -1700,7 +1700,7 @@ async def _write_entries(
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
-        bulk_input._states_scope = True
+        bulk_input._states_scope = bulk_input._extracted = True
         _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
         _note_rejected_before(state)
     state.refused = [f.model_dump() for f in forgotten] + state.refused

@@ -15,11 +15,11 @@ retrain that moves an id, drops what capped the clusters, fails on clusters left
 no row or, failed after a reset that erased no row, stops serving the generation before
 it, a user erasure that leaves a stored centroid equal to an erased chunk's vector while
 its retrain fails or one trained on the user's chunk rows before the fill copied them, a
-training past the pass's deadline or deaf to the pass's stop, a
-turn taken with every index turned off or beside a process below the centroids'
-migration, a batch, a training or a serve that writes copy rows, centroids or state
-rows after an erasure's reset, and a rewrite or a prune that deletes outside the build's
-journal path.
+training past the pass's deadline or deaf to the pass's stop, a training on a sample
+read past its bound, a turn taken with every index turned off or beside a process below
+the centroids' migration, a batch, a training or a serve that writes copy rows,
+centroids or state rows after an erasure's reset, and a rewrite or a prune that deletes
+outside the build's journal path.
 """
 
 from __future__ import annotations
@@ -239,6 +239,9 @@ class _World:
     async def cluster_sizes(self, org, namespace, *, model, ch=None):
         return dict(Counter(k[1] for k in self.copy))
 
+    async def copy_rows(self, org, namespace, *, model, ch=None):
+        return len(self.copy)
+
     async def sample_vectors(
         self, org, namespace, *, model, dim, rows, of, seed, from_copy, ch=None
     ):
@@ -318,8 +321,8 @@ class _World:
         near = sorted((_cosine(q, v), key) for key, v in self._live().items() if key != of)
         return {key: d for d, key in near[:count]}
 
-    async def candidates_ivf(
-        self, org, namespace, *, model, vector, cids, count, multiplier, seconds, ch=None
+    async def candidates(
+        self, org, namespaces, *, model, vector, count, seconds, cids, multiplier, ch=None
     ):
         probed = len(cids) - 1
         self.candidate_reads.append((multiplier, probed))
@@ -367,6 +370,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
             "fill_copy",
             "insert_copy_rows",
             "cluster_sizes",
+            "copy_rows",
             "sample_vectors",
             "sample_clusters",
             "rewrite_rows",
@@ -376,7 +380,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
             "recall_sample",
             "recall_vectors",
             "exact_copy_neighbours",
-            "candidates_ivf",
+            "candidates",
         ):
             monkeypatch.setattr(copy_repo, name, getattr(w, name))
 
@@ -410,7 +414,12 @@ def failed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _after(states: list[IndexState]) -> build.AfterPass:
     """What the `hnsw` pass hands the `ivf` builds: no org refused, no build in flight."""
-    return build.AfterPass(states, 0.0, [], budget.Flights())
+    flights = budget.Flights()
+
+    async def held() -> budget.Flights:
+        return flights
+
+    return build.AfterPass(states, 0.0, [], held)
 
 
 async def _turns(w: _World, most: int = 10) -> list[str]:
@@ -609,6 +618,30 @@ async def test_a_namespace_below_the_threshold_is_ready_as_one_cluster(world: An
     assert await ivf_build.turn(w.state(), w.env()) == vi.READY
     assert w.generations_named() == [1]
     assert {k[1] for k in w.copy} == {1, 2, 3, 4}
+
+
+async def test_a_sample_read_past_its_bound_trains_nothing(world: Any) -> None:
+    """The copy back-fill trains only on a sample read by its bound, so its write
+    begins inside the time an erasure waits out."""
+    world()
+    total = BLOBS * PER_BLOB
+
+    async def trained(read_by: float) -> ivf_build.Trained | None:
+        return await ivf_build.train_sample(
+            ORG,
+            NS,
+            model=MODEL,
+            dim=DIM,
+            total=total,
+            generation=1,
+            from_copy=False,
+            deadline=read_by + vi.COPY_TRAIN_SECONDS,
+            read_by=read_by,
+        )
+
+    assert await trained(time.monotonic() - 1) is None
+    on_time = await trained(time.monotonic() + 60)
+    assert on_time is not None and on_time.sample_rows > 0 and len(on_time.ids) > 1
 
 
 async def test_a_batch_after_an_erasure_reset_writes_no_copy_row(world: Any) -> None:
@@ -979,6 +1012,7 @@ async def test_a_user_erasure_during_the_fill_deletes_a_generation_of_the_chunk_
     monkeypatch.setattr(index_state, "org_build_states", states)
     monkeypatch.setattr(index_state, "request_reset", request_reset)
     monkeypatch.setattr(saga_steps, "_wait_out_fill", nothing)
+    monkeypatch.setattr(saga_steps, "_wait_out_copy_fill", nothing)
 
     assert await saga_steps._step_delete_chunk_ivf_by_user(ORG, "alice") == 0
 
@@ -1154,8 +1188,15 @@ async def test_the_queued_builds_of_every_method_reach_the_gauge(
     async def work_refused() -> list[str]:
         return ["globex"]
 
+    read: list[list[str] | None] = []
+
+    async def pass_flights(plane: Any, states: Any, others: Any, refused: Any) -> Any:
+        read.append(refused)
+        return budget.Flights()
+
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(build, "pass_flights", pass_flights)
     budget.reset_levels()
     plane = vector_index_build.DOCUMENTS
     hooks = replace(plane.hooks, resume_cursor=lambda: str(time.time()))
@@ -1164,5 +1205,9 @@ async def test_the_queued_builds_of_every_method_reach_the_gauge(
     assert await build.run_once(plane) == {"ivf.queued": 2}
 
     [after] = handed
-    assert after.refused == ["globex"] and after.flights is None
+    assert after.refused == ["globex"]
+    # no turn ran, so no build in flight was read: the first call reads them, once
+    assert read == []
+    flights = await after.flights()
+    assert await after.flights() is flights and read == [["globex"]]
     assert budget.levels()[plane.spec.index_name].queued == 2

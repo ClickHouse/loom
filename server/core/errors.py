@@ -126,12 +126,18 @@ class ValidationError(LoomServerError):
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
     `discovery_alone`; `reads_as` beside another change than its `dry_run` or
-    `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` without
-    `reads_as` `nothing_to_preview`. `knowledge.source.update` answers it with `reason`
-    `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
-    `user:` target the source did not map that is an account's verified email or login
-    handle or a verified alias of one: map a service identity, a shared identity or a
-    group, and read as a person through their consented delegation; nothing was written.
+    `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` with
+    neither `reads_as` nor `profile` `nothing_to_preview`. `knowledge.source.update`
+    answers it with `reason` `reads_as_person` and `targets` for a `reads_as` mapping that
+    adds a person, a `user:` target the source did not map that is an account's verified
+    email or login handle or a verified alias of one: map a service identity, a shared
+    identity or a group, and read as a person through their consented delegation; nothing
+    was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
+    with the `field` at fault, such as `profile.links[0].relation`, and `reason`
+    `relation_unknown`, `relation_retired`, `profile_endpoint_type`, `profile_attribute`,
+    `profile_template`, `person_edges_off` or `rule_id_reserved`; an update answers
+    `profile_alone` for `profile` sent beside another change than its `dry_run`; nothing
+    was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -230,9 +236,17 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, `catalog`, or the live sources). A read that takes `fields`
-    answers it with `reason` `unknown_field`, `field` (the first unknown name sent),
-    `unknown_fields` and `known_fields` for a name the op does not serve, before any read.
+    filter (`knowledge`, `catalog`, or the live sources). With a link filter both answer
+    it with `reason` `relation_unknown` and `field` `linked_to.relations` or
+    `not_linked.relations` for a relation the addressed namespace does not register,
+    `link_filter_address` and `field` `linked_to.address` for an address no link can
+    name, `limit_exceeded`, `field`, `setting` `knowledge_links_traverse_max_nodes` and
+    `limit` for an item with more links, or more candidate documents holding a link,
+    than that setting, and `link_filter_candidates` and `field` `not_linked` for a search
+    with more candidate documents than one `not_linked` reads; the message names the
+    narrowing to send, and nothing was searched. A read that takes `fields` answers it with
+    `reason` `unknown_field`, `field` (the first unknown name sent), `unknown_fields` and
+    `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -979,6 +993,10 @@ class PreconditionFailedError(LoomServerError):
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
     an operator sets one. `compliance.export` and its pack route answer it with `reason:
     "export_running"` while another export of the org streams: one runs per org at a time.
+    `knowledge.source.update` with `profile` answers it with `reason:
+    "profile_unreadable"` and the `row` of the source's stored link profile that this
+    server cannot read (a later release wrote it): nothing was written; preview and change
+    the profile from a server of that release.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

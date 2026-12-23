@@ -183,6 +183,14 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Also search the asker's connected sources, storing only hits a cut drops, briefly, "
         "for cut.next_live; default false."
     ),
+    ("loom_search", "linked_to"): (
+        "Only documents linked to an item: address, namespace, relations (a list), direction "
+        "(read from the address)."
+    ),
+    ("loom_search", "not_linked"): (
+        "Only documents with no link of relations (a list) in direction (read from the "
+        "document), both required."
+    ),
     (
         "loom_fetch",
         "source_uri",
@@ -205,7 +213,9 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
-    ("loom_fetch", "links"): "Also the document's links, in graph.",
+    ("loom_fetch", "links"): (
+        "Walk the document's links into graph: depth (1 by default), relations, direction, limit."
+    ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
         "A stored result to page, as a call's next or a search's cut.next_live names it."
@@ -819,8 +829,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.verify": (
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
-        "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "fact ('yes, that's right', 'mark that as verified'). When the person "
+        "says to keep a memory, send this. Do not send it on your own "
+        "judgement. Send if_match_sha256, the content_sha256 memory.get "
         "returned with the text the user confirmed (a search hit carries none); "
         "a 409 means the memory changed: show the current "
         "text and ask again, never resend the returned hash unseen. "
@@ -1288,20 +1299,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "gone past it."
     ),
     "run.complete": (
-        "Close a run opened with run.begin — call EXACTLY ONCE when the task "
-        "ends. Give the terminal status (completed / failed / cancelled), a "
+        "Close the run when the task ends; a later call keeps that close's status "
+        "and adds the keys it did not name. Leave out run_id when your connection "
+        "carries the run: the call then only reports, adding keys and a reflection, "
+        "and whoever began the run ends it. In Claude Code and Codex the plugin does, "
+        "so a call on its run only reports. "
+        "Give the terminal status (completed / failed / cancelled), a "
         "one-paragraph final_response, your confidence, and in memories_used "
         "the memory_keys you ACTUALLY relied on (a subset of what you "
         "recalled; leave out hits you ignored), and in used_versions the version of "
         "each, in the same order, as memory.ask answered it in memory_key_versions "
-        "(decimal text; 0 for unknown). Each used memory is credited; "
+        "(decimal text; 0 for unknown). memories_misled takes the keys that sent you "
+        "the wrong way, whatever the status. Each used memory is credited; "
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
         "here is what lets it evolve. loom fills in what the run wrote from "
         "the run_id itself, and what it recalled only where the search trace "
-        "log is on. A second call keeps your first close's status and credits "
-        "only memories that close did not report, as used. Add a "
+        "log is on. Add a "
         "`reflection` (what_worked / what_failed / assumptions / lessons / "
         "improvements) for PROCESS learning: it is stored apart from facts "
         "and never surfaces in a plain memory search — ask for it with "
@@ -3010,10 +3025,13 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN: Once, at the start of a task."
     ),
     "run.complete": (
-        "WHAT: Close the run: status, final_response, and memories_used — the keys "
-        "your answer relied on (used_versions: their versions). This is the credit signal "
+        "WHAT: Close the run: status, final_response, memories_used — the keys "
+        "your answer relied on (used_versions: their versions) — and memories_misled, the "
+        "keys that sent you the wrong way. This is the credit signal "
         "that trains loom's ranking.\n"
-        "WHEN: Once, when the task ends, success or failure."
+        "WHEN: Once, when the task ends, success or failure. Omit run_id when your "
+        "connection carries the run: the call then only adds keys, as on the run the "
+        "Claude Code or Codex plugin ends."
     ),
 }
 
@@ -3122,9 +3140,9 @@ def every_tag_to_document_search(text: str) -> str:
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
 # RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
 # compact and plugin profiles keep, so the purpose and the empty-result rule survive
-# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{calls_max}`,
-# `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text names a value
-# of the caller's, so every caller reads the same listing.
+# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{seeds_max}`,
+# `{calls_max}`, `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text
+# names a value of the caller's, so every caller reads the same listing.
 CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search.query": (
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
@@ -3144,7 +3162,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: To find documents, search.query; a long one's sections, knowledge.outline.\n"
         "RETURNS: Text with range and complete; items in the order named, those past the "
         "budget deferred.\n"
-        "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
+        "LIMITS: items at most {items_max} ({seeds_max} with links); past the reply budget, "
+        "follow cut.next.\n"
         'EXAMPLE: {"source_uri": "docs/runbook.md", "lines": {"start": 1, "end": 40}}'
     ),
     "live.query": (

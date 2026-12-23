@@ -1143,6 +1143,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await _past_answer(input, keep)
+    if (alone := await _graph_alone(input, keep)) is not None:
+        return alone
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1239,48 +1241,67 @@ async def _fit_answer(
 
 
 async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput) -> None:
-    """The served item's links in `output.graph`, as `input.links` asks, cut to what the
-    reply budget leaves (`_graph_room`). The fields the request alone decides are set
-    first, so the graph is measured beside them: a depth served otherwise in `applied`,
-    the options this build does not serve in `ignored_args`. The namespaces the read
-    leaves unread are counted in `namespaces_unread_count`. The request is priced as the
-    `links` budget shape."""
-    links = input.links
-    assert links is not None
-    note_budget_shape(item_links_read.LINKS_SHAPE)
-    output.applied.extend(item_links_read.applied(links))
-    ignored = [
-        name
-        for name, sent in (
-            ("links.as_of", links.as_of is not None),
-            ("links.derived", links.derived),
-        )
-        if sent
-    ]
-    if ignored:
-        output.ignored_args = [*(output.ignored_args or []), *ignored]
+    """The served item's links in `output.graph`, as `input.links` asks
+    (`item_links_read.read_links`), cut to what the reply budget leaves (`_graph_room`).
+    How the read served the request is noted first, so the graph is measured beside it:
+    a depth served otherwise in `applied`, the options this build does not serve in
+    `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. The
+    request is priced as the budget shape of the depth it walked
+    (`item_links_read.budget_shape`)."""
+    walk = await item_links_read.read_links(input, row, call=_repeated(input))
+    note_budget_shape(item_links_read.budget_shape(walk))
+    item_links_read.note_walk(output, walk, input)
+    output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
 
-    def room(unread: int) -> item_links_read.Room | None:
-        return _graph_room(output, input, unread)
 
-    output.graph, unread = await item_links_read.read_links(input, row, room, call=_repeated(input))
-    if unread:
-        output.namespaces_unread_count = unread
+async def _graph_alone(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput | None:
+    """The answer of a read with `links` whose `fields` ask for the graph alone
+    (`item_links_read.graph_only`), as a cut graph's `next` does, of the live item at its
+    address the reader may read: whether it is found, its address, namespace and source
+    class, and its walk, with no document read, so no text, mark, rule or discussion is
+    read only to be left out, nor the drafts, which say which answer it is only for an
+    item held as a draft. None where the whole read answers: for any other read, for one
+    that asks for a draft (`draft`, `draft_id`) or reads its source (`fresh`), and where
+    the walk finds no such item (`found: false`, `replaced_by` for a renamed address, the
+    drafts of an item held as a draft). Before every live replica reads the link tables
+    the walk finds none, and the whole read answers a live document with an empty graph.
+    The request is priced as the budget shape of the depth it walked."""
+    if input.links is None or not item_links_read.graph_only(input.fields):
+        return None
+    if input.draft is not None or input.draft_id is not None or input.fresh:
+        return None
+    walk = await item_links_read.read_links(input, call=_repeated(input))
+    note_budget_shape(item_links_read.budget_shape(walk))
+    if not walk.seeds:
+        return None
+    output = KnowledgeGetOutput(
+        found=True,
+        source_uri=input.source_uri,
+        namespace=input.namespace,
+        source_class=walk.seeds[0].source_class,
+    )
+    output._projection = keep
+    item_links_read.note_walk(output, walk, input)
+    room = _graph_room(output, input)
+    output.graph = item_links_read.answer_graph(walk, room, graph_only=True)
+    return output
 
 
 def _graph_room(
-    output: KnowledgeGetOutput, input: KnowledgeGetInput, unread: int
+    output: KnowledgeGetOutput, input: KnowledgeGetInput
 ) -> item_links_read.Room | None:
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
-    is measured, the count of `unread` namespaces included, and with text the least page
-    of it (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None
-    with no budget. A graph's share of the reply is its own measure (`_graph_chars`): it
-    is one value of the measured answer."""
+    is measured, and with text the least page of it (`fetch_page.PAGE_MIN_CHARS`), so the
+    graph never leaves the text no room; None with no budget. A graph's share of the reply
+    is its own measure (`item_links_read.graph_chars`): it is one value of the measured
+    answer."""
     budget = current_budget()
     if budget.chars is None:
         return None
     empty = Graph(nodes=[], edges=[])
-    bare = output.model_copy(update={"graph": empty, "namespaces_unread_count": unread or None})
+    bare = output.model_copy(update={"graph": empty})
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
         rest = budget.chars - units.reply_chars(bare.model_dump(mode="json"))
@@ -1291,25 +1312,10 @@ def _graph_room(
     room = rest + units.reply_chars(empty.model_dump(mode="json"))
     fenced = budget.fences_copied_text
     return item_links_read.Room(
-        lambda graph: _graph_chars(graph, output.source_class, fenced=fenced) <= room,
+        room,
+        lambda graph: item_links_read.graph_chars(graph, output.source_class, fenced=fenced),
         budget.cut_reason,
     )
-
-
-def _graph_chars(graph: Graph, source_class: str | None, *, fenced: bool) -> int:
-    """What `graph` takes in an answer of `source_class`, as `units.reply_chars` measures a
-    reply. When the transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP),
-    as the reply fences it: a node's title by the node's class, or the answer's when it
-    names none, and every edge's attributes, with the line that says what the markers
-    mean."""
-    sent: Any = graph.model_dump(mode="json")
-    if not fenced:
-        return units.reply_chars(sent)
-    held, count = prompt_fence.fence_untrusted(
-        {"source_class": source_class or "", "graph": sent}, prompt_fence.new_nonce()
-    )
-    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    return units.reply_chars(held["graph"]) + note
 
 
 async def _fetched(
@@ -1501,9 +1507,10 @@ def _check_call(input: KnowledgeGetInput) -> None:
 
 def _check_items(input: KnowledgeGetInput) -> None:
     """Refuse a call that names no document, one that names `items` beside a field of a
-    read of one document, one that names more than `knowledge_fetch_max_items` and an
-    item's range a read of one document refuses, before any read. A catalogue card's item
-    is checked once its namespace is (`fetch_items.handle_items`)."""
+    read of one document, one that names more than `knowledge_fetch_max_items` (with
+    `links`, `knowledge_links_traverse_max_seeds`) and an item's range a read of one
+    document refuses, before any read. A catalogue card's item is checked once its
+    namespace is (`fetch_items.handle_items`)."""
     if input.items is None:
         if not input.source_uri:
             raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
@@ -1515,10 +1522,17 @@ def _check_items(input: KnowledgeGetInput) -> None:
             reason="items_with_source_uri",
             fields=sent,
         )
-    limit = settings.knowledge_fetch_max_items
-    if len(input.items) > limit:
+    # With `links` every item seeds the graph, and those past the documents one call
+    # reads are deferred.
+    count = len(input.items)
+    if input.links is not None:
+        if count > (seeds := settings.knowledge_links_traverse_max_seeds):
+            raise LimitExceededError(
+                field="items", setting="knowledge_links_traverse_max_seeds", limit=seeds, sent=count
+            )
+    elif count > (limit := settings.knowledge_fetch_max_items):
         raise LimitExceededError(
-            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=len(input.items)
+            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=count
         )
     for item in input.items:
         one = fetch_items.item_input(input, item)

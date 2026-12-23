@@ -76,10 +76,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
    row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
-   A restatement that keeps its row's scope reads the pinned row of that scope instead.
+   A restatement that keeps its row's scope reads the pinned row of that scope instead. One
+   that brings back the writer's own pinned row, expired or ended, reads who else holds the
+   key there.
    A revision, a copy and a restore ask the same before they write
    (`server/memory/app/pin_guard.py`), and a failed read refuses the write. A pin set
-   between the read and the insert is missed, as by the close-peer check.
+   between the read and the insert is missed, as by the close-peer check. Where only
+   people change [protected memories](security.md#memory-protection), an agent's new pin,
+   and a new text or scope under a pin an agent made, beside a pinned row a person stands
+   behind answers 423. With that rule on or off, an agent's restatement of a protected row
+   keeps its type, scope, end, sensitivity and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -1992,7 +1998,8 @@ went between two commits. Memories' links are one subject of that engine
 (`code_link_recheck.MEMORY_LINKS`): the subject reads and writes `loom.memory_code_links`
 and keeps the engine's cursors under `memory_code_links` and the checked head under
 `memory_links_checked` in `loom.code_index_state`. The pass itself settles pending
-names, re-hashes links after a rules change and runs the policies
+names, re-hashes links after a rules change, records the [called code that
+changed](#called-code-that-changed) and runs the policies
 ([following code](living-documents.md#following-code)).
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
@@ -2040,10 +2047,81 @@ to a definition whose text changed is not made again, which would read `fresh` a
 the code as it is now: it is written under the revised text with the baseline, the
 `changed` state and the `changed_since` it had, so the name in the text and the state of
 the code are kept apart. A `suggestion` judged for the old text is dropped and its link
-left due for the revised claim. Under the Postgres authority a revision whose
-publication is pending is linked all the same. The policy step drops the links of a due
-memory that were made from another text than the head ClickHouse holds, and leaves those
-made from the head the authority holds until ClickHouse holds it.
+left due for the revised claim. Every link keeps the [called code that
+changed](#called-code-that-changed) of the one it replaces. Under the Postgres authority a
+revision whose publication is pending is linked all the same. The policy step drops the
+links of a due memory that were made from another text than the head ClickHouse holds, and
+leaves those made from the head the authority holds until ClickHouse holds it.
+
+### Called code that changed
+
+Code can stand as it was while a function it calls no longer does what the memory says.
+After the links are at the indexed head, the pass records on each link the functions,
+methods and constants its code calls or reads that changed since the memory was written
+(`server/memory/app/code_link_deps.py`): up to five in `deps_changed`, each with its path,
+its name, the first commit that changed it and the time of the pass that put it there, and
+the number of the others in `deps_more`. The five are those whose commits are the newest in
+the history, and of one commit those recorded first. `deps_checked_commit` is the head they
+were last written at, `''` on a link they are not computed for.
+
+- **What counts.** One hop, over the calls and `reads` edges the index resolved
+  (confidence 0.8 and over), from and to product code: test paths are left out on both
+  sides. A class calls what its methods in its own file call, less its own members; a method
+  defined in another file (a C++ `.cpp`, another file of a Go package) is not read. A link
+  to a file calls nothing. A class or another type is not a callee, because its text holds
+  its methods. An edit of comments, whitespace or a docstring's text is no change, and every
+  overload of a name counts as one function. A callee that was deleted or renamed is not
+  recorded: its caller had to change too, and the caller's own state says so. A C, C++ or Go
+  function or constant moved to another file under its name is not followed there, although
+  no caller changes: a link written before the move records no later change of it. A
+  function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
+  use, under all the signatures it had, is not recorded on the memories of its callers; a
+  definition that uses several overloads of it counts once for each.
+- **Which definition.** An edge names its callee by symbol id, which holds the name and the
+  signature. Two C or C++ files may each define a static function of one name and
+  signature, under one id: code calls the one in its own file.
+- **A range.** The pass compares the two ends of each file changed since the head in
+  `memory_deps_checked`, finds the callers of what differs through the edges, and compares
+  each callee with its text at the commit the link was written against
+  (`anchored_commit`). The same text there means a revert, which takes the mark away. A
+  callee marked already keeps its commit and time through further changes, and through a
+  rename of its file that git detects. A link is left uncomputed when its callee's text at
+  the new head or at `anchored_commit` cannot be told, and when a callee without a mark
+  changed while `deps_more` counts others, which it may be among. A mark made before
+  somebody said the memory is still true is replaced when the callee changes again; until
+  then it stays stored below the later ones, while the five have room (the oldest commits
+  go first), and shows again when what they said is revoked.
+- **A link anchored again** (made from a text the pass revised after a rename, or judged to
+  hold) keeps its marks: nobody has read those changes. A mark older than its
+  `anchored_commit` stays, whatever the callee's text, until somebody says the memory is
+  still true.
+- **A link not computed** (a new memory's, one a build without the columns rewrote, one the
+  steps above leave so, or one whose code is found again after a pass had lost it) is
+  computed whole, in the same pass or at the next head: every callee's text at
+  `anchored_commit` against its text at the head, up to 100 links a pass. A change no newer
+  than the last time somebody said the memory is still true is left out. A link stays
+  uncomputed, which is not the same as unchanged, while the git mirror does not hold its
+  `anchored_commit`, git cannot say what a callee's file was named there, or the file does
+  not parse at one of the two commits. It keeps the marks it has.
+- **Bounds.** The step reads file versions out of the 256 a pass may read of one
+  repository to date changes, after the links' own. A pass that may read no more, or found
+  200 changed callees, writes where it stopped in the cursor `deps/{org}/{code namespace}`
+  (a place in the code, never a memory's), leaves `memory_deps_checked` as it is, and the
+  next pass goes on, to the head that pass was at first and then to the indexed one. The
+  callers come from the index, which is at the indexed head by then: a change that pass had
+  not reached is not recorded when a later commit renamed its callee's file. A mark names
+  the newest commit of its callee's file, not the first that changed the callee, when the
+  file had more versions since than the pass may read, or when one of them does not parse.
+  On a link computed whole, such a callee can take the place of a named one, because it is
+  ranked by that commit. A head already computed costs the read of `memory_deps_checked`.
+  So when a force-push puts the branch back on that head, what a pass that stopped at a
+  later one wrote stays until the indexed head moves again.
+- **A force-push.** A range that is no longer in the history, or starts at a head the mirror
+  no longer holds, is named in the pass outcome under `skipped`, and every link of the
+  repository is computed whole again. A mark made then names the new head when
+  `anchored_commit` is not in the new history.
+- **Failures.** A range git fails to read is read again by the next pass. A failure of the
+  step is an error of the pass, and the policies still run.
 
 ### Memories made stale by an event
 
@@ -2110,12 +2188,12 @@ leaves only the branch refs unmarked and notes `event_refs: branch_state_unknown
 marks the memory (`marks`) when the ref is cued with a class the build knows, of a
 repository indexed here, made from the memory's current inputs; the item merged or closed
 (not as a duplicate) after `written_at`, and was opened before it (a branch has no opening
-time); the head is served; and no attestation of the current text is dated at or after
-the event. The mirror is the one place an item's state lives, so a ref stored before its
-item is mirrored needs no retry, a reopen unmarks at the next read, and a memory is never
-written by the mark: a person keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
-now, a repeat by the same actor too, so a keep after a reopen and a second close clears
-the mark again.
+time); the head is served; and no attestation of the current text, nor its `confirmed_at`,
+is dated at or after the event. The mirror is the one place an item's state lives, so a
+ref stored before its item is mirrored needs no retry, a reopen unmarks at the next read,
+and a memory is never written by the mark: a person keeps it with `memory.verify` or
+rewrites it. Every attestation writes a version dated now, a repeat by the same actor too,
+so a keep after a reopen and a second close clears the mark again.
 
 Coverage says whether those checks run for a repository, and if not why and who fixes it
 (`server/code/domain/event_coverage.py`). The causes are checked in a fixed order, so the
@@ -2245,7 +2323,8 @@ return it as `version` and, exact for a JavaScript caller, as the decimal string
 plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so both
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
-(`memory.delete_version:<v>`). Only that tombstone carries the marker; every other version
+(`memory.delete_version:<v>`, or `memory.withdraw_version:<v>` for a withdrawal, below).
+Only that tombstone carries the marker; every other version
 drops it (restore, move, the cross-namespace copies), a `namespace.rollback` keeps it only
 on a tombstone, and no caller may write it (`memory.set`, `memory.bulk_set` and
 `profile.set` answer 422). The delete then reads the key's newest version other than its
@@ -2291,6 +2370,44 @@ another user's row. Between the tombstone and a write back, the key reads as del
 op, also tombstones the key's decision record unless the record's writer still has a live
 decision row under the key.
 
+The delete refuses the text it removes: its tombstone's insert records a content refusal
+for the row's user in the namespace ([memory consent](memory-consent.md)). A call with
+`withdraw_version` withdraws the version instead, for a caller that removes its own copy
+of a source and decides nothing about the text. Everything above holds for it, the key
+lock, the head compare of the tombstone's insert, the check, the retirement of derived
+rows and the removal record, whose body then names `withdrawn`; no refusal is recorded,
+so a later write of the same text is an ordinary write and `memory.restore` brings the
+version back inside its window. The check holds the choice (`refuse_value`: a column of
+`loom.delete_version_checks`, a boolean in the job's payload), so a tombstone the check
+writes again refuses or not as the call did, and a check without the choice is a
+refusing delete's. A retry looks up the check of its own choice, so one that asks for the
+other choice than its key's open check does not run that check: until the check has
+run, the call answers as a read of the key does, `found=false`.
+
+The tombstone says which choice wrote it, by its marker, and a removal's check counts
+only its own choice's tombstones as its own. A tombstone the other choice wrote over the
+same version is another remover's while the removal has none of its own in the key's
+history: a delete whose tombstone was refused because a withdrawal's landed first
+answers `found=false` and writes no tombstone, so it never says the text is refused when
+no refusal was recorded, and a withdrawal that lost to a delete answers `found=false`
+too. Neither copies the other's tombstone under its own marker. Under the Postgres
+authority the removal that lost keeps no removal record: the one its tombstone's commit
+would have carried is dropped. Under the ClickHouse authority the record is written
+before the tombstone, so a deployment with a journal store keeps a
+`memory.delete_version` record of the call that removed nothing, with `withdrawn` for a
+withdrawal and without it for a delete
+([governance journal](governance-journal.md#the-write-rule)).
+Should both tombstones be in, which the head compare of each tombstone's insert is
+there to exclude, each removal stands and retires what the version derived: the
+delete's refusal is recorded, and a withdrawal lifts none. Every other reader of
+the marker reads a withdrawal's tombstone as a delete's: a write in flight lands above
+it (`write_fence`), no later version carries it and no caller may write it. One reader
+tells them apart: the decision extractor puts back the edge it dropped under a
+withdrawal's tombstone, as under any removal by a principal, and leaves it dropped
+under a delete's marker, which may be another run's retire; a run never withdraws. A withdrawal is
+served only once every live replica reads the choice
+([rolling-upgrade rule 716](rolling-upgrades.md#the-rules)).
+
 Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
 and marks it done once the check has run; if its insert fails, the call answers the same
 503 as below: nothing is deleted unless the insert committed anyway, and then a retry or
@@ -2306,7 +2423,11 @@ together or not at all, so a failed commit deleted nothing and leaves nothing ow
 the 503 asks for a retry. The finished check deletes its ready jobs, a retry finds an open
 one, and the worker claims each job and runs it under the job's lease, which bounds its
 ClickHouse writes, so an erasure that fenced the job waits out that lease
-(`memory/store/pg_delete_checks.py`). A run that fails, or ends past the lease, runs
+(`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
+version it removed, and a withdrawal's by its choice too. So the removal that loses to
+the other choice closes its own check and leaves the ready job of the one that won, which
+runs that check when the winner's own call does not finish it, and a retry never finds
+the other choice's job. A run that fails, or ends past the lease, runs
 again, unless its job is 30 days old, when the failure is final. `pg_retention_sweep`
 deletes a finished job, and one enqueued 30 days ago in any state, as the ClickHouse
 table's TTL drops its rows. The first boot of a deployment under the Postgres authority
@@ -2553,9 +2674,14 @@ A record names its decision by `memory_id` with the row's identity tuple, its `a
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
 the names of the fields a correction changed (never text), a reason and a note. A
-`withdraw` names the record it undoes. `server/memory/domain/review_state.py` holds every
-fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`,
-`adopted`, `standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+`confirm` or `correct` an agent made with a person's token names `as_agent` among its
+fields, which no read serves: `projection` puts the confirmations people made themselves
+before it, and the attestation it projects alone is marked `verified_via` `agent`. The
+person's own confirmation after it is no repeat. A `withdraw` names the record it
+undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
+and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
+`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
+`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 
@@ -2564,8 +2690,9 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   the head, write the record, then the projected attestation. A repeat by an actor who
   already stands at the current content writes no record: its `verified_at` moves to the
   first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. A revoke decides from the records, not from the column, whether
-  anything stands.
+  reads fresh again. An agent's or a service account's call over a person's own
+  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
+  from the records, not from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head

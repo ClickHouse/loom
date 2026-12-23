@@ -41,8 +41,9 @@ class ServiceError(Exception):
 
 def _executable() -> list[str]:
     # Keep the invoking environment even when the login PATH has no pipx or uv.
-    # -P: the directory a service manager starts the unit in (the home directory under
-    # systemd --user) stays off the supervisor's module path.
+    # -P keeps the directory the service manager starts the unit in (the home directory
+    # under systemd --user) off the supervisor's module path on macOS and Linux. Windows
+    # stores the command and never runs it: there -P keeps it the one form `arguments` reads.
     if sys.platform == "win32":
         return [sys.executable, "-P", "-m", "server.cli", "lite"]
     entry = Path(sys.argv[0])

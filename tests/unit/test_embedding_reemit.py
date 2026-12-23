@@ -945,9 +945,11 @@ async def _site_orphan_reconcile(ch, mp):
 
 async def _site_sensitivity_high(ch, mp):
     from server.memory.app import sensitivity_sweep as sweep
+    from server.memory.domain import protection
     from server.memory.store.sensitivity_sweep_sql import SORT_KEY
 
     async def relabelled(*_a, **_k):
+        assert protection.exempt_now()  # a person's pin keeps no secret in search
         return 1
 
     async def scanned_head(keys, **_k):

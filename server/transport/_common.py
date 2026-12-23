@@ -472,7 +472,11 @@ def begin_call() -> None:
     from server.core import source_context
     from server.observability.budget_shape import note_budget_shape
     from server.observability.ledger import set_hint_context
-    from server.observability.run_context import set_ledger_run, set_session_run
+    from server.observability.run_context import (
+        set_claim_stamped,
+        set_ledger_run,
+        set_session_run,
+    )
     from server.observability.traffic_class import set_current_traffic_class
 
     begin_request()
@@ -481,6 +485,7 @@ def begin_call() -> None:
     # Both are bound again once the call is admitted.
     set_ledger_run("")
     set_session_run("")
+    set_claim_stamped(False)
     note_budget_shape("")
     source_context.note("")
 

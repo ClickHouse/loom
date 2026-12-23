@@ -59,7 +59,6 @@ from server.knowledge.app import (
     document_reads,
     document_rules,
     fetch_items,
-    item_links_read,
     links_read,
     source_access,
     source_publication,
@@ -455,9 +454,9 @@ async def test_an_answer_echoes_the_audience_it_was_served_for(
     without it as one kept to no audience."""
     op = OPERATIONS_BY_NAME["knowledge.get"]
     with auth_reach.bound(_reach("group:g")):
-        several = gates._echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
+        several = gates.echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
         one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=fields)
-        single = gates._echoed(op, await _get(one))
+        single = gates.echoed(op, await _get(one))
     sent = _dumped(several)
     assert sent["audience"] == "group:g"
     assert set(sent) == {"found", "source_uri", "truncated", "cut", "items", "audience"}
@@ -540,9 +539,11 @@ async def test_copied_items_are_measured_as_mcp_fences_them(
         units.reply_chars(item.model_dump(mode="json")) for item in (await _get(asked)).items or []
     ]
     # What the rest take as deferred is measured at the widest `reply_chars`, whatever it is.
-    chars = fetch_items._held(asked, asked.items or [], ReplyBudget(BUDGET, "call")) + sum(
-        sizes[:3]
+    budget = ReplyBudget(BUDGET, "call")
+    held = fetch_items._held(
+        asked, asked.items or [], budget, None, settings.knowledge_fetch_max_items
     )
+    chars = held + sum(sizes[:3])
     asked = asked.model_copy(update={"reply_chars": chars})
     over_http = await _get(asked, chars)
     with bind_budget(ReplyBudget(chars, "call", fences_copied_text=True)):
@@ -737,24 +738,6 @@ async def test_items_with_single_document_options_are_refused(
     assert raised.value.extra["reason"] == "items_with_source_uri"
     assert raised.value.extra["fields"] == list(field)
     assert not world["reads"]
-
-
-async def test_links_with_items_is_named_ignored(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when `links` beside `items` is refused, or read: the call serves both items,
-    no graph, and names `links` in `ignored_args`, so a caller that reads the links of
-    several items is told they were not read."""
-    read_links = AsyncMock()
-    monkeypatch.setattr(item_links_read, "read_links", read_links)
-    out = _dumped(await _get(_items("docs/1.md", "docs/2.md", links={"depth": 2})))
-    assert [(item["source_uri"], item["found"]) for item in out["items"]] == [
-        ("docs/1.md", True),
-        ("docs/2.md", True),
-    ]
-    assert out["ignored_args"] == ["links"] and "graph" not in out
-    assert not any("graph" in item for item in out["items"])
-    read_links.assert_not_awaited()
 
 
 def _shown_cards(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:

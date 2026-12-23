@@ -401,6 +401,12 @@ def _cte(sql: str, name: str, following: str) -> str:
 # ---- S-Q1 and S-Q2 ----
 
 
+def test_the_page_statement_reads_decision_rows_under_the_label_condition() -> None:
+    """The decision rows take the namespace condition after FINAL."""
+    m = _cte(store.queue_keys_sql(_filters(), _NAMES, after=False), "m", "mine")
+    assert "FROM loom.memory FINAL" in m and _NAMES in m
+
+
 def test_the_page_statement_reads_narrow_rows_one_per_decision() -> None:
     sql = store.queue_keys_sql(_filters(), _NAMES, after=False)
     assert sql.count("LIMIT 1 BY memory_key") == 1

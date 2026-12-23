@@ -991,6 +991,11 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/namespace_membership.py", "taken_up"): (
         "narrows a list its callers' own gates decide to what the token names"
     ),
+    ("server/identity/app/namespace_membership.py", "kept_from"): (
+        "decides whether a namespace the gate refused is answered as a name that does not "
+        "exist, and whether a call that names none is told of a repository; it admits "
+        "nobody: the role gate (`authorize_op`) authorizes the namespace a call ends with"
+    ),
     ("server/code/app/repos.py", "_unreadable_reason"): (
         "words why a row of a read-only listing is not readable, which stores no answer"
     ),

@@ -241,24 +241,40 @@ async def write_pending(
 async def read_owed(repo: Any, org: str, ns: str) -> dict[str, Any]:
     """The reconcile's record of owed dependents (`OWED_KEY`): path -> the
     `[name, symbol_id]` pairs it had before the write the step is owed for."""
-    return owed_in(await repo.all_state(org, ns))
+    return (await read_owed_record(repo, org, ns))[0]
+
+
+async def read_owed_record(repo: Any, org: str, ns: str) -> tuple[dict[str, Any], str]:
+    """The record (`read_owed`) and the revision whose writes it holds (`owed_revision`)."""
+    state = await repo.all_state(org, ns)
+    return owed_in(state), owed_revision(state)
 
 
 def owed_in(state: Mapping[str, Any]) -> dict[str, Any]:
     """The owed-dependents record in a namespace's state rows (`all_state`)."""
+    return dict(_owed_detail(state).get("paths") or {})
+
+
+def owed_revision(state: Mapping[str, Any]) -> str:
+    """The commit whose writes the record holds, as the commit walk wrote it; "" for a
+    record a reconcile wrote, whose writes are at the head the index holds."""
+    return str(_owed_detail(state).get("sha") or "")
+
+
+def _owed_detail(state: Mapping[str, Any]) -> dict[str, Any]:
     row = state.get(OWED_KEY) or {}
     try:
-        detail = json.loads(str(row.get("detail") or "{}"))
+        return dict(json.loads(str(row.get("detail") or "{}")))
     except ValueError:
-        detail = {}
-    return dict(detail.get("paths") or {})
+        return {}
 
 
-async def owe(repo: Any, org: str, ns: str, owed: Mapping[str, Any]) -> None:
-    """Add `owed` to the reconcile's record (`OWED_KEY`). A path the row already owes
-    keeps the record it has, which is older (a reconcile left it behind, or another one
-    is running past a stale lease)."""
-    await _rewrite_owed(repo, org, ns, lambda record: {**owed, **record})
+async def owe(repo: Any, org: str, ns: str, owed: Mapping[str, Any], *, sha: str = "") -> None:
+    """Add `owed` to the reconcile's record (`OWED_KEY`), the writes about to land at
+    `sha` ("" for the head the index holds). A path the row already owes keeps the
+    record it has, which is older (a reconcile left it behind, or another one is running
+    past a stale lease), and a record that owes anything keeps its revision."""
+    await _rewrite_owed(repo, org, ns, lambda record: {**owed, **record}, sha=sha)
 
 
 async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any]) -> None:
@@ -285,19 +301,23 @@ async def _owed_claim(org: str, ns: str) -> AsyncIterator[None]:
 
 
 async def _rewrite_owed(
-    repo: Any, org: str, ns: str, change: Callable[[dict[str, Any]], dict[str, Any]]
+    repo: Any,
+    org: str,
+    ns: str,
+    change: Callable[[dict[str, Any]], dict[str, Any]],
+    *,
+    sha: str = "",
 ) -> None:
     async with _owed_claim(org, ns):
         with own_write_reads():  # the previous holder's row may sit on another replica
-            current = await read_owed(repo, org, ns)
+            state = await repo.all_state(org, ns)
+        current = owed_in(state)
         record = change(current)
-        await repo.rewrite_state(
-            org,
-            ns,
-            OWED_KEY,
-            str(len(record)),
-            detail=json.dumps({"at": int(time.time()), "paths": record}),
-        )
+        detail: dict[str, Any] = {"at": int(time.time()), "paths": record}
+        revision = (owed_revision(state) if current else sha) if record else ""
+        if revision:
+            detail["sha"] = revision
+        await repo.rewrite_state(org, ns, OWED_KEY, str(len(record)), detail=json.dumps(detail))
 
 
 async def enqueue_pending(

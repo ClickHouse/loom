@@ -85,7 +85,9 @@ is recorded as given up to 4 KB of JSON, else by its SHA-256 and length (`text_f
 the erasure ledger and the pattern's row keep the whole text. An erasure's record has the
 id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga.
 It is also the id of the record `loom reconcile` writes before it runs an erasure again
-or requeues it.
+or requeues it. The record of a `memory.delete_version` that withdraws its version
+(`withdraw_version`) says so in its body (`withdrawn: true`), since that removal refuses
+no text; a delete's body holds no such key.
 
 `committed_at` is the store's clock, never the server's: ClickHouse's `now64(6)` or
 Postgres's `clock_timestamp()`.

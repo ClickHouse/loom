@@ -270,9 +270,11 @@ about how the memory or the document is served or ranked.
 **Tier** — which extractor produced a code-index fact (parser or compiler); answers say
 which tier backs them.
 
-**Tombstone** — a higher-version row marking a memory deleted. Automatic tombstones can
-be reversed within the grace window when no refusal exists. Explicit deletion also records
-permanent refusal; its historical rows remain until physical erasure.
+**Tombstone** — a higher-version row marking a memory deleted. Automatic tombstones, and
+the tombstone of a version withdrawn by `memory.delete_version` with `withdraw_version`,
+can be reversed within the grace window when no refusal exists. Any other explicit
+deletion also records permanent refusal; its historical rows remain until physical
+erasure.
 
 **Toolset** — the MCP listing a client asks for (`core`, `coding`, `atomic`, `tasks`,
 `tracker`, `readonly`, `context`, `all`); it changes what is listed, not what the token

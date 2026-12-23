@@ -595,6 +595,30 @@ List the keys of a namespace that changed between two record times, how each cha
 | `next_cursor` | `str \| None` | Present exactly when `truncated`: send it back as `cursor`. |
 | `coverage` | `Coverage` | What the answer covers and every reason it may be incomplete. |
 
+## `memory.clean_up`
+
+The memories of a namespace to consider removing, and why; it changes nothing.
+
+`POST /v1/memory.clean_up` · MCP `loom_memory_clean_up` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `group` | `Literal['misleading', 'unused', 'not_served'] \| None` | `None` | The group whose rows to list; unset, the totals of all three and no rows. |
+| `limit` | `int` | `50` | Rows per page, 1 to 200 (default 50). |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of the same group; unset, its first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `groups` | `list[CleanUpGroup]` | The groups asked for: the named one, or all three. |
+| `rows` | `list[CleanUpRow]` | One page of the named group, the strongest case first. |
+| `next_cursor` | `str \| None` | Send as `cursor` for the next page; null on the last. |
+| `may_expire` | `bool` | Whether a memory expired here can be restored: false in a namespace that removes memories by age, where lowering the confidence (`demote`) is what is left. |
+| `why_not` | `str` | Why `may_expire` is false; "" when it is true. |
+| `receipts_since` | `str \| None` | The UTC day since when Loom keeps the org's reads, when that is less than 90 days ago; "" when it keeps none, null when it keeps 90 days. |
+| `degraded` | `list[str]` | `memory.clean_up: <group>_unread` for each group that could not be read, which is then empty; ask again after a minute. |
+
 ## `memory.clear`
 
 Bulk-tombstone memories in one scope.
@@ -978,6 +1002,7 @@ Tombstone one version of a key under this exact identity, or nothing when the ro
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The key to delete, under this exact identity: another agent's row of it is never read. |
 | `version` | `int \| str` | required | The version to delete, as memory.get answered it. |
+| `withdraw_version` | `bool` | `False` | True withdraws the version: its tombstone, check, derived rows and removal record are written as for any delete, and no refusal is recorded, so the same text can be written again and the version restored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1389,6 +1414,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `resolved_from` | `str \| None` | On an answer given by another row, the memory_key the caller asked for: a `follow: true` read that served a duplicate's canonical, or a memory.bulk_get chunk id answered by its parent fact. |
 | `tags` | `list[str]` | Surfaced so an in-place tag edit can preserve existing tags/entities rather than clobbering them. |
 | `entities` | `list[str]` | Entity names stored on the row (lowercased), internal sentinels left out. |
+| `files` | `list[str]` | The repo files this memory is about; left out when it names none. |
 | `content_sha256` | `str` | SHA-256 of the live value (canonical JSON); pass back as if_match_sha256 for a no-clobber update against the value THIS read saw. |
 | `char_limit` | `int \| None` | Server-enforced char cap on `value` (NULL = no cap). |
 | `recall_count` | `int` | Recall credits: reads by a credited reader (memory.search with auto_touch, from a client that posts outcomes), folded from loom.memory_usage_*; no ranking reads it. |
@@ -2030,7 +2056,7 @@ External outcome signal for a memory row.
 | `memory_key` | `str` | `''` | The row's key, used when `memory_id` is empty; resolved under `agent`/`user_id`. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
-| `outcome` | `Literal['positive', 'negative', 'used']` | required | `positive` adds evidence, `negative` records harm (and counts toward the auto-quarantine threshold), `used` adds search-side reinforcement. |
+| `outcome` | `Literal['positive', 'negative', 'used']` | required | `positive` adds evidence (from the dashboard also a use), `negative` records harm and that the memory misled (and counts toward the auto-quarantine threshold), `used` adds search-side reinforcement. |
 | `weight` | `int` | `1` | How many events this outcome counts as. |
 | `source` | `str` | `''` | optional caller-supplied tag |
 
@@ -2149,7 +2175,7 @@ WHAT: Save a standing fact and protect it.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
@@ -2544,7 +2570,7 @@ Mark a memory as explicitly rejected (extractor / user review decided the candid
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The memory to mark `rejected`, matched on org, namespace, agent, user and key. |
-| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`; empty stores none. |
+| `rejection_reason` | `str` | `''` | Stored as the row's `rejection_reason`, at most 512 characters; empty stores none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2605,7 +2631,7 @@ Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 
 ## `memory.restore`
 
-Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+Reverse an automatic retirement or a withdrawal when no refusal blocks the value.
 
 `POST /v1/memory.restore` · MCP `loom_memory_restore` · role `writer` · idempotent · audited · stable
 
@@ -2939,7 +2965,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
@@ -3544,5 +3570,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `verification` | `str` | State against the live content hash: human \| process \| stale \| none. |
 | `version` | `int` | Version of the row after the call (the new row's when `changed`). |
 | `content_sha256` | `str` | Canonical hash the attestation is bound to (== the row's live hash). |
+| `marks_cleared` | `bool` | The memory's code showed as changed, unresolved or missing before this call, and every read now shows it as fresh until that code changes again. |
+| `attestation_kept` | `bool` | This was not a person's own call and a person's attestation binds this content: the attestation stays as it was, its time included, and the marks are cleared. |
 
 <!-- prettier-ignore-end -->

@@ -173,10 +173,11 @@ test("the pointers setting is prompt_pack, auto unless set; prompt_context stops
   assert.equal(promptPointersMode({ ...option("true"), LOOM_PROMPT_CONTEXT: "on" }), "on");
 });
 
-test("the recall's mode: first unless set, on for every on-word, off for the rest, which the status check names", () => {
+test("the recall's mode: first unless set, topic by its name, on for every on-word, off for the rest, which the status check names", () => {
   const option = (v) => ({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: v });
   assert.equal(promptRecallMode({}), "first");
   assert.equal(promptRecallMode(option(" First ")), "first");
+  assert.equal(promptRecallMode(option(" Topic ")), "topic");
   // `prompt_recall` is free text at install: the words every other switch reads as on.
   for (const v of ["on", "ON", "true", "True", "1", "yes", " yes "]) {
     assert.equal(promptRecallMode(option(v)), "on", v);
@@ -195,6 +196,7 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   }
   assert.equal(unknownRecallValue({}), "");
   assert.equal(unknownRecallValue(option("first")), "");
+  assert.equal(unknownRecallValue(option("topic")), "");
   // The variable outranks the option, as for the mode itself.
   assert.equal(unknownRecallValue({ LOOM_PROMPT_RECALL: "on", ...option("always") }), "");
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "on", ...option("always") }), "on");

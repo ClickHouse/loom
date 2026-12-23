@@ -14,9 +14,10 @@ import { repoIdentity } from "../lib/loom-client.mjs";
 import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
+import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { shown } from "../lib/shown-records.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { writeVocabularyStub } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
@@ -80,6 +81,11 @@ async function fixture(t, response, mode = "first", switches = {}) {
 
 /** The records the session's `agentId` was shown, from the state in `tmp`. */
 const shownIn = (tmp, agentId) => withTmpdir(tmp, () => shown("session", agentId));
+/** What the session's recall did, from the state in `tmp`. */
+const countsIn = (tmp) => withTmpdir(tmp, () => recallCounts("session"));
+/** Two unanswered calls of the session, noted in `tmp`: its recall is paused. */
+const pauseIn = (tmp) =>
+  withTmpdir(tmp, () => [1, 2].forEach(() => noteCall("session", { kind: "file", answered: false })));
 
 for (const [name, response] of [
   ["an abstaining answer", { blocks: [], section_meta: { memories: { abstain: true } } }],
@@ -210,9 +216,9 @@ test("unqualified prompts leave the first recall available", async (t) => {
   assert.equal(requests.length, 1);
 });
 
-for (const mode of ["first", "on"]) {
+for (const mode of ["first", "topic", "on"]) {
   test(`${mode} recall sends nothing for a host's notice that a background task ended`, async (t) => {
-    const { requests, run } = await fixture(t, PACK, mode);
+    const { requests, run, tmp } = await fixture(t, PACK, mode);
     const notice = (command) =>
       `<task-notification>\n<task-id>b7</task-id>\n<status>completed</status>\n` +
       `<summary>Background command "${command}" completed (exit code 0)</summary>\n</task-notification>`;
@@ -222,6 +228,11 @@ for (const mode of ["first", "on"]) {
     assert.equal(requests.length, 0);
     assert.match((await run("why did this test fail?")).out, /use the unit suite/);
     assert.equal(requests.length, 1);
+    // Only `topic` keeps a state, and a notice adds no term and no prompt to it.
+    const state = topicState(tmp);
+    assert.equal(state?.prompts, mode === "topic" ? 1 : undefined);
+    await run(notice("Rebuild the lessons index"));
+    assert.deepEqual(topicState(tmp), state);
   });
 }
 
@@ -712,13 +723,14 @@ test("a prompt of cue phrases alone asks for no past-session turns and spends no
   assert.equal(on.requests[0].body.query, "why did we, last time?");
 });
 
-test("only `first` keeps a first-prompt marker", async (t) => {
+test("`first` and `topic` keep a first-prompt marker, `on` none", async (t) => {
   const marked = async (mode) => {
     const { run, tmp } = await fixture(t, packFor, mode);
     await run("which test should I run for the parser?");
     return fs.readdirSync(tmp).some((name) => name.startsWith("loom-prompt-recall-first-"));
   };
   assert.equal(await marked("first"), true);
+  assert.equal(await marked("topic"), true);
   assert.equal(await marked("on"), false);
 });
 
@@ -769,6 +781,33 @@ test("a subagent starts with the recall of its pending task, every start, and le
     JSON.parse((await run("why did this test fail?")).out).hookSpecificOutput.additionalContext,
     /unit suite/,
   );
+});
+
+test("under LOOM_PROMPT_RECALL_FORMAT=pointers a prompt and a subagent get one line for each record, and a read of its file adds it", async (t) => {
+  const { run, start, tmp } = await checkoutFixture(t, { switches: { LOOM_PROMPT_RECALL_FORMAT: "pointers" } });
+  const line = "- [memory:n/k by=you] `load_rows` dropped the last row of a file with no final newline.";
+  const read = "Read one in full with loom_memory_get (namespace and key are in the brackets).";
+  const isPointer = (context) => {
+    assert.ok(context.includes(`\n${line}\n</loom-recalled-data`), context);
+    assert.ok(context.endsWith(`>\n${read}`), context);
+  };
+  // The prompt names the file: a whole recall would hold the record for the read of it.
+  isPointer(recalled(await run("why does loader.py drop a row?")));
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "agent-7" };
+  isPointer(recalled(await start(SUBAGENT_HOOK, "SubagentStart", started)));
+  assert.deepEqual([shownIn(tmp), shownIn(tmp, "agent-7")], [["memory:n/k"], ["memory:n/k"]]);
+  const fileRead = {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+  };
+  for (const agent of [{}, { agent_id: "agent-7" }]) {
+    assert.match(
+      recalled(await start(FILE_HOOK, "PostToolUse", { ...fileRead, ...agent })),
+      /- k: `load_rows` dropped/,
+    );
+  }
 });
 
 test("a subagent asks for nothing with no pending call of its type, off the record, under no-recall or with recall off", async (t) => {
@@ -930,5 +969,176 @@ test("an answer after the launcher's stop is not a shown record", async (t) => {
   assert.match(err, /no answer within 50 ms/);
   assert.equal(answered, 1, "the pack came while the hook still ran");
   assert.deepEqual(shownIn(tmp), []);
+  const { notes, silent } = countsIn(tmp);
+  assert.deepEqual({ notes, silent }, { notes: 0, silent: { no_answer: 1 } });
   assert.match(recalled(await run("which test should I run?")), /use the unit suite/);
+});
+
+test("a paused first prompt keeps its recall", async (t) => {
+  const { requests, run, start, tmp } = await fixture(t, PACK);
+  withTmpdir(tmp, () => writeVocabularyStub("session"));
+  pauseIn(tmp);
+  assert.deepEqual(await run(QUESTIONS[0]), SILENT);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  assert.deepEqual(await subagentStart(start, transcript_path, { agent_id: "a1" }), SILENT);
+  assert.equal(requests.length, 0, "no recall and no vocabulary request");
+  assert.deepEqual(countsIn(tmp).silent, { paused: 1 });
+  // The pause is over: the next prompt is still the first.
+  fs.rmSync(sessionStatePath("recall-gate", "session", { ext: ".jsonl", tmp }));
+  assert.match(recalled(await run(QUESTIONS[0])), /use the unit suite/);
+  assert.deepEqual(
+    requests.map((r) => [r.url, r.headers["x-loom-recall-trigger"]]),
+    [
+      ["/v1/context.pack", "first_prompt"],
+      ["/v1/namespace.try_ontology", undefined],
+    ],
+  );
+});
+
+test("each prompt's outcome is counted once, and a prompt that was due no recall is not", async (t) => {
+  let answer = PACK;
+  const on = await fixture(t, () => answer, "on");
+  await on.run(QUESTIONS[0]); // adds the one record
+  await on.run(QUESTIONS[1]); // the record again
+  answer = { blocks: [] };
+  await on.run(QUESTIONS[1]);
+  await on.run("yes");
+  await on.run("loom: no-recall\nwhy did this test fail?");
+  const { notes, calls, silent } = countsIn(on.tmp);
+  assert.deepEqual(
+    { notes, calls, silent },
+    { notes: 1, calls: 3, silent: { nothing_new: 1, not_confident: 1, no_task: 1 } },
+  );
+  assert.deepEqual(
+    on.requests.map((r) => r.headers["x-loom-recall-trigger"]),
+    ["prompt", "prompt", "prompt"],
+  );
+  // After the first recall of mode `first` only a question about past sessions is due one.
+  const first = await fixture(t, PACK);
+  for (const prompt of [QUESTIONS[0], QUESTIONS[1], "yes", "why did we drop Redis"]) await first.run(prompt);
+  assert.deepEqual(countsIn(first.tmp).silent, { nothing_new: 1 });
+  assert.deepEqual(
+    first.requests.map((r) => r.headers["x-loom-recall-trigger"]),
+    ["first_prompt", "prompt"],
+  );
+});
+
+test("a checkout with a fork and an upstream remote sends both ids", async (t) => {
+  const remotes = ["https://git.example/me/app.git", "https://git.example/acme/app.git"];
+  const { requests, run, start, tmp } = await checkoutFixture(t, { remote: remotes[0] });
+  execFileSync("git", ["remote", "add", "upstream", remotes[1]], { cwd: tmp });
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  await run(QUESTIONS[0]);
+  await subagentStart(start, transcript_path, { agent_id: "a1" });
+  const sent = requests.map((r) => [
+    r.headers["x-loom-recall-trigger"],
+    r.headers["x-loom-repo-ids"].split(",").sort(),
+  ]);
+  const ids = remotes.map((url) => `repo:${repoIdentity(url).id}`).sort();
+  assert.deepEqual(sent, [
+    ["first_prompt", ids],
+    ["subagent", ids],
+  ]);
+  // A folder outside a checkout names none.
+  const outside = await fixture(t, PACK, "first", { GIT_CEILING_DIRECTORIES: os.tmpdir() });
+  await outside.run(QUESTIONS[0]);
+  assert.deepEqual(
+    outside.requests.map((r) => r.headers["x-loom-repo-ids"]),
+    [undefined],
+  );
+});
+
+// Each answer holds a record of its own, so every recall adds one.
+const eachNew = () => {
+  let n = 0;
+  return () => {
+    const cite = `memory:n/k${++n}`;
+    const blocks = [{ ...PACK.blocks[0], rendered: `- [${cite}] note ${n}`, citations: [cite] }];
+    return { ...PACK, blocks };
+  };
+};
+const SUBJECTS = [
+  "billing",
+  "avatars",
+  "webhooks",
+  "captions",
+  "vouchers",
+  "geocoding",
+  "thumbnails",
+  "leases",
+  "badges",
+];
+const FOLLOW_UP = "yes, and run that test again please";
+const topicState = (tmp) => readJsonFile(sessionStatePath("prompt-recall-topic", "session", { tmp }), null);
+const triggersOf = (requests) => requests.map((r) => r.headers["x-loom-recall-trigger"]);
+
+test("topic recalls at a change and not at a follow-up", { skip: process.platform === "win32" }, async (t) => {
+  // A git first on PATH that notes each call and runs the real one.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "loom-recall-git-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const calls = path.join(bin, "calls");
+  const script = '#!/bin/sh\necho "$*" >> "$GIT_CALLS"\nPATH="$REAL_PATH" exec git "$@"\n';
+  fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
+  const noted = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH, GIT_CALLS: calls };
+  const { requests, run, tmp } = await fixture(t, eachNew(), "topic", noted);
+  assert.match(recalled(await run(QUESTIONS[0])), /note 1/);
+  fs.rmSync(calls);
+  assert.deepEqual(await run(FOLLOW_UP), SILENT);
+  assert.equal(fs.existsSync(calls), false, "a follow-up starts no git");
+  assert.match(recalled(await run("Next: the billing export drops cents")), /note 2/);
+  assert.deepEqual(await run("does the billing export round per line?"), SILENT);
+  assert.deepEqual(triggersOf(requests), ["first_prompt", "topic"]);
+  const { notes, silent } = countsIn(tmp);
+  assert.deepEqual({ notes, silent }, { notes: 2, silent: { same_topic: 2 } });
+});
+
+test("after a compaction the next qualifying prompt recalls", async (t) => {
+  const { requests, run, start, tmp } = await fixture(t, eachNew(), "topic");
+  await run(QUESTIONS[0]);
+  assert.deepEqual(await start(FILE_HOOK, "PreCompact", { trigger: "auto" }), SILENT);
+  assert.deepEqual(await run("continue"), SILENT);
+  assert.match(recalled(await run(FOLLOW_UP)), /note 2/);
+  assert.deepEqual(await run(FOLLOW_UP), SILENT);
+  assert.deepEqual(triggersOf(requests), ["first_prompt", "compaction"]);
+  const { asked, added } = topicState(tmp);
+  assert.deepEqual({ asked, added }, { asked: 0, added: 0 });
+});
+
+test("four recalls that added end in `limit`, eight asked in `asked`", async (t) => {
+  for (const [response, recalls, why] of [
+    [eachNew(), 4, "limit"],
+    [{ blocks: [] }, 8, "asked"],
+  ]) {
+    const { requests, run, tmp } = await fixture(t, response, "topic");
+    await run(QUESTIONS[0]);
+    for (const subject of SUBJECTS.slice(0, recalls + 1)) await run(`Unrelated: ${subject}`);
+    assert.deepEqual(triggersOf(requests), ["first_prompt", ...Array(recalls).fill("topic")]);
+    assert.equal(countsIn(tmp).silent[why], 1);
+  }
+});
+
+test("under topic a question about past sessions asks for the turns alone, and counts for none", async (t) => {
+  const { requests, run, tmp } = await fixture(t, packFor, "topic");
+  await run("which test should I run for the parser?");
+  await run("why did we drop Redis");
+  assert.deepEqual(requests[1].body.only_sections, ["conversations"]);
+  assert.deepEqual(triggersOf(requests), ["first_prompt", "prompt"]);
+  assert.equal(topicState(tmp).asked, 0);
+});
+
+test("a session that recalled before the mode was topic fills its state first", async (t) => {
+  const { requests, run, tmp } = await fixture(t, eachNew(), "topic");
+  fs.writeFileSync(sessionStatePath("prompt-recall-first", "session", { ext: "", tmp }), "1", { mode: 0o600 });
+  assert.deepEqual(await run("Next: the billing export drops cents"), SILENT);
+  assert.match(recalled(await run("Unrelated: avatars")), /note 1/);
+  assert.deepEqual(triggersOf(requests), ["topic"]);
+});
+
+test("the topic state holds no word of a prompt", async (t) => {
+  const { run, tmp } = await fixture(t, eachNew(), "topic");
+  await run("why does the quarterly ledger in src/finance/ledger.py lose pennies?");
+  const { terms, paths, ...counts } = topicState(tmp);
+  assert.ok(terms.length && paths.length);
+  for (const hash of [...terms, ...paths]) assert.match(hash, /^[0-9a-f]{8}$/);
+  for (const count of Object.values(counts)) assert.equal(typeof count, "number");
 });

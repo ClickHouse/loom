@@ -30,6 +30,7 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
+from server.core import request_work
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
@@ -418,6 +419,8 @@ def mcp_op_result(
             # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
             followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+        elif op_name == "code.search":
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
         out = lean_code(op_name, out, arguments, followups=followups)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
@@ -461,9 +464,12 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
     `Tools._request` measures a result: its listed rows dropped from the end until it fits
     or none is left, and the kind of a dropped row marked truncated, so every kind's total
     still says how many wait. `limit` bounds the rows, not a row's own fields: an upstream
-    change, or the open drafts of a stale section's document."""
+    change, or the open drafts of a stale section's document. A cut is noted as the span of
+    the rows the reply carries, which the fit narrows and the ledger row counts
+    (`request_work.note_reply_carried`)."""
     rows_key = "entries" if answer.get("entries") else "items"
-    rows = list(answer.get(rows_key) or [])
+    held = list(answer.get(rows_key) or [])
+    rows = list(held)
     out = {**answer, rows_key: rows}
     cut: set[str] = set()
     while rows and len(json.dumps(out, ensure_ascii=False)) > bound:
@@ -472,6 +478,8 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
             {**k, "truncated": True} if k.get("kind") in cut else k
             for k in answer.get("kinds") or []
         ]
+    if len(rows) < len(held):
+        request_work.note_reply_carried("namespace.worklist", {rows_key: (0, len(rows), len(held))})
     return out
 
 

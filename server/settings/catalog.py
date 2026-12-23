@@ -2256,6 +2256,9 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
+    # Store the functions C and C++ tables hold and the calls through them: at ingest, and for files
+    # indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row.
+    code_registration_facts: bool = True
     # --- document anchors (the code_doc_anchors worker) -----------------------
     # Follow the code that documents' anchors name and mark the sections it changed. Off
     # stops both anchor passes; document writes still close and open the marks they cause.
@@ -2332,7 +2335,8 @@ class CodeSettings(BaseModel):
     code_graph_stats_unit_risk_budget_s: int = 2400
     # Fan-in at or above which the `uses` block says `skipped: hub` instead of
     # listing sites, and a review brief marks a touched function `hub` and reads its
-    # history after the others'. 0 = never.
+    # history after the others'. A changed function or constant that this many definitions
+    # outside tests use is not named on the memories linked to its callers. 0 = never.
     code_symbol_uses_hub_fan_in: int = 200
     # --- summary cards --------------------------------------------------------
     # Weekly LLM file/module summary cards (inputs_hash-gated).
@@ -3208,7 +3212,7 @@ REPLACES_CEILING: Final = 100
 # The most relations a namespace may ever register: knowledge_relations_max's ceiling.
 RELATIONS_CEILING: Final = 4_096
 # The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
-# field and knowledge_fetch_max_items's ceiling.
+# field and the ceiling of knowledge_fetch_max_items and knowledge_links_traverse_max_seeds.
 FETCH_ITEMS_CEILING: Final = 200
 # The most top hits a search may ever ask to recheck live: the wire bound of
 # `recheck_permissions` and knowledge_search_recheck_max_items's ceiling.
@@ -3297,8 +3301,10 @@ class KnowledgeSettings(BaseModel):
     # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
     # `locator.authors_total` counts them all.
     knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
-    # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
-    # is refused with 422 `limit_exceeded`, which names this setting.
+    # The most documents, 1 to 200, one knowledge.get reads of those it names in `items`.
+    # Without `links` a call naming more is refused with 422 `limit_exceeded`, which names
+    # this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds,
+    # and those past this many are deferred under a `cap` cut whose `next` reads them.
     knowledge_fetch_max_items: Annotated[int, LIVE] = Field(
         default=20, ge=1, le=FETCH_ITEMS_CEILING
     )
@@ -3333,6 +3339,7 @@ class KnowledgeSettings(BaseModel):
     # Builds of a vector index that has never been ready running at once in the
     # deployment, 1 to 32, as each index's pass counts them when it begins; the others
     # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
+    # Each namespace's copy back-fill into the coded copy takes one until it is ready.
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
@@ -3382,7 +3389,9 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
+    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it,
+    # and the copy back-fill of an `hnsw` namespace trains its centroids first; also the
+    # most rows of the coded copies one search reads whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
@@ -4009,10 +4018,11 @@ class KnowledgeSettings(BaseModel):
     # write keeps its strong links first; the rest are counted in the source's
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
-    # The links one read page takes per address key of an item, past the links a read
-    # wants, 10 to 100,000: a larger page reads a busy item in fewer statements.
+    # The visible links past which a node a links read reaches is a hub, listed and not
+    # walked through (an item read is always walked), and the links one read page takes per
+    # address key past the links a read wants, 10 to 100,000.
     knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
-    # The most nodes one links read answers, the item read included, 100 to 20,000; past
+    # The most nodes one links read answers, the items read included, 100 to 20,000; past
     # it the graph is cut with reason `nodes` and a `next` that reads on.
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
@@ -4026,6 +4036,15 @@ class KnowledgeSettings(BaseModel):
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
+    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
+    # and named in `applied`.
+    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
+    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+    # naming this setting.
+    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -10003,6 +10022,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # set-aside requirement, 16 statements) measured p50 250-275 ms and p99 279-412 ms
     # over 200 calls.
     "memory.chain": 500,
+    # Three grouped reads side by side (a namespace's heads against its usage events, 90
+    # days of its read receipts and its served days), each kept 10 minutes; a page of a
+    # kept group is one keyed read of its heads.
+    "memory.clean_up": 2000,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
@@ -10684,13 +10707,25 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # document it served from its source: the reads, then one upstream read of each
     # document served, side by side, each stopped at the default
     # `knowledge_live_search_timeout_s` (5 s). Not measured.
-    # "links": a read with `links`, of any document: the reader's scope (its fan-out, its
-    # mirror plan and its label scope), the relation index and the item's own aliases,
-    # then for each page of its links one end read per 128 address keys, one alias read,
-    # the head reads of their ends and asserters and the access checks of mirrored
-    # copies, and one read of the served nodes' source kinds. Priced at the bound the
-    # slow-tier test holds a 120-link read to at p95; not measured at p99.
-    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100, "links": 300},
+    # "links": a read of one document with `links` at depth 1: the reader's scope (its
+    # fan-out, its mirror plan and its label scope), the relation index and the item's own
+    # aliases, then for each page of its links one end read per 128 address keys, one
+    # alias read, the head reads of their ends and asserters and the access checks of
+    # mirrored copies, and one read of the served nodes' source kinds. Priced at the bound
+    # the slow-tier test holds a 120-link read to at p95; not measured at p99.
+    # "links_walk": the same read walked over two hops or more: each hop reads the links
+    # of the nodes the hop before reached, which decide its hubs, as a depth-1 read reads
+    # the item's, up to `knowledge_links_traverse_max_nodes` nodes. Priced at the bound
+    # bench/link_reads.py holds a 3-hop walk to at p95; not measured at p99. A read of
+    # several documents with `links` is priced as "items".
+    "knowledge.get": {
+        "discussion": 50,
+        "turns": 60,
+        "items": 1600,
+        "fresh": 5100,
+        "links": 300,
+        "links_walk": 1000,
+    },
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal
@@ -10869,8 +10904,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # check, its review records, the record insert and the attestation write. 200 repeats
     # by one person against a local server, after 20 warm-up calls, measured p99 309 ms,
     # where 100 verifies of a semantic row on the same server measured p99 231 ms: the
-    # decision's share is about a third over the base budget's work.
-    "memory.verify": {"decision": 180},
+    # decision's share is about a third over the base budget's work. "code_links": the
+    # memory names an indexed repository, so its code links were read before the write, for
+    # `marks_cleared`: memory.bulk_get's wait on top of "decision". Not measured.
+    "memory.verify": {"decision": 180, "code_links": 430},
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},

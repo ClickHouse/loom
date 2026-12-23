@@ -22,6 +22,7 @@ import {
   runPrefixFor,
 } from "./loom-client.mjs";
 import { OFF_GOAL } from "./off-record-gate.mjs";
+import { recallLabels } from "./recall-labels.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
 import { presenceFor } from "./run-presence.mjs";
 import { applyPromptSwitch, stripSwitch } from "./session-switches.mjs";
@@ -109,6 +110,7 @@ function beginBodyFor(scope, payload, text, view) {
       ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
       cwd: String(payload.cwd || ""),
       tags: scope.tags || [],
+      ...recallLabels(process.env, payload.session_id),
     },
   };
 }
@@ -245,7 +247,8 @@ export function retainFor(env = process.env) {
  *  keys and no `extras`; any other carries which store it saved to,
  *  `storeWrites` (lib/store-writes.mjs's storeWritesAtEnd, which the caller
  *  loads so that this module's other importers do not), and the fields of
- *  `extras` (the session's checks and commits). */
+ *  `extras` (the session's checks and commits), of which `recall`
+ *  (lib/recall-gate.mjs's recallRecord) goes in the metadata. */
 export function completeBody(
   scope,
   payload,
@@ -267,13 +270,14 @@ export function completeBody(
     outcome: "none",
     metadata: { session_end_reason: String(payload.reason || "") },
   };
+  const { recall, ...fields } = extras;
   const retain = retainFor(env);
   if (retain) body.retain = retain;
   if (view?.off || view?.everOff) {
     body.metadata.off_record = true;
     body.metadata.off_record_spans = view.spans.length;
-  } else if (storeWrites) {
-    body.metadata.store_writes = storeWrites;
+  } else {
+    Object.assign(body.metadata, storeWrites && { store_writes: storeWrites }, recall);
   }
   if (view?.off) {
     body.final_response = "";
@@ -283,7 +287,7 @@ export function completeBody(
   // memories_used, which is the agent's own reliance label.
   const recalled = [...new Set((recalledKeys || []).map((k) => String(k || "").trim()).filter(Boolean))];
   if (recalled.length) body.recalled_keys = recalled.slice(0, 500);
-  return { ...body, ...extras };
+  return { ...body, ...fields };
 }
 
 // --- recalled-key stash ---------------------------------

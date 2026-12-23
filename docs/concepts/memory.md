@@ -550,7 +550,7 @@ stateDiagram-v2
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
     active --> tombstoned: memory.delete, blacklist sweep, expiry
-    tombstoned --> active: memory.restore (automatic delete, no refusal), back at the status before the delete
+    tombstoned --> active: memory.restore (automatic delete or withdrawn version, no refusal), back at the status before the delete
 ```
 
 Every arrow is a new version; the old one stays in `loom.memory_versions`.
@@ -870,9 +870,17 @@ of a pass.
 
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
 files its own pass followed, not those a `code.refresh` call followed first. It counts in
-`since_walks` the changes whose versions it read to find `changed_since`, and in
-`since_capped` those it gave their file's newest commit because they had more versions than
-it may read.
+`since_walks` the changes whose versions it read to find `changed_since` or the commit
+that changed a called function, and in `since_capped` those it gave their file's newest
+commit because they had more versions than it may read. `deps_marked` counts the
+functions, methods and constants recorded as changed on a memory whose linked code calls
+or reads them ([called code that
+changed](../architecture/memory-architecture.md#called-code-that-changed)), and
+`deps_cleared` those taken off again, as by a revert. `deps_hubs` counts the ones that
+changed since the head of the pass before and were left out because
+`code_symbol_uses_hub_fan_in` or more definitions outside tests use them, `deps_cut` the
+symbols with more call sites than the pass reads (200), and `deps_unparsed` the file
+versions that did not parse.
 
 A `missing` link comes back only when its own name does. A definition moved to another
 file under its own name with an edit is followed there when its text is close to the one
@@ -1098,6 +1106,10 @@ The links are read where the code is:
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.
+- `memory.verify` says that a memory is still true and clears its `changed`, `unresolved`
+  and `missing` marks: every read, the ranking and `namespace.validate` then take those
+  links as `fresh`, until the code changes again
+  ([still true](../features/memory/history-and-provenance.md#still-true)).
 - A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or
   keeps it with `memory.verify`, and so is one that calls work on a branch unfinished once a
@@ -1542,8 +1554,9 @@ namespace owner or operator configured a retention window. One exception: a row 
 derived from a mined decision and written since it was mined is purged with that decision
 when a provider's terms remove the decision's source
 ([terms causes](../architecture/decision-lineage.md#terms-causes)).
-`memory.restore` reverses an automatic tombstone within 14 days when no permanent refusal
-exists.
+`memory.restore` reverses an automatic tombstone, or the tombstone of a version withdrawn
+by `memory.delete_version` with `withdraw_version`, within 14 days when no permanent
+refusal exists.
 [Retention and erasure](../features/memory/retention-and-erasure.md) covers the settings
 and the erasure saga.
 

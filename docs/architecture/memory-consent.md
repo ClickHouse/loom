@@ -1,10 +1,16 @@
 # Memory consent and derived text
 
 A deletion contracts memory and records content refusal before its tombstone commits.
-`memory.delete`, a successful `memory.delete_version`, natural-language forgetting and
-`memory.clear` keep canonical JSON hashes and normalized literal fingerprints in
-`memory_refusals`. Refusal records contain no deleted plaintext and have no TTL. Ordinary
-revision, supersession, expiry and an internal move do not express permanent refusal.
+`memory.delete`, a successful `memory.delete_version` without `withdraw_version`,
+natural-language forgetting and `memory.clear` keep canonical JSON hashes and normalized
+literal fingerprints in `memory_refusals`. Refusal records contain no deleted plaintext
+and have no TTL. Ordinary revision, supersession, expiry and an internal move do not
+express permanent refusal. Nor does a withdrawal, a `memory.delete_version` with
+`withdraw_version`: a caller that removes its own copy of a source decides nothing about
+the text, so the call writes the tombstone, the check, the retirement of derived rows and
+the removal record of any delete and records no refusal. The same text is then an
+ordinary write, `memory.restore` brings the version back inside its window, and a refusal
+recorded before stays.
 Nor does the decision cascade
 ([decision lineage](decision-lineage.md#the-cascade)): a mined decision it retires
 because its document left every read is a writer tombstone with no content refusal, so a
@@ -235,7 +241,19 @@ answer 422 with the reason `forgotten`.
 
 An owed `memory.delete_version` check carries a hash of the exact checked state.
 Recovery compares that hash before writing a missing tombstone. A numeric version
-collision cannot turn a different fact into the target of permanent refusal.
+collision cannot turn a different fact into the target of permanent refusal. The check
+also carries the call's choice (`refuse_value`: a column of `loom.delete_version_checks`,
+a boolean in the Postgres job's payload), so the tombstone recovery writes for a
+withdrawal records no refusal. A check without the choice is finished as a refusing
+delete: a missing value fails toward the stronger promise. A retry that asks for the
+other choice than its key's open check answers `found=false` and leaves that check to
+finish as it was recorded: a check is looked up and closed by its choice, and under the
+Postgres authority a withdrawal's job is named by it, so no removal closes the job of
+the other choice. The tombstone names its choice too
+(`memory.delete_version:<v>` or `memory.withdraw_version:<v>`), and a check counts only
+its own choice's tombstone as its delete's: a delete that finds a withdrawal's tombstone
+over its version, and none of its own, answers `found=false` and never reports a refusal
+that was not recorded ([lifecycle](memory-architecture.md#lifecycle)).
 
 Vector maintenance reports only acknowledged replacements. A legacy vector without a
 source hash stays held when its complete source cannot be proved; `--delete-old` keeps
@@ -244,7 +262,8 @@ call's `next_cursor` back until it is null, to rebuild such vectors from the com
 authoritative values.
 
 Permanent refusal also applies to `memory.restore` and snapshot restoration. Automatic
-retirement can still be undone when the content has not been refused. Keeping the
+retirement, and a withdrawal by `memory.delete_version`, can still be undone when the
+content has not been refused. Keeping the
 historical row for inspection does not grant permission to publish it again.
 
 ## Session digests
@@ -292,3 +311,11 @@ introduced have no reconstructed consent record. Operators needing a historical 
 must establish the intended refusals from their deletion records before resuming intake.
 Rolling back restores the earlier admission behavior. Audit records use their separate
 retention policy and do not inherit namespace deletion windows.
+
+A withdrawal is served only once every live replica runs
+`368_delete_check_refuse_value.sql`; until then `memory.delete_version` answers a call
+with `withdraw_version` 503 `rollout_incomplete`, and a plain delete is served as before.
+A build without the column does not read a check's choice, so its recovery of a
+withdrawal's check would record a refusal, which nothing lifts. A build without the field
+refuses the call with 422 `UNKNOWN_ARGUMENT` and writes nothing
+([rolling-upgrade rule 716](rolling-upgrades.md#the-rules)).
