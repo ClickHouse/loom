@@ -1,8 +1,11 @@
 """Every way content reaches a labelled or dependent table is accounted for: each op that
-stores content computes a label per write or per entry, or is listed with the reason it
-does not yet; each statement that inserts into such a table is listed with what labels
-or carries its rows; and each background worker states how it treats labels
-(`server.workers.derivation_census`).
+takes content computes a label per write or per entry, or is listed with the reason it
+does not yet; each op listed in `DERIVES` that stores rows built from rows it read says
+whether they carry those rows' labels; each statement that inserts into such a table,
+its table named or listed in `_insert_sites.UNRESOLVED`, is listed with what labels or
+carries its rows; and each background worker states how it treats labels
+(`server.workers.derivation_census`). An op that takes no content and stores rows it
+read is found by review, not by this test: `DERIVES` is its list.
 
 A defect this fails on: a new op, worker or insert that stores content built from
 restricted reads in the namespace itself, where readers without those namespaces are
@@ -14,9 +17,7 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
-import re
 from collections.abc import Collection, Iterable, Mapping
-from pathlib import Path
 from typing import Any, get_args
 
 from pydantic import BaseModel
@@ -27,8 +28,8 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.workers import registry
 from server.workers.derivation_census import DERIVATION_CENSUS
 from tests.integration.label_store_cases import INGEST_CASES, STORE_CASES
+from tests.unit._insert_sites import UNRESOLVED, server_sites, sites
 
-ROOT = Path(__file__).resolve().parents[2]
 CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 
 # (file, function) of each insert into a content table -> what labels or carries its rows:
@@ -67,6 +68,14 @@ SITES: dict[tuple[str, str], str] = {
         "listed in UNLABELLED"
     ),
     ("server/knowledge/store/reports.py", "insert_version"): "op:knowledge.reports.update",
+    ("server/memory/app/reembed.py", "_rewrite_page"): (
+        "carry:a re-embed rewrites a turn's vector rows with every other column, label "
+        "columns included"
+    ),
+    ("server/workers/pg_publish_jobs.py", "insert"): (
+        "carry:publishes the record rows a request committed to the Postgres authority, with "
+        "the label columns it stored"
+    ),
     ("server/memory/app/consolidate.py", "_vector"): (
         "carry:the vector row of a merged summary, with the summary row's label, the union "
         "of the merged rows' labels"
@@ -165,79 +174,26 @@ UNLABELLED: dict[str, str] = {
     "skill.save": "stores a skill in the namespace",
 }
 
-_INSERT = re.compile(r"\bINSERT\s+INTO\s+(loom\.\w+)\b")
-
-
-def _constants(tree: ast.Module) -> dict[str, str]:
-    """The module's string constants, by name."""
-    out: dict[str, str] = {}
-    for node in tree.body:
-        targets = (
-            node.targets
-            if isinstance(node, ast.Assign)
-            else [node.target]
-            if isinstance(node, ast.AnnAssign)
-            else []
-        )
-        value = getattr(node, "value", None)
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            out |= {t.id: value.value for t in targets if isinstance(t, ast.Name)}
-    return out
-
-
-def _text(node: ast.AST, constants: Mapping[str, str]) -> str:
-    """A string literal's text, a named module constant's, or an f-string's with each
-    named constant in place and every other expression as `{source}`."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name):
-        return constants.get(node.id, "")
-    if isinstance(node, ast.JoinedStr):
-        parts = []
-        for part in node.values:
-            if isinstance(part, ast.Constant):
-                parts.append(str(part.value))
-            elif isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name):
-                parts.append(constants.get(part.value.id, "{" + part.value.id + "}"))
-            else:
-                parts.append("{" + ast.unparse(part) + "}")
-        return "".join(parts)
-    return ""
-
-
-def _inserts(node: ast.AST, constants: Mapping[str, str], tables: Collection[str]) -> bool:
-    """Whether `node` is a `.insert("loom.<t>", ...)` call or an `INSERT INTO loom.<t>`
-    statement, `t` in `tables`."""
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Attribute) and func.attr == "insert" and node.args:
-            return _text(node.args[0], constants) in tables
-        return False
-    return any(t in tables for t in _INSERT.findall(_text(node, constants)))
-
-
-def _sites(source: str, rel: str, tables: Collection[str]) -> set[tuple[str, str]]:
-    """The functions of the module `source` (at `rel`) that insert into `tables`; a
-    statement at module level under the name it is assigned to."""
-    tree = ast.parse(source)
-    constants = _constants(tree)
-    found: set[tuple[str, str]] = set()
-
-    def visit(node: ast.AST, where: str) -> None:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            where = node.name
-        elif isinstance(node, ast.Assign | ast.AnnAssign) and not where:
-            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
-            where = target.id if isinstance(target, ast.Name) else ""
-        if _inserts(node, constants, tables):
-            found.add((rel, where))
-        if isinstance(node, ast.JoinedStr):
-            return  # its parts are fragments of the one statement
-        for child in ast.iter_child_nodes(node):
-            visit(child, where)
-
-    visit(tree, "")
-    return found
+# Ops that take no content but store rows built from rows they read in a content table:
+# `carries:` when each stored row keeps the labels of the rows it came from, `unlabelled:`
+# when it is stored with no label yet.
+DERIVES: dict[str, str] = {
+    "memory.consolidate": "carries:a merged summary keeps the union of the merged rows' labels",
+    "memory.consolidate_apply": (
+        "carries:a summary is written as memory.consolidate writes it, with the union of the "
+        "merged rows' labels"
+    ),
+    "memory.promote": (
+        "carries:a row that carries a label or a removal is refused (labelled_row), so the "
+        "shared copy names nothing its row did not"
+    ),
+    "memory.copy_to": "unlabelled:copies a memory into another namespace with no label",
+    "memory.copy_rule.run": (
+        "unlabelled:copies a rule's source memories into its namespace with no label"
+    ),
+    "memory.cross_promote": "unlabelled:copies a memory into another namespace with no label",
+    "procedure.fork": "unlabelled:adopts a procedure from another namespace with no label",
+}
 
 
 def _unlisted(found: Iterable[tuple[str, str]], listed: Mapping[tuple[str, str], str]) -> list[str]:
@@ -248,9 +204,8 @@ def _unlisted(found: Iterable[tuple[str, str]], listed: Mapping[tuple[str, str],
 
 
 def _server_sites() -> set[tuple[str, str]]:
-    found: set[tuple[str, str]] = set()
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        found |= _sites(path.read_text(), str(path.relative_to(ROOT)), CONTENT_TABLES)
+    found, unresolved = server_sites(CONTENT_TABLES)
+    assert unresolved == set(), "list each client insert of an unnamed table in UNRESOLVED"
     return found
 
 
@@ -286,11 +241,23 @@ def test_an_unlisted_insert_fails_with_its_file_and_function() -> None:
         "    await ch.insert(TABLE, [row])\n"
         "SQL = f'INSERT INTO {TABLE} (org) VALUES (1)'\n"
     )
-    found = _sites(source, "server/memory/app/new_write.py", CONTENT_TABLES)
+    found, _ = sites(source, "server/memory/app/new_write.py", CONTENT_TABLES)
     assert _unlisted(found, SITES) == [
         "server/memory/app/new_write.py: SQL inserts into a content table",
         "server/memory/app/new_write.py: handle_new_write inserts into a content table",
     ]
+
+
+def test_an_insert_whose_table_is_not_named_is_listed_with_its_tables() -> None:
+    """A client insert of a table passed in a variable counts for the tables `UNRESOLVED`
+    lists for it; one not listed fails, and a listed one that is gone fails too."""
+    _, every = server_sites(CONTENT_TABLES, unresolved={})
+    assert sorted(every - set(UNRESOLVED)) == []
+    assert sorted(set(UNRESOLVED) - every) == [], "an UNRESOLVED site no longer inserts"
+    assert all(why for _, why in UNRESOLVED.values())
+    source = "async def write_rows(ch, table, rows):\n    await ch.insert(table, rows)\n"
+    _, unknown = sites(source, "server/memory/app/new_write.py", CONTENT_TABLES)
+    assert unknown == {("server/memory/app/new_write.py", "write_rows")}
 
 
 def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
@@ -314,10 +281,21 @@ def test_every_op_that_takes_content_is_marked_or_listed() -> None:
         and op.name not in UNLABELLED
     ]
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
-    listed = {**NOT_STORING, **UNLABELLED}
+    listed = {**NOT_STORING, **UNLABELLED, **DERIVES}
     assert all(why for why in listed.values())
-    assert not set(NOT_STORING) & set(UNLABELLED)
+    assert len(listed) == len(NOT_STORING) + len(UNLABELLED) + len(DERIVES), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
+
+
+def test_each_op_that_stores_rows_it_read_says_what_labels_them() -> None:
+    """An op that takes no content and stores rows built from rows it read is invisible to
+    the content check above: `DERIVES` lists it with whether the stored rows carry the
+    labels of the rows they came from or are stored unlabelled."""
+    for name, why in DERIVES.items():
+        op = OPERATIONS_BY_NAME[name]
+        assert not op.read_only and not content_fields(op.input_model), name
+        kind, _, rest = why.partition(":")
+        assert kind in {"carries", "unlabelled"} and rest.strip(), name
 
 
 def test_an_op_sets_at_most_one_mark() -> None:

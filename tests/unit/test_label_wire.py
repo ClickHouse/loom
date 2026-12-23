@@ -7,7 +7,6 @@ from __future__ import annotations
 from typing import get_args
 
 import pytest
-from pydantic.fields import Field
 
 from server.core.errors import (
     DerivationPendingError,
@@ -154,9 +153,9 @@ def test_the_ops_that_take_label_fields_store_content() -> None:
     per_entry = {
         op.name
         for op in OPERATIONS_BY_NAME.values()
-        if any(
-            "labels" in getattr(item, "model_fields", {})
-            for item in get_args(op.input_model.model_fields.get("entries", Field()).annotation)
+        if (entries := op.input_model.model_fields.get("entries")) is not None
+        and any(
+            "labels" in getattr(item, "model_fields", {}) for item in get_args(entries.annotation)
         )
     }
     assert per_entry == {"memory.bulk_set", "memory.import", "knowledge.bulk_add"}

@@ -574,3 +574,37 @@ async def test_a_bulk_entry_answers_its_own_refusal(world: World) -> None:
     world.fail_records = True
     with pytest.raises(DerivationPendingError):
         await labels.entry_label(_ctx(op=EXPERIMENTAL), labels.Declared(labels=()))
+
+
+async def test_an_implicit_ingest_label_needs_no_build_to_store_labels(world: World) -> None:
+    """While a live build does not store labelled rows, an ingest write whose runs read
+    nothing is stored under its implicit `labels: []`, and one a read labels waits."""
+    world.labels_ready = world.removals_ready = False
+    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    assert (got.entries, got.declaration) == ((), "implicit")
+    world.records["tok:jti-x::"] = _reads("r1")
+    with pytest.raises(OverloadedError) as e:
+        await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    assert e.value.extra["reason"] == "rollout_incomplete"
+
+
+async def test_a_bulk_entry_keeps_the_label_of_the_version_it_replaces(world: World) -> None:
+    got = await labels.entry_label(
+        _ctx(op=EXPERIMENTAL), labels.Declared(labels=()), replaced=(("r1#0",), ())
+    )
+    assert isinstance(got, labels.LabelSet) and got.entries == ("r1#0",)
+
+
+async def test_a_bulk_entry_citing_another_orgs_run_is_refused_alone(world: World) -> None:
+    world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
+    other = labels.WriteContext("other-org", "c", STABLE, None, BOT, "")
+    cited = labels.Declared(derived_from_run="y0")
+    assert isinstance(await labels.entry_label(_ctx(), cited), labels.LabelSet)
+    assert isinstance(await labels.entry_label(other, cited), DerivationUnknownError)
+
+
+async def test_a_bulk_entry_waiting_for_every_build_refuses_the_whole_call(world: World) -> None:
+    world.labels_ready = False
+    with pytest.raises(OverloadedError) as e:
+        await labels.entry_label(_ctx(), labels.Declared(labels=("r1",)))
+    assert e.value.extra["reason"] == "rollout_incomplete"

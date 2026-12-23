@@ -29412,6 +29412,7 @@ class MemoryImportResult(TypedDict, total=False):
             "label_shadow",
             "declares_derivation_required",
             "person_entry_user",
+            "write_refused",
         ]
     ]
     held_by: NotRequired[str]

@@ -46,6 +46,8 @@ Reason = Literal[
     "label_shadow",
     "declares_derivation_required",
     "person_entry_user",
+    # An entry written alone for its label whose write refused it with another code.
+    "write_refused",
 ]
 # The reasons of an entry refused for its label: its bulk result's verdict.
 LABEL_REFUSALS: Final[frozenset[str]] = frozenset(

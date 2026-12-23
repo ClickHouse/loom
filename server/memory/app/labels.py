@@ -49,6 +49,7 @@ from server.core.errors import (
     DerivationRequiredError,
     DerivedFromMirrorError,
     LabelTooWideError,
+    LoomServerError,
     ValidationError,
 )
 from server.core.label_scope import RemovalRule
@@ -70,6 +71,7 @@ from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
 from server.memory.store import label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
 from server.observability import metrics, run_context
+from server.observability.invocation import call_transport
 from server.operations.base import Role
 from server.settings import settings
 
@@ -143,6 +145,13 @@ PERSON_ENTRY_USER_TEXT: Final = (
 DERIVED_SOURCE_TEXT: Final = (
     "This source carries content built from Loom reads: send labels or derived_from_run "
     "with each entry."
+)
+# The entries of one bulk call written alone for their label, at most (not a setting: the
+# bulk ops' wire contract).
+ALONE_MAX: Final = 100
+ALONE_MAX_TEXT: Final = (
+    "{n} entries of this call carry a label that names or drops a namespace, and each is "
+    "stored as a single write: send at most {limit} such entries per call"
 )
 # The derived_from items read at once.
 _ITEM_READS: Final = 8
@@ -643,6 +652,29 @@ async def key_pair(
     return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
 
 
+async def key_pairs(identity: Identity, memory_keys: Sequence[str]) -> dict[str, Pair[MemoryRow]]:
+    """`key_pair` for many keys of one identity at once, as a bulk write reads them: each
+    key's live head under the target and under its derived shadow, in one sequentially
+    consistent read, split by the request's label scope of the target. A key with no live
+    head under either name is absent."""
+    import server.memory.store as memory_repo
+
+    target = naming.target_of(identity.namespace)
+    held = await memory_repo.memory_rows_by_identity_keys(
+        [
+            (identity.org, name, identity.agent, identity.user_id, identity.session_id, key)
+            for name in (target, naming.shadow_of(target))
+            for key in dict.fromkeys(memory_keys)
+        ],
+        sequential=True,
+    )
+    rows: dict[str, list[MemoryRow]] = {}
+    for key, row in held.items():
+        rows.setdefault(key[5], []).append(row)
+    current = await label_scope.scope(identity.org, [target])
+    return {k: rules.pair_of(r, current, table="loom.memory") for k, r in rows.items()}
+
+
 async def record_pair(
     org: str,
     namespace: str,
@@ -811,14 +843,38 @@ def carries_label(label: LabelSet) -> bool:
     return bool(label.entries or label.reach_removed)
 
 
-async def entry_label(ctx: WriteContext, declared: Declared) -> LabelSet | ValidationError:
-    """`label_for_write` for one entry of a bulk write: its label, or the 422 that refuses
+async def entry_label(
+    ctx: WriteContext, declared: Declared, *, replaced: RowLabel | None = None
+) -> LabelSet | ValidationError:
+    """`label_for_write` for one entry of a bulk write, over the version it replaces when
+    that version is served to the writer (`replaced`): its label, or the 422 that refuses
     that entry alone. A 503 (a record or label state that could not be read, a fleet still
     upgrading) refuses the whole call."""
     try:
-        return await label_for_write(ctx, declared)
+        return await label_for_write(ctx, declared, replaced=replaced)
     except ValidationError as e:
         return e
+
+
+def refuse_past_alone_max(n: int) -> None:
+    """Refuse a bulk call with more than `ALONE_MAX` entries to write alone (a label that
+    names or drops a namespace, over its own or the version it replaces), before any
+    write: each is a single write, with its own embedding, check and inserts."""
+    if n > ALONE_MAX:
+        raise ValidationError(
+            ALONE_MAX_TEXT.format(n=n, limit=ALONE_MAX),
+            reason="labelled_entries_over_limit",
+            limit=ALONE_MAX,
+        )
+
+
+def refusal_text(e: LoomServerError) -> str:
+    """The message of the refusal `e` as the request's transport words it: over MCP its
+    `mcp_message` when it has one, which names only the fields MCP lists."""
+    said = getattr(e, "mcp_message", "")
+    if said and call_transport() == "mcp":
+        return str(said)
+    return str(e.to_detail().get("message") or "")
 
 
 def reply_fields(label: LabelSet) -> dict[str, Any]:

@@ -71,6 +71,7 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
+from server.memory.domain.labels import LabelSet
 from server.observability import ledger
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
@@ -93,6 +94,8 @@ DIGEST = "ab" * 32
 START = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 BOUND = 600
 INTERVAL = 900
+# The op of an upload, whose stored copy leaves one audit row.
+PUT = "knowledge.source.worker.put"
 
 
 class _World:
@@ -2596,7 +2599,9 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         HOME,
     )
     assert entry.assigned and entry.queued_at
-    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    ((event, subject),) = [
+        (row["event_type"], row["subject"]) for row in library.audits if row["event_type"] != PUT
+    ]
     hashes = subject.pop("address_sha256s")
     assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
@@ -2872,7 +2877,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
-    (audited,) = [row["subject"] for row in library.audits]
+    (audited,) = [row["subject"] for row in library.audits if row["event_type"] != PUT]
     assert audited.pop("pass_id").startswith("p_")
     assert audited == {
         "source_id": src.source_id,
@@ -3543,3 +3548,44 @@ def test_a_derived_sources_upload_declares_what_it_came_from(
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
     assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
+
+
+def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload that declares nothing, from a worker no run of which recorded
+    a read, is refused, labelled, or stored without the audit row of its implicit
+    declaration."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-1")).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"], subject["label_checked"]) == (PUT, "implicit", True)
+    assert subject["address_sha256"] == address_sha256(uri)
+
+
+def test_a_copy_whose_label_names_a_namespace_is_refused(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload whose label names a namespace is stored: a copy is listed,
+    counted and retired in its home alone, so one in the derived shadow would outlive
+    its document's removal upstream."""
+    src = world.assign()
+    claim = _claim().claim
+
+    async def read_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return LabelSet(("r1#0",), (), "bot", "service_account")
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", read_r1)
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["cause"], detail["limit"]) == (
+        422,
+        "label_too_wide",
+        "source_copy",
+        0,
+    )
+    assert detail["namespaces"] == ["r1"]
+    assert library.copies(src.source_id) == [] and library.audits == []

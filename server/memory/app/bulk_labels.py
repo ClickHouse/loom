@@ -1,13 +1,18 @@
 """Each entry of a bulk memory write labelled on its own (docs/architecture/labels.md).
 
-`memory.bulk_set` and `memory.import` compute every entry's label before anything is
-written, from one read of the request's run evidence (`labels.one_call`) and the entry's
-own declarations (`derived_from`, `derived_from_run`, `labels`, `derived_from_complete`).
-An entry whose label is refused answers that refusal's reason as its verdict and is not
-written; the others are. An entry whose label names no namespace and drops none is
-written with the rest by the batch path; one whose label does is written alone, as
-`memory.set` stores a labelled write: in the target's derived shadow, over the one
-current version of its key. A read that fails refuses the whole call before any write.
+`memory.bulk_set` and `memory.import` read every key's live versions under the target and
+its derived shadow (`labels.key_pairs`), then compute every entry's label before anything
+is written, from one read of the request's run evidence (`labels.one_call`), the entry's
+own declarations (`derived_from`, `derived_from_run`, `labels`, `derived_from_complete`)
+and the label of the version it replaces when that version is served to the writer. An
+entry whose label is refused answers that refusal's reason as its verdict and is not
+written; the others are. An entry whose label names and drops no namespace, over a key
+with no version in the shadow, is written with the rest by the batch path. Every other
+entry, and every entry of its key, is written alone, in request order, as `memory.set`
+stores a labelled write: in the target's derived shadow, over the one current version of
+its key. At most `labels.ALONE_MAX` entries of a call are written alone. A read that fails
+refuses the whole call before any write; a 5xx of an entry written alone fails the call
+after the batch and the entries before it were stored, which a retry restates.
 """
 
 from __future__ import annotations
@@ -15,29 +20,36 @@ from __future__ import annotations
 from typing import Any, Final
 
 from fastapi import HTTPException
+from pydantic import ValidationError as InvalidBody
 
+from server.core import naming
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
     LOCKED,
     PINNED,
+    REJECTED,
     REVIEW_REQUIRED,
+    WRITE_REFUSED,
     MemoryBulkSetInput,
     MemoryBulkSetOutput,
     _BulkSetEntry,
     _BulkSetResult,
 )
 from server.memory.api.models_common import ChecksHeld
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import labels
 from server.memory.app import provenance as app_provenance
 from server.memory.app.bulk_set import handle_memory_bulk_set
-from server.memory.domain.labels import LabelSet
+from server.memory.domain import labels as label_rules
+from server.memory.domain.labels import LabelSet, Pair, RowLabel
+from server.memory.store import Identity
 
 MEMORY_BULK_SET: Final = "memory.bulk_set"
 
-# The verdict of a labelled entry that a write of it alone refused, by the refusal's code.
+# The verdict of an entry written alone that its write refused, by the refusal's code; any
+# other 4xx answers `WRITE_REFUSED`.
 _VERDICT_OF_CODE: Final[dict[str, str]] = {
     "PINNED_CONFLICT": PINNED,
     "LOCKED": LOCKED,
@@ -45,7 +57,7 @@ _VERDICT_OF_CODE: Final[dict[str, str]] = {
     "CHECKS_REQUIRED": CHECKS_REQUIRED,
     "KEY_HOLDS_FACT": REVIEW_REQUIRED,
 }
-# The fields of an entry a labelled write alone stores no column or row for.
+# The fields of an entry a write alone stores no column or row for.
 _BATCH_ONLY: Final = (
     "concepts",
     "derived",
@@ -75,16 +87,38 @@ async def write_labelled(
     (`handle_memory_bulk_set`) for the entries it writes. Every result carries
     `label_checked` and `input_namespaces`."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    keys = [e.memory_key for e in input.entries]
+    identity = Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    pairs = await labels.key_pairs(identity, keys)
     with labels.one_call():
-        found = [await labels.entry_label(ctx, _declared(e)) for e in input.entries]
+        found = [
+            await labels.entry_label(ctx, _declared(e), replaced=_served(pairs.get(e.memory_key)))
+            for e in input.entries
+        ]
     results: list[_BulkSetResult | None] = [None] * len(found)
-    plain: list[int] = []
-    apart: list[int] = []
+    apart: set[str] = set()
     for i, f in enumerate(found):
         if isinstance(f, ValidationError):
-            results[i] = _refused(input.entries[i].memory_key, f)
-        else:
-            (apart if labels.carries_label(f) else plain).append(i)
+            results[i] = _refused(keys[i], f)
+        elif labels.carries_label(f) or _in_shadow(pairs.get(keys[i])):
+            apart.add(keys[i])
+    # A key with one entry written alone has all of them written alone, in request order.
+    alone = [i for i, k in enumerate(keys) if results[i] is None and k in apart]
+    plain = [i for i, k in enumerate(keys) if results[i] is None and k not in apart]
+    labels.refuse_past_alone_max(len(alone))
+    bodies: dict[int, MemorySetInput] = {}
+    for i in alone:
+        try:
+            bodies[i] = _alone_body(input, input.entries[i], _label(found[i]), dry_run)
+        except InvalidBody as e:
+            refused = _write_refused_result(keys[i], "VALIDATION_FAILED", _first_error(e))
+            results[i] = refused.model_copy(update=labels.reply_fields(_label(found[i])))
     out = MemoryBulkSetOutput(written=[])
     if plain:
         out = await handle_memory_bulk_set(
@@ -94,8 +128,8 @@ async def write_labelled(
         )
         for i, r in zip(plain, out.written, strict=True):
             results[i] = r.model_copy(update=labels.reply_fields(_label(found[i])))
-    for i in apart:
-        results[i] = await _write_alone(input, input.entries[i], _label(found[i]), out, dry_run)
+    for i, body in bodies.items():
+        results[i] = await _write_alone(input, body, input.entries[i], _label(found[i]), out)
     out.written = [r for r in results if r is not None]
     return out, [f if isinstance(f, LabelSet) else None for f in found]
 
@@ -105,6 +139,17 @@ def _declared(entry: _BulkSetEntry) -> labels.Declared:
     return labels.Declared.of(entry, refs)
 
 
+def _served(pair: Pair[Any] | None) -> RowLabel | None:
+    """The label of the version the writer is served at the key, None for none."""
+    return None if pair is None or pair.served is None else label_rules.row_label(pair.served)
+
+
+def _in_shadow(pair: Pair[Any] | None) -> bool:
+    """Whether the key holds a live version under the derived shadow, which only a write
+    alone supersedes."""
+    return pair is not None and any(naming.is_shadow(r.namespace) for r in pair.live)
+
+
 def _label(found: LabelSet | ValidationError) -> LabelSet:
     assert isinstance(found, LabelSet)  # a refused entry is answered, never written
     return found
@@ -112,27 +157,18 @@ def _label(found: LabelSet | ValidationError) -> LabelSet:
 
 def _refused(memory_key: str, e: ValidationError) -> _BulkSetResult:
     """The result of an entry whose label a write of it alone would refuse."""
-    detail = e.to_detail()
     return _BulkSetResult(
         memory_key=memory_key,
         version=0,
-        conflict_verdict=str(detail.get("reason") or "derivation_required"),
-        next=str(detail.get("message") or ""),
+        conflict_verdict=str(e.to_detail().get("reason") or "derivation_required"),
+        next=labels.refusal_text(e),
     )
 
 
-async def _write_alone(
-    input: MemoryBulkSetInput,
-    entry: _BulkSetEntry,
-    label: LabelSet,
-    out: MemoryBulkSetOutput,
-    dry_run: bool,
-) -> _BulkSetResult:
-    """`entry` written as memory.set writes a labelled write, its label stored first
-    unless the call is a dry run; a refusal of the write answers as the batch path
-    answers it, and is listed where the batch lists it."""
-    from server.memory.app.write import handle_memory_set
-
+def _alone_body(
+    input: MemoryBulkSetInput, entry: _BulkSetEntry, label: LabelSet, dry_run: bool
+) -> MemorySetInput:
+    """`entry` as the memory.set its write alone is, under `label`."""
     body = MemorySetInput.model_validate(
         {
             **input.model_dump(include=_CALL_FIELDS),
@@ -142,20 +178,45 @@ async def _write_alone(
     )
     body._grounding, body._evidence = entry.grounding, entry.evidence
     body._label = label
+    return body
+
+
+def _first_error(e: InvalidBody) -> str:
+    """The first fault of a body pydantic refused, as `field: message`."""
+    first = e.errors()[0]
+    where = ".".join(str(p) for p in first.get("loc", ()))
+    return f"{where}: {first.get('msg', '')}" if where else str(first.get("msg", ""))
+
+
+async def _write_alone(
+    input: MemoryBulkSetInput,
+    body: MemorySetInput,
+    entry: _BulkSetEntry,
+    label: LabelSet,
+    out: MemoryBulkSetOutput,
+) -> _BulkSetResult:
+    """`entry` written as memory.set writes a labelled write, its label stored first
+    unless the call is a dry run, and listed where the batch lists its verdict; a 4xx
+    refusal of the write answers as the batch answers it, a 5xx fails the call."""
+    from server.memory.app.write import handle_memory_set
+
     try:
         person = await labels.person_user(input.org, label, body.user_id)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(entry.memory_key, e)
     if person:
         body.user_id = person
-    if not dry_run:
+    if not body.dry_run:
         await labels.record_write(
             input.org, input.namespace, label, actor=app_provenance.writer_actor() or ""
         )
     try:
         written = await handle_memory_set(body)
     except (HTTPException, LoomServerError) as e:
+        if e.status_code >= 500:
+            raise
         return _write_refused(entry.memory_key, e, out, label)
+    _list(out, entry.memory_key, written)
     dropped = [f for f in _BATCH_ONLY if f in entry.model_fields_set]
     note = f"stored alone for its label, without {', '.join(dropped)}" if dropped else ""
     return _BulkSetResult(
@@ -169,32 +230,66 @@ async def _write_alone(
     )
 
 
+def _list(out: MemoryBulkSetOutput, memory_key: str, written: MemorySetOutput) -> None:
+    """Name an entry written alone in the call's lists the batch fills for its verdict."""
+    if written.status == "proposed" and memory_key not in out.proposed:
+        out.proposed.append(memory_key)
+    listed = {
+        "merge": out.merged,
+        "rejected": out.rejected_pinned,
+        "duplicate": out.duplicates,
+        "conflict": out.conflicted,
+    }.get(written.conflict_verdict)
+    if listed is not None:
+        listed.append(memory_key)
+    if written.retyped_from:
+        out.retyped.append(memory_key)
+
+
 def _write_refused(
     memory_key: str, e: HTTPException | LoomServerError, out: MemoryBulkSetOutput, label: LabelSet
 ) -> _BulkSetResult:
-    """The result of a labelled entry its own write refused with a code the batch path
-    answers per entry (a pinned or locked key, the blacklist, a required suite, a key
-    that holds an accepted fact); any other refusal is the call's."""
+    """The result of a labelled entry its own write refused with a 4xx: a code the batch
+    path answers per entry (a pinned or locked key, a pinned peer, the blacklist, a
+    required suite, a key that holds an accepted fact) as the batch answers and lists
+    it, any other as `WRITE_REFUSED` with the code in `next`."""
     detail: Any = e.detail if isinstance(e, HTTPException) else e.to_detail()
-    code = str(detail.get("code", "")) if isinstance(detail, dict) else ""
+    detail = detail if isinstance(detail, dict) else {"message": str(detail or "")}
+    code = str(detail.get("code", ""))
     verdict = _VERDICT_OF_CODE.get(code)
-    if verdict is None or e.status_code >= 500:
-        raise e
+    message = labels.refusal_text(e) if isinstance(e, LoomServerError) else ""
+    message = message or str(detail.get("message", ""))
+    if verdict is None:
+        result = _write_refused_result(memory_key, code or str(e.status_code), message)
+        return result.model_copy(update=labels.reply_fields(label))
+    if verdict == PINNED and detail.get("memory_key") != memory_key:
+        verdict = REJECTED  # a pinned peer, not the key's own row
     if isinstance(e, ChecksRequiredError):
         out.skipped_checks_required.extend(ChecksHeld.model_validate(h) for h in e.held)
     else:
-        listed = {
+        {
             PINNED: out.skipped_pinned,
+            REJECTED: out.rejected_pinned,
             LOCKED: out.skipped_locked,
             BLACKLISTED: out.skipped_blacklisted,
             REVIEW_REQUIRED: out.skipped_review_required,
-        }[verdict]
-        listed.append(memory_key)
+        }[verdict].append(memory_key)
     return _BulkSetResult(
         memory_key=memory_key,
         version=0,
         conflict_verdict=verdict,
-        next=str(detail.get("message", "")),
+        next=message,
         pinned_blocker_id=str(detail.get("pinned_blocker_id", "")),
         **labels.reply_fields(label),
+    )
+
+
+def _write_refused_result(memory_key: str, code: str, message: str) -> _BulkSetResult:
+    """The result of an entry its write alone refused with a code the batch path does
+    not answer per entry: `WRITE_REFUSED`, `next` naming the code and why."""
+    return _BulkSetResult(
+        memory_key=memory_key,
+        version=0,
+        conflict_verdict=WRITE_REFUSED,
+        next=f"{code}: {message}" if message else code,
     )

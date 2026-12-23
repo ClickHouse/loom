@@ -28,6 +28,7 @@ from server.memory.api.models_bulk import (
     REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
+    _BulkSetResult,
 )
 from server.memory.api.models_import import MAX_IMPORT_ENTRIES, MemoryImportInput
 from server.memory.app import bulk_set as _bulk_set_mod
@@ -1331,3 +1332,50 @@ async def test_a_suite_refusal_reads_refused_checks_required(harness) -> None:
     ]
     assert out.totals.model_dump() == {"written": 1, "held": 0, "skipped": 0, "refused": 2}
     assert [json.loads(r["value"]) for r in ch.rows_for("loom.memory")] == [free_text]
+
+
+async def test_a_key_is_judged_against_the_version_its_writer_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import skips an entry against a shadow version its writer may not
+    read, which would confirm that text exists under a label, or keeps an older version
+    over the newer one it is served."""
+    from server.core import label_scope
+
+    heads = {
+        "c": [
+            {"memory_key": "newer-apart", "deleted": False, "head_version": 1},
+            {"memory_key": "hidden", "deleted": True, "head_version": 4},
+            {"memory_key": "gone", "deleted": True, "head_version": 2},
+        ],
+        "c~derived": [
+            {
+                "memory_key": "newer-apart",
+                "deleted": False,
+                "head_version": 5,
+                "head_label_set_id": 7,
+            },
+            {"memory_key": "hidden", "deleted": False, "head_version": 6, "head_label_set_id": 9},
+        ],
+    }
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return heads[ns]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("c",), shadows={"c~derived": (7,)})
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["newer-apart", "hidden", "gone"], None)
+    assert sorted((h["memory_key"], h["namespace"], h["version"]) for h in got) == [
+        ("gone", "c", 2),
+        ("hidden", "c", 4),
+        ("newer-apart", "c~derived", 5),
+    ]
+
+
+def test_an_entry_its_write_alone_refused_is_refused() -> None:
+    result = _BulkSetResult(memory_key="k", version=0, conflict_verdict="write_refused")
+    assert _import_mod._entry_outcome("k", result, None) == ("refused", "write_refused", "")

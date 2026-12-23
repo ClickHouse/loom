@@ -13,7 +13,10 @@ a labelled row's content into an unlabelled one. Each row of the worker registry
   and never its derived shadow, so nothing it writes holds labelled content;
 - `union`: it writes new rows from rows it read, each labelled with the union of their
   labels;
-- `ingest`: it stores content an upstream or a caller carried in, as the ingest ops do.
+- `ingest`: it stores content an upstream carries in, read by no run, so its label is the
+  implicit `labels: []` the ingest ops declare when no run recorded a read;
+- `unlabelled`: it stores content a caller sent or another namespace holds with no label
+  computed yet, as the op it replays or serves does.
 
 `tests/unit/test_label_derivation_census.py` holds the table to the registry: a worker
 added without a row, or a row left for a worker that is gone, fails it.
@@ -25,7 +28,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final, Literal
 
-DerivationRule = Literal["no_content", "carries", "skips_shadow", "union", "ingest"]
+DerivationRule = Literal["no_content", "carries", "skips_shadow", "union", "ingest", "unlabelled"]
 
 _SWEEP: Final = "deletes or expires rows, and writes none"
 _ERASURE: Final = "deletes or scrubs rows in place within an erasure, keeping their columns"
@@ -62,12 +65,14 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "document_blob_gc": ("no_content", _SWEEP),
         "context_offload_gc": ("no_content", _SWEEP),
         "knowledge_ingest": (
-            "ingest",
-            "stores an upload's extracted text as the source's document",
+            "unlabelled",
+            "stores an upload's extracted text as the document knowledge.ingest names, which "
+            "computes no label yet",
         ),
         "knowledge_transcribe": (
-            "ingest",
-            "stores a recording's transcript as the source's document",
+            "unlabelled",
+            "stores a recording's transcript as the document knowledge.ingest names, which "
+            "computes no label yet",
         ),
         "namespace_gc": ("no_content", _SWEEP),
         "projection_repair": (
@@ -92,9 +97,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
-            "skips_shadow",
+            "unlabelled",
             "copies a rule's source rows, read in the source namespace and never in its "
-            "derived shadow",
+            "derived shadow, into the rule's namespace with no label",
         ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
@@ -170,9 +175,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "never in its derived shadow",
         ),
         "extraction_queue": (
-            "ingest",
+            "unlabelled",
             "replays a queued memory.set_from_messages request: the messages its caller sent, "
-            "stored as that op stores them",
+            "stored as that op stores them, with no label yet",
         ),
         "code_ingest": ("no_content", _CODE),
         "code_scip_apply": ("no_content", _CODE),

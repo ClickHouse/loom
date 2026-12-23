@@ -13,6 +13,7 @@ started it holds, is a programming error (`ClaimNested`)."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
@@ -226,21 +227,53 @@ async def served_document(
     the target's derived shadow: of the head under each name, read as an own write is, the
     newest the request's label scope of the target admits
     (`server.memory.domain.labels.pair_of`). The shadow is read only when the scope admits
-    a label set there, since no other shadow row could be served. `include_superseded`
-    keeps a deleted head, as `documents.get_one` does."""
+    a label set there, since no other shadow row could be served; both names are read at
+    once. `include_superseded` keeps a deleted head, as `documents.get_one` does."""
     # served: the caller serves the row returned, which the scope admits
+    scope, names = await _served_names(org, namespace)
+    found = await asyncio.gather(
+        *(
+            documents_repo.get_one(
+                org, name, source_uri, include_superseded=include_superseded, own_write=True
+            )
+            for name in names
+        )
+    )
+    return label_rules.pair_of([row for row in found if row is not None], scope).served
+
+
+async def served_documents(
+    org: str, namespace: str, source_uris: Sequence[str], *, include_superseded: bool = False
+) -> dict[str, DocumentRow]:
+    """The document at each of `source_uris` the request is served, by address, as
+    `served_document` reads one, with one read of each name for every address. An address
+    with no served document is absent."""
+    # served: the caller serves the rows returned, which the scope admits
+    scope, names = await _served_names(org, namespace)
+    uris = list(dict.fromkeys(source_uris))
+    held: dict[str, list[DocumentRow]] = {}
+    for found in await asyncio.gather(
+        *(
+            documents_repo.get_many_by_uris(
+                org, name, uris, include_superseded=include_superseded, own_write=True
+            )
+            for name in names
+        )
+    ):
+        for row in found:
+            held.setdefault(row.source_uri, []).append(row)
+    out: dict[str, DocumentRow] = {}
+    for uri, rows in held.items():
+        if (served := label_rules.pair_of(rows, scope).served) is not None:
+            out[uri] = served
+    return out
+
+
+async def _served_names(org: str, namespace: str) -> tuple[label_scope.LabelScope, list[str]]:
+    """The request's label scope of `namespace`'s target, and the names a served document
+    is read under: the target, and its derived shadow when the scope admits a label set
+    there."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     shadow = naming.shadow_of(target)
-    names = [target, shadow] if scope.shadows.get(shadow) else [target]
-    rows = [
-        row
-        for name in names
-        if (
-            row := await documents_repo.get_one(
-                org, name, source_uri, include_superseded=include_superseded, own_write=True
-            )
-        )
-        is not None
-    ]
-    return label_rules.pair_of(rows, scope).served
+    return scope, [target, shadow] if scope.shadows.get(shadow) else [target]

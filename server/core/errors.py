@@ -167,6 +167,14 @@ class ValidationError(LoomServerError):
     `declares_derivation_required` for `derived_from_complete` from a writer not registered
     with `--declares-derivation`, and `person_entry_user` for a write whose label holds a
     person's entry while the request names another `user_id`. Nothing was written.
+    `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
+    for an upload its derived source needs a declaration for, `derived_from_mirror` for a
+    mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
+    `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
+    `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
+    reasons on the entry it refuses, the others stored, and answer the call
+    `labelled_entries_over_limit` (with `limit`) when more of its entries than that are to
+    be written alone for their labels; nothing was written.
     `memory.promote` answers it with `reason` `labelled_row` for a row that carries a label
     or a removal: the shared layer carries neither, so the copy would reach readers the
     label leaves out; nothing was written."""
@@ -226,7 +234,8 @@ class LabelTooWideError(ValidationError):
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
     label is computed from; `persons`, the reads were made for more than one person
-    (`limit` 1). Not retryable."""
+    (`limit` 1); `source_copy`, a source worker's copy, which is stored in its namespace,
+    names one (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(

@@ -39,12 +39,7 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
-from server.memory.api.models_labels import (
-    DERIVED_FROM_REFS_MAX,
-    DerivedRef,
-    LabelFields,
-    LabelReply,
-)
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
     QuoteOut,
@@ -619,16 +614,7 @@ class MemorySetInput(_Identity, AudienceInput, LabelFields):
     # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
-    derived_from: list[DerivedRef] | None = Field(
-        default=None,
-        max_length=DERIVED_FROM_REFS_MAX,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Items this write was derived from, as memory:<namespace>/<key> or "
-            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
-            "Default none."
-        ),
-    )
+    derived_from: DerivedFrom = None
     # Not on the wire: the row's `source_trace` when the server writes one of the
     # prefixes `source_trace` refuses, as the accept of a correction plan does, or the
     # move marker, as memory.move does. The field's validator runs for a model the server

@@ -10,16 +10,10 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.datetimes import to_naive_utc
 from server.memory.api.models_common import _Identity
-from server.memory.api.models_labels import (
-    DERIVED_FROM_REFS_MAX,
-    DerivedRef,
-    LabelFields,
-    LabelReply,
-)
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
 from server.memory.domain.sensitivity import Sensitivity
-from server.operations.base import MCP_HIDDEN
 
 # The most entries one call takes; the bulk write conflict-checks every one of them,
 # whatever LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES caps a memory.bulk_set at.
@@ -51,16 +45,7 @@ class _MemoryImportEntry(LabelFields):
     category: str = Field(default="", max_length=MAX_IMPORT_CATEGORY_CHARS)
     # Sensitivity tier; '' = detect from the value, as memory.bulk_set does.
     sensitivity: Sensitivity = ""
-    derived_from: list[DerivedRef] | None = Field(
-        default=None,
-        max_length=DERIVED_FROM_REFS_MAX,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Items this entry was derived from, as memory:<namespace>/<key> or "
-            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the "
-            "entry's label. Default none."
-        ),
-    )
+    derived_from: DerivedFrom = None
 
     @field_validator("source_trace")
     @classmethod

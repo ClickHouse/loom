@@ -9,8 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
+from loom._not_applied import check_applied
 
-from server.core.errors import LabelTooWideError
+from server.core.errors import BackendUnavailableError, LabelTooWideError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
@@ -19,6 +21,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeBulkEntryResult,
 )
 from server.knowledge.app import writes
+from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
 
 PLAIN = LabelSet((), (), "bot", "service_account")
@@ -30,6 +33,7 @@ class Calls:
         self.batched: list[list[str]] = []
         self.alone: list[tuple[str, str]] = []
         self.audited: list[dict[str, Any]] = []
+        self.raises: dict[str, Exception] = {}
 
 
 @pytest.fixture
@@ -60,6 +64,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
     async def upsert(body: Any, **_: Any) -> KnowledgeUpsertOutput:
         c.alone.append((body.namespace, body.source_uri))
+        if body.source_uri in c.raises:
+            raise c.raises[body.source_uri]
         return KnowledgeUpsertOutput(
             doc_id="d2",
             chunks_created=2,
@@ -74,7 +80,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     async def nothing(*_: Any, **__: Any) -> Any:
         return None
 
-    async def served(*_: Any) -> dict[str, Any]:
+    async def served(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
     async def emit(**row: Any) -> None:
@@ -86,7 +92,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(
         writes.write_labels.WriteContext, "current", classmethod(lambda cls, *a: None)
     )
-    monkeypatch.setattr(writes, "_served_labels", served)
+    monkeypatch.setattr(writes.source_claims, "served_documents", served)
     monkeypatch.setattr(writes, "handle_knowledge_bulk_add", batch)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     monkeypatch.setattr(writes.audit, "emit", emit)
@@ -129,3 +135,61 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
         "c",
         "labelled.md",
     )
+
+
+def _entries(*uris: str, **fields: Any) -> list[dict[str, Any]]:
+    return [{"source_uri": u, "content": "# Doc\n\nText.\n", **fields} for u in uris]
+
+
+async def test_entries_written_alone_prove_their_links(calls: Calls) -> None:
+    """Fails when a call whose every entry is written alone, or refused, answers no link
+    counts: the SDKs read a null count as `derived_from` not applied, for a call the
+    server applied or that stored nothing."""
+    cited = [{"source_uri": "src.md", "revision": 1}]
+    body = {
+        "org": "acme",
+        "namespace": "c",
+        "entries": _entries("a.md", "b.md", labels=["r1"], derived_from=cited),
+    }
+    out = await writes.handle_knowledge_bulk_add_op(KnowledgeBulkAddInput(**body))
+    assert (out.sources_linked, out.replaces_linked) == (2, 0)
+    check_applied("knowledge.bulk_add", body, out.model_dump(mode="json"))
+    refused = {**body, "entries": _entries("a.md", labels=["wide"], derived_from=cited)}
+    out = await writes.handle_knowledge_bulk_add_op(KnowledgeBulkAddInput(**refused))
+    assert (out.written, out.sources_linked, out.replaces_linked) == ([], 0, 0)
+    check_applied("knowledge.bulk_add", refused, out.model_dump(mode="json"))
+
+
+async def test_a_4xx_of_a_write_alone_answers_its_entry(calls: Calls) -> None:
+    calls.raises = {
+        "locked.md": HTTPException(status_code=423, detail={"code": "LOCKED", "message": "no"}),
+        "down.md": BackendUnavailableError("down"),
+    }
+    out = await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(
+            org="acme",
+            namespace="c",
+            entries=_entries("plain.md") + _entries("locked.md", labels=["r1"]),
+        )
+    )
+    assert out.outcomes is not None
+    locked = out.outcomes[1]
+    assert (locked.outcome, locked.refused and locked.refused.code) == ("refused", "LOCKED")
+    with pytest.raises(BackendUnavailableError):
+        await writes.handle_knowledge_bulk_add_op(
+            KnowledgeBulkAddInput(
+                org="acme", namespace="c", entries=_entries("down.md", labels=["r1"])
+            )
+        )
+
+
+async def test_more_entries_to_write_alone_than_the_bound_refuse_the_call_first(
+    calls: Calls,
+) -> None:
+    uris = [f"d{i}.md" for i in range(write_labels.ALONE_MAX + 1)]
+    with pytest.raises(ValidationError) as e:
+        await writes.handle_knowledge_bulk_add_op(
+            KnowledgeBulkAddInput(org="acme", namespace="c", entries=_entries(*uris, labels=["r1"]))
+        )
+    assert e.value.to_detail()["reason"] == "labelled_entries_over_limit"
+    assert calls.alone == [] and calls.batched == []

@@ -76949,6 +76949,8 @@ pub enum MemoryImportResultReason {
     DeclaresDerivationRequired,
     #[serde(rename = "person_entry_user")]
     PersonEntryUser,
+    #[serde(rename = "write_refused")]
+    WriteRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
