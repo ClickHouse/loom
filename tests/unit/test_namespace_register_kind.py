@@ -29,6 +29,7 @@ from tests.unit.test_scoped_token_cross_namespace_ops import (
     SUBJECT,
     _Directory,
     _post,
+    _register,
     _token,
 )
 from tests.unit.test_scoped_token_cross_namespace_ops import directory as directory  # the fixture
@@ -85,8 +86,8 @@ def test_a_bench_traffic_class_leaves_a_registered_namespaces_kind(stored: str) 
     assert "team:a" in row["tags"]
 
 
-def _bench(namespace: str, **fields: Any) -> dict[str, Any]:
-    return {"org": ORG, "namespace": namespace, "owner_email": "someone@example.com", **fields}
+def _body(namespace: str, **fields: Any) -> dict[str, Any]:
+    return {**_register(namespace), **fields}
 
 
 def _own_token() -> str:
@@ -108,7 +109,7 @@ def test_an_admin_is_refused_kind_bench_on_a_registered_namespace_and_nothing_is
     """Fails when `kind: bench` sent to a registered memory namespace answers 200 or
     writes a row: for a token with admin there, and for the owner a first write named."""
     for namespace, token in (("b", _token(MAP)), ("z", _own_token())):
-        r = _post(http, "namespace.register", _bench(namespace, kind="bench"), token)
+        r = _post(http, "namespace.register", _body(namespace, kind="bench"), token)
         assert r.status_code == 422, r.text
         detail = r.json()["detail"]
         assert (detail["code"], detail["field"], detail["reason"]) == (
@@ -117,8 +118,8 @@ def test_an_admin_is_refused_kind_bench_on_a_registered_namespace_and_nothing_is
             "bench_on_registered",
         ), detail
         assert directory.written == []
-    # The same callers are served: a call that sends no kind writes the row.
-    r = _post(http, "namespace.register", _bench("b"))
+    # The admin is still served: a call that sends no kind writes the row.
+    r = _post(http, "namespace.register", _body("b"))
     assert r.status_code == 200, r.text
     assert directory.names() == [("loom.namespaces", "b")]
 
@@ -128,7 +129,7 @@ def test_a_caller_the_gate_does_not_admit_gets_its_refusal_first(
 ) -> None:
     """Fails when a caller without admin on the registered namespace is answered the
     kind's 422, which names a stored kind, in place of the gate's 403."""
-    r = _post(http, "namespace.register", _bench("a", kind="bench"))
+    r = _post(http, "namespace.register", _body("a", kind="bench"))
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     assert "reason" not in r.json()["detail"]
@@ -140,7 +141,7 @@ def test_a_bench_traffic_class_sent_to_a_registered_namespace_writes_its_stored_
 ) -> None:
     """Fails when a `traffic_class` of `bench` sent with no kind to a registered memory
     namespace writes a row of another kind, a new birth date or no class tag."""
-    r = _post(http, "namespace.register", _bench("b", traffic_class="bench"))
+    r = _post(http, "namespace.register", _body("b", traffic_class="bench"))
     assert r.status_code == 200, r.text
     ((table, (row,)),) = directory.written
     assert table == "loom.namespaces"
@@ -152,7 +153,7 @@ def test_a_dry_run_of_kind_bench_on_a_registered_namespace_answers_its_preview(
     http: TestClient, directory: _Directory
 ) -> None:
     """A dry run builds no row: it answers its preview and writes nothing."""
-    r = _post(http, "namespace.register", _bench("b", kind="bench", dry_run=True))
+    r = _post(http, "namespace.register", _body("b", kind="bench", dry_run=True))
     assert r.status_code == 200, r.text
     assert r.json()["registered"] is False
     assert directory.written == []
@@ -173,7 +174,7 @@ def test_the_same_call_over_mcp_answers_the_refusal(
         roles=(Role.PLATFORM_ADMIN,),
         is_service_account=False,
     )
-    params: dict[str, Any] = {"name": OP.mcp_tool_name, "arguments": _bench("b", kind="bench")}
+    params: dict[str, Any] = {"name": OP.mcp_tool_name, "arguments": _body("b", kind="bench")}
     if loom_op:
         wrapped = {
             "name": "loom_op",
