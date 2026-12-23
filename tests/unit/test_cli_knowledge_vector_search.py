@@ -7,8 +7,8 @@ names the class and scope at their defaults (which a server a release behind ign
 a method outside the closed set sent to the server, a `--json` that prints two
 documents or words the answer, a status that prints a class with no scope, drops a
 class default, a scope's warning or the org's budget line, a progress or cluster count
-printed where the answer holds none, and a dry run that drops a figure or a warning's
-setting.
+printed where the answer holds none, an older server's status read as a namespace with
+no vectors, and a dry run that drops a figure or a warning's setting.
 """
 
 from __future__ import annotations
@@ -106,7 +106,6 @@ def _status(**over: Any) -> dict[str, Any]:
     status: dict[str, Any] = {
         "classes": [documents, memory, *others],
         "can_change_defaults": False,
-        "rescoring_off": False,
         "org_budget": {"memory_share": 0.42, "parts_share": None},
     }
     return status | over
@@ -328,7 +327,7 @@ def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
 ) -> None:
     warned = _scope(
         scope="agent#1",
-        warnings=[{"code": "rescoring_off", "text": "Rescoring is off."}],
+        warnings=[{"code": "note", "text": "A sentence on this scope."}],
     )
     status = _status(org_budget=None)
     status["classes"][1]["scopes"].append(warned)
@@ -338,7 +337,7 @@ def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
     lines = capsys.readouterr().out.splitlines()
     assert lines[
         lines.index("  agent#1: configured codes_first; serving codes_first; ready") + 1
-    ] == ("    Rescoring is off.")
+    ] == ("    A sentence on this scope.")
     assert "    2,939,445 rows; 1,790,210 indexed" in lines
     assert not any(line.startswith("Organization budget use") for line in lines)
 
@@ -355,6 +354,17 @@ def test_a_namespace_with_no_vectors_says_so(
     assert lines[0] == "This namespace holds no vectors yet."
     assert lines[1].startswith("Other class defaults: documents hnsw, memory codes_first, ")
     assert lines[2] == "Organization budget use: index memory budget switched off"
+
+
+def test_an_older_servers_flat_status_is_named_not_read_as_empty(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server a release behind answers no `classes`: that is no namespace without
+    vectors."""
+    server.answers = [(200, {"method": "hnsw", "state": "ready", "chunks_live": 300_000})]
+    assert _run("status") == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    assert line.startswith("The server answers the status of an older release")
 
 
 def test_one_class_prints_its_block_whatever_it_holds(

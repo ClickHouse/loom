@@ -61,7 +61,6 @@ def _dry(method: str, scope: reference.Scope, **over: object) -> reference.DryRu
         "scan_rows": 2_200_000,
         "scan_setting": SCAN_SETTING,
         "target_cluster_rows": 10_000,
-        "rescore": 8,
     }
     return reference.dry_run(method, scope, **{**asked, **over})  # type: ignore[arg-type]
 
@@ -262,13 +261,24 @@ def test_the_part_budget_and_the_cold_load_warn_past_their_bounds() -> None:
     assert "cold_load" not in _codes(_dry(vi.HNSW, _scope(200_000)))
 
 
-def test_a_graph_warns_of_rescoring_off_and_of_a_scope_of_its_own() -> None:
-    assert "rescoring_off" in _codes(_dry(vi.HNSW, _scope(300_000), rescore=1))
-    assert "rescoring_off" not in _codes(_dry(vi.HNSW, _scope(300_000)))
-    assert "rescoring_off" not in _codes(_dry("codes_first", _scope(300_000), rescore=1))
+def test_a_graph_warns_of_a_scope_of_its_own() -> None:
     scoped = _scope(300_000, cls="memory", scope="shared")
     assert "scoped_graph" in _codes(_dry(vi.HNSW, scoped))
     assert "scoped_graph" not in _codes(_dry(vi.HNSW, _scope(300_000)))
+
+
+@pytest.mark.parametrize("default", [vi.HNSW, vi.IVF])
+def test_a_cleared_override_of_an_index_default_costs_the_scan(default: str) -> None:
+    """No build reads a cleared override yet: the scope's figures are its scan's, under
+    the class default it is configured with, and the first warning says so."""
+    scan = _dry("codes_first", _scope(3_000_000))
+    dry = reference.unbuilt_default(scan, default)  # type: ignore[arg-type]
+    assert dry._replace(method="codes_first", warnings=scan.warnings) == scan
+    assert dry.method == default
+    assert (dry.memory_bytes, dry.build_seconds, dry.clusters) == (0, 0, None)
+    codes = [w.code for w in dry.warnings]
+    assert codes == ["default_not_built", *(w.code for w in scan.warnings)]
+    assert rules.words(default) in dry.warnings[0].text
 
 
 def test_no_warning_names_a_method_id() -> None:
@@ -281,8 +291,8 @@ def test_no_warning_names_a_method_id() -> None:
         reference.COLD_LOAD,
         reference.NO_REFERENCE,
         reference.ONE_CLUSTER,
-        reference.RESCORING_OFF,
         reference.SCOPED_GRAPH,
+        reference.DEFAULT_NOT_BUILT,
     ]
     for text in texts:
         for word in ("hnsw", "ivf", "codes_first", "brute_force", "exact"):

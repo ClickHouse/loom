@@ -15457,7 +15457,7 @@ export interface DryRun {
 }
 
 export interface DryRunWarning {
-  code: "rescoring_off" | "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "rarely_served" | "one_cluster";
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "rarely_served" | "one_cluster" | "default_not_built";
   setting?: string | null;
   text: string;
 }
@@ -15465,7 +15465,6 @@ export interface DryRunWarning {
 export interface KnowledgeVectorSearchSetOutput {
   classes?: ClassStatus[];
   can_change_defaults?: boolean;
-  rescoring_off?: boolean;
   org_budget?: OrgBudget | null;
   dry_run?: DryRun | null;
   changed?: boolean;
@@ -15485,7 +15484,6 @@ export interface KnowledgeVectorSearchStatusInput {
 export interface KnowledgeVectorSearchStatusOutput {
   classes?: ClassStatus[];
   can_change_defaults?: boolean;
-  rescoring_off?: boolean;
   org_budget?: OrgBudget | null;
 }
 

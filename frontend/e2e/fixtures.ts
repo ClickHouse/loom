@@ -2325,7 +2325,6 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             scopes: [],
           })),
           can_change_defaults: false,
-          rescoring_off: false,
           org_budget: null,
         });
       // A namespace no SQL user is granted: the settings dialog's SQL read access line.

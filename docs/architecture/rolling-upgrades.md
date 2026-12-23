@@ -16797,16 +16797,17 @@ in ClickHouse as before.
      `knowledge.vector_search_set`; no migration): N's status answers `classes`, one
      block per vector class with its default, its embedding model and coded copy and a
      block per scope (the method configured and serving, its phase, figures and a
-     `refused` sentence per method), beside `can_change_defaults`, `rescoring_off` and
-     `org_budget`. N-1's flat fields are gone from the top of the answer: the method,
-     state, reason and sizes are read in the documents class's namespace-wide scope
-     (`chunks_live` as `rows`, `chunks_indexed` as `indexed_rows`, `index_bytes` as
-     `storage_bytes`, `checked_recall` as `recall`), `eligible` and `refusal` in its
-     `refused`, `estimate` in a set's `dry_run`, `class_defaults` in each block's
-     `default`, `ivf` in the scope and `vector_copy` in the class. A client written for
-     N-1's answer reads no method in N's, and N's CLI and dashboard read no class in
-     N-1's; neither fails. N's set takes `vector_class`, `scope` and the methods `exact`,
-     `codes_first` and `ivf`, and stores a `brute_force` request as the class's scan.
+     `refused` sentence per method), beside `can_change_defaults` and `org_budget`.
+     N-1's flat fields are gone from the top of the answer: the method, state, reason
+     and sizes are read in the documents class's namespace-wide scope (`chunks_live` as
+     `rows`, `chunks_indexed` as `indexed_rows`, `index_bytes` as `storage_bytes`,
+     `checked_recall` as `recall`), `eligible` and `refusal` in its `refused`,
+     `estimate` in a set's `dry_run`, `class_defaults` in each block's `default`, `ivf`
+     in the scope and `vector_copy` in the class. A client written for N-1's answer
+     reads no method in N's, and N's CLI and dashboard read no class in N-1's (N's CLI
+     says the server answers an older release); neither fails. N's set takes
+     `vector_class`, `scope` and the methods `exact`, `codes_first` and `ivf`, and
+     stores a `brute_force` request as the class's scan.
      N-1 ignores the two fields and names them in `ignored_args`, so a set it serves
      changes the documents method of the whole namespace in place of the scope asked
      for. N's CLI sends a dry run before every `--apply` and stops, exit 2, when the dry

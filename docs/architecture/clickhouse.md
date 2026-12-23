@@ -1195,8 +1195,9 @@ index memory budget or the org's share of it ([the memory
 budget](#the-vector-index-memory-budget)). A build that would wait for a slot is no
 refusal. A fact that cannot be read refuses. A row that newly names `hnsw`, a change of
 method and a set of `hnsw` over a `failed` build first write the `build` row `queued`,
-then the `method` row, and the index build begins on its next pass. Two sets that run at
-once can each pass the budget; the build's own check still bounds what is served.
+then the `method` row, and one that queues `hnsw` writes a `reset` (reason `set`) before
+both; the index build begins on its next pass. Two sets that run at once can each pass
+the budget; the build's own check still bounds what is served.
 `knowledge.vector_search_status` reads the same facts and asks the search's own plan
 whether a search that sets only its query reads the index now, for the rows that search
 asks its vector leg for ([document vector
@@ -1400,11 +1401,14 @@ row written after the method was turned off stands beside a method that is not `
 until the pass drops the partitions and writes `off`. A pass verifies a fresh `ready`
 row without reading the age of the `method` row, so the build relies on one rule of the
 method's writer, `knowledge.vector_search_set`: a `method` row that newly says `hnsw` is
-written after a `queued` `build` row of the namespace, never before it and never without
-it. The queued row replaces any `ready` row, so no pass between the two rows finds the
-method `hnsw` beside a row it would stamp, and the pass that reads them begins the build
-from an empty partition. The rule covers two cases. A method set to `hnsw` again
-before the drop finds an index that lacks the chunks written while the method was off.
+written after a `reset` and a `queued` `build` row of the namespace, never before them
+and never without them. The reset is then newer than the one any `ready` row names,
+that of a pass which read the index before the set and stamps it after included, and
+the queued row replaces any `ready` row written before it, so no pass after the two rows
+finds the method `hnsw` beside a row it would stamp, and the pass that reads them begins
+the build from an empty partition. The rule covers two cases. A method set to `hnsw`
+again before the drop finds an index that lacks the chunks written while the method was
+off.
 A namespace erasure that deletes the state rows while a pass is at its checks leaves
 that pass's `ready` row behind until the hourly sweep deletes it. With no `reset` row
 left the namespace's newest reset reads as none, which is what the row of a build begun

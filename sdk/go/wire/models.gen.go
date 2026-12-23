@@ -28704,7 +28704,6 @@ type VectorSearchSetOutput struct {
 	Degraded          *[]string           `json:"degraded,omitempty"`
 	Classes           *[]ClassStatus      `json:"classes,omitempty"`
 	CanChangeDefaults *bool               `json:"can_change_defaults,omitempty"`
-	RescoringOff      *bool               `json:"rescoring_off,omitempty"`
 	OrgBudget         Optional[OrgBudget] `json:"org_budget,omitempty"`
 	DryRun            Optional[DryRun]    `json:"dry_run,omitempty"`
 	Changed           *bool               `json:"changed,omitempty"`
@@ -28729,7 +28728,6 @@ type VectorSearchStatusOutput struct {
 	Degraded          *[]string           `json:"degraded,omitempty"`
 	Classes           *[]ClassStatus      `json:"classes,omitempty"`
 	CanChangeDefaults *bool               `json:"can_change_defaults,omitempty"`
-	RescoringOff      *bool               `json:"rescoring_off,omitempty"`
 	OrgBudget         Optional[OrgBudget] `json:"org_budget,omitempty"`
 }
 

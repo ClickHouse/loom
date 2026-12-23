@@ -29558,7 +29558,6 @@ class KnowledgeVectorSearchSetBody(TypedDict, total=False):
 class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     classes: NotRequired[list["ClassStatus"]]
     can_change_defaults: NotRequired[bool]
-    rescoring_off: NotRequired[bool]
     org_budget: NotRequired[Optional["OrgBudget"]]
     dry_run: NotRequired[Optional["DryRun"]]
     changed: NotRequired[bool]
@@ -29689,7 +29688,6 @@ class DryRunWarning(TypedDict, total=False):
 
     code: Required[
         Literal[
-            "rescoring_off",
             "below_min_size",
             "budget_share",
             "org_share",
@@ -29699,6 +29697,7 @@ class DryRunWarning(TypedDict, total=False):
             "no_reference",
             "rarely_served",
             "one_cluster",
+            "default_not_built",
         ]
     ]
     setting: NotRequired[Optional[str]]
@@ -29740,7 +29739,6 @@ class KnowledgeVectorSearchStatusBody(TypedDict, total=False):
 class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     classes: NotRequired[list["ClassStatus"]]
     can_change_defaults: NotRequired[bool]
-    rescoring_off: NotRequired[bool]
     org_budget: NotRequired[Optional["OrgBudget"]]
 
 

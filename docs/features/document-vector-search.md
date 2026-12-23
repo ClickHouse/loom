@@ -166,7 +166,10 @@ After a set to `hnsw` the index build copies the namespace's chunks into the ind
 lets ClickHouse merge them into graphs, checks recall and verifies the index. Searches
 are ranked by a scan until then, and the status answers `building`. After a set to a
 scan, searches stop reading the index within about 30 seconds and the build drops the
-index's storage about 90 seconds later; the documents are untouched.
+index's storage about 90 seconds later; the documents are untouched. A set to `default`
+is read the same way while the documents default is `hnsw`: no graph is built yet for a
+namespace that follows the class default, and its dry run says so
+(`default_not_built`).
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 

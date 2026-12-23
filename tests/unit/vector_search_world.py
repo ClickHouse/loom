@@ -142,8 +142,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def build_state(spec: vi.IndexSpec, org: str, namespace: str, **_: Any) -> vi.IndexState:
         return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
 
-    async def slot_values(spec: vi.IndexSpec, org: str) -> dict[tuple[str, str], str]:
+    async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> dict[tuple[str, str], str]:
         return w.values(spec)
+
+    async def namespace_slots(spec: vi.IndexSpec, org: str, namespace: str) -> dict[str, str]:
+        return {slot: v for (ns, slot), v in w.values(spec).items() if ns == namespace}
 
     async def write_method(
         spec: vi.IndexSpec, org: str, ns: str, value: str, *, actor: str, **_: Any
@@ -154,6 +157,12 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         spec: vi.IndexSpec, org: str, ns: str, value: str, *, detail: str, actor: str, **_: Any
     ) -> None:
         w._record(spec, ns, vi.BUILD, value, detail, actor)
+
+    async def write_reset(
+        spec: vi.IndexSpec, org: str, namespaces: Any, *, detail: str, actor: str, **_: Any
+    ) -> None:
+        for ns in namespaces:
+            w._record(spec, ns, vi.RESET, "", detail, actor)
 
     async def write_slot(
         spec: vi.IndexSpec,
@@ -183,8 +192,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def oldest_generation(org: str, namespace: str, cls: str, scope: str) -> int:
         return w.oldest
 
-    async def live_and_written(org: str, namespace: str, **_: Any) -> tuple[int, int]:
-        return w.chunks, w.written_7d
+    async def live_chunks(org: str, namespace: str, **_: Any) -> int:
+        return w.chunks
+
+    async def written_7d(org: str, namespace: str, **_: Any) -> int:
+        return w.written_7d
 
     async def classes_present(org: str, ns: str, **_: Any) -> Any:
         return await _value(w.present)
@@ -200,13 +212,16 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(index_state, "build_state", build_state)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
+    monkeypatch.setattr(index_state, "namespace_slots", namespace_slots)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(index_state, "write_method", write_method)
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(index_state, "write_slot", write_slot)
+    monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
     monkeypatch.setattr(vector_centroids, "oldest_generation", oldest_generation)
-    monkeypatch.setattr(repo, "live_and_written", live_and_written)
+    monkeypatch.setattr(repo, "live_chunks", live_chunks)
+    monkeypatch.setattr(repo, "written_7d", written_7d)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: _value(w.version))
     monkeypatch.setattr(methods, "classes_present", classes_present)

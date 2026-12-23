@@ -57,8 +57,10 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "write_reset": {"server/core/vectors/index/state.py"},
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
-        # an erasure's step, and a write, a move or a restore that raced an erasure
+        # an erasure's step, a write, a move or a restore that raced an erasure, and the
+        # switch of a method to a graph, which writes it before the queued build row
         "request_reset": {
+            "server/core/vectors/index/methods.py",
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
         },

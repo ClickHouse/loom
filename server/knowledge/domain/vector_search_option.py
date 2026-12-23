@@ -38,7 +38,6 @@ from server.settings import (
 RequestedMethod = Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]
 # The warnings a dry run gives; a change that adds one widens this.
 WarningCode = Literal[
-    "rescoring_off",
     "below_min_size",
     "budget_share",
     "org_share",
@@ -48,6 +47,7 @@ WarningCode = Literal[
     "no_reference",
     "rarely_served",
     "one_cluster",
+    "default_not_built",
 ]
 # The word a set stores for a cleared override; `methods.method_for` reads it as the
 # class default.
@@ -376,12 +376,6 @@ def not_serving(
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):
         return vi.SKIP_UNVERIFIED
     return vi.SKIP_BUILDING
-
-
-def rescoring_off(multiplier: float, methods: Iterable[str]) -> bool:
-    """Whether a graph search rescores no more candidates than it returns
-    (`multiplier` 1), which caps its recall, while any of `methods` is `hnsw`."""
-    return multiplier <= 1 and vi.HNSW in methods
 
 
 def memory_share(limit: int, share: float, org: int) -> float | None:

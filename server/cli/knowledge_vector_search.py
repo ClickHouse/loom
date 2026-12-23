@@ -41,6 +41,11 @@ PHASE_TEXT: Final = {
 # How the server counted the loaded bytes.
 _COUNTED_BY: Final = {"observed": " (observed)", "block_capacity": " (block model)"}
 _NO_VECTORS: Final = "This namespace holds no vectors yet."
+# A server a release behind answers one flat documents status, with no `classes`.
+_OLDER_SERVER: Final = (
+    "The server answers the status of an older release, which this command does not "
+    "read; upgrade the server, or pass --json to print its answer."
+)
 _STOPPED: Final = "The server does not take {keys} yet; nothing was changed."
 _HINT: Final = "Pass --apply to set it."
 
@@ -112,7 +117,8 @@ def scope_line(scope: dict[str, Any]) -> str:
 
 
 def _figures(scope: dict[str, Any]) -> list[str]:
-    """The scope's sizes, each one the answer holds: none for a viewer's scope."""
+    """The scope's sizes, each one the answer holds. A viewer's answer holds them on
+    the documents class's whole-namespace scope alone."""
     parts = []
     if scope.get("rows") is not None:
         parts.append(f"{scope['rows']:,} rows")
@@ -170,7 +176,9 @@ def budget_line(out: dict[str, Any]) -> list[str]:
 
 def status_lines(out: dict[str, Any], only: str | None = None) -> list[str]:
     """The status per class and scope; with `only`, that class's block alone."""
-    blocks = [c for c in out.get("classes") or [] if only in (None, c["vector_class"])]
+    if "classes" not in out:
+        return [_OLDER_SERVER]
+    blocks = [c for c in out["classes"] if only in (None, c["vector_class"])]
     lines = [line for c in blocks if c["scopes"] or only for line in _class_block(c)]
     if only is None:
         if not lines:

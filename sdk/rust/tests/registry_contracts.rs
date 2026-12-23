@@ -23972,11 +23972,6 @@ fn knowledge_vector_search_status() {
         "knowledge.vector_search_status:can_change_defaults"
     );
     assert_eq!(
-        encoded["rescoring_off"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
-        "knowledge.vector_search_status:rescoring_off"
-    );
-    assert_eq!(
         encoded["org_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:org_budget"
@@ -24001,11 +23996,6 @@ fn knowledge_vector_search_set() {
         encoded["can_change_defaults"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.vector_search_set:can_change_defaults"
-    );
-    assert_eq!(
-        encoded["rescoring_off"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
-        "knowledge.vector_search_set:rescoring_off"
     );
     assert_eq!(
         encoded["org_budget"],

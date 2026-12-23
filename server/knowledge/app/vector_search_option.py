@@ -17,12 +17,15 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   it waits `queued`;
 - 503 `rollout_incomplete` until every server reads the method slots, for a write.
 
-`methods.plan` reads the scope's state now and `methods.switch` writes it: a `queued`
-build row naming the method and the one reads use until it is built, then the `method`
-row. Setting the configured method again writes nothing, except on a failed build,
-which is queued again. A dry run (`reference.dry_run`) states the change's parts,
-memory, storage, build, rebuild and cold-load times, dead-row rebuild cadence, search
-time and budget shares, with a warning for each figure worth reading first.
+`methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
+first for a graph of the documents class's whole-namespace scope, a `queued` build row
+naming the method and the one reads use until it is built, then the `method` row.
+Setting the configured method again writes nothing, except on a failed build, which is
+queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
+storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
+budget shares, with a warning for each figure worth reading first. A cleared override
+whose class default is a graph or clusters costs the class's scan, and says so: no
+build reads it yet.
 
 The status answers one `ClassStatus` per class with its default, and one `ScopeStatus`
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
@@ -45,7 +48,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -167,24 +171,23 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 class _Documents:
     """What the documents class reads beyond its state rows: the namespace's state, the
     serving model and its query width, the width the graph table declares, and the live
-    chunk rows with those written in the last 7 days."""
+    chunk rows."""
 
     index: vi.IndexState
     model: str
     width: int
     dims: int
     rows: int
-    written: int
 
 
 async def _documents(org: str, namespace: str) -> _Documents:
     embedder = get_embedder()
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
-    rows, written = await repo.live_and_written(org, namespace, model=model)
+    rows = await repo.live_chunks(org, namespace, model=model)
     with own_write_reads():
         index = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
-    return _Documents(index, model, embedder.dim, dims, rows, written)
+    return _Documents(index, model, embedder.dim, dims, rows)
 
 
 def _stamp_time(value: Any) -> datetime | None:
@@ -421,16 +424,21 @@ async def _class(
     namespace: str,
     cls: VectorClass,
     *,
+    held: set[str],
     listed: bool,
     admin: bool,
     facts: rules.Facts | None,
+    docs: _Documents | None,
 ) -> ClassStatus:
     """One class's status: its default, and its scopes when `listed` or when it holds a
-    scope's state row: the namespace-wide scope first, then the others in order."""
+    scope's state row (`held`): the namespace-wide scope first, then the others in
+    order. The documents class reads `_documents` now unless `docs` holds it."""
     default = methods.class_default(cls)
     embedder = get_embedder()
-    held = await methods.scopes_of(org, namespace, cls, spec=state_spec(cls))
-    docs = await _documents(org, namespace) if cls == "documents" else None
+    if cls != "documents":
+        docs = None
+    elif docs is None:
+        docs = await _documents(org, namespace)
     out = ClassStatus(
         vector_class=cls,
         default=default,
@@ -478,6 +486,18 @@ def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
     return out
 
 
+async def _scopes(
+    org: str, namespace: str, classes: Sequence[VectorClass]
+) -> dict[VectorClass, set[str]]:
+    """The scopes of each class that hold a state row: one walk of the namespace's
+    slots for each state table the classes' slots are in."""
+    held: dict[VectorClass, set[str]] = {}
+    for spec in dict.fromkeys(state_spec(cls) for cls in classes):
+        of = [cls for cls in classes if state_spec(cls) == spec]
+        held.update(await methods.scopes_of(org, namespace, of, spec=spec))
+    return held
+
+
 async def _status(
     org: str,
     namespace: str,
@@ -485,12 +505,17 @@ async def _status(
     admin: bool,
     asked: VectorClass | None = None,
     only: VectorClass | None = None,
+    docs: _Documents | None = None,
 ) -> dict[str, Any]:
     """The status of every class (`only`: of that class alone), each listing its scopes
     where the namespace holds its vectors or a state row of it, and `asked` whatever it
-    holds. An admin's also carries the org's use of the memory budget and each scope's
+    holds. While what the namespace holds cannot be read, every class lists its scopes.
+    `docs` is the documents class's reads, when the caller made them after its last
+    write. An admin's also carries the org's use of the memory budget and each scope's
     refusals, from one read of the budget."""
+    classes = (only,) if only else VECTOR_CLASSES
     present = await _read("vector classes", methods.classes_present(org, namespace))
+    held = await _scopes(org, namespace, classes)
     weight = await _weigh(org, namespace, "documents") if admin else None
     facts = await _facts(org, namespace, budget_read=weight is not None) if admin else None
     out = [
@@ -498,23 +523,19 @@ async def _status(
             org,
             namespace,
             cls,
-            listed=cls == asked or cls in (present or ()),
+            held=held[cls],
+            listed=cls == asked or present is None or cls in present,
             admin=admin,
             facts=facts,
+            docs=docs,
         )
-        for cls in ((only,) if only else VECTOR_CLASSES)
+        for cls in classes
     ]
     org_budget = None
     if weight is not None:
         share = settings.vector_index_memory_org_share_max
         org_budget = OrgBudget(memory_share=rules.memory_share(weight.limit, share, weight.org))
-    graphs = (m for c in out for s in c.scopes for m in (s.configured, s.serving))
-    return {
-        "classes": out,
-        "can_change_defaults": _platform(),
-        "rescoring_off": rules.rescoring_off(vi.CANDIDATES_PER_ROW, graphs),
-        "org_budget": org_budget,
-    }
+    return {"classes": out, "can_change_defaults": _platform(), "org_budget": org_budget}
 
 
 async def handle_vector_search_status(input: VectorSearchStatusInput) -> VectorSearchStatusOutput:
@@ -527,19 +548,30 @@ async def handle_vector_search_status(input: VectorSearchStatusInput) -> VectorS
 
 
 async def _dry_run(
-    org: str, namespace: str, change: methods.Switch, weight: budget.Weight | None
+    org: str,
+    namespace: str,
+    change: methods.Switch,
+    weight: budget.Weight | None,
+    docs: _Documents | None,
 ) -> reference.DryRun:
-    """What `change` costs. The documents class reads its live rows, its rows written in
-    the last 7 days and its graph's parts now; a class that serves no graph or clusters
-    here reads none, as its scan costs nothing more."""
+    """What `change` costs. The documents class (`docs`, its rows) also reads, for a
+    graph, its rows written in the last 7 days, and its own graph's parts when the
+    graph is built again in their place; a class that serves no graph or clusters here
+    reads none, as its scan costs nothing more. A cleared override whose class default
+    is a graph or clusters costs the class's scan: no build reads the word `default`
+    as either yet (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
-    docs = await _documents(org, namespace) if cls == "documents" else None
+    unbuilt = change.value == rules.DEFAULT and method in _INDEXED
+    if unbuilt:
+        method = methods.class_scan(cls)
     dims = docs.dims if docs is not None else get_embedder().dim
-    own_parts = table_parts = 0
-    if docs is not None and change.current.configured == vi.HNSW:
-        own_parts = int((await repo.parts(org, namespace, model=docs.model))["parts"])
+    written = own_parts = table_parts = 0
     if method == vi.HNSW and (graph := _graph_table(cls)):
         table_parts = await budget.parts_used(graph.removeprefix("loom."))
+        if docs is not None:
+            written = await repo.written_7d(org, namespace, model=docs.model)
+            if change.current.configured == vi.HNSW:
+                own_parts = int((await repo.parts(org, namespace, model=docs.model))["parts"])
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         table_parts = await budget.parts_used(copy.removeprefix("loom."))
     memory = cls == "memory"
@@ -547,7 +579,7 @@ async def _dry_run(
         cls=cls,
         scope=change.scope,
         rows=docs.rows if docs is not None else 0,
-        written_7d=docs.written if docs is not None else 0,
+        written_7d=written,
         dim=dims,
         quantization=vector_index_ddl.quantization(dims),
         connections=vector_index_ddl.MAX_CONNECTIONS,
@@ -560,7 +592,7 @@ async def _dry_run(
     if weight is not None:
         share = settings.vector_index_memory_org_share_max
         held = reference.Budget(weight.limit, share, weight.deployment, weight.org, weight.own)
-    return reference.dry_run(
+    dry = reference.dry_run(
         method,
         scope,
         budget=held,
@@ -570,8 +602,8 @@ async def _dry_run(
         scan_rows=thresholds.scan_rows(cls),
         scan_setting=thresholds.setting(cls),
         target_cluster_rows=settings.vector_ivf_target_cluster_rows,
-        rescore=vi.CANDIDATES_PER_ROW,
     )
+    return reference.unbuilt_default(dry, change.method) if unbuilt else dry
 
 
 def _asks_index(change: methods.Switch) -> bool:
@@ -637,7 +669,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         )
         if refusal:
             raise PreconditionFailedError(refusal, reason="not_eligible")
-    dry = await _dry_run(org, namespace, change, weight)
+    docs = await _documents(org, namespace) if cls == "documents" else None
+    dry = await _dry_run(org, namespace, change, weight, docs)
     if refused := _budget_refusal(change, dry, weight):
         raise refused
     changed = False
@@ -654,9 +687,17 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
                 log_value(scope),
                 change.value,
             )
-    status = await _status(
-        org, namespace, admin=True, asked=cls, only=cls if input.dry_run else None
-    )
+    # The answer reads the rows the call wrote, which another replica may serve, or with
+    # none written the documents class's reads the dry run made.
+    with own_write_reads() if changed else nullcontext():
+        status = await _status(
+            org,
+            namespace,
+            admin=True,
+            asked=cls,
+            only=cls if input.dry_run else None,
+            docs=None if changed else docs,
+        )
     return VectorSearchSetOutput(
         **status, dry_run=_wire(dry), changed=changed, applied=_applied(input.method, method)
     )

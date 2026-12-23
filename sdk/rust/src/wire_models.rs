@@ -80362,8 +80362,6 @@ pub enum DryRunMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum DryRunWarningCode {
-    #[serde(rename = "rescoring_off")]
-    RescoringOff,
     #[serde(rename = "below_min_size")]
     BelowMinSize,
     #[serde(rename = "budget_share")]
@@ -80382,6 +80380,8 @@ pub enum DryRunWarningCode {
     RarelyServed,
     #[serde(rename = "one_cluster")]
     OneCluster,
+    #[serde(rename = "default_not_built")]
+    DefaultNotBuilt,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80429,8 +80429,6 @@ pub struct VectorSearchSetOutput {
     pub classes: Vec<ClassStatus>,
     #[serde(default = "default_vector_search_set_output_can_change_defaults")]
     pub can_change_defaults: bool,
-    #[serde(default = "default_vector_search_set_output_rescoring_off")]
-    pub rescoring_off: bool,
     #[serde(default = "default_vector_search_set_output_org_budget")]
     pub org_budget: Option<OrgBudget>,
     #[serde(default = "default_vector_search_set_output_dry_run")]
@@ -80561,8 +80559,6 @@ pub struct VectorSearchStatusOutput {
     pub classes: Vec<ClassStatus>,
     #[serde(default = "default_vector_search_status_output_can_change_defaults")]
     pub can_change_defaults: bool,
-    #[serde(default = "default_vector_search_status_output_rescoring_off")]
-    pub rescoring_off: bool,
     #[serde(default = "default_vector_search_status_output_org_budget")]
     pub org_budget: Option<OrgBudget>,
 }
@@ -157574,9 +157570,6 @@ fn default_vector_search_set_output_classes() -> Vec<ClassStatus> {
 fn default_vector_search_set_output_can_change_defaults() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_vector_search_set_output_rescoring_off() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
 fn default_org_budget_memory_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -157623,9 +157616,6 @@ fn default_vector_search_status_output_classes() -> Vec<ClassStatus> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_status_output_can_change_defaults() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_vector_search_status_output_rescoring_off() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_vector_search_status_output_org_budget() -> Option<OrgBudget> {

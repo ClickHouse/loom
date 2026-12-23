@@ -7,8 +7,8 @@ A scope with no `method` row takes its class's default, a platform setting; a sc
 with a row takes the row's method. The namespace-wide scope of documents and of memory
 keeps the bare slot names the state tables already hold (`method`, `build`, ...); every
 other (class, scope) is `<kind>/<class>/<scope>`, and the per-class kinds are
-`<kind>/<class>`. A scope can hold `/` (a branch name), so a slot name is looked up
-whole and never parsed.
+`<kind>/<class>`. A scope can hold `/` (a branch name), so a reader looks a slot name
+up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
 
 `method_for` reads every value a newer build may store and serves what this build can:
 
@@ -44,7 +44,7 @@ with no row among them, so a value `method_for` serves as the scan is scanned th
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Literal, TypeGuard, get_args
@@ -246,8 +246,14 @@ async def method_for(
     """The method of (class, namespace, scope) from the state rows of `spec`, the plane's
     spec whose state table holds the class's slots. An unreadable state serves the
     class's scan, which is always correct."""
+    return _resolve(await state.slot_values(spec, org), ns, cls, scope)
+
+
+def _resolve(
+    values: Mapping[tuple[str, str], str] | None, ns: str, cls: VectorClass, scope: str
+) -> MethodState:
+    """`method_for` over the values of one read of the state; None for an unread one."""
     scan = class_scan(cls)
-    values = await state.slot_values(spec, org)
     if values is None:
         return MethodState(
             cls,
@@ -339,21 +345,27 @@ async def classes_present(
     return frozenset(c for c in VECTOR_CLASSES if c in held)
 
 
-async def scopes_of(org: str, ns: str, cls: VectorClass, *, spec: vi.IndexSpec) -> set[str]:
-    """The scopes of `cls` in `ns` that hold a `method` or `build` row in the state of
-    `spec`, from the read `method_for` keeps; none when the state cannot be read. The
-    namespace-wide scope's slot is `slot(kind, cls)`; another scope's is the same kind
-    and class followed by the scope, so the scope is what follows that prefix."""
-    found: set[str] = set()
-    named = {slot(kind, cls): slot(kind, cls, "_")[:-1] for kind in _SCOPE_KINDS}
-    for (namespace, name), value in ((await state.slot_values(spec, org)) or {}).items():
-        if namespace != ns or not value:
+async def scopes_of(
+    org: str, ns: str, classes: Collection[VectorClass], *, spec: vi.IndexSpec
+) -> dict[VectorClass, set[str]]:
+    """The scopes of each of `classes`, whose slots the state of `spec` holds, that hold
+    a `method` or `build` row in `ns`, from one walk of the namespace's slots in the
+    read `method_for` keeps; none when the state cannot be read. The namespace-wide
+    scope's slot is `slot(kind, cls)`; another scope's is `<kind>/<class>/` followed by
+    the scope. A kind and a class hold no `/`, so that prefix ends at the name's second
+    `/`, and the scope, which may hold one, is the rest."""
+    found: dict[VectorClass, set[str]] = {cls: set() for cls in classes}
+    whole = {slot(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
+    prefixes = {slot(kind, cls, "_")[:-1]: cls for cls in classes for kind in _SCOPE_KINDS}
+    for name, value in ((await state.namespace_slots(spec, org, ns)) or {}).items():
+        if not value:
             continue
-        for whole, prefix in named.items():
-            if name == whole:
-                found.add("")
-            elif name.startswith(prefix) and name != prefix:
-                found.add(name[len(prefix) :])
+        if (cls := whole.get(name)) is not None:
+            found[cls].add("")
+            continue
+        cut = name.find("/", name.find("/") + 1) + 1  # 0 for a name with no second `/`
+        if cut and cut < len(name) and (cls := prefixes.get(name[:cut])) is not None:
+            found[cls].add(name[cut:])
     return found
 
 
@@ -400,12 +412,12 @@ async def plan(
     """What setting (class, namespace, scope) to `method` writes, or with `clear`
     clearing its override: the `method` row then holds the word `default`, which
     `method_for` reads as the class default (`method`), a later change of it included.
-    The state is read now; one that cannot be read raises."""
-    state.forget(spec, org)
-    values = await state.slot_values(spec, org)
+    The state is read now, with sequential consistency, so a row another replica wrote
+    a moment ago, a set's own included, is in it; one that cannot be read raises."""
+    values = await state.slot_values(spec, org, fresh=True)
     if values is None:
         raise BackendUnavailableError(STATE_UNREAD, operation="vector_search.switch")
-    current = await method_for(org, ns, cls, scope, spec=spec)
+    current = _resolve(values, ns, cls, scope)
     effective: Method = (
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
     )
@@ -417,8 +429,12 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
     """Write `change`: first a `queued` build row naming the method and the one reads
     use until it is built, when a build is queued (`Switch.builds`); then the `method`
     row, when the value it stores changes. The build row goes first, so no pass finds
-    the new method without a build that keeps the old one serving. Whether a row was
-    written. Its caller waits for `METHOD_SLOTS_MIGRATION` first."""
+    the new method without a build that keeps the old one serving. A queued graph of
+    the namespace-wide scope, which the index build reads, writes a reset before both:
+    a pass that read the graph `ready` before the change may still stamp it `ready`
+    over the queued row, and that row then names an older reset, which vouches for
+    nothing. Whether a row was written. Its caller waits for `METHOD_SLOTS_MIGRATION`
+    first."""
     cls, scope = change.cls, change.scope
     method_slot, build_slot = slot("method", cls, scope), slot("build", cls, scope)
     if change.builds:
@@ -426,6 +442,8 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
         # A fill statement may still commit: the drop that begins the build waits it out.
         keep, stamp = (vi.FILL_STARTED_AT,), (vi.QUEUED_AT,)
         if build_slot == vi.BUILD:
+            if change.value == vi.HNSW:
+                await state.request_reset(spec, org, [ns], vi.RESET_SET, actor=actor)
             await state.write_build(
                 spec, org, ns, vi.QUEUED, detail=detail, keep=keep, stamp=stamp, actor=actor
             )

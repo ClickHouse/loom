@@ -299,8 +299,12 @@ class Weight:
     own: int
 
     def passed(self, need: int) -> str | None:
-        """The setting the namespace's graph at `need` loaded bytes would pass, by its
-        own name: the budget, then the org's share of it; None within both."""
+        """The setting the namespace's graph or router at `need` loaded bytes would
+        pass, by its own name: the budget, then the org's share of it; None within both.
+        At budget 0 every one passes, one of no bytes too; any other budget fits one of
+        no bytes, which loads nothing, however far the ready graphs passed it."""
+        if not need:
+            return _passed(self.limit, 0, 0)
         return _passed(self.limit, self.deployment - self.own + need, self.org - self.own + need)
 
 

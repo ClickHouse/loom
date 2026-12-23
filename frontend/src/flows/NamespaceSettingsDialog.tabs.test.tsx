@@ -60,7 +60,6 @@ const STATUS: VectorSearchStatus = {
     },
   ],
   can_change_defaults: false,
-  rescoring_off: false,
   org_budget: null,
 };
 

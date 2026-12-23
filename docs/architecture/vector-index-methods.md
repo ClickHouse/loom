@@ -70,7 +70,8 @@ Postgres table), or of `memory_vector_state` for memory. The namespace-wide scop
 documents in the first and of memory in the second keeps the bare names the builds write
 (`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other class or scope is
 `<kind>/<class>/<scope>`, and a kind a class holds once is `<kind>/<class>`. A scope can
-hold `/` (a branch name), so a name is looked up whole and never parsed; the
+hold `/` (a branch name), so a name is looked up whole; the status, which lists a
+namespace's scopes, cuts one only after its kind and class, which hold none. The
 `vector_class` column (default `documents`) lets a read filter one class.
 
 `methods.method_for` resolves a scope's method from those rows: a scope with no row of
@@ -91,11 +92,12 @@ with, `vector_copy` (the documents class's coded copy, [the coded
 copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
 the `(org, namespace)` key prefix) or a `method` or `build` row of it, or where the call
-names the class in `vector_class`; the whole-namespace scope comes first. Beside the
-classes it answers `can_change_defaults` (the caller is a platform admin),
-`rescoring_off` (a graph search rescores no more candidates than it returns) and, for a
-namespace admin, `org_budget`: the org's loaded graphs and routers over its share of the
-memory budget (`memory_share`, null with the budget at `0`).
+names the class in `vector_class`; the whole-namespace scope comes first. While the
+existence read fails, every class lists its scopes. Beside the classes it answers
+`can_change_defaults` (the caller is a platform admin) and, for a namespace admin,
+`org_budget`: the loaded bytes of the org's graphs over its share of the memory budget
+(`memory_share`, null with the budget at `0`). An `ivf` router is not counted there, nor
+in the budget a change is weighed against.
 
 A scope answers `configured` (its method, or the class default) and `source` (`default`,
 `override` or `upgrade`), `serving` (what a search reads now) and `phase` (`ready`,
@@ -131,7 +133,7 @@ and writes nothing on a refusal:
 | 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                     |
 | 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                     |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the deployment cannot serve it for the namespace: the namespace is an access mirror or a code store, a ClickHouse replica runs a release Loom does not, a chunk retention applies, or one of them cannot be read |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; with the budget at `0` the sentence says indexes are switched off                                                                              |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                 |
 | 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                   |
 
 A budget sentence names the setting and the change's own need, never another org's
@@ -147,16 +149,25 @@ platform admin alone, the deployment's share of the budget, the clusters of an `
 build, and `warnings`, each with the setting that bounds it. A share past 80% of its
 bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is not refused.
 
-A write runs `methods.plan`, which reads the scope's rows now, then `methods.switch`:
+A write runs `methods.plan`, which reads the scope's rows now with sequential
+consistency, so a row another replica wrote a moment ago is in them, then
+`methods.switch`:
 
 1. When the method changes, a failed build is asked again, or the row newly names `hnsw`
    or `ivf`, it writes the scope's `build` row `queued` with the method and what serves
    meanwhile. A build reads the `method` row as written, so this row comes first: no pass
    finds the new method beside a `ready` row an earlier build left, which vouches for
-   none of the rows written while the method was another.
+   none of the rows written while the method was another. A graph of the documents
+   whole-namespace scope writes a `reset` before it: a pass that read the graph `ready`
+   before the change may still write `ready` over the queued row, and that row then
+   names an older reset, so the next pass builds again ([the
+   stamp](clickhouse.md#vector-storage)).
 2. When the stored value changes, it writes the `method` row: the method, or `default`.
 
 Setting the method a scope holds writes nothing and answers `changed: false`. The
-process drops its cached state of the org, and the answer is the status after the call.
-A cleared override is never refused and weighs nothing: no build reads the word
-`default` as a graph.
+process drops its cached state of the org, and the answer is the status after the call,
+read with sequential consistency. A cleared override is never refused and weighs
+nothing: no build reads the word `default` as a graph or clusters yet. Where the class
+default is `hnsw` or `ivf`, such a scope is read by a scan of its vectors and a graph it
+held is dropped, while its status names the class default as `configured`; its dry run
+states the scan's costs with the warning `default_not_built`.

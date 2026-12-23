@@ -4,13 +4,17 @@ writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
 A defect these fail on: a refusal with another status, reason or sentence, or one that an
 unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
-row written before the build row that keeps the old method serving; a method set again
-that writes, or a failed build set again that is not queued; `brute_force` or `default`
+row written before the build row that keeps the old method serving, or a graph queued
+with no reset before it; a set that plans from, or answers with, state rows read
+without sequential consistency; a method set again that writes, or a failed build set
+again that is not queued; `brute_force` or `default`
 served as another method than the class's scan or default, or not named in `applied`; a
 memory set that writes the documents row; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget
-refusal answered as a deployment state; a status field left outside its one home; a
+refusal answered as a deployment state, or one of a router of no bytes; a dry run that
+prices a build no change starts, or another table's parts; a status field left outside
+its one home; a
 reason without its sentence, or a sentence that names a method by its id; a status whose
 `serving` disagrees with what a search does; and a copy whose progress is another figure
 than the one the CLI and the dashboard print.
@@ -27,11 +31,13 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.api.models_vector_search import (
     DryRun,
@@ -54,6 +60,9 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
 from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embedder, World, install
+
+# The state reads themselves, before `install` replaces them with the world's.
+_SLOT_VALUES, _NAMESPACE_SLOTS = index_state.slot_values, index_state.namespace_slots
 
 
 @pytest.fixture
@@ -93,14 +102,23 @@ async def _refused(world: World, error: type[Exception], reason: str, **asked: A
 # --- What a set writes ---
 
 
-async def test_setting_hnsw_writes_a_queued_build_then_the_method(world: World) -> None:
+async def test_setting_hnsw_writes_a_reset_and_a_queued_build_then_the_method(
+    world: World,
+) -> None:
     """The build row goes first and names the method and what serves until it is built,
-    so no pass finds `hnsw` without a build; the answer is the status after it."""
+    so no pass finds `hnsw` without a build, and a reset before it leaves a `ready` row
+    a pass already under way stamps vouching for nothing; the answer is the status after
+    it."""
     world.row["method"] = "codes_first"
     answer = await _set()
 
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, vi.HNSW)]
-    assert world.written[0][4] == {"method": "hnsw", "serving": "codes_first"}
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
+    ]
+    assert world.written[0][4] == {"reason": vi.RESET_SET}
+    assert world.written[1][4] == {"method": "hnsw", "serving": "codes_first"}
     assert {w[5] for w in world.written} == {"user:ada"}
     assert answer.changed is True and answer.applied == []
     scope = _scope(answer)
@@ -115,7 +133,11 @@ async def test_hnsw_over_the_hnsw_default_queues_a_build_first(world: World) -> 
     world.indexed(vi.READY)
     world.row["method"] = rules.DEFAULT
     answer = await _set()
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, vi.HNSW)]
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
+    ]
     assert answer.changed and _scope(answer).source == "override"
     # The same row again writes nothing.
     world.written.clear()
@@ -158,7 +180,7 @@ async def test_a_failed_build_set_again_is_queued_once(world: World) -> None:
 
     answer = await _set()
 
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED)]
+    assert world.wrote() == [(NS, vi.RESET, ""), (NS, vi.BUILD, vi.QUEUED)]
     assert answer.changed is True
 
 
@@ -173,7 +195,11 @@ async def test_a_set_on_the_release_befores_state_writes_the_new_method(world: W
 
     world.written.clear()
     await _set(vi.HNSW)
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, vi.HNSW)]
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -230,6 +256,11 @@ async def test_default_clears_the_override_and_follows_the_class_default(
     assert [(a.requested, a.served) for a in answer.applied] == [("default", "hnsw")]
     scope = _scope(answer)
     assert (scope.configured, scope.source) == ("hnsw", "default")
+    # No build reads a cleared override yet: the dry run prices the scan, and says so.
+    dry = answer.dry_run
+    assert dry is not None and (dry.method, dry.memory_bytes, dry.build_seconds) == ("hnsw", 0, 0)
+    assert (dry.parts, dry.cold_load_seconds, dry.dead_row_rebuild_seconds) == (0, 0, None)
+    assert dry.warnings[0].code == "default_not_built" and "HNSW" in dry.warnings[0].text
     monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
     later = await methods.method_for(ORG, NS, "documents", spec=DOCUMENT_INDEX)
     assert (later.configured, later.source) == ("exact", "default")
@@ -348,7 +379,6 @@ async def test_a_graph_past_the_budget_names_the_setting_and_its_own_need(world:
         scan_rows=2_200_000,
         scan_setting="x",
         target_cluster_rows=10_000,
-        rescore=8,
     ).memory_bytes
     assert rules.size(need) in refused.message
     # Nothing of the deployment's own use is named.
@@ -424,17 +454,66 @@ async def test_only_a_platform_admin_reads_the_deployments_share(world: World) -
     assert warned["budget_share"].setting == VECTOR_BUDGET_SETTING
 
 
-async def test_rescoring_off_is_warned_in_the_dry_run_and_the_status(
+@pytest.mark.parametrize("rows", [1000, 0])
+async def test_a_router_of_no_bytes_is_refused_by_a_budget_of_zero_alone(
+    world: World, rows: int
+) -> None:
+    """An `ivf` scope below the class's threshold trains no router, so ready graphs past
+    the budget refuse it nothing; a budget of 0 switches it off. So with a graph of no
+    rows."""
+    world.chunks = rows
+    world.weight = budget.Weight(limit=GIB, deployment=2 * GIB, org=2 * GIB, own=0)
+    dry = (await _set(vi.IVF, dry_run=True)).dry_run
+    assert dry is not None and (dry.memory_bytes, dry.clusters) == (0, None)
+    if not rows:
+        assert (await _set(vi.HNSW, dry_run=True)).dry_run is not None
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded", method=vi.IVF)
+    assert refused.message == rules.SWITCHED_OFF
+
+
+async def test_a_change_to_clusters_counts_the_copy_tables_parts_alone(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A graph's parts are in another table than the coded copy's: a change from a graph
+    to clusters adds the clusters' parts to the copy table's, and a graph built again
+    replaces its own parts in its table."""
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 100_000)
     world.indexed(vi.READY)
-    assert (await _status()).rescoring_off is False
-    monkeypatch.setattr(vi, "CANDIDATES_PER_ROW", 1)
-    assert (await _status()).rescoring_off is True
+    world.parts = {**world.parts, "parts": 30}
+    dry = (await _set(vi.IVF, dry_run=True)).dry_run
+    assert dry is not None and dry.table_parts == world.table_parts + 8
+    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED)
+    dry = (await _set(vi.HNSW, dry_run=True)).dry_run
+    assert dry is not None and dry.table_parts == world.table_parts - 30 + 1
+
+
+async def test_a_set_reads_the_state_with_sequential_consistency(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan reads the scope's rows now, and the answer of a write the rows it wrote,
+    each with sequential consistency: a call rarely lands on the replica that took the
+    write before it. A set planned from an older row would answer `changed: false` and
+    write nothing."""
+    from server.core import ch
+
+    reads: list[bool] = []
+
+    async def read_state(spec: vi.IndexSpec, org: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append(sequential_reads_active())
+        held = world.values(spec).items()
+        return [{"namespace": n, "slot": k, "value": v, "detail": "{}"} for (n, k), v in held]
+
+    monkeypatch.setattr(index_state, "slot_values", _SLOT_VALUES)
+    monkeypatch.setattr(index_state, "namespace_slots", _NAMESPACE_SLOTS)
+    monkeypatch.setattr(index_state, "read_state", read_state)
+    monkeypatch.setattr(ch, "get_client", lambda: object())
     world.row["method"] = "codes_first"
-    assert (await _status()).rescoring_off is False
-    dry = (await _set(dry_run=True)).dry_run
-    assert dry is not None and "rescoring_off" in {w.code for w in dry.warnings}
+
+    answer = await _set()
+
+    assert answer.changed and _scope(answer).configured == "hnsw"
+    assert len(reads) >= 2 and all(reads)
 
 
 # --- What the status lists ---
@@ -462,10 +541,12 @@ async def test_an_empty_namespace_lists_no_scope_but_the_class_asked_for(world: 
     asked = await _status(vector_class="tracker")
     assert {c.vector_class for c in asked.classes if c.scopes} == {"tracker"}
     # An unread existence read lists the classes with state rows alone.
+    # An unread existence read lists every class's scopes: none is taken for empty.
     world.present = RuntimeError("down")
     world.slots[(NS, "method/conversations/agent:bot-1")] = "exact"
     listed = {c.vector_class: [s.scope for s in c.scopes] for c in (await _status()).classes}
-    assert listed["conversations"] == ["", "agent:bot-1"] and listed["documents"] == []
+    assert listed["conversations"] == ["", "agent:bot-1"]
+    assert all(listed[c] == [""] for c in VECTOR_CLASSES if c != "conversations")
 
 
 async def test_a_class_default_change_is_read_at_the_next_status(
@@ -509,7 +590,6 @@ async def test_the_status_has_no_flat_field(world: World) -> None:
     assert set(VectorSearchStatusOutput.model_fields) == {
         "classes",
         "can_change_defaults",
-        "rescoring_off",
         "org_budget",
     }
     block = answer.classes[0]
@@ -830,8 +910,8 @@ _TEMPLATES = [
     reference.COLD_LOAD,
     reference.NO_REFERENCE,
     reference.ONE_CLUSTER,
-    reference.RESCORING_OFF,
     reference.SCOPED_GRAPH,
+    reference.DEFAULT_NOT_BUILT,
 ]
 _METHOD_ID = re.compile(r"codes_first|\bhnsw\b|\bivf\b")
 

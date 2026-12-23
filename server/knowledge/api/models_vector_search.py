@@ -254,9 +254,6 @@ class VectorSearchStatusOutput(BaseModel):
     classes: list[ClassStatus] = Field(default_factory=list, max_length=7)
     # Whether the caller may change the class defaults: a platform admin.
     can_change_defaults: bool = False
-    # Whether a graph search over-fetches no candidates to rescore, which caps its
-    # recall, while a scope is configured or serving hnsw.
-    rescoring_off: bool = False
     # The org's use of the budgets, for a namespace admin; null for a viewer, and when
     # the budget could not be read.
     org_budget: OrgBudget | None = None

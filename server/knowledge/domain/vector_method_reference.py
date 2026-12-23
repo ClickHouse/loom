@@ -29,7 +29,7 @@ from typing import Final, NamedTuple
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import Method, VectorClass
-from server.knowledge.domain.vector_search_option import WarningCode, duration_text
+from server.knowledge.domain.vector_search_option import WarningCode, duration_text, words
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_ORG_SHARE_SETTING,
@@ -90,12 +90,12 @@ COLD_LOAD: Final = (
 )
 NO_REFERENCE: Final = "No benchmark row measures this method at this size and vector width."
 ONE_CLUSTER: Final = "Read as one cluster until it holds {rows} rows; it clusters then on its own."
-RESCORING_OFF: Final = (
-    "A graph search rescores no more candidates than it returns, so its recall is capped "
-    "below what the graph finds."
-)
 SCOPED_GRAPH: Final = (
     "This scope gets a graph of its own, loaded beside every other graph of the namespace."
+)
+DEFAULT_NOT_BUILT: Final = (
+    "No graph or clusters are built yet for a scope that follows the class default, "
+    "{default}: it is read by a scan of its vectors, and a graph it holds is dropped."
 )
 
 
@@ -206,12 +206,11 @@ def dry_run(
     scan_rows: int,
     scan_setting: str,
     target_cluster_rows: int,
-    rescore: float,
 ) -> DryRun:
     """What setting `method` on the scope would cost, and the warnings worth reading
     first. `budget` is None when the memory budget could not be read; the shares are
     then None too. The deployment's share is a platform admin's alone: it sums other
-    orgs' graphs. `rescore` is a graph search's candidates over the rows it returns."""
+    orgs' graphs."""
     rows, dim = scope.rows, scope.dim
     routed = clusters(method, rows=rows, dim=dim, scan_rows=scan_rows, target=target_cluster_rows)
     loaded = memory_bytes(method, scope, routed=routed)
@@ -266,9 +265,18 @@ def dry_run(
         min_chunks=min_chunks,
         scan_rows=scan_rows,
         scan_setting=scan_setting,
-        rescore=rescore,
     )
     return dry._replace(warnings=cautions)
+
+
+def unbuilt_default(scan: DryRun, default: Method) -> DryRun:
+    """The dry run of a cleared override whose class default, `default`, is a graph or
+    clusters. No build reads a cleared override yet, so the scope is read by a scan:
+    `scan`, the dry run of the class's scan, states what it costs, under the method the
+    scope is then configured with and a warning that says so."""
+    text = DEFAULT_NOT_BUILT.format(default=words(default))
+    caution = Caution("default_not_built", None, text)
+    return scan._replace(method=default, warnings=(caution, *scan.warnings))
 
 
 def _cautions(
@@ -280,13 +288,10 @@ def _cautions(
     min_chunks: int,
     scan_rows: int,
     scan_setting: str,
-    rescore: float,
 ) -> tuple[Caution, ...]:
     """The warnings of a dry run, in the order the answer lists them."""
     method, rows, loaded = dry.method, scope.rows, dry.memory_bytes
     warnings: list[Caution] = []
-    if method == vi.HNSW and rescore <= 1:
-        warnings.append(Caution("rescoring_off", None, RESCORING_OFF))
     if method == vi.HNSW and scope.cls == "documents" and rows < min_chunks:
         text = BELOW_MIN_SIZE.format(rows=f"{rows:,}", min_chunks=f"{min_chunks:,}")
         warnings.append(Caution("below_min_size", _MIN_CHUNKS_SETTING, text))

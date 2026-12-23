@@ -1732,8 +1732,6 @@ export interface VectorClassStatus {
 export interface VectorSearchStatus {
   classes: VectorClassStatus[];
   can_change_defaults: boolean;
-  /** A graph search rescores no more candidates than it returns. */
-  rescoring_off: boolean;
   org_budget?: { memory_share: number | null; parts_share: number | null } | null;
 }
 

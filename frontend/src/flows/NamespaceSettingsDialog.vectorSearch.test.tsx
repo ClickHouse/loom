@@ -77,7 +77,6 @@ function answer(scope: VectorScopeStatus | null, over: Partial<VectorClassStatus
   return {
     classes,
     can_change_defaults: false,
-    rescoring_off: false,
     org_budget: { memory_share: 0.1, parts_share: null },
   };
 }
@@ -431,8 +430,8 @@ describe("NamespaceSettingsDialog document vector search", () => {
 
   // Fails when a scope's warning is dropped.
   it("shows each warning of the scope", async () => {
-    const text = "A graph search rescores no more candidates than it returns.";
-    await open(answer({ ...READY, warnings: [{ code: "rescoring_off", text }] }));
+    const text = "A sentence on this scope.";
+    await open(answer({ ...READY, warnings: [{ code: "note", text }] }));
     expect(within(block()).getByTestId("vector-search-warning").textContent).toBe(text);
   });
 
