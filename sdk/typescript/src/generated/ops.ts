@@ -1200,6 +1200,9 @@ export interface CodeLesson {
   path?: string;
   changed_since?: string;
   code_moved?: Array<Record<string, unknown>>;
+  dependencies_changed?: DependencyChange[];
+  dependencies_changed_more?: number;
+  dependencies_note?: string;
   rev?: string;
   first_written?: string;
   supersedes_key?: string;
@@ -1207,6 +1210,12 @@ export interface CodeLesson {
   owner_symbol?: string;
   linked_symbols?: string[];
   use_guidance?: UseGuidance;
+}
+
+export interface DependencyChange {
+  path: string;
+  symbol: string;
+  changed_since: string;
 }
 
 export interface UseGuidance {
@@ -1268,6 +1277,7 @@ export interface CodeEdgeWire {
   confidence: number;
   via_override?: string;
   via?: string;
+  resolved?: boolean;
 }
 
 export interface CodeCandidateSitesWire {
@@ -12143,6 +12153,8 @@ export interface SourceProfile {
   person_edges?: boolean;
   links?: LinkFieldRule[];
   trust?: TrustEntry[];
+  extractors?: Array<DefaultExtractor | ReferenceRule>;
+  container?: ContainerRule | null;
 }
 
 export interface LinkFieldRule {
@@ -12162,6 +12174,91 @@ export interface TrustEntry {
   field?: string | null;
   container?: string | null;
   author?: string | null;
+}
+
+export interface DefaultExtractor {
+  default: string;
+}
+
+export interface ReferenceRule {
+  id: string;
+  version?: number;
+  pattern: string;
+  case_sensitive?: boolean;
+  applies_to?: AppliesTo;
+  address: AddressSpec;
+  validators?: Array<KnownSet | Range | Checksum>;
+  exclusions?: Exclusions;
+  output: Array<LinkOutput | MentionOutput | KeyOutput>;
+}
+
+export interface AppliesTo {
+  kinds?: string[];
+  fields?: Array<"title" | "body">;
+  sections?: string[];
+  authors?: string[];
+}
+
+export interface AddressSpec {
+  template: string;
+  context?: "container" | "none";
+  lower?: string[];
+}
+
+export interface KnownSet {
+  type: "known_set";
+  capture: string;
+  values: string[];
+  case_sensitive?: boolean;
+}
+
+export interface Range {
+  type: "range";
+  capture: string;
+  margin?: number;
+  min?: number;
+}
+
+export interface Checksum {
+  type: "checksum";
+  capture: string;
+  algorithm: "luhn" | "mod97" | "mod11";
+}
+
+export interface Exclusions {
+  fenced_code?: boolean;
+  html_comments?: boolean;
+  quotes?: boolean;
+  negation_window?: NegationWindow | null;
+  negative_patterns?: string[];
+  line_start?: boolean;
+}
+
+export interface NegationWindow {
+  terms: string[];
+  window_chars?: number;
+}
+
+export interface LinkOutput {
+  type: "link";
+  relation: string;
+}
+
+export interface MentionOutput {
+  type: "mention";
+  entity_kind: string;
+  capture: string;
+}
+
+export interface KeyOutput {
+  type: "key";
+  kind: string;
+  capture: string;
+}
+
+export interface ContainerRule {
+  pattern: string;
+  prefix: string;
 }
 
 export interface KnowledgeSourceAddInput {
@@ -12223,7 +12320,7 @@ export interface KnowledgeSourceAddInput {
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
-  /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default) and trusted origins. Each key sent  */
+  /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the conta */
   profile?: SourceProfile | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
@@ -13187,6 +13284,18 @@ export interface KnowledgeSourceEntry {
   access_stale?: number | null;
   /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
   withheld_n1?: number | null;
+  /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the source */
+  extractors?: SourceExtractor[];
+}
+
+export interface SourceExtractor {
+  id: string;
+  version: number;
+  origin: "default" | "deployment";
+  matched?: number;
+  linked?: number;
+  dropped?: Record<string, number>;
+  read_in_part?: number;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -13204,6 +13313,11 @@ export interface KnowledgeSourceRevoked {
   revocation: KnowledgeSourceRevocation;
 }
 
+export interface ExtractorDefault {
+  id: string;
+  version: number;
+}
+
 export interface KnowledgeSourceListOutput {
   audience?: string | null;
   sources?: KnowledgeSourceEntry[];
@@ -13215,6 +13329,8 @@ export interface KnowledgeSourceListOutput {
   slack_private_channels?: boolean;
   /** The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconn */
   revoked_sources?: KnowledgeSourceRevoked[];
+  /** The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. */
+  extractor_defaults?: ExtractorDefault[] | null;
 }
 
 export interface KnowledgeSourceListOrgInput {
@@ -13777,7 +13893,7 @@ export interface KnowledgeSourceUpdateInput {
   exclude_authors?: string[] | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
-  /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default) and trusted origins. Each key sent  */
+  /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the conta */
   profile?: SourceProfile | null;
   /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
   reads_as?: Record<string, string[]> | null;
@@ -13819,6 +13935,8 @@ export interface PreviewItem {
   refused?: Record<string, number>;
   invalid?: Record<string, number>;
   dropped?: Record<string, number>;
+  matches?: PreviewMatch[] | null;
+  matches_total?: number | null;
 }
 
 export interface PreviewLink {
@@ -13829,6 +13947,17 @@ export interface PreviewLink {
   authority: "strong" | "lead";
   authority_rule?: string;
   asserter: string;
+}
+
+export interface PreviewMatch {
+  extractor: string;
+  field: "title" | "body";
+  span: [number, number];
+  text?: string;
+  before?: string;
+  after?: string;
+  address?: string;
+  outcome: string;
 }
 
 export interface RuleChanges {
@@ -16474,6 +16603,9 @@ export interface MemoryGetOutput {
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  dependencies_changed?: DependencyChange[];
+  dependencies_changed_more?: number;
+  dependencies_note?: string;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   changed_since?: string;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;

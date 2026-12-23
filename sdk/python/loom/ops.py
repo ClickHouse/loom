@@ -11153,6 +11153,9 @@ class CodeLesson(TypedDict, total=False):
     path: NotRequired[str]
     changed_since: NotRequired[str]
     code_moved: NotRequired[list[dict[str, Any]]]
+    dependencies_changed: NotRequired[list["DependencyChange"]]
+    dependencies_changed_more: NotRequired[int]
+    dependencies_note: NotRequired[str]
     rev: NotRequired[str]
     first_written: NotRequired[str]
     supersedes_key: NotRequired[str]
@@ -11160,6 +11163,14 @@ class CodeLesson(TypedDict, total=False):
     owner_symbol: NotRequired[str]
     linked_symbols: NotRequired[list[str]]
     use_guidance: NotRequired["UseGuidance"]
+
+
+class DependencyChange(TypedDict, total=False):
+    "Code that a memory's linked code calls or reads, changed since the memory was written."
+
+    path: Required[str]
+    symbol: Required[str]
+    changed_since: Required[str]
 
 
 class UseGuidance(TypedDict, total=False):
@@ -11283,6 +11294,7 @@ class CodeEdgeWire(TypedDict, total=False):
     confidence: Required[float]
     via_override: NotRequired[str]
     via: NotRequired[str]
+    resolved: NotRequired[bool]
 
 
 class CodeCandidateSitesWire(TypedDict, total=False):
@@ -26140,6 +26152,8 @@ class SourceProfile(TypedDict, total=False):
     person_edges: NotRequired[bool]
     links: NotRequired[list["LinkFieldRule"]]
     trust: NotRequired[list["TrustEntry"]]
+    extractors: NotRequired[list[Union["DefaultExtractor", "ReferenceRule"]]]
+    container: NotRequired[Optional["ContainerRule"]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -26163,6 +26177,95 @@ class TrustEntry(TypedDict, total=False):
     field: NotRequired[Optional[str]]
     container: NotRequired[Optional[str]]
     author: NotRequired[Optional[str]]
+
+
+class DefaultExtractor(TypedDict, total=False):
+    "One of the reference rules Loom ships, run at its shipped version."
+
+    default: Required[str]
+
+
+class ReferenceRule(TypedDict, total=False):
+    id: Required[str]
+    version: NotRequired[int]
+    pattern: Required[str]
+    case_sensitive: NotRequired[bool]
+    applies_to: NotRequired["AppliesTo"]
+    address: Required["AddressSpec"]
+    validators: NotRequired[list[Union["KnownSet", "Range", "Checksum"]]]
+    exclusions: NotRequired["Exclusions"]
+    output: Required[list[Union["LinkOutput", "MentionOutput", "KeyOutput"]]]
+
+
+class AppliesTo(TypedDict, total=False):
+    kinds: NotRequired[list[str]]
+    fields: NotRequired[list[Literal["title", "body"]]]
+    sections: NotRequired[list[str]]
+    authors: NotRequired[list[str]]
+
+
+class AddressSpec(TypedDict, total=False):
+    template: Required[str]
+    context: NotRequired[Literal["container", "none"]]
+    lower: NotRequired[list[str]]
+
+
+class KnownSet(TypedDict, total=False):
+    type: Required[Literal["known_set"]]
+    capture: Required[str]
+    values: Required[list[str]]
+    case_sensitive: NotRequired[bool]
+
+
+class Range(TypedDict, total=False):
+    type: Required[Literal["range"]]
+    capture: Required[str]
+    margin: NotRequired[int]
+    min: NotRequired[int]
+
+
+class Checksum(TypedDict, total=False):
+    type: Required[Literal["checksum"]]
+    capture: Required[str]
+    algorithm: Required[Literal["luhn", "mod97", "mod11"]]
+
+
+class Exclusions(TypedDict, total=False):
+    fenced_code: NotRequired[bool]
+    html_comments: NotRequired[bool]
+    quotes: NotRequired[bool]
+    negation_window: NotRequired[Optional["NegationWindow"]]
+    negative_patterns: NotRequired[list[str]]
+    line_start: NotRequired[bool]
+
+
+class NegationWindow(TypedDict, total=False):
+    terms: Required[list[str]]
+    window_chars: NotRequired[int]
+
+
+class LinkOutput(TypedDict, total=False):
+    type: Required[Literal["link"]]
+    relation: Required[str]
+
+
+class MentionOutput(TypedDict, total=False):
+    type: Required[Literal["mention"]]
+    entity_kind: Required[str]
+    capture: Required[str]
+
+
+class KeyOutput(TypedDict, total=False):
+    type: Required[Literal["key"]]
+    kind: Required[str]
+    capture: Required[str]
+
+
+class ContainerRule(TypedDict, total=False):
+    "How an item's own container and number are read from its address."
+
+    pattern: Required[str]
+    prefix: Required[str]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -26974,6 +27077,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     self_service: NotRequired[bool]
     slack_private_channels: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
+    extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -27043,6 +27147,19 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]
+    extractors: NotRequired[list["SourceExtractor"]]
+
+
+class SourceExtractor(TypedDict, total=False):
+    "One reference extractor a source's profile runs."
+
+    id: Required[str]
+    version: Required[int]
+    origin: Required[Literal["default", "deployment"]]
+    matched: NotRequired[int]
+    linked: NotRequired[int]
+    dropped: NotRequired[dict[str, int]]
+    read_in_part: NotRequired[int]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -27058,6 +27175,13 @@ class KnowledgeSourceRevoked(TypedDict, total=False):
 
     name: Required[str]
     revocation: Required["KnowledgeSourceRevocation"]
+
+
+class ExtractorDefault(TypedDict, total=False):
+    "A reference extractor Loom ships, which a profile names as {default: id}."
+
+    id: Required[str]
+    version: Required[int]
 
 
 class KnowledgeSourceListOrgInput(TypedDict, total=False):
@@ -27742,6 +27866,8 @@ class PreviewItem(TypedDict, total=False):
     refused: NotRequired[dict[str, int]]
     invalid: NotRequired[dict[str, int]]
     dropped: NotRequired[dict[str, int]]
+    matches: NotRequired[Optional[list["PreviewMatch"]]]
+    matches_total: NotRequired[Optional[int]]
 
 
 PreviewLink = TypedDict(
@@ -27757,6 +27883,19 @@ PreviewLink = TypedDict(
     },
     total=False,
 )
+
+
+class PreviewMatch(TypedDict, total=False):
+    "One match a reference extractor makes in a previewed item."
+
+    extractor: Required[str]
+    field: Required[Literal["title", "body"]]
+    span: Required[tuple[int, int]]
+    text: NotRequired[str]
+    before: NotRequired[str]
+    after: NotRequired[str]
+    address: NotRequired[str]
+    outcome: Required[str]
 
 
 class RuleChanges(TypedDict, total=False):
@@ -31137,6 +31276,9 @@ class MemoryGetOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    dependencies_changed: NotRequired[list["DependencyChange"]]
+    dependencies_changed_more: NotRequired[int]
+    dependencies_note: NotRequired[str]
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]

@@ -92,6 +92,8 @@ import {
   unconvertedDetail,
   withheldSourcesWords,
   workerKind,
+  extractorListing,
+  type ExtractorDefault,
   type KnowledgeSource,
   type PendingChange,
   type PlaceNoun,
@@ -211,6 +213,8 @@ type State =
   | {
       kind: "ready";
       sources: KnowledgeSource[];
+      /** The reference extractors the server ships; absent from an older server. */
+      extractorDefaults?: ExtractorDefault[] | null;
       enabled: boolean;
       accepts: boolean;
       selfService: boolean;
@@ -766,6 +770,7 @@ function ScopedSourcesList({
         setState({
           kind: "ready",
           sources: r.sources,
+          extractorDefaults: r.extractor_defaults,
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
@@ -1179,8 +1184,8 @@ function ScopedSourcesList({
             noun={place.noun}
             caller={caller}
             holdFacts={holdFacts}
-            // The row is read again for its count, and the page that lists the place's
-            // documents is told: an exclusion retired a copy it may show.
+            // The row is read again for its count and its extractors, and the page that
+            // lists the place's documents is told: an exclusion retired a copy it may show.
             onChanged={() => {
               reload();
               onExclusionsChanged?.();
@@ -1189,6 +1194,11 @@ function ScopedSourcesList({
             focusChannels={detailsFocus === "channels"}
             focusWaiting={detailsFocus === "waiting"}
             siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}
+            listed={
+              state.kind === "ready"
+                ? extractorListing({ sources: state.sources, extractor_defaults: state.extractorDefaults }, details)
+                : undefined
+            }
             onClose={() => setDetails(null)}
           />
         </Suspense>

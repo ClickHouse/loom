@@ -711,6 +711,8 @@ the answer and the chunks it cited. With the fake LLM it prints the top
 
 ## Next
 
+- [Evaluate team memory with one command](../guides/evaluate-team-memory.md): check that
+  agents share, change, protect and export one decision on this stack.
 - [Evaluate Loom](evaluate.md): turn this smoke test into a workload-specific quality,
   latency and cost evaluation.
 - [Connect a coding agent](connect-a-coding-agent.md): Claude Code, Codex or Cursor

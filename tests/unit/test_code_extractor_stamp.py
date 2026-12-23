@@ -91,6 +91,9 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "what the tree-less lanes share — span chunks in the "
         "chunker's shape and the reference-site binder; dispatched from ingest.py"
     ),
+    "overlay_sites.py": (
+        "every call of a pull request's post-image file, read for the overlay; writes no row"
+    ),
     "lang_proto.py": (
         "protobuf scanner: messages, enums, services, rpcs, type sites and "
         "import candidates; applied by a targeted backfill over a namespace's .proto files"

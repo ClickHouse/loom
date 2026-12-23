@@ -4045,6 +4045,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
         default=50, ge=1, le=FETCH_ITEMS_CEILING
     )
+    # The reference extractors one source profile runs, Loom's defaults it names included,
+    # 1 to 512; a profile past it is refused with 422 `extractors_max`.
+    knowledge_extractors_per_source_max: Annotated[int, LIVE] = Field(default=64, ge=1, le=512)
+    # The distinct extractor matches one item keeps across its extractors, in profile
+    # order, 10 to 10,000; the rest are counted per item and extractor (`capped`).
+    knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
+        default=500, ge=10, le=10_000
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;

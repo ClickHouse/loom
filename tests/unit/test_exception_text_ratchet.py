@@ -160,6 +160,9 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # ProfileUnreadable.row, as the refusal's `row` field: `p_profile`, the `trust` kind or a
+    # trust row's rule id of the source the call names; never its `value` or the error's text.
+    "server/knowledge/app/source_profile.py": 1,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
@@ -175,6 +178,9 @@ BASELINE = {
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
+    # a string check: `_target`'s ValueError is one of two Loom-written words, and the
+    # word only picks the counter a dropped value is counted under.
+    "server/knowledge/domain/declared_links.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
@@ -187,6 +193,9 @@ BASELINE = {
     "server/live/domain/promql.py": 2,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,
+    # A leg's failure in the pass's error list (`PassResult.failed`): the link worker and
+    # `code.refresh` only log the list, and the pass's outcome holds its length alone.
+    "server/memory/app/code_link_deps.py": 1,
     "server/memory/app/code_link_policy.py": 2,
     "server/memory/app/code_link_recheck.py": 1,
     "server/memory/app/code_links.py": 2,
@@ -234,6 +243,9 @@ BASELINE = {
     "server/tracker/workers/embed.py": 2,
     "server/tracker/workers/links.py": 2,
     "server/tracker/workers/test_daily.py": 2,
+    # IdentityIncompleteError's own message, Loom-written, raised again with the remedy
+    # and the code namespaces the token reads: the text the refusal answers anyway.
+    "server/transport/gates.py": 1,
     "server/transport/http.py": 1,
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.

@@ -526,6 +526,7 @@ async def test_a_fallback_the_ops_own_field_reports_is_in_degraded_too() -> None
         [],
         max_nodes=5,
         virtual=False,
+        overlay=None,
     )
     assert block.note == "candidate read failed; none listed"
     assert degradations.current() == ["code_index: candidate_sites_unread (ConnectionError)"]

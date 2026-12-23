@@ -172,6 +172,9 @@ Then it writes from each build and reads from the other, and checks:
   search of the repository under that group, which it serves the caller alone, so no
   audience reads more than the org-readable code there, which is narrower (skipped
   where N-1 declares the field; the search, where N-1 carries no audience gate);
+- a source profile change that sends `extractors` is refused with a 422 by a base build
+  whose profile has none, and N previews it writing nothing (skipped where N-1 has no
+  source profile, or one with extractors);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -1052,6 +1055,7 @@ class Scenario:
         self.vocabulary_fields_across()
         self.branch_access_across()
         self.repo_audience_across()
+        self.profile_extractors_across()
         self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -4108,6 +4112,58 @@ class Scenario:
                 == (503, 30, "rollout_incomplete"),
                 f"N refuses {name} with a 503 and a 30-second retry while N-1 serves",
             )
+
+    def profile_extractors_across(self) -> None:
+        """A dry run of a source profile change that sends `extractors`. A base build
+        whose closed profile model has no such key refuses it with a 422, so an
+        administrator applies the change on N, and an edit that leaves the extractors
+        alone sends no such key and is served by either build. N previews it over the
+        source's stored items, here none, and writes nothing. Skipped where N-1 has no
+        source profile, or one that takes extractors."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        model = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "source_profile.py"
+        if not model.exists():
+            print("  skip  profile extractors: N-1 has no source profile")
+            return
+        if "    extractors:" in model.read_text(encoding="utf-8"):
+            print("  skip  profile extractors: N-1's profile takes extractors")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-profile",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        body = {
+            **scope,
+            "name": source.name,
+            "dry_run": True,
+            "profile": {"extractors": [{"default": "url_references"}]},
+        }
+        status, detail = self.answer("N-1", "knowledge.source.update", body)
+        self.check(
+            status == 422,
+            "N-1, whose profile takes no extractors, refuses profile.extractors with a 422 "
+            f"({status} {detail.get('code')})",
+        )
+        try:
+            preview = self.call("N", "knowledge.source.update", body).get("preview") or {}
+        except AssertionError as e:
+            print(f"  {e}")
+            preview = {}
+        added = ((preview.get("rules") or {}).get("extractors") or {}).get("added")
+        self.check(
+            preview.get("sampled") == 0 and added == ["url_references"],
+            f"N previews a profile change with extractors while N-1 serves ({preview})",
+        )
 
     def lifecycle_across(self) -> None:
         """An archive on a mixed fleet. N-1 does not know a search's `lifecycle` option
