@@ -19,6 +19,7 @@ from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
@@ -27,7 +28,7 @@ from server.memory.api.models_common import (
     MemoryType,
     _Identity,
 )
-from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_crud import MemoryGetOutput, OntologyNote, ontology_notes_field
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
@@ -136,6 +137,10 @@ class _BulkSetEntry(BaseModel):
     grounding: str = ""
     # Sensitivity tier; '' = detect from the value.
     sensitivity: Sensitivity = ""
+    # Not on the wire: the ontology notes of the extracted fact this entry writes
+    # (`memory.set_from_messages`), answered once its row states its facts; None when the
+    # bulk write reads them itself.
+    _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
 
     @field_validator("source_trace")
     @classmethod
@@ -450,8 +455,13 @@ class MemorySetFromMessagesOutput(AudienceEcho):
     # at a discount). With segments > 1 this is how much of the repeated
     # static prompt was actually shared.
     cached_tokens_in: int = 0
-    # Extracted entity types / relation verbs outside the namespace's ontology
-    # (loom.namespace_ontology). Never blocks the write. Empty on cold namespaces.
+    # Notes on terms the stored facts used that the namespace's vocabulary does not hold
+    # as written, each once. A note never means the write failed; nothing needs retrying.
+    # Content, as `ontology_warnings`: extraction over the messages chose the terms.
+    ontology_notes: Annotated[list[OntologyNote], CONTENT] = ontology_notes_field()
+    # The text of each of `ontology_notes` but an alias's: a verb or entity type the
+    # namespace's vocabulary does not accept as written. Never blocks the write; empty in
+    # a namespace with no accepted verb or type.
     ontology_warnings: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Evidence-first provenance: set when raw source evidence was persisted before
     # extraction and linked to the written memories.
@@ -482,8 +492,8 @@ class MemorySetFromMessagesOutput(AudienceEcho):
     # deployment's extraction_defer_agents chose for the caller)
     deferred_by: str = ""
     # Wall time per stage of the ingest: handler stages (evidence_write,
-    # pipeline, projections, ontology, total), pipeline steps (`step.<id>`)
-    # and bulk-write phases (`bulk.<phase>`).
+    # pipeline, projections, total), pipeline steps (`step.<id>`) and
+    # bulk-write phases (`bulk.<phase>`).
     stage_ms: dict[str, float] = Field(default_factory=dict)
     # Where the observation date the facts were anchored to came from:
     # "caller" | "request_time" | "" (none — undated rows).
@@ -578,6 +588,15 @@ class _BulkSetResult(BaseModel):
     # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
     # memory.set's refusal names it ('' when it is outside the read scope).
     pinned_blocker_id: str = ""
+    # Notes on terms this entry used that the namespace's vocabulary does not hold as
+    # written. A note never means the write failed; nothing needs retrying. Empty, and
+    # left out of the answer, for an entry whose row states no fact: refused, locked,
+    # pinned, unchanged, merged, 'high', or a dry run. Content: in
+    # `memory.set_from_messages` extraction chose the terms.
+    ontology_notes: Annotated[list[OntologyNote], CONTENT] = ontology_notes_field()
+    # Not on the wire: the entry wrote a row the graph projections state its facts for
+    # (`bulk_set._projected`); its `ontology_notes` are answered only then.
+    _states_facts: bool = PrivateAttr(default=False)
 
 
 def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
