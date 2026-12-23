@@ -66,8 +66,10 @@ SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 # A redaction of the copy's head whose value the store's head serves (`_scrub_beside`).
 _VALUE_KEPT = "its value kept, which the store's head still serves"
 _NOT_HELD = "skipped: the copy does not hold the version"
-# A redaction of a version the copy does not hold (`_absent_version`).
+# A redaction of a version the copy does not hold (`_absent_version`), and one of whose
+# text it holds nothing either, which keeps the version's history row alone.
 _KEY_ROWS = "only the rows its key and text select: the copy does not hold the version"
+_ROW_ONLY = "only its history row: the copy holds neither the version nor its text"
 # A delete of a key the copy holds no row of, or only the store's tombstone of (`_headless`).
 _DERIVED_ROWS = "only the rows derived from the key: the copy does not hold it"
 _DELETED_ROWS = "only the rows derived from the key: the copy holds it deleted"
@@ -3683,9 +3685,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
         found = await _key_caches(run, org, key) or found
     if run.apply:
         await _redacted(e)  # the redaction ended: a later run finds the version redacted
-    if not found:
-        return _NOT_HELD
-    return f"{ISSUED if run.apply else WOULD}, {_KEY_ROWS}"
+    return f"{ISSUED if run.apply else WOULD}, {_KEY_ROWS if found else _ROW_ONLY}"
 
 
 async def _keep_redaction(run: _Apply, e: dict[str, Any]) -> None:

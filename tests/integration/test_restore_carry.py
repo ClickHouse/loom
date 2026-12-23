@@ -1083,7 +1083,13 @@ async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_it
 
 
 @pytest.mark.parametrize(
-    "history", ["copied after the write", "copied before it", "written again after the delete"]
+    "history",
+    [
+        "copied after the write",
+        "copied before it",
+        "copied after the delete",
+        "written again after the delete",
+    ],
 )
 async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows(
     control_plane_url: str,
@@ -1102,7 +1108,10 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     then no longer returns; the dry run counts them and leaves them, and a second apply
     finds none left. A record of the applied copy carries the delete, which the apply
     keeps in the copy's history: an apply of it to another restore of the backup retires
-    them again, and a second finds none left. When the store wrote the key again after
+    them again, and a second finds none left. So it does when the backup copied
+    loom.memory_versions after the delete, and the audit log before: the store's tombstone
+    there names no removal and no call proves it, and the apply keeps its own beside it,
+    which the record of the copy proves by its mark. When the store wrote the key again after
     the delete and the backup copied the derived tables after that write, they hold its
     rows live and the deleted value's retired: the apply leaves them, as the delete never
     removed them."""
@@ -1124,8 +1133,12 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     k = {"agent": "a", "user_id": "u", "memory_key": key}
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
-    early = ("memory", "memory_versions") if history == "copied before it" else ("memory",)
+    early = {
+        "copied before it": ("memory", "memory_versions"),
+        "copied after the delete": ("memory", "audit_log"),
+    }.get(history, ("memory",))
     backup = {t: _rows(ch_client, o.org, t) for t in early}  # before the key is written
+    after = ("memory_versions",) if history == "copied after the delete" else ()
     # Longer than a search row's excerpt: it is chunked too.
     value = f"the first head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
     written = await o.call("memory.set", {**k, "value": value})
@@ -1136,10 +1149,11 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
         rewrite = f"the rewrite: {_REWRITE}. " + " ".join(f"line {i}" for i in range(400))
         await o.call("memory.set", {**k, "value": rewrite})
     late = (*_TABLES, "memory_chunks")
-    backup |= {t: _rows(ch_client, o.org, t) for t in late if t not in early}
-    ended = datetime.now(UTC)
+    backup |= {t: _rows(ch_client, o.org, t) for t in late if t not in (*early, *after)}
     if not again:
         assert (await o.call("memory.delete", k))["tombstoned"]
+    backup |= {t: _rows(ch_client, o.org, t) for t in after}
+    ended = datetime.now(UTC)
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
@@ -1200,12 +1214,14 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
             )
         out = capsys.readouterr().out
         assert rc == 0, out
-        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
-        assert written["memory_id"] in line, line
-        statuses.append(line.split(": ", 1)[1])
+        lines = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
+        assert all(written["memory_id"] in line for line in lines), lines
+        statuses.append(sorted(line.split(": ", 1)[1] for line in lines))
         assert held() == {"search": 0, "chunks": 0}, out
         assert not await traced(), out
-    assert statuses == [f"issued, {retired}", skipped]
+    # The store's tombstone the copy's history holds is unproven beside the apply's.
+    store_s = [skipped] if history == "copied after the delete" else []
+    assert statuses == [sorted([f"issued, {retired}", *store_s]), [skipped, *store_s]]
 
 
 @pytest.mark.parametrize("op", ["memory.delete", "memory.delete_version"])
@@ -2180,11 +2196,10 @@ async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_h
         (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v{first['version']}" in x]
         statuses.append(line.split(": ", 1)[1])
         assert held() == (0 if apply else copied), out
-    cleared = "only the rows its key and text select: the copy does not hold the version"
-    skipped = "skipped: the copy does not hold the version"
-    # The apply kept the version's row, which the next finds redacted.
+    # The apply kept the version's row, which the next finds redacted; when the earlier
+    # version's call took the rows, in the dry run as in the apply, that row alone.
+    taken = "only the rows its key and text select: the copy does not hold the version"
+    if older != "kept":
+        taken = restore_carry._ROW_ONLY
     kept = "skipped: redacted in the copy"
-    if older == "kept":
-        assert statuses == [f"would issue, {cleared}", f"issued, {cleared}", kept]
-    else:  # the earlier version's call took them, in the dry run as in the apply
-        assert statuses == [skipped, skipped, kept]
+    assert statuses == [f"would issue, {taken}", f"issued, {taken}", kept]

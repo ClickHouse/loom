@@ -19,7 +19,7 @@ from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import governance_journal, pg, request_work, tenant_slots
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
@@ -2019,13 +2019,15 @@ async def _retire_derived(
     entry and finishes the delete on its next run): the first failure raises. `carried`,
     the version and time (naive UTC, to the second) of the delete `loom restore-carry`
     carries, bound it as they bound that delete: vectors and records below the version,
-    chunks and runs by the time. A backup that copied the derived tables after a later
-    write holds that write's rows, which the delete never removed. Its records are the
-    row's writer's, and they and a procedure's runs go by the row's type and by `types`,
-    those of the rows the delete removed, each bounded by the last delete that removed a
-    row of it: a copy's head older than it may be of another type, and another writer's
-    procedure may record a run at the key after a delete of one and before a later delete
-    of another type, which left it."""
+    chunks by the time. A backup that copied the derived tables after a later write holds
+    that write's rows, which the delete never removed. Its records are the row's writer's,
+    and they go by the row's type and by `types`, those of the rows the delete removed,
+    each bounded by the last delete that removed a row of it: a copy's head older than it
+    may be of another type. A procedure's runs, which are the key's, whoever recorded
+    them, go only when a delete removed a procedure, by the time of the last that did:
+    another writer's procedure may record a run at the key after a delete of one and
+    before a later delete of another type, and a copy's head of a procedure the deletes
+    did not remove left them."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -2079,20 +2081,19 @@ async def _retire_derived(
     # the key (`keep_runs`). Best-effort unless strict: the tombstone above is the erasure
     # of record; a ledger failure is logged, not raised, and namespace erasure sweeps it
     # anyway.
-    if "procedural" in {existing.memory_type, *types} and not keep_runs:
+    # A carried delete's go by the last delete that removed a procedure, if any did: a
+    # copy's head of a procedure older than it was no procedure the deletes removed.
+    procedure = types.get("procedural")
+    ran = existing.memory_type == "procedural" if before is None else procedure is not None
+    if ran and not keep_runs:
         try:
-            if before is None:
+            if before is None or procedure is None:
                 await memory_repo.delete_procedure_runs_by_key(
                     existing.org, existing.namespace, existing.memory_key
                 )
             else:
-                procedure = types.get("procedural")
                 await memory_repo.delete_procedure_runs_before(
-                    existing.org,
-                    existing.namespace,
-                    existing.memory_key,
-                    before if procedure is None else procedure.at,
-                    apply=True,
+                    existing.org, existing.namespace, existing.memory_key, procedure.at, apply=True
                 )
         except Exception as e:  # the tombstone stands
             if strict:
@@ -2248,10 +2249,11 @@ def clear_audit_subject(input: MemoryClearInput, response: Any) -> dict[str, Any
     from server.observability import audit
 
     subject = audit.input_subject(input)
-    if isinstance(response, Mapping) and response.get("version") and response.get("tombstoned_at"):
-        at = response["tombstoned_at"]
-        when = at if isinstance(at, datetime) else datetime.fromisoformat(str(at))
-        subject["tombstoned_at"] = str(int(when.replace(tzinfo=when.tzinfo or UTC).timestamp()))
+    if not isinstance(response, Mapping) or not response.get("version"):
+        return subject
+    at = response.get("tombstoned_at")
+    if (when := as_aware_utc(at if isinstance(at, datetime) else parse_iso_dt(at))) is not None:
+        subject["tombstoned_at"] = str(int(when.timestamp()))
         subject["version"] = str(int(response["version"]))
     return subject
 

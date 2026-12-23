@@ -2853,7 +2853,7 @@ def test_the_copy_s_heads_read_tells_what_each_holds_beside_its_value() -> None:
 @pytest.mark.parametrize(
     ("held", "head", "target", "unscrubbed", "keeps", "status"),
     [
-        ([], False, True, True, 0, "skipped: the copy does not hold the version"),
+        ([], False, True, True, 0, f"issued, {restore_carry._ROW_ONLY}"),
         ([{"redacted_at": NOW, "kept": 0}], False, True, True, 0, "skipped: redacted in the copy"),
         (
             [{"redacted_at": None, "kept": 0}],
@@ -2958,7 +2958,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
     # The dry run says what the apply does, but for what only the apply reads again.
     if not held:
-        would = "skipped: the copy does not hold the version"
+        would = f"would issue, {restore_carry._ROW_ONLY}"
     elif held[0]["redacted_at"]:
         would = "skipped: redacted in the copy"
     elif head and keeps:
@@ -3058,9 +3058,9 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     writes the version's history row as the redaction leaves it, with the record schemas
     and shared copies the record names in its trace, and its `memory.redact` row; the dry
     run counts them and writes nothing; the next apply finds none and skips the entry, as
-    the dry run does. A copy of its text on the key that the redaction marked too is an
-    entry of its own, whose rows the first entry's run already took, and whose row the
-    apply keeps too."""
+    the dry run does, keeping only the version's row. A copy of its text on the key that
+    the redaction marked too is an entry of its own, whose rows the first entry's run
+    already took, and whose row the apply keeps too."""
     import server.memory.store as memory_repo
 
     held = {
@@ -3089,19 +3089,22 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     path = _record(tmp_path, entry, entry | {"version": 5})
     line, copied = f"v4 at {_iso(AFTER)}: ", f"v5 at {_iso(AFTER)}: "
     only = "only the rows its key and text select: the copy does not hold the version"
-    skipped = "skipped: the copy does not hold the version\n"
+
+    def kept(apply: bool) -> str:
+        return f"{'issued' if apply else 'would issue'}, {restore_carry._ROW_ONLY}\n"
+
     # One read of each key a run: the entry's own, then the shared copy's.
     each = [(name, "o", k) for k in ("k", "shared-k") for name in held]
     flags = {"derived": True, "shared": True, "suggestions": True, "shared_carried": []}
     flags |= {"shared_bounds": [], "shared_used": set()}
     assert _run(path, apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
-    assert f"{line}would issue, {only}\n" in out and f"{copied}{skipped}" in out
+    assert f"{line}would issue, {only}\n" in out and f"{copied}{kept(False)}" in out
     assert asked == each and copy.texts[key] == (True, {"shared-k"})
     assert copy.absent == [(key, entry["memory_id"], "c" * 64, {"apply": False, **flags})]
     assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
-    assert f"{line}issued, {only}\n" in out and f"{copied}{skipped}" in out
+    assert f"{line}issued, {only}\n" in out and f"{copied}{kept(True)}" in out
     assert asked == each * 2 and copy.texts[key] == (False, {"shared-k"})
     assert copy.absent[1:] == [(key, entry["memory_id"], "c" * 64, {"apply": True, **flags})]
     trace = f"restore-carry:{_iso(NOW)}@redaction//"
@@ -3113,7 +3116,7 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     for apply in (True, False):
         assert _run(path, apply=apply, ch=copy.ch) == 0
         out = capsys.readouterr().out
-        assert f"{line}{skipped}" in out and f"{copied}{skipped}" in out
+        assert f"{line}{kept(apply)}" in out and f"{copied}{kept(apply)}" in out
     # This copy's reads do not see the rows it kept: each apply keeps them again.
     assert len(copy.absent) == 4 and len(copy.audits) == 4 and copy.issued == []
     assert len(copy.redacted) == 4
@@ -3397,12 +3400,12 @@ def test_a_redaction_of_a_decision_s_version_the_copy_lacks_deletes_the_records_
         tmp_path, entry | {"key_history": [[4, "c" * 64], [6, "e" * 64]]}, entry | {"version": 5}
     )
     only = "only the rows its key and text select: the copy does not hold the version"
-    skipped = "skipped: the copy does not hold the version\n"
     for apply, first in ((False, "would issue"), (True, "issued"), (True, "")):
         assert _run(path, apply=apply, ch=copy.ch) == 0
         out = capsys.readouterr().out
-        shown = f"{first}, {only}\n" if first else skipped
-        assert f"v4 at {_iso(AFTER)}: {shown}" in out and f"v5 at {_iso(AFTER)}: {skipped}" in out
+        kept = f"{'issued' if apply else 'would issue'}, {restore_carry._ROW_ONLY}\n"
+        shown = f"{first}, {only}\n" if first else kept
+        assert f"v4 at {_iso(AFTER)}: {shown}" in out and f"v5 at {_iso(AFTER)}: {kept}" in out
     assert purged == [("o", "n", "k", ["r1"], ["decision"])]
     assert bumped == [("o", "n", "record")]
     assert [r.record_id for r in held] == ["r2", "r3"]
@@ -3462,11 +3465,11 @@ def test_an_answer_two_keys_share_is_counted_once_for_versions_the_copy_lacks(
     path = _record(tmp_path, _redaction(AFTER) | {"memory_key": "a"}, _redaction(AFTER) | other)
     only = "only the rows its key and text select: the copy does not hold the version"
     a, b = f"v4 at {_iso(AFTER)}: ", f"v6 at {_iso(AFTER)}: "
-    skipped = "skipped: the copy does not hold the version\n"
     for apply, status in ((False, "would issue"), (True, "issued")):
         assert _run(path, apply=apply, ch=copy.ch) == 0
         out = capsys.readouterr().out
-        assert f"{a}{status}, {only}\n" in out and f"{b}{skipped}" in out, out
+        kept = f"{status}, {restore_carry._ROW_ONLY}\n"
+        assert f"{a}{status}, {only}\n" in out and f"{b}{kept}" in out, out
         assert windows == ([] if apply else [{"a", "b"}])
 
 
@@ -3537,17 +3540,17 @@ def test_a_key_s_caches_an_earlier_entry_takes_leave_none_for_a_version_the_copy
     entries = [_redaction(AFTER) | {"head_keeps": keeps, "version": v} for v in (4, 5)]
     path = _record(tmp_path, *entries)
     status = "issued, its value kept, which the store's head still serves" if keeps else "issued"
-    skipped = f"v5 at {_iso(AFTER)}: skipped: the copy does not hold the version\n"
+    skipped = f"v5 at {_iso(AFTER)}: {{}}, {restore_carry._ROW_ONLY}\n"
     # The redaction call deletes the key's caches itself, as `memory.redact` does.
     reads = 3 if keeps else 0
     assert _run(path, apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
     would = status.replace("issued", "would issue", 1)
-    assert f"v4 at {_iso(AFTER)}: {would}\n" in out and skipped in out
+    assert f"v4 at {_iso(AFTER)}: {would}\n" in out and skipped.format("would issue") in out
     assert len(asked) == reads
     assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
-    assert f"v4 at {_iso(AFTER)}: {status}\n" in out and skipped in out
+    assert f"v4 at {_iso(AFTER)}: {status}\n" in out and skipped.format("issued") in out
     assert len(asked) == reads * 2
     flags = {"derived": True, "shared": True, "suggestions": True}
     called = [(f["apply"], {k: f[k] for k in flags}) for *_, f in copy.absent]

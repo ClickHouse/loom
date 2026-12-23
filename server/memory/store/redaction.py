@@ -140,7 +140,7 @@ from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
-from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey
+from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, version_over
 from server.memory.store.sql import _SEQUENTIAL
 
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
@@ -506,6 +506,13 @@ _HISTORY_TOMBSTONE = (
 )
 
 
+_TRACE_HELD = (
+    "SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String} "
+    "AND session_id = {sid:String} AND memory_key = {key:String} AND source_trace = {trace:String}"
+)
+
+
 async def keep_history_tombstone(
     key: IdentityKey,
     memory_id: str,
@@ -517,16 +524,19 @@ async def keep_history_tombstone(
     trace: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """Write a tombstone of `key` at `(memory_id, version)` and `at` (naive UTC) with
-    `trace`, and a sweep's marker as `expire_reason` for a sweep's, into
-    loom.memory_versions alone, holding no value, when it holds no row of that version:
-    `loom restore-carry apply` writes it for a delete of a key a restored copy holds no row
-    of, before it retires what the copy holds derived from the deleted value, so a later
-    export of the copy reads the delete from it (`restore_carry._DELETES`). A head in
-    loom.memory would serve nothing either, and its key's next write lands above it."""
+    """Write a tombstone of `key` with `trace`, and a sweep's marker as `expire_reason`
+    for a sweep's, of `memory_id` at `at` (naive UTC), into loom.memory_versions alone,
+    holding no value, when it holds no row of the key with that trace: `loom restore-carry
+    apply` writes it for the delete of `version` of a key a restored copy holds no row of,
+    before it retires what the copy holds derived from the deleted value, so a later
+    export of the copy reads the delete from it (`restore_carry._DELETES`), whose trace
+    names its version. It is written at a version of its own above `version`, as the
+    apply's tombstone over a head is: the copy's history may hold the store's tombstone at
+    `version`, which names no removal and would replace it. A head in loom.memory would
+    serve nothing either, and its key's next write lands above it."""
     ch = ch or _default_client()
-    params = _version_params(key, memory_id, version)
-    held = await ch.query_one(_HISTORY_HELD, params)
+    params = _version_params(key, memory_id, version_over(version))
+    held = await ch.query_one(_TRACE_HELD, params | {"trace": trace})
     if held is None or not int(held["n"]):
         row = params | {"type": memory_type, "at": at, "reason": expire_reason, "trace": trace}
         await ch.execute(_HISTORY_TOMBSTONE, row)

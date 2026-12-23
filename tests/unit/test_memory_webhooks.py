@@ -762,6 +762,15 @@ async def test_a_carried_delete_retires_by_the_types_it_removed_under_a_head_of_
     head = _memory_row("k", version=31, memory_type="semantic", source_trace=trace)
     await handlers.retire_tombstoned(head, before=deleted, types=types)
     assert closed == [("decision", 30)] and runs == [first]
+    # Over a copy's head of a procedure the deletes did not remove, a delete of a note: the
+    # key's runs, whoever recorded them, stay.
+    closed.clear()
+    runs.clear()
+    note = {"semantic": Removed(30, deleted)}
+    trace = restore_carry_trace("2026-01-03T00:00:00+00:00", 30, None, 10, note)
+    head = _memory_row("k", version=31, memory_type="procedural", source_trace=trace)
+    await handlers.retire_tombstoned(head, before=deleted, types=note)
+    assert closed == [] and runs == []
 
 
 @pytest.mark.asyncio
