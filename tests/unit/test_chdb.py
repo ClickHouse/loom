@@ -1295,3 +1295,62 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
         for table in _CENSUS_TABLES:
             client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
         client.close()
+
+
+@_REAL_ENGINE
+async def test_a_receipt_step_marks_what_it_deletes_through_the_servers_client(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom Lite runs an erasure's receipt step through `CHClient` on the engine, whose
+    summary of a command counts no rows written: a read of the markers finds the receipt
+    that inserts never mark and stops the step before its delete, and the step run again
+    marks every receipt it deletes and deletes them."""
+    from server.erasure.store import removal_markers, steps_ledgers
+    from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION, MARKERS, RECEIPT_TABLES
+    from tests.unit.clickhouse_local import ddl, migration
+
+    monkeypatch.setattr(removal_markers, "MARK_RETRY_S", 0.0)
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = ch.CHClient()
+    await client.connect()
+    tables = [*RECEIPT_TABLES, MARKERS, "loom._migrations", "loom._migration_lease"]
+    try:
+        for table in (*RECEIPT_TABLES, MARKERS):
+            await client.execute(ddl(table.removeprefix("loom.")))
+        for statement in migration("000_migrations.sql"):
+            await client.execute(statement)
+        await client.execute(
+            "INSERT INTO loom._migrations (filename, checksum, applied_at) "
+            "VALUES ({f:String}, {c:String}, now() - 60)",
+            {"f": f"{AUDIT_CHAIN_MIGRATION}_audit_chain_receipts.sql", "c": "0" * 64},
+        )
+        for table in RECEIPT_TABLES:
+            # stamped before the step starts, so its check reads every one of them
+            await client.execute(
+                f"INSERT INTO {table} (ts, org, namespace, kind, item_key, operation) "
+                "SELECT now() - 30 + number, 'acme', 'team', 'memory', concat({t:String}, "
+                "toString(number)), 'memory.get' FROM numbers(3)",
+                {"t": table},
+            )
+        execute = client.execute
+
+        async def _all_but_one(sql: str, params: Any = None, **kw: Any) -> Any:
+            if sql.startswith(f"INSERT INTO {MARKERS}"):
+                sql += " AND item_key NOT LIKE '%0'"
+            return await execute(sql, params, **kw)
+
+        monkeypatch.setattr(client, "execute", _all_but_one)
+        with pytest.raises(removal_markers.MarkersShort, match=": 1$"):
+            await steps_ledgers.delete_read_receipts_by_namespace("acme", "team", ch=client)
+        monkeypatch.setattr(client, "execute", execute)
+        assert await steps_ledgers.delete_read_receipts_by_namespace("acme", "team", ch=client) == 6
+        marks = await client.query_one(
+            f"SELECT uniqExact(record_hash) AS n, count() AS rows FROM {MARKERS}"
+        )
+        assert marks == {"n": 6, "rows": 8}  # the first run's two, then all six
+        for table in RECEIPT_TABLES:
+            assert await client.query_one(f"SELECT count() AS n FROM {table}") == {"n": 0}
+    finally:
+        for table in tables:
+            await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+        await client.disconnect()

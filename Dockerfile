@@ -251,9 +251,9 @@ COPY skills/loom ./skills/loom
 # help.search and help.get read the documentation from here (its Markdown; the
 # screenshots under docs/images/ stay out of the build context, .dockerignore).
 COPY docs ./docs
-# Dev tooling — loom_init.py, loom_ingest.py, verify_audit_chain.py, backup
-# and restore. Migrations run in the server's startup lifespan; these ship for
-# `docker exec` operational tasks (token mint, knowledge ingest, audit verification).
+# Dev tooling — loom_init.py, loom_ingest.py, backup and restore. Migrations run in
+# the server's startup lifespan; these ship for `docker exec` operational tasks
+# (token mint, knowledge ingest).
 COPY dev ./dev
 # Built React/Vite dashboard. Served at / (index.html) and /assets/*.
 # If this layer is missing, dashboard pages return 503 — admin endpoints

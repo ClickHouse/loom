@@ -146,6 +146,7 @@ export interface AssistantUsage {
 
 /** How an answer ran. `costUsd` is null when the cost is unknown, never 0 for unknown;
  *  `costStatus` says how sure it is (a value this SDK does not know reads as `unknown`).
+ *  `effortApplied`: a model turn was sent with a reasoning effort (false from an older server).
  *  `outcome` is what a client does with the answer: `ok`, `ok_partial`, `ok_unsupported`,
  *  `no_answer` or `needs_choice`. */
 export interface AssistantCompletion {
@@ -162,6 +163,7 @@ export interface AssistantCompletion {
   runId: string;
   model: string;
   requestId: string;
+  effortApplied: boolean;
   outcome: string;
   /** Whether the request's turn key was checked: false when the server could not check it
    *  and answered anyway; absent when the request sent no key or the server reads none. */
@@ -253,6 +255,9 @@ export interface AskInput {
   turnKey?: string;
   /** Lowers the history budget, in UTF-8 bytes, not characters (at least 1,000). */
   historyBudgetChars?: number;
+  /** How hard the model reasons, where its provider takes an effort; absent uses the
+   *  deployment's effort, and a request may ask more or less. */
+  effort?: "low" | "medium" | "high";
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -272,6 +277,7 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(input.answerChars === undefined ? {} : { answer_chars: input.answerChars }),
       ...(input.turnKey === undefined ? {} : { turn_key: input.turnKey }),
       ...(input.historyBudgetChars === undefined ? {} : { history_budget_chars: input.historyBudgetChars }),
+      ...(input.effort ? { effort: input.effort } : {}),
     };
     const body = {
       stream: true,
@@ -566,6 +572,7 @@ function completionOf(raw: unknown): AssistantCompletion | null {
     runId: String(raw.run_id ?? ""),
     model: String(raw.model ?? ""),
     requestId: String(raw.request_id ?? ""),
+    effortApplied: raw.effort_applied === true,
     outcome: String(raw.outcome ?? ""),
     ...(typeof raw.turn_key_checked === "boolean" ? { turnKeyChecked: raw.turn_key_checked } : {}),
   };

@@ -122,6 +122,15 @@ class AssistantSettings(BaseModel):
     # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
     # in UTF-8 bytes; a request's history_budget_chars may only lower it.
     assistant_history_share: Annotated[float, LIVE] = Field(default=0.3, ge=0.05, le=0.8)
+    # Tool calls of one model turn sent at once; they share the answer's cost allowance and
+    # are kept in call order. 1 sends them one at a time.
+    assistant_parallel_tool_calls: Annotated[int, LIVE] = Field(default=4, ge=1, le=16)
+    # Reasoning effort of an answer whose request names none ("" sends none), a default and
+    # not a limit; refused as effort_unsupported on any provider but anthropic or openai.
+    assistant_reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    # Let the anthropic provider clear old tool results once a request's input tokens pass
+    # an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts.
+    assistant_provider_compaction: Annotated[bool, LIVE] = False
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -1547,6 +1556,11 @@ class CodeSettings(BaseModel):
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
+    # The generation of this deployment's configuration (Helm: configGeneration, or the
+    # release revision with configGenerationFromRevision), ordered across replicas: a
+    # replica applies an operator entry's audience_grants only when its generation is newer
+    # than the one stored, and an equal one only as a narrowing. 0 = unversioned.
+    config_generation: int = Field(default=0, ge=0)
     # Seconds a bare clone may take before the worker gives up for the pass
     # and retries next pass.
     code_bootstrap_clone_timeout_s: float = 1800.0
@@ -3890,13 +3904,21 @@ class KnowledgeSettings(BaseModel):
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
-    # The channels one Slack follow item reads or waits on; past it the rest are named
-    # (follow_capped) and not read, the copies of one read before kept.
+    # The channels one Slack source's follow and propose items read, wait on or offer
+    # together. The follow item's read channels take their places first, then the ones read
+    # from offers, then the follow item's waiting ones: past it the rest are named
+    # (follow_capped) and not read, the copies of one read before kept. Offers take what
+    # is left: the rest are counted and not offered, and a confirmed one waits for a place.
     knowledge_source_follow_max_channels: Annotated[int, LIVE] = Field(default=500, ge=1, le=5000)
     # Days a followed Slack channel may wait for its notice before ops.incidents names its
     # source and the Slack follow gauge's notice_overdue check rises above 0.
     knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
         default=3, ge=1, le=30
+    )
+    # Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past
+    # it that mirror's counts answer null and the dry run's hash still confirms.
+    knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=5_000_000, ge=1
     )
 
     # Phrases a source or item description on a source card may not contain,
@@ -8497,6 +8519,14 @@ def retention_cache_cap_s() -> int:
     `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
     delay counts on it."""
     return _upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
+
+
+def receipt_retention_cap_days() -> int:
+    """The longest read receipts can be kept: the upper bound of
+    `retention_read_receipts_days`, whatever its value now. A removal marker of the audit
+    chain outlives it, so a retention raised after an erasure or a revocation purge still
+    finds the marker."""
+    return _upper_bound(StorageSettings, "retention_read_receipts_days")
 
 
 def alias_max_cap() -> int:

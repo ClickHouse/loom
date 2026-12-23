@@ -94,6 +94,36 @@ prompt prefix with `cache_control` and the `bedrock` route with cache points
 inference profile without prompt caching can refuse the cache points, which fails every
 answer with `provider_refused`; run such a model with `LOOM_ASSISTANT_PROMPT_CACHE=false`.
 
+`LOOM_ASSISTANT_REASONING_EFFORT` (`low`, `medium` or `high`; unset by default, read at
+start) is the reasoning effort an answer asks for when its request names none; a request
+may ask for more or less ([reasoning effort](../architecture/assistant.md#reasoning-effort)).
+Only the `anthropic` and `openai` providers take one: on any other, the `assistant`
+readiness check reports `effort_unsupported` and answers are refused until it is unset.
+In a rolling upgrade, set it once every replica runs a build that knows it.
+A model that refuses the effort fails the answer that sent it with `provider_refused`.
+Until a restart, Loom then sends that model no effort when the refusal named the field
+and, on the `openai` route, none below the lowest effort a refusal names as supported. An
+answer that asks for a refused effort level sends it again, so a
+`LOOM_ASSISTANT_REASONING_EFFORT` the model does not take fails every answer that uses it
+with `provider_refused`: lower or unset it.
+Reasoning counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` (2,048 by default), so with an
+effort set, raise it to the reply plus the reasoning expected before it, or a long
+reasoning turn leaves little room for the answer.
+
+A model turn's tool calls are sent together, at most `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS`
+at a time (4 by default, from 1 to 16, a live setting), under the answer's one cost
+allowance and in call order ([parallel tool calls](../architecture/assistant.md#parallel-tool-calls));
+1 sends them one at a time. An answer's `insights.query` calls go one at a time whatever
+the setting, since the op refuses a statement past `LOOM_CH_ANALYSIS_MAX_CONCURRENT_PER_ORG`.
+
+`LOOM_ASSISTANT_PROVIDER_COMPACTION` (off by default, live) lets the `anthropic` provider
+clear old tool results from its context once a request's input passes an eighth of
+`LOOM_ASSISTANT_MAX_CONTEXT_BYTES` in tokens, 12,500 at the default bound
+([provider-side clearing](../architecture/assistant.md#provider-side-clearing)): citations
+still verify, but each clear rewrites the cached conversation, so cache reads drop. A
+model or gateway that refuses provider-side clearing fails every answer with
+`provider_refused`; run it with `LOOM_ASSISTANT_PROVIDER_COMPACTION=false`.
+
 An answer whose next step would take a hard budget (steps, tool calls, tokens, the
 context bound, cost or time) past `LOOM_ASSISTANT_WRAP_UP_SHARE` of its limit (0.8 by
 default, from 0.5 to 0.95, a live setting) is asked once to answer from what it holds,

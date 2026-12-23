@@ -304,7 +304,7 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, signal, readTimeoutMs })` asks the Loom assistant through
+historyBudgetChars, effort, signal, readTimeoutMs })` asks the Loom assistant through
 `POST /v1/assistant/chat/completions` as the client's token and yields
 `{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -328,22 +328,26 @@ reported one
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
-`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
-`turnKeyChecked`; [how an answer ran](../architecture/assistant.md#how-an-answer-ran);
-`null` from an older server), and `historyUsed`, what the server did with `history` to
-fit its budget (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the
-turns that hold text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
+`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome`,
+`effortApplied`, whether a model turn was sent with a reasoning effort and false from a
+server that does not send it, and `turnKeyChecked`;
+[how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
+server), and `historyUsed`, what the server did with `history` to fit its budget
+(`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the turns that hold
+text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
 server). Each `history` turn (`AssistantTurn`) may carry a display `name` (at most 64
 characters) and a `speaker` (`asker`, `person`, `bot` or `assistant`), labels the model
 reads as data, never identity. The server fits `history` into a budget counted in UTF-8
 bytes; `historyBudgetChars` lowers it, in bytes. `answerChars` asks for about that many
-characters, a hint the model is told; both are sent in the body's `loom` object, and
-`ignoredArgs` names the options the server did not read. `turnKey` names the question (1
-to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat with the same key while that
-answer runs, or after it completed, throws `AnswerAlreadyStarted` with `reason`
-(`running` or `completed`) and the first answer's `runId`
-([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
-sends no completion, so with `completion` null they may not have been read. The live
+characters, a hint the model is told, and `effort` for how hard the model reasons
+(`"low"`, `"medium"` or `"high"`, where the provider takes an effort; absent takes the
+deployment's [reasoning effort](../architecture/assistant.md#reasoning-effort)). All three
+are sent in the body's `loom` object, and `ignoredArgs` names the options the server did
+not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`):
+a repeat with the same key while that answer runs, or after it completed, throws
+`AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
+`runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
+options sends no completion, so with `completion` null they may not have been read. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same
@@ -395,6 +399,44 @@ match the Python SDK's.
 still uses the Agent's namespace. Code results remain valid JSON under `maxResultChars`
 with explicit omissions. See [code tools](../guides/code-tools.md) for request bounds,
 model guidance and uncertainty.
+
+`bot.tools(scope, { toolset, raiseErrors, replyChars, client })` returns a
+`ToolsetTools`: the tools the server's MCP listing carries on `toolset` (`context`, or a
+`+` union such as `core+context`), each call run as an MCP `tools/call`. The session, run
+and audience rules are in
+[a server toolset as the model's tools](../features/integrations/frameworks.md#a-server-toolset-as-the-models-tools).
+
+- Options: `replyChars` (the connection's reply budget, 1 to 1,000,000), `raiseErrors`
+  and `client` (sent as `X-Loom-Client`, default `loom-sdk`). `only`, `codeNamespace`
+  and `maxResultChars` beside `toolset` throw, as do `raiseErrors`, `replyChars` and
+  `client` without it.
+- `await tools.load()` opens the session and reads the listing once, and throws
+  `NotAppliedError` on a server that does not name the toolset it serves. A `load()`
+  that fails ends the session it opened. `close()` ends the session, logging a failure
+  rather than throwing it.
+- `definitions(format)` gives the listed names, descriptions and input schemas as the
+  server sent them. `listingSha256()` resolves to the SHA-256 of `canonicalJson` over
+  each tool's name, description and input schema, which equals the server's hash of the
+  listing. `instructions` is the text `initialize` answered with, the tools' guide and
+  the caller's profile, for the model's system prompt.
+- `execute(name, args, { promptId, toolCallId })` returns the text an MCP client of the
+  same connection reads, waiting as long as an HTTP call of the tool's op does (130 s
+  for `loom_query` while `timeoutMs` is unset). A refusal returns its text, or with
+  `raiseErrors` throws its typed error, picked by the refusal's code when it names no
+  status. An answer without a field the call sent throws `NotAppliedError` in both
+  modes.
+- The Agent's name is the connection's MCP client name, which the server takes as its
+  agent; a name that is not lower-case letters, digits and hyphens, or that the server
+  aliases (`codex-mcp-client`), is logged as a warning. The Agent's namespace (on an op
+  the SDK knows, not a search, code or tracker op) and the scope's `userId` and
+  `sessionId` go into a call's arguments that leave them out; `agentId` is refused.
+- The scope's `runId` goes as `X-Loom-Run-Id`, and into a write that names no run, as
+  over HTTP.
+- The Agent's audience (`withAudience`), else the client's `audience`, goes into the
+  `audience` argument of each call of an op that answers content, since MCP refuses the
+  header. With an audience, a call that runs no op the SDK knows, such as
+  `loom_activate` or a newer op by its own tool or through `loom_op`, and `instructions`
+  throw `LoomError`.
 
 `bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
 to put above a coding agent's task prompt, or `""`, built by the coding-agent plugins'
@@ -512,7 +554,9 @@ const receipts = await collect(auditReads(loom, { org, person: "ana@example.com"
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/ai-sdk` returns `AgentTools`
 as an AI SDK `ToolSet`, built with `tool()` and `jsonSchema()` from `ai`, an optional peer
-dependency (`ai` 7.x). See
+dependency (`ai` 7.x). `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools`
+in their place, and throws beside a scope, `only`, `maxResultChars` or `codeNamespace`.
+See
 [Frameworks](../features/integrations/frameworks.md#ai-sdk).
 
 ## LangChain.js adapter
@@ -541,6 +585,8 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
 dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
+`loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their place, and
+throws beside a scope or the verbs' options.
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
@@ -558,7 +604,8 @@ cloning, run fencing or atomic working-memory merge. See
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/openai-agents` returns
 `AgentTools` as function tools built with `tool()` from `@openai/agents`, an optional peer
-dependency. See [Frameworks](../features/integrations/frameworks.md#openai-agents-sdk).
+dependency. `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their
+place, and throws beside a scope or the verbs' options. See [Frameworks](../features/integrations/frameworks.md#openai-agents-sdk).
 
 ## Strands adapter
 

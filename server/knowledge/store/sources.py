@@ -99,12 +99,14 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
     READS_AS,
+    RECHECK_AFTER_S,
     REMOVAL_MARK,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    MappedSource,
     WorkerSourceHistory,
     discovers_org_wide,
     id_list_config,
@@ -112,6 +114,7 @@ from server.knowledge.domain.sources import (
     items_from_config,
     json_object,
     options_in,
+    recheck_after,
     retired,
     state_key,
     stored_config,
@@ -448,6 +451,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         discover_org_wide=discovers_org_wide(stored),
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
+        recheck_after_s=recheck_after(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -533,29 +537,49 @@ async def reads_as_rows(
     scope: str,
     scope_params: dict[str, Any],
     limit: int,
+    with_principals: bool,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, tuple[str, ...]]]:
-    """`(namespace, name, labels)` of the org's active sources whose `reads_as` mapping
-    names one of `labels`, by namespace and name, `limit` at most: each with the labels
-    its mapping names. No row of a namespace in `hidden`, nor of a collection `scope`
-    leaves out (`collection_clause`'s fragment and its `scope_params`; "" for every
-    collection), is read, so none decides the limit. No label reads nothing."""
+) -> list[MappedSource]:
+    """The org's active sources whose `reads_as` mapping names one of `labels`, by
+    namespace and name, `limit` at most, each with its id and the labels its mapping names,
+    read back as label names alone, which is all a listing of the labels needs; and
+    `with_principals`, its whole mapping as a reader takes it. No other column is read. No
+    row of a namespace in `hidden`, nor of a collection `scope` leaves out
+    (`collection_clause`'s fragment and its `scope_params`; "" for every collection), is
+    read, so none decides the limit. No label reads nothing."""
     if not labels:
         return []
     if pg.enabled():
         return await pg_sources.reads_as_rows(
-            org, labels, hidden=hidden, readable=_pg_readable(scope, scope_params), limit=limit
+            org,
+            labels,
+            hidden=hidden,
+            readable=_pg_readable(scope, scope_params),
+            limit=limit,
+            with_principals=with_principals,
         )
     not_hidden, bound = ch_params.none_of("namespace", hidden, "map_hidden")
     keys = f"JSONExtractKeys(options_json, '{READS_AS}')"
+    mapping = f", JSONExtractRaw(options_json, '{READS_AS}') AS mapping" if with_principals else ""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, name, {keys} AS labels FROM {TABLE} FINAL "
+        f"SELECT namespace, name, source_id, {keys} AS labels{mapping} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active AND NOT pending_delete "
         f"AND hasAny({keys}, {{labels:Array(String)}}) AND {not_hidden}{scope} "
         "ORDER BY namespace, name LIMIT {limit:UInt32}",
         params={**scope_params, "org": org, "labels": list(labels), **bound, "limit": limit},
     )
-    return [(str(r["namespace"]), str(r["name"]), tuple(r["labels"])) for r in rows]
+    return [
+        MappedSource(
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            tuple(r["labels"]),
+            (stored_reads_as({READS_AS: json_object(str(r["mapping"]))}) or {})
+            if with_principals
+            else {},
+        )
+        for r in rows
+    ]
 
 
 async def active_sources_in(
@@ -1060,14 +1084,15 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         else {}
     )
     if src.credential_mode != "crawl":
-        # A crawl source's options are its selectors alone: it is mirrored, never mined
-        # or tagged.
+        # A crawl source's options are its selectors alone: it is mirrored, never mined,
+        # tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
             **({READS_AS: src.reads_as} if src.reads_as else {}),
+            **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True

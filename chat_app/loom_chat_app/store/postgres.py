@@ -20,7 +20,9 @@ from loom_chat_app.store.base import (
     POSTED_MAX,
     REPLAYED,
     TURN_COLUMNS,
+    DueTurns,
     NewTurn,
+    PersonVerdict,
     State,
     StoreCounts,
     StoreUnavailable,
@@ -167,6 +169,54 @@ WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
 RETURNING state, {_ORDER_KEY}
 """
 
+# One requester's count at a time, across replicas: the lock ends with the transaction.
+_PERSON_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2 || ':' || $3, 0))"
+
+# The person's questions in the window posted before this one, and whether any of their
+# questions in it, before or after, got the notice: a burst stored at once is counted in
+# the order it was posted, and one notice is posted whichever replica counts first.
+_PERSON_COUNT = """
+SELECT count(*) FILTER (WHERE (posted_at, turn_id) < ($6, $5)) AS asked,
+       count(*) FILTER (WHERE reason = 'limited_notice') AS noticed
+FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND requester = $3
+  AND created_at > now() - make_interval(secs => $4) AND turn_id <> $5
+"""
+
+_PERSON_LIMITED = "UPDATE chat_turns SET reason = $2, updated_at = now() WHERE turn_id = $1"
+
+# Loom had no room: the turn waits again, unless the retry would end past its wait.
+_REQUEUE_KEPT = """
+UPDATE chat_turns SET state = 'admitted', lease_holder = '', lease_until = NULL,
+    attempts = greatest(attempts - 1, 0), reason = $5,
+    next_attempt_at = now() + make_interval(secs => $3), updated_at = now()
+WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
+  AND queued_since + make_interval(secs => $4) >= now() + make_interval(secs => $3)
+RETURNING turn_id
+"""
+
+# The turn that waited longest past its wait for a slot; one held back by its
+# requester's earlier turn in the thread waits for that turn, not for a slot.
+_EXPIRE_QUEUED = """
+UPDATE chat_turns SET state = 'running', lease_holder = $1,
+    lease_until = now() + make_interval(secs => $3), updated_at = now()
+WHERE turn_id IN (
+    SELECT t.turn_id FROM chat_turns t
+    WHERE t.state IN ('stored', 'admitted')
+      AND t.queued_since < now() - make_interval(secs => $2)
+      AND NOT EXISTS (
+          SELECT 1 FROM chat_turns e
+          WHERE e.platform = t.platform AND e.workspace = t.workspace
+            AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+            AND e.requester = t.requester
+            AND e.state IN ('stored', 'admitted', 'running')
+            AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+    ORDER BY t.queued_since
+    LIMIT 1
+    FOR UPDATE OF t SKIP LOCKED)
+RETURNING *
+"""
+
 _REAP = f"""
 UPDATE chat_turns SET
     state = CASE WHEN attempts >= $1 THEN 'dead' ELSE 'stored' END,
@@ -205,8 +255,10 @@ DELETE FROM chat_feedback_fallback WHERE (run_id, voter) IN (
     WHERE created_at < now() - make_interval(days => $1) LIMIT $2)
 """
 
-_OLDEST_DUE = """
-SELECT coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 FROM chat_turns
+_DUE = """
+SELECT count(*) AS turns,
+       coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest
+FROM chat_turns
 WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
 """
 
@@ -266,6 +318,13 @@ class PostgresStore:
                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
                 str(pending[-1][0]),
             )
+
+    async def ping(self) -> None:
+        async with self._conn() as conn:
+            await conn.fetchval("SELECT 1")
+
+    async def take_owner(self) -> bool:
+        return True  # every replica shares the store
 
     @contextlib.asynccontextmanager
     async def _conn(self, *, tx: bool = False) -> AsyncIterator[Any]:
@@ -395,6 +454,34 @@ class PostgresStore:
                 await conn.execute(_RESTART_FOLLOWERS, *list(row.values())[1:])
         return cast(State, row["state"])
 
+    async def per_person(self, turn: Turn, *, questions: int, window_s: int) -> PersonVerdict:
+        async with self._conn(tx=True) as conn:
+            who = (turn.platform, turn.workspace, turn.requester)
+            await conn.execute(_PERSON_LOCK, *who)
+            row = await conn.fetchrow(
+                _PERSON_COUNT, *who, float(window_s), turn.turn_id, turn.posted_at
+            )
+            if row["asked"] < questions:
+                return "ok"
+            verdict: PersonVerdict = "notice" if row["noticed"] == 0 else "mark"
+            reason = "limited_notice" if verdict == "notice" else "per_person"
+            await conn.execute(_PERSON_LIMITED, turn.turn_id, reason)
+        return verdict
+
+    async def requeue_kept(
+        self, turn_id: str, holder: str, *, retry_after_s: float, queue_wait_s: int, reason: str
+    ) -> bool:
+        async with self._conn() as conn:
+            kept = await conn.fetchval(
+                _REQUEUE_KEPT, turn_id, holder, float(retry_after_s), float(queue_wait_s), reason
+            )
+        return kept is not None
+
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(_EXPIRE_QUEUED, holder, float(queue_wait_s), float(ttl_s))
+        return None if row is None else _turn(row)
+
     async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
         async with self._conn(tx=True) as conn:
             rows = await conn.fetch(_REAP, max_attempts, limit)
@@ -454,5 +541,9 @@ class PostgresStore:
     async def counts(self) -> StoreCounts:
         async with self._conn() as conn:
             rows = await conn.fetch("SELECT state, count(*) AS n FROM chat_turns GROUP BY state")
-            oldest = await conn.fetchval(_OLDEST_DUE)
-        return StoreCounts({row["state"]: row["n"] for row in rows}, float(oldest))
+        return StoreCounts({row["state"]: row["n"] for row in rows})
+
+    async def due(self) -> DueTurns:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(_DUE)
+        return DueTurns(int(row["turns"]), float(row["oldest"]))

@@ -1486,7 +1486,10 @@ async def record_held_waits(
     version, and a `done` row stays done. `before`: a replay's bound, the second after
     the one its erasure completed in; a held head a delivery still owes is recorded only
     when the erasure covered it, by its last commit or by its writer and the times of
-    its text, its names and its first commit (`held_scope`). The rows written."""
+    its text, its names and its first commit, or, for a user's scope, when another
+    writer wrote it, it does not name the user and a row of the user's is stored at its
+    address, in ClickHouse or as a delivery not yet settled in Postgres (`held_scope`).
+    The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
 

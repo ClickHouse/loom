@@ -29,6 +29,7 @@ def valid(files: dict[str, str]) -> dict[str, Any]:
             "token_file": files["token"],
         },
         "platform": {"adapter": "testing"},
+        "identity": {"email_domains": ["example.com"]},
     }
 
 
@@ -84,6 +85,117 @@ def test_a_wrong_value_is_refused_by_its_code_and_path(
         data[section] = {**data.get(section, {}), **values}
     error = refused(tmp_path, data)
     assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    ("identity", "code", "path"),
+    [
+        (None, "missing_key", "identity"),
+        ({}, "email_domains_empty", "identity.email_domains"),
+        ({"email_domains": []}, "email_domains_empty", "identity.email_domains"),
+        ({"email_domains": ["Example.COM"]}, "invalid_value", "identity.email_domains.0"),
+        ({"email_domains": ["example.com"] * 101}, "out_of_bounds", "identity.email_domains"),
+        (
+            {"email_domains": ["example.com"], "unmapped": "anyone"},
+            "invalid_value",
+            "identity.unmapped",
+        ),
+        (
+            {"email_domains": ["example.com"], "automations": ["bot id"]},
+            "invalid_value",
+            "identity.automations.0",
+        ),
+        # The canary must be no one the app answers.
+        (
+            {"email_domains": ["example.com"], "canary_subject": "canary@example.com"},
+            "canary_is_person",
+            "identity.canary_subject",
+        ),
+        (
+            {"email_domains": [".example.com"], "canary_subject": "canary@ops.example.com"},
+            "canary_is_person",
+            "identity.canary_subject",
+        ),
+    ],
+)
+def test_the_identity_section_is_refused_by_its_code_and_path(
+    tmp_path: Path,
+    files: dict[str, str],
+    identity: dict[str, Any] | None,
+    code: str,
+    path: str,
+) -> None:
+    data = valid(files)
+    del data["identity"]
+    if identity is not None:
+        data["identity"] = identity
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+    assert "example" not in str(error).lower()
+
+
+def test_identity_and_limits_load_with_their_defaults(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    cfg = load(write(tmp_path, valid(files)))
+    assert (cfg.identity.required_grant, cfg.identity.unmapped) == (True, "refuse")
+    assert cfg.identity.email_domains == ["example.com"] and cfg.identity.automations == []
+    per_person = cfg.limits.per_person
+    assert (cfg.limits.queue_wait_s, per_person.questions, per_person.window_s) == (30, 6, 60)
+    assert cfg.ui.marks.limited == "hourglass"
+    # Asking for the unmapped as the app needs no domain list.
+    data = {**valid(files), "identity": {"unmapped": "service"}}
+    assert load(write(tmp_path, data)).identity.email_domains == []
+
+
+@pytest.mark.parametrize(
+    ("change", "code", "path"),
+    [
+        (
+            {"limits": {"per_person": {"questions": 0}}},
+            "out_of_bounds",
+            "limits.per_person.questions",
+        ),
+        (
+            {"limits": {"per_person": {"window_s": 5}}},
+            "out_of_bounds",
+            "limits.per_person.window_s",
+        ),
+        ({"limits": {"queue_wait_s": 601}}, "out_of_bounds", "limits.queue_wait_s"),
+        ({"ui": {"marks": {"limited": "Hour Glass"}}}, "invalid_value", "ui.marks.limited"),
+    ],
+)
+def test_a_limit_out_of_its_bounds_is_refused(
+    tmp_path: Path, files: dict[str, str], change: dict[str, Any], code: str, path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), **change})
+    assert (error.code, error.path) == (code, path)
+
+
+def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str]) -> None:
+    data = {
+        **valid(files),
+        "identity": {"email_domains": [".example.com"], "canary_subject": "canary@example.org"},
+    }
+    assert load(write(tmp_path, data)).identity.canary_subject == "canary@example.org"
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["ftp://collector.example.com", "http://", "collector.example.com:4318"]
+)
+def test_an_otlp_endpoint_that_is_no_http_url_is_refused(
+    tmp_path: Path, files: dict[str, str], endpoint: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "telemetry": {"otlp_endpoint": endpoint}})
+    assert (error.code, error.path) == ("invalid_value", "telemetry.otlp_endpoint")
+
+
+def test_an_otlp_endpoint_loads_without_its_trailing_slash(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    data = {**valid(files), "telemetry": {"otlp_endpoint": "https://collector.example.com:4318/"}}
+    endpoint = load(write(tmp_path, data)).telemetry.otlp_endpoint
+    assert endpoint == "https://collector.example.com:4318"
 
 
 @pytest.mark.parametrize(
@@ -143,6 +255,23 @@ def test_a_bot_key_loads(tmp_path: Path, files: dict[str, str]) -> None:
     del data["loom"]["token_file"]
     data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
     assert load(write(tmp_path, data)).loom.client_id == "bot-1"
+
+
+def test_a_bot_key_takes_the_least_time_left_its_renewal_keeps(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    # A bot's hour-long token is renewed halfway at the latest, 60 s before the least
+    # time left: 1740 s is the most a key keeps. A token file's renewer is another process.
+    data = {**valid(files), "readiness": {"token_min_left_s": 3900}}
+    assert load(write(tmp_path, data)).readiness.token_min_left_s == 3900
+    del data["loom"]["token_file"]
+    data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
+    data["readiness"] = {"token_min_left_s": 1740}
+    assert load(write(tmp_path, data)).readiness.token_min_left_s == 1740
+    data["readiness"] = {"token_min_left_s": 1741}
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("out_of_bounds", "readiness.token_min_left_s")
+    assert "at most 1740 with a bot key" in str(error)
 
 
 @pytest.mark.parametrize("as_json", [False, True])

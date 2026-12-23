@@ -1,7 +1,7 @@
 {
  "prog": "loom",
  "usage": null,
- "description": "Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's commands, from `login`, come first; the server package's client and operator commands follow.",
+ "description": "Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` and the SDK's commands, from `login`, come first; the server package's client and operator commands follow.",
  "epilog": null,
  "formatter_class": "argparse:HelpFormatter",
  "add_help": true,
@@ -71,6 +71,185 @@
    "help": null,
    "metavar": "COMMAND",
    "subcommands": {
+    "compliance": {
+     "prog": "loom compliance",
+     "usage": null,
+     "description": "Check the audit checkpoint chain with database access (verify-chain).",
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "SUBCOMMAND",
+       "subcommands": {
+        "verify-chain": {
+         "prog": "loom compliance verify-chain",
+         "usage": null,
+         "description": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.compliance_chain:_cmd_verify_chain"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "start",
+            "end",
+            "all",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "start",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "First window, a date (its 00:00Z) or an ISO time (default: --to less 7 days)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--to"
+           ],
+           "dest": "end",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "End of the range, a date (through its whole day) or an ISO time (default: now)",
+           "metavar": "DATE"
+          },
+          {
+           "option_strings": [
+            "--all"
+           ],
+           "dest": "all",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print every window, verified ones included",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print one JSON object",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "verify-chain": "loom compliance verify-chain"
+       },
+       "choices_help": [
+        {
+         "dest": "verify-chain",
+         "help": "Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or digest. Exit 0 when every window is verified, unsigned, covered or unsealed, 1 on a break, 2 when the chain cannot be read.",
+         "metavar": "verify-chain"
+        }
+       ]
+      }
+     ]
+    },
     "login": {
      "prog": "loom login",
      "usage": null,
@@ -15339,7 +15518,7 @@
     "worklist": {
      "prog": "loom worklist",
      "usage": null,
-     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or the command that settles one: for `channel_pending_notice`\nthe server CLI's `loom knowledge source update`, which prints the channel's notice and the\ncommand that confirms it, with the dashboard place to use without it and how to settle a\nchannel without reading it, and for any other kind `loom call <operation>` on its settling\noperation, to which `--help` adds the operation's fields. When no new suggestions are\nbeing made, a fourth line under `link_suggestion` says why: they are off, or their cost\nlimit is reached. Nothing is listed. One line counts the kinds with nothing waiting,\n`nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SOURCE` for\nits target key, `SEEDER` for the producer a learning names after its reference, and `N`\nfor its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
+     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or the command that settles one: for `channel_pending_notice`\nthe server CLI's `loom knowledge source update`, which prints the channel's notice and the\ncommand that confirms it, with the dashboard place to use without it and how to settle a\nchannel without reading it, the same for `channel_proposed`, whose channel a person adds\nthe app to after confirming it, and for any other kind `loom call <operation>` on its\nsettling operation, to which `--help` adds the operation's fields. When no new suggestions are\nbeing made, a fourth line under `link_suggestion` says why: they are off, or their cost\nlimit is reached. Nothing is listed. One line counts the kinds with nothing waiting,\n`nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SOURCE` for\nits target key, `SEEDER` for the producer a learning names after its reference, and `N`\nfor its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -50916,7 +51095,8 @@
                 "declared_rps",
                 "burst",
                 "class_rps",
-                "no_rate_budget"
+                "no_rate_budget",
+                "recheck_after_s"
                ]
               }
              ],
@@ -51603,6 +51783,21 @@
                "required": false,
                "help": "Clear the source's declared rate, its burst and every class rate: each request runs at its documented rate. To drop one class rate or the burst, clear the rate, then declare again what stays",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--recheck-after-s"
+               ],
+               "dest": "recheck_after_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_recheck_seconds",
+               "required": false,
+               "help": "A shared or connected source whose copies are read per item: once a copy's access list is older than this, a read asks the source before serving it and withholds it when the source gives no answer; 0 turns it off. Given alone.",
+               "metavar": "SECONDS"
               }
              ]
             },
@@ -56396,7 +56591,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; or declare its upstream rate (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; declare its upstream rate; or set the age past which its copies are rechecked live (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -67050,6 +67245,7 @@
             "redirect_uri",
             "reads_as",
             "audience_groups",
+            "dry_run",
             "replace",
             "clear_flags"
            ]
@@ -67418,6 +67614,21 @@
            "required": false,
            "help": "Group audience: a group whose membership this bot may check with identity.members_in; repeatable",
            "metavar": "GROUP"
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Save nothing: print, for each --reads-as label, each source that maps it, the principals it maps to there and how many of the source's copies each list names",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -75312,6 +75523,7 @@
     }
    },
    "aliases_of": {
+    "compliance": "loom compliance",
     "login": "loom login",
     "logout": "loom logout",
     "whoami": "loom whoami",
@@ -75432,6 +75644,11 @@
     "set-host": "loom set-host"
    },
    "choices_help": [
+    {
+     "dest": "compliance",
+     "help": "Check the audit checkpoint chain with database access (verify-chain).",
+     "metavar": "compliance"
+    },
     {
      "dest": "login",
      "help": "Sign in to a Loom server on any browser with a one-time code.",

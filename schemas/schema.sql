@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 304 tables + 8 views + 29 materialized views.
+-- Counts: 306 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (304)
+-- Tables (306)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -407,7 +407,12 @@ CREATE TABLE IF NOT EXISTS loom.audit_checkpoints
     `rows_digest` FixedString(64),
     `prev_checkpoint_hash` FixedString(64) DEFAULT '',
     `checkpoint_hash` FixedString(64),
-    `created_at` DateTime DEFAULT now()
+    `created_at` DateTime DEFAULT now(),
+    `receipt_count` UInt64 DEFAULT 0,
+    `receipts_digest` String DEFAULT '',
+    `note` String DEFAULT '',
+    `key_id` String DEFAULT '',
+    `receipts_chain` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY window_start
@@ -451,6 +456,23 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, event_type, ts)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+
+-- loom.audit_removal_markers
+CREATE TABLE IF NOT EXISTS loom.audit_removal_markers
+(
+    `stream` LowCardinality(String),
+    `reason` LowCardinality(String),
+    `record_ts` DateTime64(3, 'UTC'),
+    `record_hash` String DEFAULT '',
+    `removal_id` String DEFAULT '',
+    `drop_after` DateTime DEFAULT toDateTime(0),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(record_ts)
+ORDER BY (stream, reason, record_ts, record_hash)
+TTL drop_after WHERE (reason IN ('erased', 'revoked')) AND (drop_after > toDateTime(0))
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.auth_attempts
 CREATE TABLE IF NOT EXISTS loom.auth_attempts
@@ -1293,6 +1315,22 @@ CREATE TABLE IF NOT EXISTS loom.code_repair_done
 ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, head, path, source, model, qualified_name, row_id, version)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.code_repo_audience
+CREATE TABLE IF NOT EXISTS loom.code_repo_audience
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `audience_grants` Array(String) DEFAULT [],
+    `source` LowCardinality(String) DEFAULT 'op',
+    `config_generation` UInt64 DEFAULT 0,
+    `config_digest` String DEFAULT '',
+    `set_at` DateTime64(3) DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.code_repo_groups
 CREATE TABLE IF NOT EXISTS loom.code_repo_groups
@@ -6862,7 +6900,7 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
     INDEX audience_lc_bloom_idx arrayMap(a -> lowerUTF8(a), audience) TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX bot_bloom_idx bot TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX source_id_bloom_idx source_id TYPE bloom_filter(0.01) GRANULARITY 1,
-    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

@@ -331,6 +331,17 @@ too, and an extraEnv entry, appended last, would also win over the web pods' ent
 {{- if hasKey $settingsFile "otel_service_name" }}
 {{- fail "set otel_service_name through otelServiceName, not settingsFile or settingsFileWithPostgres" }}
 {{- end }}
+{{- /* The configuration generation orders replicas' configurations: set anywhere else, it
+would not follow the release. */}}
+{{- $generationName := "LOOM_CONFIG_GENERATION" }}
+{{- if hasKey .Values.env $generationName }}{{ fail (printf "set %s through configGeneration, not env" $generationName) }}{{ end }}
+{{- if hasKey .Values.secrets.extra $generationName }}{{ fail (printf "set %s through configGeneration, not secrets.extra" $generationName) }}{{ end }}
+{{- range .Values.extraEnv }}
+{{- if eq .name $generationName }}{{ fail (printf "set %s through configGeneration, not extraEnv" $generationName) }}{{ end }}
+{{- end }}
+{{- if hasKey $settingsFile "config_generation" }}
+{{- fail "set config_generation through configGeneration, not settingsFile or settingsFileWithPostgres" }}
+{{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
 they need: set anywhere else, the probes would still use HTTP. */}}
 {{- $_ := include "loom.tls" . }}
@@ -367,6 +378,7 @@ LOOM_CODE_SHARD_GROUP_NAMESPACES: {{ include "loom.shardGroupNamespaces" . | quo
 {{- end }}
 LOOM_CELL_PROBE_PORT: {{ include "loom.cellProbePort" . | quote }}
 LOOM_PUBLIC_BASE_URL: {{ required "publicBaseUrl is required" .Values.publicBaseUrl | quote }}
+LOOM_CONFIG_GENERATION: {{ .Values.configGeneration | default (ternary .Release.Revision 0 (and .Values.configGenerationFromRevision .Release.IsUpgrade)) | quote }}
 {{- if not (hasKey .Values.env "LOOM_OAUTH_ISSUER") }}
 LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- end }}

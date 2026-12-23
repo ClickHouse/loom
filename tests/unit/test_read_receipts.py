@@ -222,7 +222,7 @@ def test_the_v2_constant_names_the_file_that_adds_the_private_store() -> None:
 
 
 def test_the_private_store_takes_reserved_names() -> None:
-    """It holds the receipts of mirrored and code store items, which the ordinary table's
+    """It holds the receipts of items under a reserved name, which the ordinary table's
     check refuses."""
     from server.core import naming
 
@@ -287,10 +287,33 @@ def test_an_item_with_version_0_and_no_note_is_kept() -> None:
 
 
 def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> None:
+    """The dumped table's check is the reserved names `is_private_answer` sends to the
+    private store, as a ClickHouse term."""
     from server.core import naming
 
-    ddl = (ROOT / "schemas" / "migrations" / f"{store.MIGRATION}_read_receipts.sql").read_text()
-    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl
+    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl("read_receipts")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    "namespace", ["team-a", "~derived", MIRROR, STORE, "team-a~derived", "a\nb~derived"]
+)
+def test_the_table_refuses_a_row_exactly_under_a_reserved_name(namespace: str) -> None:
+    """Run against the dumped table: ClickHouse reads the reserved forms as
+    `is_reserved_name` does, a line break before `~derived` included."""
+    from server.core import naming
+    from tests.unit.clickhouse_local import run
+
+    insert = (
+        "INSERT INTO loom.read_receipts (org, namespace, kind, item_key, operation)"
+        f" SELECT 'o', {{ns:String}}, '{MEMORY}', 'k', 'memory.search'"
+    )
+    count = "SELECT count() AS n FROM loom.read_receipts"
+    if naming.is_reserved_name(namespace):
+        with pytest.raises(AssertionError, match="VIOLATED_CONSTRAINT"):
+            run([ddl("read_receipts"), insert], count, {"ns": namespace})
+    else:
+        assert run([ddl("read_receipts"), insert], count, {"ns": namespace}) == [{"n": 1}]
 
 
 def test_a_row_holds_the_tables_columns_and_no_content() -> None:
@@ -1323,6 +1346,23 @@ def test_an_answer_with_an_item_of_a_mirror_or_a_code_store_goes_whole_to_the_pr
             _receipt(MEMORY, STORE, "k", 1),
             _receipt(MEMORY, "n", "k", 3),
         ]
+    )
+
+
+def test_an_answer_with_an_item_of_a_derived_shadow_goes_whole_to_the_private_store(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    """A derived shadow's name is reserved too, so its item takes the answer's ordinary
+    items with it, and the ordinary table never meets the name."""
+
+    def note() -> None:
+        rr.note_memory("team-a~derived", "k", version=1, sha256=SHA)
+        _note_k()
+
+    _run(_op(note))
+    assert written == []
+    assert sorted(_receipts(private_written)) == sorted(
+        [_receipt(MEMORY, "team-a~derived", "k", 1), _receipt(MEMORY, "n", "k", 3)]
     )
 
 

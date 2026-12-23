@@ -93,12 +93,16 @@
       "extraction"
     ],
     "tools": [
+      "toolset",
       "user_id",
       "session_id",
       "run_id",
       "only",
       "max_result_chars",
-      "code_namespace"
+      "code_namespace",
+      "raise_errors",
+      "reply_chars",
+      "client"
     ],
     "with_audience": [
       "audience"
@@ -180,6 +184,7 @@
           "answer_chars",
           "turn_key",
           "history_budget_chars",
+          "effort",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -192,6 +197,7 @@
           "answer_chars",
           "turn_key",
           "history_budget_chars",
+          "effort",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -5483,11 +5489,14 @@
     "Session",
     "SyncAgent",
     "TokenClaims",
+    "ToolSource",
+    "ToolsetTools",
     "ValidationError",
     "WITHHELD_FOR_AUDIENCE",
     "WrongCell",
     "__version__",
     "asker_note",
+    "canonical_json",
     "choose_audience",
     "decode_token_claims",
     "login",

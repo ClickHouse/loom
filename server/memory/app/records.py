@@ -58,6 +58,7 @@ from server.memory.store import (
     active_record,
     next_version,
     pg_records,
+    record_query,
     record_rewrites,
     record_schemas,
     supersede_active_record,
@@ -1365,3 +1366,8 @@ async def handle_memory_record_conflicts(
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
     """How many active records the namespace holds, and the newest write."""
     return await active_record_tally(org, namespace)
+
+
+async def shared_record_count(org: str, namespace: str) -> int:
+    """How many active records of the namespace are written for no one user."""
+    return await record_query.shared_record_count(org, namespace)

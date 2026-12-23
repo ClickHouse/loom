@@ -22,10 +22,10 @@ from fake_loom import FakeLoom
 from loom_chat_app import metrics
 from loom_chat_app.adapters.base import MessageRef, PlatformEvent, ThreadMessage
 from loom_chat_app.adapters.testing import MemoryPlatform
-from loom_chat_app.admission import Admission
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
+from loom_chat_app.readiness import State
 from loom_chat_app.store.base import Store
 from loom_chat_app.store.embedded import EmbeddedStore, iso
 from loom_chat_app.store.postgres import PostgresStore
@@ -33,6 +33,8 @@ from loom_chat_app.store.postgres import PostgresStore
 DSN = os.environ.get("LOOM_CHAT_APP_TEST_DSN", "")
 needs_postgres = pytest.mark.skipif(not DSN, reason="LOOM_CHAT_APP_TEST_DSN is not set")
 T0 = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
+# A replica whose every readiness check passes.
+READY = State(0.0, (), (), ("handbook",))
 
 
 class ManualClock:
@@ -197,7 +199,13 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
     token = tmp_path / "token"
     token.write_text("token-1")
 
-    def make(*, ui: dict[str, Any] | None = None, **store: Any) -> ChatAppConfig:
+    def make(
+        *,
+        ui: dict[str, Any] | None = None,
+        identity: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+        **store: Any,
+    ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
             {
                 "loom": {
@@ -208,7 +216,10 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 },
                 "platform": {"adapter": "testing"},
                 "store": {"embedded_file": str(tmp_path / "turns.db"), **store},
+                "identity": {"email_domains": ["example.com"], **(identity or {})},
+                "limits": limits or {},
                 "ui": ui or {},
+                "readiness": {"status_file": str(tmp_path / "ready.json")},
             }
         )
 
@@ -217,7 +228,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
 
 @pytest.fixture
 async def loom_client(make_config: Callable[..., ChatAppConfig]) -> AsyncIterator[LoomClient]:
-    client = LoomClient(make_config().loom)
+    client = LoomClient(make_config())
     yield client
     await client.close()
 
@@ -231,16 +242,18 @@ def make_runner(
 ) -> Callable[..., Runner]:
     def make(
         holder: str = "replica-a",
-        admission: Admission | None = None,
         ui: dict[str, Any] | None = None,
+        identity: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+        readiness: Callable[[], State] = lambda: READY,
         **store: Any,
     ) -> Runner:
         return Runner(
-            make_config(ui=ui, **store),
+            make_config(ui=ui, identity=identity, limits=limits, **store),
             backend.store,
             platform,
             loom_client,
-            admission or Admission(),
+            readiness,
             holder=holder,
         )
 

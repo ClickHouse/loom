@@ -49,13 +49,13 @@ read of a token bound to an audience by its `aud_principal` claim is served for 
 audience, and one that names another is refused (403 `audience_bound`). A field and a header that name different
 audiences answer 400 `audience_conflict`.
 
-| Destination                            | Audience                 | A read serves                                                                                                          |
-| -------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| A private conversation with the person | `user:<the person>`      | Everything the person reads: the audience narrows nothing                                                              |
-| A reply to one other person of the org | `user:<handle or email>` | What both people read                                                                                                  |
-| A conversation of one group's members  | `group:<id>`             | What the person reads of the collections the group, `everyone` and `public` read, and of the org-readable repositories |
-| A conversation open to the whole org   | `everyone`               | What the person reads of the collections `everyone` and `public` read, and of the org-readable repositories            |
-| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads                                                                |
+| Destination                            | Audience                 | A read serves                                                                                                                                                                                |
+| -------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A private conversation with the person | `user:<the person>`      | Everything the person reads: the audience narrows nothing                                                                                                                                    |
+| A reply to one other person of the org | `user:<handle or email>` | What both people read                                                                                                                                                                        |
+| A conversation of one group's members  | `group:<id>`             | What the person reads of the collections the group, `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name the group or `public` |
+| A conversation open to the whole org   | `everyone`               | What the person reads of the collections `everyone` and `public` read, of the org-readable repositories, and of the repositories whose audience grants name `public`                         |
+| A reply anyone may read                | `public`                 | What the person reads of the collections `public` reads, and of the repositories whose audience grants name `public`                                                                         |
 
 ```http
 POST /v1/knowledge.search
@@ -78,6 +78,11 @@ rankings held ahead of the last result served, and stay `searched` unless the au
 also cost them what no count covers: mirrored documents, or memories of one user. An
 answer that lost nothing is complete for the audience. The count is for the host; the
 summary never states it ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)).
+
+A code search over several repositories (`namespaces`, or `repo_group`) searches those
+the audience reads and counts the matches of the rest in `coverage.withheld.audience`,
+without naming them. Each repository's maintainers choose the audiences it is served to
+([audience grants](../features/code-index/repositories.md#audience-grants)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with
@@ -164,7 +169,7 @@ the table is a convention of the host, not a disclosure guarantee of the server:
 | 403 `audience_unsupported`           | An op such as `live.query` under an audience that narrows, a route that verifies a bearer token, other than the op endpoint and the download, called with a bound token or the header, or any MCP request that sends the header                                                                         | Send it without the audience, or through an op or MCP tool call that takes one            |
 | 403 `assistant_audience_unsupported` | `assistant.ask` or the chat route, while `ops.capabilities.assistant_audience` reads `unsupported`, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` | Ask without one, or again once that field reads `enforced`; such a bot cannot ask yet     |
 | 400 `audience_required`              | A bot registered with `require_audience` sent a call that answers content (a write such as `memory.set`, and `assistant.ask`, included) and names no audience; a grants-only bot's call that answers content is refused first, whatever it names                                                        | Send the audience on every call that answers content                                      |
-| 503 `audience_directory_unread`      | Loom could not read the namespace directory that decides which repositories the audience reads, and served nothing                                                                                                                                                                                      | Resend the read after `retry_after_s`; the answer is `retryable`                          |
+| 503 `audience_directory_unread`      | Loom could not read the namespace directory, or the repositories' audience grants, that decide which repositories the audience reads, and served nothing                                                                                                                                                | Resend the read after `retry_after_s`; the answer is `retryable`                          |
 
 `ops.capabilities.audience` reads `pending` until every live server process narrows a
 read by its audience, then `enforced`. While it reads `pending`, a replica of the
@@ -183,13 +188,16 @@ the same way for an `audience` field the call sends. A download echoes the audie
 its `X-Loom-Audience` response header, and the Python SDK and `loom call` check that
 header the same way. An op that answers no content ignores the header, and the routes
 outside the op endpoint that answer no content (accounts, admin routes, health, uploads)
-refuse it, so the clients send it to none of them.
+refuse it, so the clients send it to none of them. MCP refuses the header too, so the
+SDKs' toolset helpers send the audience as the `audience` argument of each call of an op
+that answers content and check the echo the same way.
 
 | Client         | Names the audience                                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Python SDK     | `Agent(..., audience="group:support")`, else `LOOM_AUDIENCE`; for a block of calls, `with agent.with_audience(...)`                                               |
 | TypeScript SDK | `new LoomClient({ audience: "group:support" })`, else `LOOM_AUDIENCE`; for a block of calls, `agent.withAudience(audience, fn)`, and for one call `opts.audience` |
 | CLI            | `loom call` and `loom docs` with `--audience group:support`, else `LOOM_AUDIENCE`                                                                                 |
+| SDK toolsets   | `agent.tools(toolset=...)` sends the Agent's audience as the argument of each call of an op that answers content                                                  |
 | MCP            | The `audience` argument of a content tool; MCP refuses the header                                                                                                 |
 | Raw HTTP       | The `X-Loom-Audience` header, or the op's `audience` field, and the echo checked here                                                                             |
 

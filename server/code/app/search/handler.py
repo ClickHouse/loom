@@ -230,10 +230,9 @@ async def _fan_out_or_single(
     # A repository group: its members, every one readable, searched as `namespaces` is; a
     # group with one indexed member left is the single-namespace search on it.
     if group := input.repo_group.strip():
-        from server.code.app import groups
         from server.code.app import search_fanout as fanout
 
-        org, members = await groups.scope_of(input, op="code.search")
+        org, members = await fanout.group_scope(input)
         input = input.model_copy(update={"org": org, "repo_group": ""})
         if len(members) >= 2:
             fanned = await fanout.fan_out(

@@ -1324,6 +1324,85 @@ The switch is off and disabled while something other than its value keeps the br
 apart from its trunk, such as its classification, its join rule or a trunk added after it:
 its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
+### Audience grants
+
+A read that names an audience
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience))
+serves only what both the caller and that audience read. Every audience of the org reads
+the org-readable repositories. Any other repository is served under an audience only when
+its `audience_grants` names it: `group:<id>` for that group and for each of its members,
+and `public` for every audience, since what anyone may read, a group, the whole org and
+each person may read too. `everyone`
+is not a grant, and `public` is never served from a restricted repository.
+
+The grants are set on the trunk, and a branch that takes its trunk's readers reads its
+trunk's. A branch that keeps its own readers has grants of its own, and is listed in
+`left_unchanged` when the trunk's change does not reach it. A grant is not a read grant:
+it never lets a caller read a repository the caller cannot read on their own grants.
+
+```bash
+loom call code.repo.set_access org=acme namespace=code-app 'audience_grants:=["group:eng"]'
+# adding public: a dry run, then the confirm with its hash
+loom call code.repo.set_access org=acme namespace=code-app \
+  'audience_grants:=["group:eng","public"]' dry_run:=true
+loom call code.repo.set_access org=acme namespace=code-app \
+  'audience_grants:=["group:eng","public"]' preview_sha256=<hash>
+```
+
+A call that sends `audience_grants` sends the whole list, at most 16 entries of at most
+140 characters each, and nothing of `classification`, `join_policy` or
+`inherits_trunk_access` (422 `audience_alone`). A longer list or entry fails the input
+model (422 `VALIDATION_FAILED`, with no reason). Spellings are case-folded and kept once.
+The refusals:
+
+| Answer                                                          | When                                                                                                                                                |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422 `audience_grants_spelling`, `audience_grants_everyone`      | an entry that is not `group:<id>` or `public`; `everyone`                                                                                           |
+| 422 `audience_grants_inherited`                                 | the call names a branch that takes its trunk's readers: set the trunk's                                                                             |
+| 422 `public_grant_restricted`                                   | `public` on a restricted repository                                                                                                                 |
+| 403 `AUTH_INSUFFICIENT`                                         | a group added to a restricted repository by anyone but an org admin who holds a direct admin grant on it; `public` added by anyone but an org admin |
+| 409 `PRECONDITION_FAILED`, reason `audience_grants_entry_owned` | an operator entry sets the repository's `audience_grants`; `entry` names it                                                                         |
+| 409 `PRECONDITION_FAILED`, reason `preview_changed`             | the confirm's `preview_sha256` is not the hash of the dry run taken again                                                                           |
+
+Removing a grant needs only the maintainer's own access. Adding `public` to a standard
+repository needs its dry run: the answer's `audience_preview` counts the chunks and files
+of the trunk and of each branch that takes its readers, and the rows written there for no
+one user (shared memories, records and documents), with a `preview_sha256` over the
+change, the repository's live grants and its current audience grants, never the counts.
+A call that adds `public` without the hash answers that preview and stores nothing.
+A call that leaves a repository restricted, or opens it, drops `public` from its grants,
+so an opening serves `public` again only after a new dry run. A value an operator entry
+sets has no dry run: it serves `public` again once the configuration is applied at a
+newer generation, and until then `loom doctor` names the entry. Every call is audited
+(`code.repo.set_access`, with the list sent and the lists before and after, which a dry
+run leaves equal), and every change journalled.
+
+`code.repos` lists each repository's `audience_grants` and `audience_grants_source`: `op`
+for a maintainer's value, `config` for an operator entry's, empty for none. A process
+picks up another process's change within `LOOM_ACL_WATERMARK_POLL_SECONDS`
+(`effective_within_s` in the answer).
+
+An operator entry may set the list itself, which its maintainers can then not change:
+
+```json
+{ "org": "acme", "namespace": "code-app", "repo": "acme/app", "audience_grants": ["group:eng"] }
+```
+
+The entry's value is narrowed at once on the process that reads it, and stored once per
+configuration change, at the first registry read: one process at a time, only when
+`LOOM_CONFIG_GENERATION` is newer than the generation stored, and audited with the actor
+`config:code_repos`. An equal generation with another value stores only what both values
+allow, and the `code_audience_config_unversioned` health problem, the
+`code_audience_config` readiness check and `loom doctor` say so: raise the generation
+with every change ([upgrades](../../operations/upgrades.md#repository-audience-grants)),
+and never lower it: an entry whose generation is below the stored one is never applied,
+which `loom doctor` reports too.
+Removing the key hands the repository back to its maintainers with no grants. An entry
+whose `audience_grants` cannot be used is served with none: the readiness check counts
+it, and the log names the entry and why (`audience_grants_spelling` for a value that is
+not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
+`audience_grants_too_many` for more than 16 entries, or `public` on a restricted entry).
+
 ## Repository groups
 
 The Repositories page lists the org's [repository groups](repository-groups.md) that hold

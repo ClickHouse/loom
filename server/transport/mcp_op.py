@@ -59,7 +59,8 @@ from server.transport.mcp_ledger import emit_token_refusal
 LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
 UNKNOWN_OP = "UNKNOWN_OP"
-_HELP = {"", "help", "ops", "list", "catalog", "?"}
+# The `op` values a `loom_op` call reads as a help call, which runs no op.
+LOOM_OP_HELP_NAMES: frozenset[str] = frozenset({"", "help", "ops", "list", "catalog", "?"})
 # The keys each kind of `loom_op` call reads. Any other is an argument in the wrong place:
 # dropped, the op would run on its defaults and answer for a scope nobody named.
 _HELP_KEYS = frozenset({"op", "query"})
@@ -692,10 +693,12 @@ _PERSON_FIELD_INSTEAD = {
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
     "reads_as": (
-        "A namespace admin maps a bot's identity labels to source principals with `loom call "
-        "knowledge.source.update org=<org> namespace=<ns> name=<source> "
-        'reads_as:=\'{"<label>": ["group:<name>"]}\'` on their own sign-in (the SDK '
-        f"CLI). Tell the user which labels and principals to map. {_NO_WORKAROUND}"
+        "A namespace admin maps a bot's identity labels to source principals on their own "
+        "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "
+        'namespace=<ns> name=<source> reads_as:=\'{"<label>": ["group:<name>"]}\' '
+        "dry_run:=true` answers in reads_as_preview the items each target admits, then the "
+        "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
+        f"the user which labels and principals to map. {_NO_WORKAROUND}"
     ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
@@ -993,7 +996,7 @@ def route(
     if assistant_connection(toolset):
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
-    if name.lower() in _HELP:
+    if name.lower() in LOOM_OP_HELP_NAMES:
         hint = 'call {"op": "help", "query": "<words>"}'
         if stray := _stray(args, _HELP_KEYS):
             body = _envelope_refusal(stray, "loom_op help reads only op and query", hint)
