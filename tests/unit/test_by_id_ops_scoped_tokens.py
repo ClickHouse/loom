@@ -1,10 +1,11 @@
 """An op addressed by an org-wide id admits a scoped token and
 authorizes it on the row's own namespace, as do the ops whose named
 namespace only their handler can authorize (`extraction_policy.get`, and
-`memory.verify` by key) and the listings that read every namespace the caller
-reads (`audit.list`, `audit.reads`, `erasure.list`, and `credentials.list` and
-`delegation.list`, whose rows each name several namespaces), whose handlers
-scope the statement, and
+`memory.verify` by key), the listings that read every namespace the caller
+reads (`audit.list`, `audit.reads`, `erasure.list`), whose handlers scope the
+statement, the listings whose rows each name several namespaces
+(`credentials.list`, `delegation.list`), whose handlers cut each row to the
+caller's view, and
 `code.why`, `code.catch_up`, `code.draft_doc` and `code.draft_targets`, whose
 `repo` names a repository whose code namespace their handler authorizes.
 

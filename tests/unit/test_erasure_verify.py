@@ -5,6 +5,7 @@ CH-free — a stub client records the SQL and feeds back counts."""
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -423,11 +424,67 @@ def test_every_saga_step_table_keeps_the_derived_substrates() -> None:
         } <= set(names)
 
 
+def _strip_subqueries(pred: str) -> str:
+    """Remove every `(SELECT …)` with its balanced parentheses (the user saga's predicates
+    nest a function call and a UNION inside theirs)."""
+    out: list[str] = []
+    i = 0
+    while i < len(pred):
+        if pred.startswith("(SELECT ", i):
+            depth = 0
+            while i < len(pred):
+                depth += {"(": 1, ")": -1}.get(pred[i], 0)
+                i += 1
+                if depth == 0:
+                    break
+            continue
+        out.append(pred[i])
+        i += 1
+    return "".join(out)
+
+
+_LAMBDA = re.compile(r"\b[a-z_]+\s*->")
+
+
+def _strip_lambdas(pred: str) -> str:
+    """Remove every `name -> body`, up to the `,` or `)` that ends its body: a lambda's
+    parameter names no column inside its body (`CONSENT_NS` names its parameter
+    `namespace`, so a list scope's rewrite of `namespace = {ns:String}` reaches it), and
+    names a column again outside it."""
+    while (found := _LAMBDA.search(pred)) is not None:
+        depth = 0
+        end = found.end()
+        while end < len(pred):
+            char = pred[end]
+            if depth == 0 and char in ",)":
+                break
+            depth += {"(": 1, "{": 1, "[": 1, ")": -1, "}": -1, "]": -1}.get(char, 0)
+            end += 1
+        pred = pred[: found.start()] + pred[end:]
+    return pred
+
+
+def _compared_columns(pred: str) -> set[str]:
+    """The names a predicate compares with `=`, `IS` or `IN`, outside its subqueries and
+    its lambdas' bodies."""
+    outer = _strip_lambdas(_strip_subqueries(pred))
+    return set(re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer))
+
+
+def test_a_lambda_parameter_names_no_column_only_inside_its_body() -> None:
+    """Fails when the column check reads a lambda's parameter as a column, or skips the
+    name outside the lambda, where it is one."""
+    from server.erasure.store.predicates import CONSENT_NS
+
+    assert _compared_columns(CONSENT_NS) == set()
+    assert _compared_columns(f"{CONSENT_NS} OR namespace = {{ns:String}}") == {"namespace"}
+    assert _compared_columns("has(xs, x -> x = 1) AND x IN {v:Array(String)}") == {"x"}
+
+
 def test_every_predicate_column_exists_on_its_table() -> None:
     """The census and the scoped steps are strings; a column that is not on the
     table (memory_record_conflicts has prior_/incoming_record_id, no record_id)
     fails every erasure at the verify step. Check them against schema.sql."""
-    import re
     from pathlib import Path
 
     schema = (Path(__file__).resolve().parents[2] / "schemas" / "schema.sql").read_text()
@@ -439,33 +496,11 @@ def test_every_predicate_column_exists_on_its_table() -> None:
         assert m, table
         return set(re.findall(r"^\s+`([a-z_0-9]+)`", m.group(1), re.M))
 
-    def strip_subqueries(pred: str) -> str:
-        """Remove every `(SELECT …)` with its balanced parentheses (the user
-        saga's predicates nest a function call and a UNION inside theirs)."""
-        out: list[str] = []
-        i = 0
-        while i < len(pred):
-            if pred.startswith("(SELECT ", i):
-                depth = 0
-                while i < len(pred):
-                    depth += {"(": 1, ")": -1}.get(pred[i], 0)
-                    i += 1
-                    if depth == 0:
-                        break
-                continue
-            out.append(pred[i])
-            i += 1
-        return "".join(out)
-
     for sub in erasure_census._CENSUS:
         table, user_pred = sub.table, sub.user_pred
         cols = columns(table)
         for pred in (sub.ns_pred or "namespace = {ns:String}", user_pred or ""):
-            outer = strip_subqueries(pred)
-            # A lambda's parameter names no column: `CONSENT_NS` names its parameter
-            # `namespace`, so a list scope's rewrite of `namespace = {ns:String}` reaches it.
-            bound = set(re.findall(r"\b([a-z_]+)\s*->", outer))
-            for ident in set(re.findall(r"\b([a-z_]+)\s*(?:=|IS|IN)", outer)) - bound:
+            for ident in _compared_columns(pred):
                 assert ident in cols, (
                     f"{table}: predicate names {ident!r}, columns are {sorted(cols)}"
                 )
