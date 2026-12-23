@@ -15947,10 +15947,10 @@ in ClickHouse as before.
      run N-1 makes from the cleared watermark leaves them until N's next pass. Before a
      run of N's pass writes the rows of a module `scip_commit_go_retry` names from a
      commit, N names it there from a full run's base `""`, and drops it once its move
-     has landed and ended the module's marks, unless another pass wrote the commit there
-     after N's read (below), so a pass that stops in between leaves the module owed in
-     full. N-1 reads that as its own full-run retry: it runs the module in full and
-     leaves it out of its window run, and its full run lists no deletion, so the
+     has landed and ended the module's marks, unless another pass wrote another commit
+     there after N's read (below), so a pass that stops in between leaves the module
+     owed in full. N-1 reads that as its own full-run retry: it runs the module in full
+     and leaves it out of its window run, and its full run lists no deletion, so the
      compiler rows of a Go file of the module that the branch deleted before N-1's
      target, and that no delta applied since retired, stay, reading stale as the fast
      tier's rows of it are gone, until N's next full run of the module, which retires
@@ -15965,20 +15965,19 @@ in ClickHouse as before.
      full past it. N also keeps each other entry another pass wrote there after its
      read: a module it does not name stays owed from that entry's base past its move
      unless a run of the pass built it from there or in full, or in full where a run of
-     the pass from another base failed it or wrote its rows, and one it names from
-     another commit is owed in full. N writes a module that failed to the key before it
-     marks the module's files `unbuilt:`, so an N pass that stops between leaves no mark
-     that no retry ends;
-     N-1 writes no such mark. N-1 writes the key from the map it read, holding no such
-     lease, just before its move, and after its checkout where it drops a name that is no
-     module of it, so where no `code_tier:go` lease keeps the two builds' passes apart
-     (the ClickHouse authority), an N-1 pass that overlaps one of N's can drop a module
-     N owes in full, or bring back one N built and dropped: the module then runs from
-     its old base, and the rows of a later build can read as current after a window that
-     puts that base back, as with two overlapping N-1 passes. Of a module N marked so
-     and an N-1 pass dropped from the key, each file N-1 does not apply stays stale
-     until a delta applies it. N's
-     harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
+     the pass from another base failed it, or wrote its rows once it had read the entry,
+     and one it names from another commit is owed in full. N writes a module that failed
+     to the key before it marks the module's files `unbuilt:`, so an N pass that stops
+     between leaves no mark that no retry ends; N-1 writes no such mark. N-1 writes the
+     key from the map it read, holding no such lease, just before its move, and after
+     its checkout where it drops a name that is no module of it, so where no
+     `code_tier:go` lease keeps the two builds' passes apart (the ClickHouse authority),
+     an N-1 pass that overlaps one of N's can drop a module N owes in full, or bring
+     back one N built and dropped: the module then runs from its old base, and the rows
+     of a later build can read as current after a window that puts that base back, as
+     with two overlapping N-1 passes. Of a module N marked so and an N-1 pass dropped
+     from the key, each file N-1 does not apply stays stale until a delta applies it.
+     N's harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the
      checkout, and applies every file its index holds, and N runs and builds so each module in the

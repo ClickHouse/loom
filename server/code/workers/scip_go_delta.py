@@ -1414,18 +1414,21 @@ async def _owe_whole(
     """Owe from a full run's base "" each of `modules` that `retry` (the map the retry key
     holds) names from a commit, once it holds what other passes wrote to the key since
     (`_absorb`, which adds it to `retry` and `taken`), in `retry` and in one write of
-    the key under the pass's claim where the key does not owe each of `modules` so, and
-    return the commits they were owed from. The key is read for every run that writes
-    rows: an entry another pass wrote, or changed, can name a module whose rows the run
-    writes. A run calls it before its first apply, with the modules whose rows it writes
-    (`_apply_run`): those rows then hold this pass's build, which a run from that commit
-    does not answer for (a window that puts back the commit's `go.mod` changes nothing
-    from it), and the key keeps the module until the pass's move has landed and ended
-    its marks (`_run_repo`), so a pass that stops before then, in a later apply or run
-    included, leaves it to run whole. A refused delta stops the run, which then owes
-    each module it has not applied from the commit the key owed it from again: one the
-    pass's own map named runs from there, a run the refusal holds (`refusal_held`), and
-    one another pass wrote runs from that pass's base, which the refusal does not hold."""
+    the key under the pass's claim where the key does not owe one of `modules` as
+    `retry` then does, and return the commits they were owed from. The key is read for
+    every run that writes rows: an entry another pass wrote, or changed, can name a
+    module whose rows the run writes. A run calls it before its first apply, with the
+    modules whose rows it writes (`_apply_run`): those rows then hold this pass's build,
+    which a run from that commit does not answer for (a window that puts back the
+    commit's `go.mod` changes nothing from it), and the key keeps the module until the
+    pass's move has landed and ended its marks (`_run_repo`), so a pass that stops
+    before then, in a later apply or run included, leaves it to run whole. A refused
+    delta stops the run, which then owes each module it has not applied from the commit
+    the key owed it from again, and a module the pass's map and the key name from
+    different commits in full. In a window run one the pass's own map named runs from
+    there, a run the refusal holds (`refusal_held`), and one another pass wrote runs
+    from that pass's base, which the refusal does not hold; a full run's refusal holds
+    the next pass whole."""
     if not modules:
         return {}
     stored = await _absorb(repo, cfg, dirs, retry, taken)

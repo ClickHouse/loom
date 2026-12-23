@@ -565,9 +565,10 @@ async def _svc_fails_at_b(
     ns: str,
     holds: dict[str, Any],
 ) -> tuple[CodeRepo, Any, list[tuple[str, str, list[str]]]]:
-    """A namespace that runs only Go, `svc` and `lib` built at `a` (`_SVC_WINDOWS`). A
-    native pass to a head, as `run_tier` runs each entry, and the runs its harness gets
-    (base, head, modules); a run to a head that `holds` names awaits it first."""
+    """A namespace that runs only Go, `svc` and `lib` built at `a` (`_SVC_WINDOWS`; a full
+    run builds each module's file). A native pass to a head, as `run_tier` runs each
+    entry, and the runs its harness gets (base, head, modules); a run to a head that
+    `holds` names awaits it first."""
     from server.code.app.index.entry_lock import tier_rows
 
     repo = await _repo()
@@ -585,7 +586,8 @@ async def _svc_fails_at_b(
             await holds[head]()
         log = ""
         for m in modules:
-            paths = [p for p in _SVC_WINDOWS[base, head] if p.startswith(f"{m}/")]
+            changed = (_SVC, _LIB) if base == "--full" else _SVC_WINDOWS[base, head]
+            paths = [p for p in changed if p.startswith(f"{m}/")]
             if not paths:
                 (out / f"{m}.skip").touch()
                 log += f"skip {m} (no Go change in window)\n"
@@ -808,6 +810,38 @@ async def test_a_retry_whose_base_another_pass_changed_is_owed_in_full_before_it
     monkeypatch.setattr(scip_delta, "apply_delta", stopped)
     with pytest.raises(TimeoutError, match="apply"):
         await native_pass(head)
+    assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": ""})
+
+
+@pytest.mark.asyncio
+async def test_a_full_retry_another_pass_rebased_is_written_back_in_full_before_its_apply(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The key owes `svc` in full when the pass reads it, and from `b` once another pass
+    wrote it there. The pass's full run of `svc` writes it back in full before its apply,
+    so a pass that stops in that apply leaves it owed so: the rows the apply wrote are
+    the full run's, which a run from `b` does not answer for."""
+    from server.code.app.index import scip_delta
+
+    org, ns = unique_org("scip-go-full-rebased"), "code-go-full-rebased"
+    repo, native_pass, runs = await _svc_fails_at_b(ch_client, monkeypatch, tmp_path, org, ns, {})
+    await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"svc": ""}))
+    owe_first, apply = go_worker._owe_first, scip_delta.apply_delta
+
+    async def written_since(*args: Any, **kw: Any) -> list[str]:  # once the pass read it
+        await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"svc": _B}))
+        return await owe_first(*args, **kw)
+
+    async def stopped(repo: CodeRepo, org: str, ns: str, delta: ScipDelta, **kw: Any) -> Any:
+        if delta.commit == _D:
+            raise TimeoutError("apply")
+        return await apply(repo, org, ns, delta, **kw)
+
+    monkeypatch.setattr(go_worker, "_owe_first", written_since)
+    monkeypatch.setattr(scip_delta, "apply_delta", stopped)
+    with pytest.raises(TimeoutError, match="apply"):
+        await native_pass(_D)
+    assert ("--full", _D, ["svc"]) in runs
     assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": ""})
 
 
