@@ -12,7 +12,10 @@ are learned from provider responses, once per model:
   other name, and a prompt-cache lifetime (`cache_control.ttl`) a model or
   gateway does not take.
 * **Lowest effort.** A 400 that refuses a reasoning effort and lists the
-  supported values sets the model's effort to the lowest of them.
+  supported values sets the model's effort to the lowest of them; one that lists
+  none, to the level above the refused one. A call that is not re-sent, an
+  assistant answer's turn, learns a floor only from a list, and refuses the field
+  only on a 400 that names no effort level.
 * **Hidden reasoning.** Reasoning and thinking tokens come out of the same
   output cap as the reply, so a cap sized for the reply can be spent before a
   word of it. Usage reports how many the model spent; the model's reserve is
@@ -71,6 +74,8 @@ _EFFORT_REFUSED_RE = re.compile(r"reasoning[._]effort.{0,40}does not support '([
 _VALUE_REFUSED_RE = re.compile(r"Unsupported value: '([a-z]+)' is not supported")
 _EFFORT_PARAMS = ("reasoning_effort", "reasoning.effort")
 _SUPPORTED_RE = re.compile(r"Supported values are:([^.]*)")
+# An effort level a 400's message quotes ('high'): a refusal of a value, not of its field.
+_EFFORT_LEVEL_RE = re.compile(rf"[`'\"](?:{'|'.join(EFFORT_ORDER)})[`'\"]")
 _REASONING_MANDATORY_RE = re.compile(
     r"\breasoning\s+(?:is\s+(?:mandatory|required)|(?:cannot|can't|can\s+not)\s+be\s+(?:disabled|turned\s+off)"
     r"|must\s+be\s+enabled)\b",
@@ -253,9 +258,11 @@ def starved_error(body: Any) -> bool:
     return bool(_STARVED_ERROR_RE.search(message))
 
 
-def lower_effort(body: Any, sent: str) -> str | None:
+def lower_effort(body: Any, sent: str, *, from_list_only: bool = False) -> str | None:
     """The lowest effort a 400 says the model supports, or None when the 400 is
-    not a refused effort."""
+    not a refused effort. A refusal that lists no supported values is taken to
+    refuse an effort too low, so its floor is the next level up; with
+    `from_list_only`, a floor comes only from a list of supported values."""
     message, param = _error_text(body)
     refused = _EFFORT_REFUSED_RE.search(message)
     if not refused and param in _EFFORT_PARAMS:
@@ -273,8 +280,41 @@ def lower_effort(body: Any, sent: str) -> str | None:
     if supported:
         allowed = set(re.findall(r"'([a-z]+)'", supported.group(1)))
         candidates = [e for e in EFFORT_ORDER if e in allowed]
-    elif value in EFFORT_ORDER:
+    elif value in EFFORT_ORDER and not from_list_only:
         candidates = list(EFFORT_ORDER[EFFORT_ORDER.index(value) + 1 :])
     else:
         candidates = []
     return next((e for e in candidates if e not in (value, sent)), None)
+
+
+def learn_refusal(
+    model: str,
+    body: Any,
+    payload: dict[str, Any],
+    optional: tuple[str, ...],
+    effort: str = "",
+    *,
+    resend: bool = True,
+) -> bool:
+    """Whether a 400 `body` taught what `model` does not take of the request `payload`,
+    which is then remembered: the lowest reasoning effort it names when it refuses the
+    request's `effort`, else a key of `output_config` or a field of `optional`, which
+    later requests leave out. A caller that will `resend` the call drops the field of a
+    refused effort the new floor does not raise, or the effort would go out again
+    unchanged. One that will not takes a floor only from a list of supported values, as
+    an unlisted refusal does not say whether its effort was too low or too high, and
+    refuses the field only on a 400 that names no effort level, so an effort out of the
+    model's range fails only the request that asked for it."""
+    t = traits(model)
+    if effort and (floor := lower_effort(body, effort, from_list_only=not resend)) is not None:
+        t.effort = floor
+        raised = effort in EFFORT_ORDER and EFFORT_ORDER.index(floor) > EFFORT_ORDER.index(effort)
+        if raised or not resend:
+            return True
+    elif effort and not resend and _EFFORT_LEVEL_RE.search(_error_text(body)[0]):
+        return False
+    name = refused_key(body, payload, "output_config") or refused_field(body, payload, optional)
+    if name is None:
+        return False
+    t.refused.add(name)
+    return True

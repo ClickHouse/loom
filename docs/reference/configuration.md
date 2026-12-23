@@ -98,6 +98,9 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_GUIDE_CHARS` | `int` | `8000` | live | Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out. |
 | `LOOM_ASSISTANT_WRAP_UP_SHARE` | `float` | `0.8` | live | Share of each hard answer budget (model steps, tool calls, tokens, context, cost, time) past which the answer is asked to finish from the evidence it holds; the budgets themselves still end it. |
 | `LOOM_ASSISTANT_HISTORY_SHARE` | `float` | `0.3` | live | Share of assistant_max_context_bytes the caller's earlier messages may fill, counted in UTF-8 bytes; a request's history_budget_chars may only lower it. |
+| `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS` | `int` | `4` | live | Tool calls of one model turn sent at once; they share the answer's cost allowance and are kept in call order. 1 sends them one at a time. |
+| `LOOM_ASSISTANT_REASONING_EFFORT` | `'' \| 'low' \| 'medium' \| 'high'` | `''` |  | Reasoning effort of an answer whose request names none ("" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai. |
+| `LOOM_ASSISTANT_PROVIDER_COMPACTION` | `bool` | `False` | live | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 
 ## Auth
@@ -417,6 +420,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 | `LOOM_CODE_SELF_SERVICE_MAX_REPOS` | `int` | `20` |  | Active self-service entries per org (branches count); past it the add refuses with a message. |
 | `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` | `int` | `400` |  | Files indexed per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate). |
 | `LOOM_CODE_REPOS_REFRESH_SECONDS` | `int` | `30` |  | Seconds between re-reads of loom.code_repos; under the Postgres authority each re-read reads only the orgs whose repository entries changed. |
+| `LOOM_CONFIG_GENERATION` | `int` | `0` |  | The generation of this deployment's configuration (Helm: configGeneration, or the release revision with configGenerationFromRevision), ordered across replicas: a replica applies an operator entry's audience_grants only when its generation is newer than the one stored, and an equal one only as a narrowing. 0 = unversioned. |
 | `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S` | `float` | `1800.0` |  | Seconds a bare clone may take before the worker gives up for the pass and retries next pass. |
 
 ### Git history and mirrors

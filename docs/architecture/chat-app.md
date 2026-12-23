@@ -3,9 +3,11 @@
 The chat app (`chat_app/`, the `loom-chat-app` package) turns questions posted on a chat
 platform into answers from Loom's assistant. It answers direct messages, asking Loom
 acting for the person who sent each one, and posts an answer only once Loom verified it.
-It runs apart from the server, reaches Loom only through the Python SDK's chat route,
-and keeps its own store of turns. This page explains how a chat event becomes a turn,
-how replicas share the turns, what the app posts and what the store holds. Its
+Before any Loom call it checks the conversation, the person and its limits, and a turn
+it cannot confirm gets the app's own sentence instead. It runs apart from the server,
+reaches Loom only through the Python SDK, and keeps its own store of turns. This page
+explains how a chat event becomes a turn, what the app checks before it asks, how
+replicas share the turns, what the app posts and what the store holds. Its
 configuration and commands are in the [README](../../chat_app/README.md), and running it
 in [chat app operations](../operations/chat-app.md).
 
@@ -13,17 +15,25 @@ in [chat app operations](../operations/chat-app.md).
 
 - `chat_app/loom_chat_app/intake.py` (`take`, `run`): skips the events that ask nothing,
   stores the turn, then acknowledges the event.
+- `chat_app/loom_chat_app/admission.py` (`admit`, `ConversationCache`): whether the app
+  answers in the conversation.
+- `chat_app/loom_chat_app/identity.py` (`decide`, `confirm_grant`): who a question is
+  asked for, and Loom's confirmation that it acts for them.
+- `chat_app/loom_chat_app/limits.py` (`Slots`, `MAX_MESSAGE_CHARS`): the answer slots
+  and the longest question; the store holds the limits replicas share
+  (`Store.per_person`, `Store.requeue_kept`, `Store.expire_queued`).
+- `chat_app/loom_chat_app/ttl_cache.py` (`TtlCache`): the checks' per-process cache.
 - `chat_app/loom_chat_app/store/base.py` (`turn_id`, `NewTurn`, `Turn`, `Store`): the
   store protocol. `store/postgres.py` (`PostgresStore`) and `store/embedded.py`
   (`EmbeddedStore`) implement it; `store/migrations/<backend>/NNN_*.sql` hold the tables.
 - `chat_app/loom_chat_app/scheduler.py` (`Scheduler`): the two pickers, lease renewal,
-  the reaper, the retention sweep, the gauges and the drain.
-- `chat_app/loom_chat_app/lifecycle.py` (`Runner.run_turn`, `Runner.post`,
-  `Runner.finish`, `Runner.maintain`): one pass of one turn.
+  the reaper, the expiry of turns that waited too long for a slot, the retention sweep,
+  the gauges and the drain.
+- `chat_app/loom_chat_app/lifecycle.py` (`Runner.run_turn`, `Runner._checks`,
+  `Runner.post`, `Runner.finish`, `Runner.expire`, `Runner.maintain`): one pass of one
+  turn.
 - `chat_app/loom_chat_app/inventory.py` (`load`, `ids`, `document`, `render`,
   `preview`) and `chat_app/loom_chat_app/messages.yaml`: the message inventory.
-- `chat_app/loom_chat_app/identity.py` (`asker_for`): the person a question is asked
-  for.
 - `chat_app/loom_chat_app/sources.py` (`number`): the answer's citation markers as
   numbers, and its list of sources.
 - `chat_app/loom_chat_app/renderer/ir.py` (`Document`, `Payload`, `Rendered`): the
@@ -32,13 +42,15 @@ in [chat app operations](../operations/chat-app.md).
   question to the assistant's chat route, with the turn id as its turn key and the
   turn's request id. It yields the answer's events, `LoomEvent` (`Step`, `TextRetry`,
   `Chart` or `Final`); `Final` holds the whole answer, the only input a post is built
-  from. `classify` decides what a turn does after Loom refused or failed it.
+  from. `classify` decides what a turn does after Loom refused or failed it. `whoami`
+  and `call` are the checks the app makes before it asks.
+- `chat_app/loom_chat_app/config.py` (`load`): the config file's static checks.
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`,
   `renderer`): the platform protocol and the adapter registry. `testing.MemoryPlatform`
   is the in-memory platform the tests run on; `slack/` is the adapter for the first chat
   platform.
-- `chat_app/loom_chat_app/app.py` (`main`): one replica, until a stop signal or an
-  error that ends intake.
+- `chat_app/loom_chat_app/app.py` (`live_checks`, `main`): the checks only Loom can
+  answer, then one replica, until a stop signal or an error that ends intake.
 - `chat_app/loom_chat_app/cli.py`: `chat-app serve`, `chat-app replay`,
   `chat-app forget` and `chat-app preview`.
 
@@ -55,8 +67,9 @@ turn id absorbs the redelivery. Acknowledging first would lose the question when
 write fails.
 
 An event starts no turn, and is acknowledged at once, when it is not a mention, a direct
-message or a follow-up in a thread, when a bot posted it, or when it is a system message.
-The adapter maps its platform's message subtypes to neutral ones: `""` for a plain
+message or a follow-up in a thread, when a bot posted it that `identity.automations`
+does not list, or when it is a system message. A listed bot's post is an `automation`
+turn. The adapter maps its platform's message subtypes to neutral ones: `""` for a plain
 message, `file` for one with a file and `broadcast_reply` for a thread reply also sent to
 the conversation. Any other subtype is a system message.
 
@@ -65,35 +78,37 @@ deletes by: an event that names another platform is logged as `event_refused` an
 acknowledged without a turn, and a replica refuses to start an adapter that names itself
 other than `platform.adapter`.
 
-The app answers direct messages. A turn of any other kind settles `failed` with the
-outcome `skipped` and the reason `not_direct`, before its admission check, and posts
-nothing.
+The app answers in a direct conversation with it. A question elsewhere that passes every
+other check is told privately that answers there are not set up yet, and settles
+`failed` with the outcome `misconfigured` and the reason `no_audience`: an answer in a
+conversation must be bounded by everyone who reads it, and the app has no such audience
+to name yet.
 
 ## Lifecycle
 
-| State      | Entered when                                                                                                                                                                            | Next                           |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `stored`   | intake stores the event; the reaper returns a turn whose lease lapsed; a retryable failure; Loom answers that another request with the same turn key is running; `chat-app replay`      | `running` (admission pass)     |
-| `admitted` | the admission pass ends; a drain cancels an answering pass                                                                                                                              | `running` (answering pass)     |
-| `running`  | a pick leases the turn                                                                                                                                                                  | any other state                |
-| `posted`   | the answer is posted, or an answer an earlier attempt posted is found                                                                                                                   | removed by the retention sweep |
-| `failed`   | the turn is not a direct message; the admission check refuses; the asker has no verified email; the question was deleted; Loom or the platform refuses for good; Loom's answer is empty | removed by the retention sweep |
-| `dead`     | a counted attempt fails, or a lease lapses, at `store.max_attempts`                                                                                                                     | `stored` by `chat-app replay`  |
+| State      | Entered when                                                                                                                                                                       | Next                           |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `stored`   | intake stores the event; the reaper returns a turn whose lease lapsed; a retryable failure; Loom answers that another request with the same turn key is running; `chat-app replay` | `running` (admission pass)     |
+| `admitted` | the admission pass ends; Loom had no room for the answer and the turn's wait allows a retry; a drain cancels an answering pass                                                     | `running` (answering pass)     |
+| `running`  | a pick leases the turn                                                                                                                                                             | any other state                |
+| `posted`   | the answer is posted, or an answer an earlier attempt posted is found                                                                                                              | removed by the retention sweep |
+| `failed`   | a check refuses the conversation, the person or the question; a limit refuses it; the question was deleted; Loom or the platform refuses for good; Loom's answer is empty          | removed by the retention sweep |
+| `dead`     | a counted attempt fails, or a lease lapses, at `store.max_attempts`                                                                                                                | `stored` by `chat-app replay`  |
 
 A turn runs in two leased passes:
 
 - **Admission pass.** `pick_stored` leases the oldest due `stored` turn, with no order
-  rule. The pass runs the admission check (which admits every turn) and never asks Loom
-  or posts an answer. `mark_admitted` then returns the turn to `admitted`, and the pass
-  is not counted as an attempt.
+  rule. The pass runs the turn's checks (see [Checks before Loom](#checks-before-loom))
+  and never asks the assistant or posts an answer. `mark_admitted` then returns the turn
+  to `admitted`, and the pass is not counted as an attempt.
 - **Answering pass.** `pick` leases the oldest due `admitted` turn that no earlier open
-  turn of the same requester in the same thread holds back. The pass reads the asker
-  from the platform, reads the question from the platform again, asks Loom acting for
-  the asker, posts the answer and settles the turn `posted`.
+  turn of the same requester in the same thread holds back. The pass runs the checks
+  again, asks Loom for the asker, posts the answer and settles the turn `posted`.
 
-Each replica runs up to `limits.inflight_per_replica` turns in each pass at once. After a
-retryable failure the next attempt waits `5 × 2^(attempts − 1)` seconds, at most 60;
-after Loom answers that the turn's answer is still running, it waits
+Each replica runs up to `limits.inflight_per_replica` admission passes at once, and as
+many answering passes, each under one of its answer slots (see [Limits](#limits)).
+After a retryable failure the next attempt waits `5 × 2^(attempts − 1)` seconds, at most
+60; after Loom answers that the turn's answer is still running, it waits
 `store.lease_ttl_s`. A Loom failure is retried when no answer came or the response broke
 off before its end (a status-0 `dependency` error, which the SDK does not resend; the
 turn key makes a resend safe), and while the token file has held no usable token
@@ -107,6 +122,39 @@ The first attempt of a turn sets its request id, `chat-` and 24 hex characters, 
 turn row (`set_request_id`, which keeps an id already set). Every Loom call, note and
 settle of the turn uses it, across attempts, so Loom's ledger row of the answer is
 found by the id the turn's notes show.
+
+## Checks before Loom
+
+`Runner._checks` runs in both passes, after the resume check and before any answer is
+asked for. A check that refuses posts the entry named below and settles the turn
+`failed`; nothing is asked of Loom. In order:
+
+1. **Conversation** (`admission.admit`). The conversation is looked up; a failed lookup
+   refuses with `check_failed` (reason `conversation_lookup`): an unchecked conversation
+   is never admitted. It logs a `conversation_lookup_failed` warning with the platform's
+   error code, such as `missing_scope` for an app installed without a scope the build
+   uses. A direct conversation of several people refuses with `group_dm`.
+   One shared with, or pending to, another organisation refuses with
+   `shared_conversation` (reason `external`). No member of the conversation is read.
+2. **Person** (`identity.decide`, see [Asking for the person](#asking-for-the-person)). A
+   bot the config does not list settles `skipped` with no post; a deactivated person
+   refuses with `revoked`, a guest of the workspace with `guest_refused`, and a person
+   the app cannot map, under `identity.unmapped: refuse`, with `unmapped`.
+3. **Audience.** A conversation other than a direct one refuses with `not_set_up`.
+4. **Question.** The question is read from the platform again; a deleted one settles
+   `skipped` with the reason `question_gone` and no post. One over 20,000 characters
+   refuses with `question_too_long` (outcome `too_long`).
+5. **Questions per person**, in every admission pass (see [Limits](#limits)).
+6. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
+
+The one Loom call among the checks is the grant's `/v1/whoami`, after every platform
+check. What a lookup answered is cached per process, at most 10,000 entries each: a
+conversation for 600 seconds, a person (in the adapter) for 600 and a confirmed grant
+for 600. A failed lookup and a refused grant are never cached, so they are read again.
+So the answering pass repeats the checks with no new call in the common case, and
+refuses with the same entry when a fact changed between the passes. A refusal the asker
+reads privately goes to them alone in any conversation but a direct one (see
+[Messages](#messages)).
 
 ## Order
 
@@ -153,13 +201,17 @@ Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, 
 `part` `answer` for the answer and `note` for any other sentence, and is recorded in the
 turn's `marks.posted`.
 
-A turn picked with more than one attempt, handed back by a drain, or sent back by
-`chat-app replay` (reason `replayed`, its attempts reset) first asks the platform for the
-answer posts of the turn at the answer target (`Adapter.find_post`, posts whose `part` is
-`answer` only). When one exists, an earlier attempt posted the answer before it could
-settle: the turn settles `posted` with the reason `found_post`, records the posts, and
-asks Loom nothing. This runs before the admission check, in either pass. A note is never
-taken for the answer.
+A turn in a direct conversation, the only kind the app answers in, picked with more than
+one attempt, handed back by a drain, or sent back by `chat-app replay` (reason
+`replayed`, its attempts reset) first asks the platform for the answer posts of the turn
+at the answer target (`Adapter.find_post`, posts whose `part` is `answer` only). When one
+exists, an earlier attempt posted the answer before it could settle: the turn settles
+`posted` with the reason `found_post`, records the posts, and asks Loom nothing. This
+runs before the other checks, in either pass. The conversation's kind comes through the
+admission cache, and no thread of another kind is read. When the lookup fails, as it can
+right after a deploy, while the cache is empty and the platform limits calls, the turn's
+event kind tells: a direct message comes only from a conversation of the asker and the
+app. A note is never taken for the answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica
@@ -189,17 +241,116 @@ is bounded by what that person may read only when the app's bot carries the
 without it, acting for a person is attribution, and the answer reads what the bot reads
 for everyone who can message the app.
 
-The person is their email as the platform verified it (`identity.asker_for`): the
-platform's user record must mark the email confirmed, and the email, trimmed, must be
-printable ASCII before any case change, since folding a non-ASCII address can spell
-another person's ASCII one. The app sends it lower-cased. Without one, the app posts
-the `unmapped` entry to the asker alone, settles the turn `failed` with the outcome
-`refused` and the reason `no_verified_email`, and asks Loom nothing. A failed user
-lookup is retried like any retryable platform error.
+`identity.decide` maps the person to whom Loom is asked for, by the first rule that
+holds:
+
+1. A bot is asked for as the app itself, naming no person, when `identity.automations`
+   lists its bot id; any other bot is skipped.
+2. A person the platform deactivated is refused (`revoked`, reason `deactivated`).
+3. A guest of the workspace is refused (`guest_refused`, reason `guest`).
+4. A person whose email the platform confirmed, in one of `identity.email_domains`, is
+   that email, case-folded. The email, trimmed, must be printable ASCII before any case
+   change, since folding a non-ASCII address can spell another person's ASCII one. A
+   domain entry that starts with a dot also takes its subdomains.
+5. Anyone else, under `identity.unmapped: refuse` (the default), reads the `unmapped`
+   entry, and the turn settles `failed` with the outcome `refused` and the reason
+   `no_email` or `outside_domain`.
+6. Under `identity.unmapped: service`, anyone else is asked for as the app itself, with
+   `X-Loom-Unmapped-Person` naming their platform user id and no acting-for header.
+   Loom honours the header only from a trusted caller acting as itself, and records it
+   on the read.
+
+A failed user lookup is retried like any retryable platform error.
+
+Under `identity.required_grant` (the default), a question of a mapped person whose
+grant is not confirmed in the cache asks `/v1/whoami` acting for them, and Loom's answer
+decides:
+
+| `/v1/whoami` answered                             | The turn                                                       |
+| ------------------------------------------------- | -------------------------------------------------------------- |
+| `403`                                             | `unavailable`; reason `whoami_refused`                         |
+| `authenticated: false`                            | `unavailable`; reason `not_authenticated`                      |
+| `impersonated_by` other than the app's subject    | `unavailable`; reason `not_trusted_caller`                     |
+| `acted_for_active: false`                         | `revoked`; outcome `refused`, reason `acted_for_refused`       |
+| no `holds_own_grant` (a Loom too old to send it)  | `unavailable`; reason `contract_too_old`                       |
+| any other failure that asking again cannot change | `unavailable`; reason the error's code, such as `auth_invalid` |
+| `holds_own_grant: null`, or a retryable failure   | back to `stored` after 30 seconds, reason `whoami`             |
+| `holds_own_grant: false`                          | `no_grant`; outcome `refused`, reason `no_grant`               |
+| `holds_own_grant: true`                           | confirmed and cached for 600 seconds                           |
+
+An `unavailable` row is the app's own setup, never the person's: the turn settles with
+the outcome `error`, and the app logs a `grant_check_failed` error line with the reason.
+`/v1/whoami` answers `403` only for an acting-for header the app's token may not send,
+such as a strict caller's delegated token, never for the person's state, which it
+reports in `acted_for_active`; `authenticated: false` means Loom refused the app's own
+token. A failure that is not retryable is the app's own too: Loom refused the app's
+token (`401`), or the SDK refused the app's credential or the request before sending
+it, as when Loom's token endpoint refuses the bot's key at sign-in. Asking again
+changes none of them, so the turn settles at once instead of waiting out
+`store.max_attempts`.
+
+`impersonated_by` names the app only when Loom honours its acting-for, that is when the
+app's subject is a trusted caller. `holds_own_grant` says whether the person holds a
+grant of their own, not one through a group or everyone, on a namespace of the app's
+token. Under the bot's `acting_for: strict` flag an answer reads only what the person's
+live grants allow, so a grant revoked within the cached 600 seconds reaches nothing.
+Without strict acting-for the cached confirmation holds for up to 600 seconds after the
+grant is revoked. Without `required_grant` nothing is asked before the answer, and the
+chat route still refuses a person Loom revoked. Nothing then checks that Loom honours
+the app's acting-for: a Loom that does not list the app's subject as a trusted caller
+ignores the header and runs every answer as the app itself, with the app's reach and no
+person on the ledger.
+
+Under `identity.unmapped: service`, `chat-app serve` first asks Loom whether answering
+an unmapped person as the app is safe (`app.live_checks`), and refuses to start with
+`unmapped_service_refused` when it is not: with the reason `audit_reads_required` while
+Loom must record each read with its person (`ops.capabilities` answers
+`audit_reads_required` other than `off`, or not at all), with `restricted_namespace`
+while a namespace the app answers from is open neither to everyone nor to the public
+(`/v1/whoami?ceiling_access=true`), at the key that names it (`loom.namespace` before
+`loom.namespaces`), with `not_trusted_caller` when whoami reports no `ceiling_access`
+(Loom sends it only to a trusted caller, and an older Loom not at all), and with
+`unchecked` when Loom does not answer.
 
 The app's own token is renewed 960 seconds before it ends. Loom refuses an answer whose
 token ends sooner than an answer may run, so renewing later would leave the token's
 last minutes refusing every question.
+
+## Limits
+
+A limit makes a turn wait, wait again, or end with the app's own sentence; none answers
+past it.
+
+- **Answer slots.** A replica holds at most `limits.inflight_per_replica` answers at
+  once (`limits.Slots`). The answer picker takes a slot before it leases a turn and
+  frees it when the pass ends, so a replica whose slots are all held leases nothing, and
+  the turn waits in the store for any replica with a free one. The admission picker
+  takes no slot: a turn's checks and refusals reach the asker while every slot is held.
+- **Wait for a slot.** Every 5 seconds each replica takes the turns whose wait for a
+  slot (`queued_since`) passed `limits.queue_wait_s`, oldest wait first, posts `busy` on
+  each and settles it `failed` with the outcome `rate_limited` and the reason
+  `queue_wait`. It leases one turn at a time (`Store.expire_queued`), as it is next: a
+  turn leased and left unrefused would lapse to the reaper and start a fresh wait, so a
+  failed note or a drain leaves at most the turn it was posting for. A turn waiting
+  behind its requester's own earlier open turn in the thread has not begun to wait, so
+  it never expires there.
+- **No room in Loom.** A `503 OVERLOADED` goes back to `admitted` after Loom's wait
+  (`retry_after_s`, else 5 seconds, at least 1), the attempt not counted and
+  `queued_since` kept (`Store.requeue_kept`), so a busy Loom never moves a question to
+  `dead`. When the retry would end past `limits.queue_wait_s`, the turn gets `busy`
+  instead.
+- **Questions per person.** `Store.per_person` counts the person's turns created in the
+  last `limits.per_person.window_s` seconds and posted before this one, under a lock per
+  person (a transaction-scoped advisory lock on Postgres, `BEGIN IMMEDIATE` on the
+  embedded store). From `limits.per_person.questions` on, the first question in the
+  window gets `per_person_notice` and the mark `ui.marks.limited`, a later one only the
+  mark, and both settle `failed` with the outcome `rate_limited` and the reason
+  `limited_notice` or `per_person`. A limited question is never answered later, so a
+  notice or mark the platform refused is logged and the turn still settles. Every
+  admission pass counts, so a turn whose earlier pass ended before its count, after a
+  retryable failure, a lapsed lease or a lost store, is still counted; the count leaves
+  the turn's own row out, so a pass run again never counts it twice.
+- **Longest question.** 20,000 characters (`limits.MAX_MESSAGE_CHARS`).
 
 ## Posting only verified answers
 
@@ -231,19 +382,21 @@ reads Loom's own next step (`detail.next_step`), never a sentence the app maps f
 code, and the outcome and reason the turn settles with are Loom's, as bounded
 identifiers.
 
-| Loom answered                                         | The turn                                                                                                                                |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `409` `completed`, with no answer post found          | posts `lost_answer`; `failed`, outcome `duplicate`, reason `completed`                                                                  |
-| `409` `running`                                       | back to `stored` after `store.lease_ttl_s`                                                                                              |
-| no answer at all: a cut stream, an unreachable server | back to `stored` after its backoff; `dead` at `store.max_attempts`                                                                      |
-| an error with a next step                             | posts `loom_failure` with the next step and the request id; `failed` with Loom's outcome and reason (the code when Loom sent no reason) |
-| an error with no next step                            | posts `unavailable`; `failed`, outcome `error`, reason the code                                                                         |
+| Loom answered                                           | The turn                                                                                                                                |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `409` `completed`, with no answer post found            | posts `lost_answer`; `failed`, outcome `duplicate`, reason `completed`                                                                  |
+| `409` `running`                                         | back to `stored` after `store.lease_ttl_s`                                                                                              |
+| `503` `OVERLOADED`                                      | back to `admitted` after Loom's wait, the attempt not counted; `busy` once the retry would pass `limits.queue_wait_s`                   |
+| `403` `AUTH_INSUFFICIENT` with reason `subject_refused` | posts `revoked`; `failed`, outcome `refused`, reason `subject_refused`                                                                  |
+| no answer at all: a cut stream, an unreachable server   | back to `stored` after its backoff; `dead` at `store.max_attempts`                                                                      |
+| an error with a next step                               | posts `loom_failure` with the next step and the request id; `failed` with Loom's outcome and reason (the code when Loom sent no reason) |
+| an error with no next step                              | posts `unavailable`; `failed`, outcome `error`, reason the code                                                                         |
 
 `loom_failure` adds "For help: `<pointer>`." from `ui.help_pointer` when the outcome is
-`refused`, `disabled` or `misconfigured`: asking again cannot change those. A turn that
-ends `misconfigured` counts `loom.chat_app.misconfigured_turns`: the asker's note says
-the team has been told, and this counter is how the team is told. No other part of the
-error, its message, its other detail keys or a stack, reaches a post or a log line.
+`refused`, `disabled` or `misconfigured`: asking again cannot change those. A turn Loom
+refused as misconfigured counts `loom.chat_app.misconfigured_turns`: the asker's note
+says the team has been told, and this counter is how the team is told. No other part of
+the error, its message, its other detail keys or a stack, reaches a post or a log line.
 `chat_app/tests/fixtures/outcomes.json` holds one case per row of the assistant's
 outcome table (`tests/unit/test_chat_app_outcomes_fixture.py` keeps it current), and the
 chat app's suite checks the post of each.
@@ -260,7 +413,11 @@ config load) and `render(doc)`; `adapters.register` adds one from outside the pa
 The first chat platform's adapter, `slack`:
 
 - **Events** arrive over the platform's socket mode, an outbound websocket opened with
-  the app-level token (`events.SocketEvents`), so the app takes no inbound traffic. An
+  the app-level token (`events.SocketEvents`), so the app takes no inbound traffic: a
+  message in a direct conversation with the app (`message.im`), and a mention of the app
+  in any conversation (`app_mention`). A mention names no kind of conversation, so the
+  conversation's lookup, never the event, tells a direct conversation of several people
+  from a channel. An
   envelope is acknowledged once intake stored its turn, and any envelope the app does
   not answer at once. When the platform asks for a new connection it is opened at once;
   after any other end the next waits 2, 4, 8 … seconds, at most 30, jittered.
@@ -272,6 +429,16 @@ The first chat platform's adapter, `slack`:
   of each event. `scopes.scope_problems` holds them, the methods the code calls and
   `manifest.yaml`, the app's manifest, to one another: the manifest asks for exactly the
   scopes the adapter uses (`chat_app/tests/adapters/test_slack_scopes.py`).
+- **Conversations.** `conversation` reads `conversations.info`: a direct conversation,
+  one of several people, a private or a public channel, and shared when it is shared
+  with, or pending to, another organisation. A direct conversation is also shared when
+  its other party is a stranger to the workspace, or belongs to another workspace that
+  is not part of the organisation of several workspaces the app is installed in
+  (`auth.test`'s organisation id against the person's), as a channel shared within that
+  organisation is not shared.
+- **Private posts and marks.** `post_private` posts with `chat.postEphemeral`, which only
+  the asker sees, in the question's thread. `mark` adds a reaction to the question, and
+  a reaction already there is no failure.
 - **Posts** (`chat.postMessage`) carry the app's metadata as the message's metadata
   (event type `loom_answer`) and turn off link and media previews. `find_post` reads the
   thread with its metadata and keeps the app's own posts (its bot id, from `auth.test`)
@@ -321,18 +488,30 @@ An adapter shows no node whose text is empty. `{help}` is
 `inventory.help_text(ui.help_pointer)` where an entry names it: " For help: `<pointer>`."
 or nothing.
 
-| Entry          | Visibility | Posted when                                                         |
-| -------------- | ---------- | ------------------------------------------------------------------- |
-| `answer`       | `thread`   | Loom's answer, once the stream completed, with its numbered sources |
-| `loom_failure` | `thread`   | Loom refused or failed the question with a next step for the asker  |
-| `unavailable`  | `thread`   | Loom failed with no next step, or answered with no text             |
-| `lost_answer`  | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists |
-| `unmapped`     | `private`  | the platform has no verified email for the asker                    |
+| Entry                 | Visibility | Posted when                                                                         |
+| --------------------- | ---------- | ----------------------------------------------------------------------------------- |
+| `answer`              | `thread`   | Loom's answer, once the stream completed, with its numbered sources                 |
+| `loom_failure`        | `thread`   | Loom refused or failed the question with a next step for the asker                  |
+| `unavailable`         | `thread`   | Loom failed with no next step, answered with no text, or refused the app's setup    |
+| `lost_answer`         | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists                 |
+| `unmapped`            | `private`  | the platform has no verified email for the asker in the config's domains            |
+| `group_dm`            | `private`  | the question was asked in a direct conversation of several people                   |
+| `shared_conversation` | `private`  | the conversation is shared with, or pending to, another organisation                |
+| `check_failed`        | `private`  | the platform did not answer the lookup of the conversation                          |
+| `guest_refused`       | `private`  | the asker is a guest of the workspace                                               |
+| `revoked`             | `private`  | the platform deactivated the asker, or Loom refuses to act for them                 |
+| `no_grant`            | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from |
+| `per_person_notice`   | `private`  | the asker's first question past `limits.per_person` in the window                   |
+| `question_too_long`   | `private`  | the question is over 20,000 characters                                              |
+| `busy`                | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`            |
+| `not_set_up`          | `private`  | the question was asked outside a direct conversation                                |
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
 (`inventory.preview`). A post to `private` in a direct conversation is a reply in the
-question's thread, which only the asker and the app see.
+question's thread, which only the asker and the app see. In any other conversation it
+is a message only the asker sees (`Adapter.post_private`), which carries no metadata
+and is not recorded in `marks.posted`.
 
 ## Drain
 
@@ -397,11 +576,17 @@ a meter provider is installed.
 | `loom.chat_app.turns{event}`                | counter | turns by event: `stored`, `duplicate`, `posted`, `failed`, `requeued`, `lease_lost` |
 | `loom.chat_app.open_turns{state}`           | gauge   | turns in `stored`, `admitted` and `running`                                         |
 | `loom.chat_app.dead_turns`                  | gauge   | turns in `dead`, each waiting for `chat-app replay`                                 |
-| `loom.chat_app.in_flight`                   | gauge   | turns this replica runs                                                             |
+| `loom.chat_app.in_flight`                   | gauge   | the answer slots this replica holds                                                 |
+| `loom.chat_app.queued`                      | gauge   | open turns whose next pass is due: waiting for a slot or for a replica to pick them |
 | `loom.chat_app.store_lag`                   | gauge   | seconds the oldest due open turn has waited since its next attempt was due          |
 | `loom.chat_app.answers{outcome,reason}`     | counter | settled turns by outcome and reason                                                 |
 | `loom.chat_app.loom_duplicates{reason}`     | counter | questions Loom refused because another request has the turn key                     |
-| `loom.chat_app.misconfigured_turns{reason}` | counter | turns that ended `misconfigured`: what to alert on                                  |
+| `loom.chat_app.misconfigured_turns{reason}` | counter | turns Loom refused as misconfigured: what to alert on                               |
+| `loom.chat_app.refusals{reason}`            | counter | turns refused for their conversation, their person or a limit                       |
+| `loom.chat_app.requeued{reason}`            | counter | turns Loom had no room for that went back to wait                                   |
+
+A question asked outside a direct conversation counts in neither `misconfigured_turns`
+nor `refusals`: it shows only in `answers{outcome=misconfigured,reason=no_audience}`.
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
@@ -409,11 +594,15 @@ request id and `latency_ms`, the time from the question's post to the settle.
 ## Invariants
 
 - A turn row commits before its event is acknowledged.
-- Only the answering pass asks Loom or posts an answer.
+- Only the answering pass asks the assistant or posts an answer.
+- No question is asked of Loom before the conversation and the person pass every check,
+  and a check that cannot be read refuses or waits; it never admits.
 - A post is made only under the poster's lease (`fence`).
 - Every post is an inventory entry, sealed by `inventory.render`.
 - An answer is posted only from `Final`, after the stream ended.
-- Loom is asked acting for a person with a verified email, or not at all.
+- Loom is asked acting for a person with a verified email in the config's domains, as
+  the app for a listed automation or, under `identity.unmapped: service`, naming an
+  unmapped person; never both acting for and naming one.
 - A requester's turns in one thread are answered in `(posted_at, turn_id)` order.
 - A drain never counts an attempt.
 - The app imports nothing from `server/` and talks to no ClickHouse.

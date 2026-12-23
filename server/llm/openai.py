@@ -130,21 +130,7 @@ def learn_from_refusal(wire: Wire, model: str, r: httpx.Response, payload: dict[
         cap = int(payload[cap_field]) if cap_field else 0
         traits.note_hidden(model, max(cap, traits.STARVED_FLOOR))
         return True
-    t = traits.traits(model)
-    sent = wire.effort(payload)
-    if sent:
-        lower = traits.lower_effort(body, sent)
-        if lower is not None:
-            t.effort = lower
-            # A refused effort above the new floor (a pin, a client's own) would go
-            # out again unchanged: the field is dropped below instead.
-            if effort_for(model, sent) != sent:
-                return True
-    name = traits.refused_field(body, payload, wire.optional)
-    if name is None:
-        return False
-    t.refused.add(name)
-    return True
+    return traits.learn_refusal(model, body, payload, wire.optional, wire.effort(payload))
 
 
 # The Responses API refuses a smaller `max_output_tokens`.

@@ -65,8 +65,10 @@ for `memory.set`, `memory.bulk_set` and a published revision alike
 they are cut from; set chunks from the memory row the write committed; record closes and
 restamps, with the restamped field rows; session briefs; report versions; and
 working-memory blocks, including the blocks the first boot under the Postgres authority
-copies. A row with a new key takes the defaults. A build that knows the columns therefore
-keeps a label a later build wrote through its own appends, replacements and deletes.
+copies. A row with a new key takes the defaults, but a document written with `moved_from`
+takes the label of the document it replaces, which is in the same org and namespace. A
+build that knows the columns therefore keeps a label a later build wrote through its own
+appends, replacements and deletes.
 
 The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
 memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`

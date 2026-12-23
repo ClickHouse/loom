@@ -15,6 +15,8 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 State = Literal["stored", "admitted", "running", "posted", "failed", "dead"]
+# A question within its person's limit; the first one past it in the window; a later one.
+PersonVerdict = Literal["ok", "notice", "mark"]
 EventKind = Literal["mention", "direct", "follow_up", "edit", "automation"]
 Delivery = Literal["thread", "asker"]
 
@@ -77,7 +79,12 @@ TURN_COLUMNS: tuple[str, ...] = tuple(f.name for f in fields(Turn) if f.name != 
 @dataclass(frozen=True)
 class StoreCounts:
     by_state: Mapping[State, int]
-    oldest_due_s: float  # the oldest due open turn's wait since its next_attempt_at
+
+
+@dataclass(frozen=True)
+class DueTurns:
+    turns: int  # open turns whose next attempt is due: waiting for a pass
+    oldest_s: float  # the oldest one's wait since its next_attempt_at
 
 
 class StoreUnavailable(Exception):
@@ -158,6 +165,27 @@ class Store(Protocol):
         """Release the lease into `to` after `delay_s`, or into `dead` when a counted
         attempt reached `max_attempts`; None when the lease was lost."""
 
+    async def per_person(self, turn: Turn, *, questions: int, window_s: int) -> PersonVerdict:
+        """Count the requester's turns created in the last `window_s` seconds and posted
+        before this one, under a lock per requester, so two replicas never both see room
+        for one more: under `questions`, "ok"; else "notice" when no turn of theirs in
+        the window got it, recorded as the reason `limited_notice`, and "mark" otherwise,
+        recorded as `per_person`."""
+
+    async def requeue_kept(
+        self, turn_id: str, holder: str, *, retry_after_s: float, queue_wait_s: int, reason: str
+    ) -> bool:
+        """Back to `admitted` after `retry_after_s`, the attempt not counted and
+        `queued_since` kept; False when the lease was lost, or when the turn's wait for
+        a slot would pass `queue_wait_s` before the retry."""
+
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
+        """Lease to `holder` the open turn that waited longest for a slot, once that
+        wait passed `queue_wait_s`; None when no turn did. One turn per call, so a turn
+        is leased only when it is next to be refused. A turn waiting behind an earlier
+        open turn of its requester in its thread is not waiting for a slot and is never
+        taken."""
+
     async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
         """Return lapsed leases to `stored`, or `dead` at `max_attempts`."""
 
@@ -178,3 +206,6 @@ class Store(Protocol):
         """Delete turns and fallback feedback rows older than the retention."""
 
     async def counts(self) -> StoreCounts: ...
+
+    async def due(self) -> DueTurns:
+        """The open turns due for a pass, read over the open turns only."""

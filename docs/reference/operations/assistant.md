@@ -24,6 +24,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `answer_chars` | `int \| None` | `None` | About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. |
 | `turn_key` | `str \| None` | `None` | A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default. |
 | `history_budget_chars` | `int \| None` | `None` | Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. |
+| `effort` | `Literal['', 'low', 'medium', 'high']` | `''` | How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

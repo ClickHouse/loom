@@ -581,6 +581,23 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_repo_audience_rows() -> Iterator[None]:
+    """`code.repos` and every read under an audience read the org's stored repository
+    audience grants; here no repository names an audience, with no read. A test of the
+    grants replaces `repo_audience.stored_rows` with `monkeypatch`. No `monkeypatch`, as
+    `_no_page_documents`."""
+    from server.code.app import repo_audience
+
+    async def none(org: str) -> dict[str, Any]:
+        return {}
+
+    before = repo_audience.stored_rows
+    repo_audience.stored_rows = none  # type: ignore[assignment]
+    yield
+    repo_audience.stored_rows = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _upstream_budgets_in_memory(request: pytest.FixtureRequest) -> Iterator[None]:
     """Every upstream call a client makes draws from its budget (`upstream_draw.draw`):
     here the budgets live in an in-memory store whose clock starts at the wall clock, and

@@ -141,6 +141,8 @@ _CONSENTS_SINCE: Final = 335
 _CONSENT_KINDS_SINCE: Final = 351
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
+# schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
+_REPO_AUDIENCE_SINCE: Final = 354
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -359,6 +361,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         values={0: "restrictive", 1: "widening", 2: None},
         default=2,
         since=_INHERITANCE_SINCE,
+    ),
+    # The audiences a repository is served to: an added grant widens, a removed one
+    # restricts.
+    ("loom.code_repo_audience", "audience_grants"): FieldRule(
+        "set_diff", "namespace", "code.repo.set_access", since=_REPO_AUDIENCE_SINCE
     ),
     ("loom.code_repo_groups", "members"): FieldRule("set_diff", "org", "code.repo_group.set"),
     ("loom.code_repo_groups", "is_deleted"): FieldRule(
@@ -793,6 +800,16 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary("loom.code_repos", _SECRET, "github_token_enc"),
     **_ordinary("loom.code_repos", _BOOK, "created_by", "created_at", "updated_at", "version"),
+    **_ordinary("loom.code_repo_audience", _KEY, "org", "namespace"),
+    **_ordinary(
+        "loom.code_repo_audience",
+        "who and when, and the configuration ordering; the journal record carries the change",
+        "source",
+        "config_generation",
+        "config_digest",
+        "set_at",
+        "version",
+    ),
     **_ordinary("loom.code_repo_groups", _KEY, "org", "repo_group"),
     **_ordinary("loom.code_repo_groups", _LABEL, "description"),
     **_ordinary("loom.code_repo_groups", _BOOK, "created_at", "updated_at", "version"),
@@ -883,9 +900,7 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(t for t, _ in GOVERNED_FIEL
 # Governance tables a later change creates, and what it holds. Once such a table is in
 # `schemas/schema.sql`, the change that creates it classifies every column and writes it
 # through `governed_write` (tests/unit/test_governance_fields.py).
-EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
-    "loom.code_repo_audience": "a repository's audience grants",
-}
+EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {}
 
 TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.namespace_grants": TableKey(
@@ -944,6 +959,7 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
             "inherits_trunk_access": 2,
         },
     ),
+    "loom.code_repo_audience": TableKey((("org", "String"), ("namespace", "String"))),
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
     "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),

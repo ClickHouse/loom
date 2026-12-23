@@ -146,13 +146,20 @@ class ValidationError(LoomServerError):
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
     `code.repo.set_access` answers it with `reason` `nothing_to_change` for a call that
-    sets no classification, join policy or `inherits_trunk_access`, `inherit_alone` for
-    `inherits_trunk_access` sent beside an access change, `nothing_to_preview` for a
-    `dry_run` that does not turn a restricted branch's `inherits_trunk_access` on,
-    `inherit_not_allowed` with `why` `trunk` (the namespace is a trunk, or its repository
-    has none), `classification` (the branch is classified otherwise than its trunk) or
-    `join_policy` (its join policy is stricter than the trunk's), and `preview_too_large`
-    for a trunk or branch with more live grants than a preview counts; nothing was written.
+    sets no classification, join policy, `inherits_trunk_access` or `audience_grants`,
+    `inherit_alone` for `inherits_trunk_access` sent beside an access change or
+    `audience_grants`, `audience_alone` for `audience_grants` sent beside an access change,
+    `nothing_to_preview` for a `dry_run` that neither turns a restricted branch's
+    `inherits_trunk_access` on nor sets `audience_grants`, `inherit_not_allowed` with `why`
+    `trunk` (the namespace is a trunk, or its repository has none), `classification` (the
+    branch is classified otherwise than its trunk) or `join_policy` (its join policy is
+    stricter than the trunk's), `preview_too_large` for a trunk or branch with more live
+    grants than a preview counts, `audience_grants_spelling` for an entry that is not
+    `group:<id>` or `public`, `audience_grants_everyone` for `everyone`, which is no
+    audience grant, `audience_grants_inherited` for a branch that reads its trunk's
+    audience grants, and `public_grant_restricted` for `public` on a restricted
+    repository; nothing was written. A list of more than 16 audience grants, or an entry
+    empty or past 140 characters, fails the input model and carries no reason.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -922,7 +929,11 @@ class PreconditionFailedError(LoomServerError):
     the change does now: show the new dry run and confirm its hash.
     `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
     without a `preview_sha256`, answers its dry run instead, and with one that no longer
-    matches the trunk's grants answers it with `reason: "preview_changed"`.
+    matches the trunk's grants answers it with `reason: "preview_changed"`; so does one
+    that adds `public` to a repository's `audience_grants`, whose hash also covers the
+    grants the repository held. It answers `reason: "audience_grants_entry_owned"`, with
+    `entry`, for a repository whose deployment configuration entry sets its audience
+    grants: change them there.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1962,9 +1973,9 @@ class BackendUnavailableError(LoomServerError):
     them yet): nothing was served, so resend the read.
 
     A content read under an audience that narrows it answers it with `reason:
-    "audience_directory_unread"` and `retryable: true` when the namespace directory, which
-    decides the repositories the audience reads, could not be read: nothing was served,
-    so resend the read.
+    "audience_directory_unread"` and `retryable: true` when the namespace directory or the
+    repositories' audience grants, which decide the repositories the audience reads, could
+    not be read: nothing was served, so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
@@ -2246,10 +2257,12 @@ class AssistantUnavailableError(LoomServerError):
     """The native assistant cannot answer: it is disabled, lacks a provider, model, price or
     credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
-    LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
-    the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table, loom.revoked_tokens
-    or loom.signing_keys, from ClickHouse or, under the Postgres authority, from Postgres.
+    LOOM_INFERENCE_GATEWAY_HOSTS does not list. It also refuses a default
+    `assistant_reasoning_effort` on a provider that takes none (`effort_unsupported`). With
+    auth off the assistant also refuses while the revocation list or signing keyring its
+    answer tokens are checked against is not fresh, retryable since each clears once the
+    process next reads its own table, loom.revoked_tokens or loom.signing_keys, from
+    ClickHouse or, under the Postgres authority, from Postgres.
     `detail.reason` names the refusal; `/v1/health` reports a configured assistant that
     cannot answer."""
 

@@ -1316,6 +1316,22 @@ ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, head, path, source, model, qualified_name, row_id, version)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.code_repo_audience
+CREATE TABLE IF NOT EXISTS loom.code_repo_audience
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `audience_grants` Array(String) DEFAULT [],
+    `source` LowCardinality(String) DEFAULT 'op',
+    `config_generation` UInt64 DEFAULT 0,
+    `config_digest` String DEFAULT '',
+    `set_at` DateTime64(3) DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.code_repo_groups
 CREATE TABLE IF NOT EXISTS loom.code_repo_groups
 (

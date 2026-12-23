@@ -11,7 +11,14 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from loom_chat_app import intake, inventory
-from loom_chat_app.adapters.base import POST_TYPE, MessageRef, Posted, Target
+from loom_chat_app.adapters.base import (
+    POST_TYPE,
+    ConversationInfo,
+    ConversationRef,
+    MessageRef,
+    Posted,
+    Target,
+)
 from loom_chat_app.adapters.slack import SlackAdapter, blocks, calls, events
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
 from loom_chat_app.renderer import ir
@@ -41,8 +48,10 @@ class Api:
             if r.url.path.endswith("/" + method):
                 if r.method == "GET":
                     out.append({k: v[0] for k, v in parse_qs(r.url.query.decode()).items()})
-                else:
+                elif r.headers["Content-Type"].startswith("application/json"):
                     out.append(json.loads(r.content))
+                else:
+                    out.append({k: v[0] for k, v in parse_qs(r.content.decode()).items()})
         return out
 
 
@@ -186,7 +195,7 @@ async def test_a_person_is_read_once_and_kept_for_ten_minutes(
     assert [s["user"] for s in api.sent("users.info")] == ["U1", "U1"]
 
 
-async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
+async def test_each_person_is_kept_ten_minutes_from_their_own_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [1000.0]
@@ -197,8 +206,10 @@ async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
     now[0] += 300
     await platform.person("U2")
     now[0] += 300
-    await platform.person("U3")
-    assert list(platform._people) == ["U2", "U3"]
+    # U1 was read 600 s ago and is read again; U2, read 300 s ago, is not.
+    await platform.person("U1")
+    await platform.person("U2")
+    assert [s["user"] for s in api.sent("users.info")] == ["U1", "U2", "U1"]
 
 
 async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:
@@ -331,10 +342,130 @@ def test_an_edit_maps_as_an_edit_and_other_events_map_to_nothing() -> None:
     }
     event = events.to_event(edited, "env-3")
     assert event is not None and (event.kind, event.subtype) == ("edit", "message_changed")
-    mention = {**DM, "event": {**DM["event"], "type": "app_mention"}}
     channel = {**DM, "event": {**DM["event"], "channel_type": "channel"}}
-    assert events.to_event(mention, "env-4") is None
+    reaction = {**DM, "event": {"type": "reaction_added", "user": "U1"}}
     assert events.to_event(channel, "env-5") is None
+    assert events.to_event(reaction, "env-6") is None
+
+
+def test_a_mention_maps_to_a_mention_in_its_thread_or_its_own() -> None:
+    sent = {"type": "app_mention", "channel": "C1", "user": "U1", "ts": "1714813200.000100"}
+    top = events.to_event({"team_id": "T1", "event": sent}, "env-1")
+    assert top is not None
+    assert (top.kind, top.conversation, top.key, top.thread_key, top.requester) == (
+        "mention",
+        "C1",
+        "1714813200.000100",
+        "1714813200.000100",
+        "U1",
+    )
+    assert not top.from_bot and top.bot_id == ""
+    reply = {**sent, "thread_ts": "1714813100.000100"}
+    assert events.to_event({"event": reply}, "env-2").thread_key == "1714813100.000100"  # type: ignore[union-attr]
+    by_bot = {k: v for k, v in sent.items() if k != "user"} | {"bot_id": "B9"}
+    event = events.to_event({"team_id": "T1", "event": by_bot}, "env-3")
+    assert event is not None
+    assert (event.requester, event.from_bot, event.bot_id) == ("B9", True, "B9")
+    assert events.to_event({"event": {**sent, "ts": "not-a-time"}}, "env-4") is None
+    with_file = events.to_event({"event": {**sent, "subtype": "file_share"}}, "env-5")
+    assert with_file is not None and with_file.subtype == "file"
+
+
+def test_a_bot_s_direct_message_carries_its_bot_id() -> None:
+    sent = {**DM["event"], "bot_id": "B9"}
+    del sent["user"]
+    event = events.to_event({**DM, "event": sent}, "env-1")
+    assert event is not None and (event.from_bot, event.bot_id, event.requester) == (
+        True,
+        "B9",
+        "B9",
+    )
+
+
+@pytest.mark.parametrize(
+    ("channel", "kind", "external"),
+    [
+        ({"is_mpim": True, "is_private": True}, "group_direct", False),
+        ({"is_private": True}, "private", False),
+        ({}, "public", False),
+        ({"is_ext_shared": True}, "public", True),
+        ({"is_pending_ext_shared": True}, "public", True),
+        ({"is_shared": True}, "public", True),
+        ({"is_shared": True, "is_org_shared": True}, "public", False),
+    ],
+)
+async def test_a_conversation_s_kind_and_sharing_come_from_its_info(
+    channel: dict[str, Any], kind: str, external: bool
+) -> None:
+    api = Api(**{"conversations.info": [ok(channel={"id": "C1", **channel})]})
+    info = await adapter(api).conversation(ConversationRef("T1", "C1"))
+    assert info == ConversationInfo(kind, external)  # type: ignore[arg-type]
+    assert api.sent("conversations.info") == [{"channel": "C1"}]
+
+
+ORG_MEMBER = {"team_id": "T2", "enterprise_user": {"enterprise_id": "E1"}}
+
+
+@pytest.mark.parametrize(
+    ("user", "installed_in", "external"),
+    [
+        ({"team_id": "T1"}, "", False),
+        ({"team_id": "T2"}, "", True),
+        ({"team_id": "T1", "is_stranger": True}, "", True),
+        # Another workspace of the organisation the app is installed in, as a channel
+        # shared within it.
+        (ORG_MEMBER, "E1", False),
+        (ORG_MEMBER, "E2", True),
+        (ORG_MEMBER, "", True),
+        ({"team_id": "T2"}, "E1", True),
+        # A record that names no workspace is taken for one from elsewhere.
+        ({}, "E1", True),
+    ],
+)
+async def test_a_direct_conversation_is_shared_when_its_other_party_is_from_elsewhere(
+    user: dict[str, Any], installed_in: str, external: bool
+) -> None:
+    api = Api(
+        **{
+            "conversations.info": [ok(channel={"id": "D1", "is_im": True, "user": "U1"})],
+            "users.info": [ok(user={"id": "U1", **user})],
+            "auth.test": [ok(bot_id=OWN_BOT, enterprise_id=installed_in)],
+        }
+    )
+    info = await adapter(api).conversation(ConversationRef("T1", "D1"))
+    assert info == ConversationInfo("direct", external)
+    assert api.sent("users.info") == [{"user": "U1"}]
+    # The install is read only for a person of another named workspace.
+    read = [r for r in api.requests if r.url.path.endswith("/auth.test")]
+    assert len(read) == (user.get("team_id", "T1") != "T1")
+
+
+async def test_a_private_post_goes_to_the_asker_alone_in_the_thread() -> None:
+    api = Api(**{"chat.postEphemeral": [ok(message_ts="171.3")]})
+    payload = inventory.render(adapter(Api()), "not_set_up", {})
+    await adapter(api).post_private(Target("C1", "171.1"), "U1", payload)
+    [body] = api.sent("chat.postEphemeral")
+    assert (body["channel"], body["user"], body["thread_ts"]) == ("C1", "U1", "171.1")
+    assert "metadata" not in body
+    with pytest.raises(TypeError):
+        unsealed = blocks.render(inventory.document("busy", {}))
+        await adapter(api).post_private(Target("C1", ""), "U1", unsealed)  # type: ignore[arg-type]
+
+
+async def test_a_mark_is_a_reaction_and_a_repeated_one_is_no_failure() -> None:
+    again = httpx.Response(200, json={"ok": False, "error": "already_reacted"})
+    gone = httpx.Response(200, json={"ok": False, "error": "message_not_found"})
+    api = Api(**{"reactions.add": [ok(), again, gone]})
+    platform = adapter(api)
+    await platform.mark(MessageRef("C1", "171.1"), "hourglass")
+    await platform.mark(MessageRef("C1", "171.1"), "hourglass")
+    with pytest.raises(PlatformError, match="message_not_found"):
+        await platform.mark(MessageRef("C1", "171.1"), "hourglass")
+    assert api.sent("reactions.add")[0] == {
+        "channel": "C1",
+        "timestamp": "171.1",
+        "name": "hourglass",
+    }
 
 
 @pytest.mark.parametrize(
@@ -381,12 +512,12 @@ class Socket:
 async def test_the_connection_yields_direct_messages_and_acks_the_rest_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mention = {**DM, "event": {**DM["event"], "type": "app_mention"}}
+    channel = {**DM, "event": {**DM["event"], "channel_type": "channel"}}
     socket = Socket(
         [
             {"type": "hello"},
             {"type": "events_api", "envelope_id": "env-1", "payload": DM},
-            {"type": "events_api", "envelope_id": "env-2", "payload": mention},
+            {"type": "events_api", "envelope_id": "env-2", "payload": channel},
             {"type": "slash_commands", "envelope_id": "env-3", "payload": {}},
             {"type": "disconnect", "reason": "refresh_requested"},
             {"type": "events_api", "envelope_id": "env-4", "payload": DM},

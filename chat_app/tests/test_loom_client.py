@@ -16,10 +16,19 @@ from conftest import eventually
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
-from loom.errors import AuthInvalid, LoomError
+from loom.errors import AuthInvalid, LoomError, Overloaded, from_response
 from loom.transport import check_header_value, unreachable_error
 from loom_chat_app.config import LoomConfig
-from loom_chat_app.loom_client import Asker, AskRequest, Final, LoomClient, LoomFailure
+from loom_chat_app.loom_client import (
+    OVERLOADED_WAIT_S,
+    Asker,
+    AskRequest,
+    Final,
+    LoomClient,
+    LoomFailure,
+    Requeue,
+    classify,
+)
 
 QUESTION = "When are deploys frozen?"
 
@@ -201,4 +210,19 @@ def test_a_status_0_failure_is_retried_only_when_no_answer_came_or_it_broke_off(
     error: LoomError, retryable: bool
 ) -> None:
     assert error.status == 0
-    assert LoomFailure.of(error, request("turn-1")).retryable is retryable
+    assert LoomFailure.of(error, "chat-0").retryable is retryable
+
+
+@pytest.mark.parametrize(
+    ("named", "wait"),
+    [({}, OVERLOADED_WAIT_S), ({"retry_after_s": 7}, 7.0), ({"retry_after_s": 0}, 1.0)],
+    ids=["none", "7s", "0s"],
+)
+def test_no_room_waits_loom_s_named_wait_at_least_a_second_else_five_seconds(
+    named: dict[str, Any], wait: float
+) -> None:
+    # With no wait named the SDK still sets its one-second default on the error.
+    busy = from_response({"detail": {"code": "OVERLOADED", "message": "busy", **named}}, 503)
+    assert isinstance(busy, Overloaded)
+    act = classify(LoomFailure.of(busy, "chat-0"), help_pointer="", lease_ttl_s=30, backoff_s=5)
+    assert act == Requeue(wait, "overloaded")
