@@ -16,10 +16,23 @@ from typing import Any
 import pytest
 
 from server.core import instances
+from server.settings import settings
 from tests.integration import _in_process
 from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
-from tests.integration.test_private_reads import KEY, NOTE, RULE, _events, _noted, _rule, _untimed
+from tests.integration.test_private_reads import (
+    KEY,
+    NOTE,
+    RULE,
+    _events,
+    _noted,
+    _rule,
+    _served,
+    _untimed,
+)
+from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
+
+pytestmark = pytest.mark.usefixtures("unhurried")
 
 SECTION = "private_notes"
 HEAD = f"Private notes (only for {ANN}; do not repeat them in team notes)"
@@ -95,6 +108,45 @@ async def test_the_section_has_its_own_verdict(team: _Team) -> None:
     await _noted(team, memory_key="note/lunch", value="Lunch with Dana moved to Tuesday")
     pack = await _pack(team, query=RULE)
     assert "memories" in pack["sections"] and SECTION not in json.dumps(pack)
+
+
+async def test_a_pack_that_prints_a_note_served_from_the_home(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _rule(team)
+    await _noted(team)
+    served = _served(monkeypatch)
+    for who, home in (("ann", True), ("bob", False)):
+        await _packs(team, who)
+        assert [HOME in namespaces for namespaces in served] == [home] * len(PACKS), who
+        served.clear()
+
+
+async def test_a_search_of_every_namespace_prints_a_note_in_its_section_alone(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By a default scope of `all_mine` the pack's search ranks Ann's notes among its
+    results, one about another team too."""
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", "all_mine")
+    await _rule(team)
+    await _in_process.drain()
+    alone = await _pack(team, query=RULE)
+    logged, _ = await _events(team, TEAM, ["context.pack"])
+    # Its own fact: a restatement of the rule would be dropped from the ranking.
+    await _noted(team, value="The payment retry limit is six attempts here")
+    await _noted(
+        team,
+        namespace="payroll",
+        memory_key="note/payroll",
+        value="Payroll retries its payment jobs nine times",
+    )
+    pack = await _pack(team, query=RULE)
+    assert [_key(line) for line in _lines(pack)] == [KEY]
+    assert pack["section_meta"][SECTION]["abstain"] is False
+    del pack["sections"][SECTION]
+    assert pack["sections"] == alone["sections"]
+    after, _ = await _events(team, TEAM, ["context.pack"])
+    assert after[len(logged) :] == logged
 
 
 async def test_undecided_and_other_repository_notes_are_left_out(team: _Team) -> None:

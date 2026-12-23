@@ -21,7 +21,10 @@ from server.memory.store import usage, usage_credit
 from tests.integration import _in_process
 from tests.integration.test_private_notes import HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
-from tests.integration.test_private_reads import RULE, _noted, _rule
+from tests.integration.test_private_reads import RULE, _noted, _rule, _served
+from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
+
+pytestmark = pytest.mark.usefixtures("unhurried")
 
 RULE_KEY, NOTE_KEY = "retry-limit", "my-note-on-retries"
 # The team's memory, Ann's note, and a key nobody holds.
@@ -101,7 +104,9 @@ async def test_run_row_names_team_keys_only(team: _Team, monkeypatch: pytest.Mon
     assert {"memory", "read_receipts", "memory_usage_events"} <= await _naming(team, note, HOME)
 
 
-async def test_only_the_owner_sees_the_signal_by_key(team: _Team) -> None:
+async def test_only_the_owner_sees_the_signal_by_key(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _rule(team)
     await _noted(team, memory_key=NOTE_KEY)
     for run_id in (RUN, "run-of-bob"):
@@ -112,12 +117,15 @@ async def test_only_the_owner_sees_the_signal_by_key(team: _Team) -> None:
     )
     assert (said["misled_applied"], said["harm_applied"]) == (0, 0) and "private_used" not in said
 
+    served = _served(monkeypatch)
     for run in await _runs(team, "bob"):
         assert "private_signals" not in run and run["misled"] == []
     for run in await _runs(team, "ann"):
         (signal,) = run["private_signals"]
         assert (signal["memory_key"], signal["signal"]) == (NOTE_KEY, "misled") and signal["at"]
         assert run["misled"] == []
+    # Two answers each: a run that read Ann's has read her home.
+    assert [HOME in namespaces for namespaces in served] == [False, False, True, True]
     listed = await team.ok("ann", "run.list", fields=["status"])
     assert all(run.keys() == {"run_id", "status"} for run in listed["runs"])
     assert "private_signals" not in (await team.ok("ann", "run.get", run_id="run-of-bob"))["run"]
@@ -133,9 +141,11 @@ async def test_a_report_sent_again_counts_a_note_once(
     read = usage_credit.reported_kinds
 
     async def slowly(*args: Any, **more: Any) -> dict[str, set[str]]:
-        await asyncio.sleep(private_notes.READ_S)
+        await asyncio.sleep(1.0)
         return await read(*args, **more)
 
+    assert private_notes.beside.__kwdefaults__
+    monkeypatch.setitem(private_notes.beside.__kwdefaults__, "seconds", 1.0)
     monkeypatch.setattr(usage_credit, "reported_kinds", slowly)
     assert (await _complete(team))["private_used"] == 1
     assert "private_used" not in await _complete(team)

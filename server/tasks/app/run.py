@@ -24,6 +24,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Final, Literal, get_args
 
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
@@ -1142,7 +1143,8 @@ async def _credit_private(
     them itself: a report sent again before they land counts the notes twice."""
     credit = await private_notes.beside(
         "run.complete",
-        _credit_used(
+        partial(
+            _credit_used,
             ch,
             input,
             RunLedgerRow(agent=existing.get("agent") or ""),
@@ -2000,9 +2002,7 @@ async def _retract_private(
             limit=RETRACT_MAX_LABELS,
         )
 
-    done = await private_notes.beside(
-        "run.retract_credit", retract(), None, seconds=_PRIVATE_WRITE_S
-    )
+    done = await private_notes.beside("run.retract_credit", retract, None, seconds=_PRIVATE_WRITE_S)
     if done is not None and done.memories:
         out._team_part = out.model_copy()
         out.private_retracted = done.memories
@@ -2113,7 +2113,8 @@ async def _private_signals(
     op: str, org: str, namespace: str, run_ids: list[str]
 ) -> dict[str, list[PrivateSignal]]:
     """What the caller reported of their own private notes on each of `run_ids`."""
-    found = await private_notes.beside(op, private_notes.run_signals(org, namespace, run_ids), {})
+    read = partial(private_notes.run_signals, org, namespace, run_ids)
+    found = await private_notes.beside(op, read, None) or {}
     return {run_id: [PrivateSignal(**s) for s in signals] for run_id, signals in found.items()}
 
 

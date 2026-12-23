@@ -18,6 +18,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -1362,7 +1363,7 @@ async def _pack_private_notes(st: _PackState) -> None:
     input = st.input
     if input.query or input.mode != "startup" or not _wants_private_notes(st):
         return
-    read = await private_notes.beside("context.pack", _listed_private_notes(input), None)
+    read = await private_notes.beside("context.pack", partial(_listed_private_notes, input), None)
     if read is None:
         return
     home, rows, listed = read
@@ -2134,7 +2135,8 @@ async def _pack_memories(st: _PackState) -> None:
     _put_private_hits(st, out)
     if not memories:
         return
-    found = list(out.results or [])
+    # A deployment whose default scope is `all_mine` ranks private notes among the results.
+    found = private_notes.team_rows(out.results, input.namespace)
     taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
         # A refuted or set-aside memory answers queries, never the primer: the memories and

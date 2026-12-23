@@ -17,6 +17,7 @@ import logging
 from collections.abc import Callable, Coroutine, Iterable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final
 
 from pydantic import TypeAdapter
@@ -315,14 +316,14 @@ async def split_keys(op: str, org: str, team: str, keys: Sequence[str]) -> Split
     out. A caller who has no private notes to be shown sends the team's alone, and nothing is
     read."""
     asked = list(dict.fromkeys(key for k in keys if (key := k.strip())))
-    home = await beside(op, _home(org, team), None) if asked else ""
+    home = await beside(op, partial(_home, org, team), None) if asked else ""
     if home == "":
         return SplitKeys(asked, [], [])
     of_team = await store.keys_held(org, team, asked)
     rest = [k for k in asked if k not in of_team]
     own: set[str] = set()
     if home and rest:
-        own = await beside(op, store.keys_held(org, home, rest), own)
+        own = await beside(op, partial(store.keys_held, org, home, rest), own)
     return SplitKeys(
         [k for k in asked if k in of_team],
         [k for k in rest if k in own],
@@ -354,6 +355,8 @@ async def run_signals(
         if key := keys.get(str(r["mid"])):
             signal = {"memory_key": key, "signal": str(r["event_type"]), "at": iso_utc_ms(r["at"])}
             signals.setdefault(str(r["run_id"]), []).append(signal)
+    if signals:
+        request_work.note_served(to.home)  # the answer names their notes
     return signals
 
 

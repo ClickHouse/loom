@@ -9,6 +9,7 @@ LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
@@ -270,7 +271,8 @@ async def test_receipts_are_filed_in_the_home(team: _Team, monkeypatch: pytest.M
     await _noted(team)
     await _reads(team, "ann")
     await _in_process.drain()
-    await read_batch._send_queued()
+    # In a task of its own: it tags the statements of its context as the server's.
+    await asyncio.create_task(read_batch._send_queued())
     rows = await get_client().query_all(
         "SELECT operation, groupUniqArray(namespace) AS filed FROM loom.read_receipts "
         "WHERE org = {org:String} AND item_key = {key:String} GROUP BY operation",
@@ -279,12 +281,10 @@ async def test_receipts_are_filed_in_the_home(team: _Team, monkeypatch: pytest.M
     assert {r["operation"]: r["filed"] for r in rows} == {op: [HOME] for op, _ in READS.values()}
 
 
-async def test_a_reply_that_serves_a_note_served_from_the_home(
-    team: _Team, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """What the run's record of its reads takes (`run_reads.record_reply`): what the run
-    writes next is labelled from it."""
-    collect, served = request_work.collect_served, []
+def _served(monkeypatch: pytest.MonkeyPatch) -> list[set[str]]:
+    """The namespaces each reply from here on serves from, a set for each call: what the
+    run's record of its reads takes (`run_reads.record_reply`)."""
+    collect, served = request_work.collect_served, list[set[str]]()
 
     @contextmanager
     def collected() -> Iterator[request_work.Served]:
@@ -292,9 +292,17 @@ async def test_a_reply_that_serves_a_note_served_from_the_home(
             yield noted
         served.append(noted.namespaces)
 
+    monkeypatch.setattr(request_work, "collect_served", collected)
+    return served
+
+
+async def test_a_reply_that_serves_a_note_served_from_the_home(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the run writes next is labelled from it."""
     await _rule(team)
     await _noted(team)
-    monkeypatch.setattr(request_work, "collect_served", collected)
+    served = _served(monkeypatch)
     await _reads(team, "ann")
     by_read = dict(zip(READS, served, strict=True))
     assert HOME not in by_read.pop("count")  # it serves no entry

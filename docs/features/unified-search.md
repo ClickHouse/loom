@@ -1119,6 +1119,8 @@ working memory, profile, pins or a guide change.
   than its share of the section is cut, and one that has no room is left out, with
   `section_meta.private_notes.evidence_truncated` true, both as in `taken_up_memories`. An undecided note, one of
   another repository and one off the request's line of work are left out, as they are from `memories`.
+  Where the deployment's default scope is `all_mine`, the pack's search also ranks the caller's notes among its
+  results: this section alone prints them, and no section prints one about another team.
   The request brings the section by wanting `memories` or by naming it in `only_sections`. It follows `memories` and
   is served on top of `token_budget`, head line included, so the stable prefix and the other sections are the same
   bytes with and without it. A read that fails or takes more than 300 ms prints none, and `degraded` says

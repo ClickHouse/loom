@@ -1949,18 +1949,19 @@ and the organisation's admins. The team's namespace never holds it
   call. The latency budget of a `memory.list`, and of a `memory.get` whose key the team holds
   no row of, is the same for every person whose notes it asks for, whether they have one or
   not.
-- **What a run records.** A run is the team's: its row, metadata, reflection and usage events
-  name the team's memories alone. `run.complete` and `run.begin` ask whose each key they are
-  sent is (`private_notes.split_keys`). A key that both the team and the person's home hold is
-  the team's, a deleted memory's key included. A note the person reported as used, misleading
-  or likely used is labelled in their home under the run's id, and a key neither holds is
-  dropped, as is every key the team does not hold while the home cannot be read. The person
-  alone reads what they reported, as `private_used` on `run.complete` and as `private_signals`
-  on `run.get` and `run.list`: these read the caller's own home, which holds no other person's
-  report. `run.retract_credit` on the run takes those labels back too and counts their notes in
-  `private_retracted`, for the person alone. The audit row of a `run.begin` or a `run.complete`
-  is made from the split input. For a caller whose private notes are not read, nothing is split
-  and nothing is read.
+- **What a run records.** A run is the team's: its row, metadata, reflection and usage
+  events name the team's memories alone. `run.complete` and `run.begin` ask whose each key
+  they are sent is (`private_notes.split_keys`). A key that both the team and the person's
+  home hold is the team's, a deleted memory's key included. A note the person reported as
+  used, misleading or likely used is labelled in their home under the run's id, and a key
+  neither holds is dropped, as is every key the team does not hold while the home cannot be
+  read. The person alone reads what they reported, as `private_used` on `run.complete` and
+  as `private_signals` on `run.get` and `run.list`: these read the caller's own home, which
+  holds no other person's report, and the caller's run has then read that namespace.
+  `run.retract_credit` on the run takes those labels back too and counts their notes in
+  `private_retracted`, for the person alone. The audit row of a `run.begin` or a
+  `run.complete` is made from the split input. For a caller whose private notes are not
+  read, nothing is split and nothing is read.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
   for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
   the team's and `degraded` says `private_notes_unread`. That a person has no note about a team
