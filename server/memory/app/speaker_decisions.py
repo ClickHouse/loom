@@ -1,11 +1,12 @@
 """The decisions mined from meetings and chats that quote or name one person: what a
 speaker preview lists (docs/architecture/speaker-erasure.md).
 
-A decision quotes the person when one of its quotes is a turn of theirs at the revision
-the preview read, a quote names one of their labels as its speaker, or any of its texts
-holds a run of the person's words (`speaker_match.quotes_person`). It names the person
-when, not quoting, a text names them (`speaker_match.names_person`). Decisions copied into
-other namespaces are found too: the caller decides which it may list.
+A decision quotes the person when one of its quotes is a turn of theirs in the map of the
+revision its edge cites (the head's, or a version below the head a speaker erasure reads),
+a quote names one of their labels as its speaker, or any of its texts holds a run of the
+person's words (`speaker_match.quotes_person`). It names the person when, not quoting, a
+text names them (`speaker_match.names_person`). Decisions copied into other namespaces are
+found too: the caller decides which it may list.
 """
 
 from __future__ import annotations
@@ -60,14 +61,15 @@ def _texts(record: dict[str, object], edges: Sequence[LineageEdge]) -> list[str]
 def _quotes_turn(
     edges: Sequence[LineageEdge],
     person_labels: Mapping[str, frozenset[str]],
-    person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
+    person_turn_ids: Mapping[tuple[str, int], frozenset[int]],
 ) -> bool:
-    """A quote that is the person's turn at the revision read, or names their label."""
+    """A quote that is the person's turn in the map of the revision its edge cites, or
+    names their label."""
     for e in edges:
-        revision, turns = person_turn_ids.get(e.source_uri, (-1, frozenset()))
+        turns = person_turn_ids.get((e.source_uri, e.doc_revision), frozenset())
         labels = person_labels.get(e.source_uri, frozenset())
         for q in e.quotes:
-            if q.turn_id is not None and e.doc_revision == revision and q.turn_id in turns:
+            if q.turn_id is not None and q.turn_id in turns:
                 return True
             if q.speaker and normalize_name(q.speaker) in labels:
                 return True
@@ -85,13 +87,14 @@ async def find_decisions(
     runs: Mapping[str, set[tuple[str, ...]]],
     *,
     person_labels: Mapping[str, frozenset[str]],
-    person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
+    person_turn_ids: Mapping[tuple[str, int], frozenset[int]],
     needles: Needles,
     include_naming: bool,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
     runs of words in it) that quote the person, and with `include_naming` those that name
-    them without quoting. One edge read, one row read, then per namespace of the
+    them without quoting. `person_turn_ids`: (address, revision) -> the person's turns in
+    the map of that revision. One edge read, one row read, then per namespace of the
     decisions one record read and one author read."""
     by_key: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
     for e in await store.edges_of_documents(org, doc_namespace, sorted(runs)):
@@ -137,7 +140,7 @@ def _judged(
     author: str | None,
     runs: Mapping[str, set[tuple[str, ...]]],
     person_labels: Mapping[str, frozenset[str]],
-    person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
+    person_turn_ids: Mapping[tuple[str, int], frozenset[int]],
     needles: Needles,
     include_naming: bool,
 ) -> list[FoundDecision]:
@@ -178,6 +181,19 @@ async def citing_counts(
     return dict(counts)
 
 
+async def cited_revisions(org: str, doc_namespace: str, uris: Sequence[str]) -> dict[str, set[int]]:
+    """address -> the revisions of it the served edges citing `uris` of `doc_namespace`
+    name, a revision not known (0) left out: the maps a speaker erasure judges the
+    decisions mined from a version below a head by. One edge read."""
+    if not uris:
+        return {}
+    out: dict[str, set[int]] = defaultdict(set)
+    for e in await store.edges_of_documents(org, doc_namespace, sorted(set(uris))):
+        if e.state in _SERVED_EDGES and e.doc_revision > 0:
+            out[e.source_uri].add(e.doc_revision)
+    return dict(out)
+
+
 async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, str]:
     """key -> the address of the meeting or thread each decision cites in its own
     namespace, read from its edges in any state (a removed document's edge still names
@@ -198,7 +214,14 @@ def _value_text(row: MemoryRow) -> str:
     return value if isinstance(value, str) else ""
 
 
-__all__ = ["OUTCOME_CHARS", "FoundDecision", "cited_documents", "citing_counts", "find_decisions"]
+__all__ = [
+    "OUTCOME_CHARS",
+    "FoundDecision",
+    "cited_documents",
+    "cited_revisions",
+    "citing_counts",
+    "find_decisions",
+]
 
 
 # ---- What a speaker erasure does to the decisions it found ----

@@ -273,6 +273,18 @@ async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     return await _loaded(org, ns, rows)
 
 
+async def turn_maps(
+    org: str, ns: str, pairs: Sequence[tuple[str, int]]
+) -> dict[tuple[str, int], TurnMap]:
+    """The stored map of each (address, revision) of `pairs` that has one, turns included:
+    a version below a head, whose map a speaker erasure judges the decisions mined from it
+    by. One statement a form field of pairs."""
+    # person-only: an admin's speaker erasure reads the person's turns in the map
+    if not pairs:
+        return {}
+    return await discussion_reads.turn_maps(org, ns, list(pairs))
+
+
 async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
     """`load_current` for heads that are tombstones (still restorable)."""
     # person-only: an admin's speaker preview and erasure read the person's turns in the text

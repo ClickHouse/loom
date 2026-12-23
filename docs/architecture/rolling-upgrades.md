@@ -17059,6 +17059,25 @@ in ClickHouse as before.
      `tests/integration/test_revocations_oauth_state_pg.py` check N's side, and the
      mixed-version gate does not check this rule.
 
+734. **A person erasure judges a decision at the revision it was mined from** (no
+     migration, no stored form; the saga's items keep their shape): N's
+     `speaker.decisions` also reads the stored map of each revision below a found
+     document's head, or of every revision of one with no head, that a served decision
+     edge cites, and records a decision whose quote is the person's turn there, whether or
+     not the head still holds them; in an included mirror it reads every document any
+     stored version of which names the person (S6a), as `speaker.rewrite` does. N-1
+     judges a decision against the head alone and reads a mirror by its heads, so a saga
+     it runs, or resumes before `speaker.decisions` completed, leaves such a decision on
+     the pages it judges, and no census key of either build counts it. Once
+     `speaker.purge_versions` took the versions below the head, the maps that tell it are
+     gone, so a later erasure of the person does not find it there either. Each build
+     purges the decision keys the other recorded. No gate holds the rollout: an erasure
+     that runs while N-1 serves leaves only what every earlier build left, so run a person
+     erasure that must reach those decisions once every replica runs N. A rollback leaves
+     nothing behind. `tests/unit/test_speaker_saga_steps.py` and
+     `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

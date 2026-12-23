@@ -1537,13 +1537,14 @@ once.
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
 documents, deleted ones for good (they can no longer be restored), and the decisions that
-quote them. It takes the text out of the change-history rows the person's code-host logins
-wrote (each keeps its number, files and merge commit), with the decisions read back from
-those changes, and erases the person's words in the copies of each mirror line it
-includes. It keeps the person's turns out of every later sync, upload, turn backfill and
-move into those namespaces, and the person's change-history comments out of every later
-change-history pass. It does not remove their memories, documents or agent conversations:
-a user erasure does. Mentions of the person by other speakers stay.
+quote them, in the current text or in an older version. It takes the text out of the
+change-history rows the person's code-host logins wrote (each keeps its number, files and
+merge commit), with the decisions read back from those changes, and erases the person's
+words in the copies of each mirror line it includes. It keeps the person's turns out of
+every later sync, upload, turn backfill and move into those namespaces, and the person's
+change-history comments out of every later change-history pass. It does not remove their
+memories, documents or agent conversations: a user erasure does. Mentions of the person by
+other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the

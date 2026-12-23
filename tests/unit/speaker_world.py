@@ -32,6 +32,7 @@ from server.erasure.store import (
 from server.erasure.store.speaker_items import After, Item
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
+    discussion_reads,
     document_removals,
     legal_holds,
     mirrors,
@@ -47,7 +48,8 @@ from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
-from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
+from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
+from server.memory.store import decision_sources
 
 ORG = "o"
 NS = "eng"
@@ -267,6 +269,30 @@ def decision(key: str, uri: str, *, ns: str = NS, naming: bool = False) -> Found
     )
 
 
+def mined_edge(f: FoundDecision, doc_ns: str, uri: str, revision: int, turn: int) -> LineageEdge:
+    """The served edge of a decision mined from revision `revision` of `uri`, its one
+    quote located in turn `turn` there."""
+    return LineageEdge(
+        org=ORG,
+        key=f.key,
+        doc_namespace=doc_ns,
+        source_uri=uri,
+        memory_id=f.memory_id,
+        section="",
+        doc_revision=revision,
+        origin="meeting",
+        item_type="meeting_transcript",
+        item_time=WHEN,
+        quotes=(Quote(SHIP, turn, "", None, None, None, ""),),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+    )
+
+
 @dataclass
 class World:
     live: dict[tuple[str, str], LoadedDoc] = field(default_factory=dict)
@@ -274,6 +300,10 @@ class World:
     holds: dict[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
     # address -> what find_decisions answers for that document
     quoting: dict[str, list[FoundDecision]] = field(default_factory=dict)
+    # (namespace, address) -> the decisions mined from a revision of it, each with that
+    # revision and the turn its quote was said in there: find_decisions answers one when
+    # the person's turns it is given at that revision hold the turn.
+    mined: dict[tuple[str, str], list[tuple[FoundDecision, int, int]]] = field(default_factory=dict)
     # namespace -> the edges mined late there: (decision key, source_uri, doc_revision)
     late: dict[str, list[tuple[MemoryKey, str, int]]] = field(default_factory=dict)
     # the store's clock, which stamps an edge's changed_at, and the cut late_edges read
@@ -725,7 +755,34 @@ class World:
         async def find_decisions(org: str, ns: str, runs: Mapping[str, Any], **kw: Any) -> Any:
             w.calls.append("find_decisions")
             out = [f for u in sorted(runs) for f in w.quoting.get(u, [])]
+            turns = kw["person_turn_ids"]
+            out += [
+                f
+                for u in sorted(runs)
+                for f, rev, turn in w.mined.get((ns, u), [])
+                if turn in turns.get((u, rev), ())
+            ]
             return [f for f in out if f.quoting or (kw["include_naming"] and f.naming)]
+
+        async def edges_of_documents(
+            org: str, doc_namespace: str, uris: Sequence[str], **kw: Any
+        ) -> list[LineageEdge]:
+            return [
+                mined_edge(f, doc_namespace, u, rev, turn)
+                for u in sorted(set(uris))
+                for f, rev, turn in w.mined.get((doc_namespace, u), [])
+            ]
+
+        async def turn_maps(
+            org: str, ns: str, pairs: Sequence[tuple[str, int]]
+        ) -> dict[tuple[str, int], TurnMap]:
+            w.calls.append("turn_maps:" + ",".join(f"{u}@{r}" for u, r in pairs))
+            out: dict[tuple[str, int], TurnMap] = {}
+            for uri, rev in pairs:
+                for d in (*w.versions.get((ns, uri), ()), head_of(ns, uri)):
+                    if d is not None and d.row.revision == rev:
+                        out[(uri, rev)] = d.turn_map
+            return out
 
         async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
             w.calls.append("purge_decisions")
@@ -733,6 +790,8 @@ class World:
             # Every head goes, confirmed or not, so no later find_decisions finds one.
             for uri, found in w.quoting.items():
                 w.quoting[uri] = [f for f in found if f.key not in keys]
+            for at, mined in w.mined.items():
+                w.mined[at] = [m for m in mined if m[0].key not in keys]
             w.stored_keys -= set(keys) - w.unconfirmed
             return sorted(set(keys) & w.unconfirmed)
 
@@ -870,6 +929,8 @@ class World:
         monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+        monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
+        monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)

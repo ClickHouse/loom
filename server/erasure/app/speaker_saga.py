@@ -4,19 +4,20 @@ decisions that quote them deleted, and an entry per namespace that keeps the per
 words out of every later discussion write (docs/architecture/speaker-erasure.md).
 
 Steps, in order: `speaker.suppress` (entries first, closing the race with a sync),
-`speaker.decisions` (quotes are matched on the person's turn text, so before the rewrite),
-`speaker.rewrite`, `speaker.code_rows` (the code plane's rows by the person's code-host
-logins, stripped of their text), `speaker.receipts` (the read receipts and ledger rows that
-name the person by an identifier that is no Loom user id), `speaker.purge_versions`, then
-`verify.residue`. The decisions, rewrite and purge steps cover each mirror the request
-includes as well. Each step is idempotent per page. `speaker.suppress` first copies the
-preview record under the erasure's id: each document the preview listed with every name
-it matched, which the stored edits narrow. The decisions and rewrite steps record what
-they are about to change in `loom.speaker_erasure_items` before the write, and the purge
-acts on what they recorded; the receipts step records nothing and finds its rows again on
-each run. Every list is read page by page, so no count of the person's items stops an
-erasure. A legal hold wins: a held document is listed, left, and erased by the release
-runner registered at the end of this module.
+`speaker.decisions` (quotes are matched on the person's turns at the head and in the
+versions below it, so before the rewrite and the purge), `speaker.rewrite`,
+`speaker.code_rows` (the code plane's rows by the person's code-host logins, stripped of
+their text), `speaker.receipts` (the read receipts and ledger rows that name the person by
+an identifier that is no Loom user id), `speaker.purge_versions`, then `verify.residue`. The
+decisions, rewrite and purge steps cover each mirror the request includes as well. Each step
+is idempotent per page. `speaker.suppress` first copies the preview record under the
+erasure's id: each document the preview listed with every name it matched, which the stored
+edits narrow. The decisions and rewrite steps record what they are about to change in
+`loom.speaker_erasure_items` before the write, and the purge acts on what they recorded; the
+receipts step records nothing and finds its rows again on each run. Every list is read page
+by page, so no count of the person's items stops an erasure. A legal hold wins: a held
+document is listed, left, and erased by the release runner registered at the end of this
+module.
 """
 
 from __future__ import annotations
@@ -1125,11 +1126,20 @@ async def _drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
 
 
 async def _found_for_page(
-    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], loaded: Mapping[str, LoadedDoc]
+    run: SpeakerRun,
+    ns: str,
+    sel: Mapping[str, tuple[str, ...]],
+    loaded: Mapping[str, LoadedDoc],
+    headless: Collection[str] = (),
 ) -> list[speaker_decisions.FoundDecision]:
+    """The decisions of a page of documents that quote or name the person: judged by the
+    person's turns, labels and words at each loaded head, and by their turns in the map of
+    each version below it (or of every version of a document in `headless`, which has
+    none) that a decision cites (`_turns_below`), whether or not the head still holds
+    them."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
-    turn_ids: dict[str, tuple[int, frozenset[int]]] = {}
+    turn_ids: dict[tuple[str, int], frozenset[int]] = {}
     for d in loaded.values():
         p = plan_document(run, ns, d, sel)
         # A decision quotes a turn: a document where the person only attends has none,
@@ -1137,6 +1147,11 @@ async def _found_for_page(
         if p is None or not p.m.turn_ids:
             continue
         _matched(runs, labels, turn_ids, d, p.m)
+    heads: dict[str, int | None] = {u: d.row.revision for u, d in loaded.items()}
+    heads.update(dict.fromkeys(headless))
+    for at, mine in (await _turns_below(run, ns, sel, heads)).items():
+        turn_ids[at] = mine
+        runs.setdefault(at[0], set())
     if not runs:
         return []
     return await speaker_decisions.find_decisions(
@@ -1153,7 +1168,7 @@ async def _found_for_page(
 def _matched(
     runs: dict[str, set[tuple[str, ...]]],
     labels: dict[str, frozenset[str]],
-    turn_ids: dict[str, tuple[int, frozenset[int]]],
+    turn_ids: dict[tuple[str, int], frozenset[int]],
     d: LoadedDoc,
     m: DocMatch,
 ) -> None:
@@ -1161,7 +1176,36 @@ def _matched(
     bodies = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
     runs[d.source_uri] = sm.quote_runs(bodies)
     labels[d.source_uri] = frozenset(normalize_name(x) for x in m.labels)
-    turn_ids[d.source_uri] = (d.row.revision, frozenset(m.turn_ids))
+    turn_ids[(d.source_uri, d.row.revision)] = frozenset(m.turn_ids)
+
+
+async def _turns_below(
+    run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], heads: Mapping[str, int | None]
+) -> dict[tuple[str, int], frozenset[int]]:
+    """(address, revision) -> the person's turns in the stored map of each revision below
+    the head of `heads` (address -> its head's revision; None for an address with no head,
+    every revision of which is below) that a served decision edge cites. Matched as
+    `plan_document` matches a head, but by every name matched unless the request narrows
+    the document, since a revision below may spell the person otherwise than the head the
+    preview read; and a document found past the preview whose map there names them by a
+    name alone has none, since another person may share it. The text is not read: a quote
+    names the turn it was said in. Read before `speaker.purge_versions` takes those
+    versions, PAGE maps at a time."""
+    pairs: list[tuple[str, int]] = []
+    cited = await speaker_decisions.cited_revisions(run.org, ns, sorted(heads))
+    for uri, revs in sorted(cited.items()):
+        head = heads[uri]
+        pairs += [(uri, rev) for rev in sorted(revs) if head is None or rev < head]
+    edits = run.scope.selection.get(ns, {})
+    out: dict[tuple[str, int], frozenset[int]] = {}
+    for start in range(0, len(pairs), PAGE):
+        maps = await speaker_documents.turn_maps(run.org, ns, pairs[start : start + PAGE])
+        for (uri, rev), turn_map in maps.items():
+            selected = frozenset(edits[uri]) if uri in edits else None
+            m = match_turn_map(run.person, turn_map, "", selected=selected)
+            if m.turn_ids and not (uri not in sel and m.basis == "name_only"):
+                out[(uri, rev)] = frozenset(m.turn_ids)
+    return out
 
 
 def _wanted(f: speaker_decisions.FoundDecision, include_naming: bool) -> bool:
@@ -1180,7 +1224,11 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
     """Each in-reach decision of `ns`'s documents that quotes the person (names them too,
     when asked) recorded, a page at a time, then those mined late from a recorded document
     and those read back from the changes the person authored; answers the keys of all
-    three outside the reach, which stay and the receipt counts."""
+    three outside the reach, which stay and the receipt counts. The pages are those
+    `speaker.rewrite` loads: in a scope namespace the candidate pages, live heads then
+    deleted ones, and in an included mirror every document any stored version of which
+    names the person (`mirror_pages`), so a decision mined from a version below a head
+    that no longer holds them is judged there too."""
     sel = await run.selection(ns)
     outside: set[MemoryKey] = set()
 
@@ -1189,11 +1237,27 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
         outside.update(set(keys) - mine)
         await run.record([decision_item(k) for k in sorted(mine)])
 
-    for deleted in (False, True):
-        load = speaker_documents.load_deleted if deleted else speaker_documents.load_current
-        async for page in candidate_pages(run, ns, deleted=deleted):
-            found = await _found_for_page(run, ns, sel, await load(run.org, ns, page))
-            await record({f.key for f in found if _wanted(f, run.scope.include_naming_decisions)})
+    async def judge(loaded: Mapping[str, LoadedDoc], headless: Collection[str] = ()) -> None:
+        found = await _found_for_page(run, ns, sel, loaded, headless)
+        await record({f.key for f in found if _wanted(f, run.scope.include_naming_decisions)})
+
+    if run.mirror(ns):
+        async for page in mirror_pages(run, ns):
+            live = await speaker_documents.load_current(run.org, ns, page)
+            missing = [u for u in page if u not in live]
+            gone = await speaker_documents.load_deleted(run.org, ns, missing)
+            await judge({**live, **gone}, [u for u in missing if u not in gone])
+    else:
+        # The listed documents the live pages found no head of: the deleted pages judge
+        # those with none at all.
+        not_live: set[str] = set()
+        async for page in candidate_pages(run, ns):
+            live = await speaker_documents.load_current(run.org, ns, page)
+            not_live.update(u for u in page if u not in live)
+            await judge(live)
+        async for page in candidate_pages(run, ns, deleted=True):
+            gone = await speaker_documents.load_deleted(run.org, ns, page)
+            await judge(gone, [u for u in page if u in not_live and u not in gone])
     async for rows in run.recorded("document", ns):
         await record(
             await speaker_decisions.late_edges(run.org, ns, _revisions(_by_key(rows)), _since(run))
@@ -1548,7 +1612,7 @@ async def _late_quoting(run: SpeakerRun, ns: str, plans: Sequence[tuple[LoadedDo
     A purged decision serves no edge, so the read finds only those still stored."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
-    turn_ids: dict[str, tuple[int, frozenset[int]]] = {}
+    turn_ids: dict[tuple[str, int], frozenset[int]] = {}
     for d, p in plans:
         if p.m.turn_ids:
             _matched(runs, labels, turn_ids, d, p.m)
@@ -2462,7 +2526,7 @@ async def _found_for_entry(
 ) -> list[speaker_decisions.FoundDecision]:
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
-    turn_ids: dict[str, tuple[int, frozenset[int]]] = {}
+    turn_ids: dict[tuple[str, int], frozenset[int]] = {}
     _matched(runs, labels, turn_ids, d, m)
     return await speaker_decisions.find_decisions(
         org,

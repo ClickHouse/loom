@@ -1064,6 +1064,82 @@ async def test_a_passage_the_source_removed_is_erased_from_its_copies_or_already
     assert world.recorded("already_removed", NS) == removed
 
 
+def _said_below(world: World, *, names: Sequence[str] = ()) -> Any:
+    """PLANNING previewed at revision 2, where Ana Ruiz says SHIP in turn 1, a speaker
+    labelled "Ana" with no participant says DEMO in turn 2 and Ben Ode closes in turn 3;
+    then a revision 3 by Ben alone, with revision 2 kept below it."""
+    said = sw.timed(
+        PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ana", DEMO, 5_000), ("Ben Ode", DEMO, 9_000)]
+    )
+    world.add(said)
+    world.preview(said, names=names)
+    world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=3))
+    world.below_head(said)
+    return said
+
+
+# Fails when `speaker.decisions` judges a decision by the head alone: one mined from the
+# version below a listed document's head that quotes the person's turn there stays once
+# the source took that turn out of the head, though `speaker.purge_versions` purges the
+# version. A decision quoting another speaker there stays.
+async def test_a_decision_quoting_the_person_in_a_version_below_the_head_is_purged(
+    world: World,
+) -> None:
+    _said_below(world)
+    hers, his = sw.decision("k1", PLANNING), sw.decision("k3", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1), (his, 2, 3)]
+    world.stored_keys |= {hers.key, his.key}
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    assert await speaker_saga.step_decisions(run) == 1
+    assert world.decisions() == {hers.key}
+    assert world.purged_keys == [[hers.key]] and his.key in world.stored_keys
+    assert f"turn_maps:{PLANNING}@2" in world.calls
+    assert run.counts["decisions_purged"] == 1
+
+
+# Fails when the person's turns in a version below the head are read past the request's
+# narrowing: a decision quoting the namesake the admin left in the document would go.
+@pytest.mark.parametrize("narrowed", [False, True])
+async def test_a_version_below_the_head_is_judged_by_the_names_the_request_keeps(
+    world: World, narrowed: bool
+) -> None:
+    _said_below(world, names=["Ana"])
+    hers, namesakes = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 2, 1), (namesakes, 2, 2)]
+    edits = {NS: {PLANNING: ["Ana Ruiz"]}} if narrowed else None
+    run = _from_preview(world, names=["Ana"], selection=edits)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == ({hers.key} if narrowed else {hers.key, namesakes.key})
+
+
+# Fails when a decision mined from a version below a head the saga rewrites is judged by
+# the head's labels and words alone: there the person spoke under another label, tied to
+# their email, in words the head no longer holds, and the turn the decision quotes is
+# theirs in the map of the revision it cites, whatever the head's turn of that number is.
+async def test_a_decision_from_a_version_below_a_head_that_still_holds_the_person_is_purged(
+    world: World,
+) -> None:
+    earlier = "Friday works if the review lands before then"
+    old = sw.timed(
+        PLANNING,
+        [("Ben Ode", DEMO, 0), ("A. Ruiz", earlier, 1_000)],
+        (Participant("A. Ruiz", sw.EMAIL, ""), BEN),
+        revision=1,
+    )
+    world.below_head(old)
+    head = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)])
+    world.add(head)
+    world.preview(head)
+    hers, his = sw.decision("k1", PLANNING), sw.decision("k2", PLANNING)
+    world.mined[(NS, PLANNING)] = [(hers, 1, 2), (his, 1, 1)]
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == {hers.key}
+
+
 # Fails when the rewrite loads a listed document again to judge it gone, or a resume judges
 # a document the saga rewrote, whose head no longer holds the person, as erased.
 async def test_the_rewrite_judges_a_removed_passage_from_the_head_it_loaded(
@@ -1410,6 +1486,23 @@ async def test_a_mirror_version_below_a_head_that_left_the_person_is_purged_and_
     assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert run.counts["copies_purged"] == 0  # the scope's counts hold none of the mirror's
     assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when `speaker.decisions` reads an included mirror by its heads alone, or judges a
+# decision there by the head's turns: one mined from the version below a head the source
+# edited or deleted, or below no head at all, quoting the person there, would stay.
+@pytest.mark.parametrize("head", ["live", "deleted", "none"])
+async def test_a_decision_quoting_the_person_in_a_mirror_version_below_the_head_is_purged(
+    world: World, head: str
+) -> None:
+    _mirror_copy_left(world, head)
+    hers, his = sw.decision("k1", PLANNING, ns=MIRROR), sw.decision("k2", PLANNING, ns=MIRROR)
+    world.mined[(MIRROR, PLANNING)] = [(hers, 2, 1), (his, 2, 2)]
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == {hers.key}
+    assert world.purged_keys == [[hers.key]]
 
 
 # Fails when the census reads an included mirror by its heads alone: a run that stopped
