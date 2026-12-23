@@ -1812,7 +1812,7 @@ Record which memories a repository's instruction files carry at one default-bran
 
 ## `memory.keys`
 
-Every live row's identity and key in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped.
+The identity and key of every row memory.list serves, in one read: a set an exporter can check its paged listing against, since a row that moves while pages are read can be skipped.
 
 `POST /v1/memory.keys` · not served over MCP · role `viewer` · read · experimental
 
@@ -1829,8 +1829,8 @@ Every live row's identity and key in one read: a set an exporter can check its p
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `keys` | `list[MemoryKeyRef]` | Every live row's identity and key, read by one statement, so the set is the namespace at one moment (memory.list's pages are read one at a time). |
-| `truncated` | `bool` | True when the namespace holds more than `limit` live rows. |
+| `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", read by one statement, so the set is the namespace at one moment (memory.list's pages are read one at a time). |
+| `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
 
 ## `memory.lineage`
 

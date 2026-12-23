@@ -57,6 +57,11 @@ session. `--dry-run` lists what it would remove. When a namespace holds more tha
 2,000 session digests the server serves, the export says so and removes no session digest
 file.
 
+`memory.list` serves no rejected row, so the bundle holds no file for one. A row rejected
+at the source with `memory.reject` leaves the bundle as a deleted row does: the next
+export that read every row removes its file, and an import of that bundle with `--prune`
+deletes its copy.
+
 The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested);
 `server/cli/okf.py` is the transport and the file system.
 
@@ -323,7 +328,8 @@ root index's `loom.corpus_digest`, so a hand-edited bundle never drives deletes.
 whose root index does not carry `loom.complete: true` is written but not pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in
 one statement after the listing was listed, and every listed row came back from
-`memory.bulk_get`. Never when it stopped at `--limit`, with `--include-tombstoned` (which
+`memory.bulk_get`. `memory.keys` reads the rows `memory.list` serves, so no deleted row
+and no rejected one. Never when it stopped at `--limit`, with `--include-tombstoned` (which
 keeps deleted rows in the bundle), or from an older release. Each delete goes through
 `memory.delete_version` with the version the import's listing saw with an `okf:` trace,
 under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept.
