@@ -24,7 +24,10 @@ caller's own grants, then cut to the namespaces the audience reads, and only tho
 searched. The rest are counted, not searched: one statement counts their lexical
 candidates, at most `_POOL` each, inside the fan-out's deadline, and the reply's coverage
 marks the code leg partly read and carries the count as `withheld.audience`, left out
-when it is zero or was not counted in time. A count names no namespace, row or score.
+when it is zero or was not counted. A count that fails or does not finish in time is
+named in `degraded` (`code_index: audience_uncounted`), so a reply with no count says
+whether the audience cost no lexical candidate or went uncounted. A count names no
+namespace, row or score.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
@@ -216,13 +219,15 @@ async def _count_withheld(
     """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, from
     the plan the lexical leg starts from, with no corpus-statistics read and no ranking.
     None when the count fails or does not finish inside `timeout_ms`: the reply is then
-    served with no count. The vector leg's candidates are not counted, so the count is a
-    lower bound on what the audience lost."""
+    served with no count and names `code_index: audience_uncounted` in `degraded`. The
+    vector leg's candidates are not counted, so the count is a lower bound on what the
+    audience lost."""
     from server.code.app.search.handler import _embedding_model_name
     from server.code.app.search.shared import _scope_of
     from server.code.app.search.state import _POOL
     from server.code.domain.index import query_trim
     from server.code.store.index import CodeRepo
+    from server.observability import degradations
 
     tokens = query_trim.plan(inp.query, [], settings.code_search_query_max_tokens, {}).tokens
     if not tokens:
@@ -247,10 +252,12 @@ async def _count_withheld(
                 ),
                 timeout=seconds,
             )
-    except TimeoutError:
+    except TimeoutError as e:
+        degradations.partial("code_index", "audience_uncounted", e)
         return None
     except Exception as e:  # noqa: BLE001 — a count that fails leaves the read served
         log.warning("code.search: the audience's withheld count failed: %s", type(e).__name__)
+        degradations.partial("code_index", "audience_uncounted", e)
         return None
     return sum(counts.values())
 
@@ -258,8 +265,8 @@ async def _count_withheld(
 def _audience_coverage(out: CodeSearchOutput, n: int | None) -> None:
     """`out`'s coverage under an audience that cut namespaces: the code leg read partly
     for the audience, and `n` lexical candidates withheld; no count when `n` is zero or
-    None (not counted in time). An answer with no namespace left to search abstains and
-    says why."""
+    None (not counted, which `_count_withheld` names in `degraded`). An answer with no
+    namespace left to search abstains and says why."""
     if not out.fanout.get("namespaces"):
         out.abstain_code = "no_match"
         out.abstain_reason = _NONE_FOR_AUDIENCE

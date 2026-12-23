@@ -1961,6 +1961,10 @@
               "body",
               "options"
             ],
+            "move_to_team": [
+              "body",
+              "options"
+            ],
             "outcome": [
               "body",
               "options"

@@ -820,7 +820,7 @@ def ivf_scopes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     asked: list[tuple[str, int]] = []
 
     async def has_generation(
-        org: str, namespace: str, cls: str, scope: str, generation: int, **_: Any
+        org: str, namespace: str, cls: str, scope: str, generation: int, *, ch: Any = None
     ) -> bool:
         assert (org, cls, scope) == ("acme", "documents", "")
         asked.append((namespace, generation))

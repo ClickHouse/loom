@@ -55,10 +55,18 @@ REVOKED = (
     f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
+# The revocations in one org whose key lower-cased is among {keys} (`revocation.in_org_key`
+# of an org and a subject, lower-cased), revoked outright, each with its key as stored, for
+# `org_revoked`.
+_REVOKED_IN_ORG = (
+    "SELECT jti AS key, reason FROM loom.revoked_tokens FINAL "
+    "WHERE lowerUTF8(jti) IN {keys:Array(String)} "
+    "AND issued_before IS NULL AND expires_at > now()"
+)
 # The registry rows naming one of {emails} (lower-cased) as their contact, in any org
-# and any state (a deleted row keeps it), for `revocations`.
+# and any state (a deleted row keeps it), each with its org, for `revocations`.
 _NAMING = (
-    "SELECT lowerUTF8(contact_email) AS email, namespace, owner_email, active "
+    "SELECT lowerUTF8(contact_email) AS email, org, namespace, owner_email, active "
     "FROM loom.namespaces FINAL WHERE lowerUTF8(contact_email) IN {emails:Array(String)}"
 )
 # The SCIM users among {ids} (`scim.user_id` of an email) it deactivated, deleted ones too,
@@ -252,10 +260,10 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
     the key itself and for each email among them its single sign-on refuses, read as its
     sign-in reads them (`server.auth.oauth._account_for`); "Revoked accounts" in
     docs/operations/consolidation.md lists the cases. Every org is read: single sign-on
-    may make the account in one the export cannot know (`jit._provision_jit`). Under the
-    Postgres authority a pair's org also revokes and deactivates in itself alone, with its
-    own SCIM token (`revocation.scim_org`): such a row names that org. The export carries
-    the source's (`_revocation_keys`); the import reads the target's."""
+    may make the account in one the export cannot know (`jit._provision_jit`). A pair's
+    org also revokes in itself alone and, under the Postgres authority, deactivates with
+    its own SCIM token (`revocation.scim_org`): such a row names that org. The export
+    carries the source's (`_revocation_keys`); the import reads the target's."""
     from server.auth import scim
     from server.auth.revocation import scim_org
     from server.cli.instance_plan import is_email
@@ -264,6 +272,7 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
     keys = sorted({k for _, k in named})
     emails = [k for k in keys if is_email(k)]
     own = {(org, k) for org, k in named if scim_org(org)}
+    pairs = set(named)
     naming: dict[str, list[tuple[bool, str, set[str]]]] = {}
     found: list[Mapping[str, Any]] = []
     if pg.enabled():
@@ -280,13 +289,11 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
             found += await ch.query_all(_NAMING, params={"emails": part})
     for r in found:
         subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
-        naming.setdefault(str(r["email"]), []).append(
-            (bool(r["active"]), str(r.get("org", "")), subjects)
-        )
+        naming.setdefault(str(r["email"]), []).append((bool(r["active"]), str(r["org"]), subjects))
     reached = {(org, s) for rows in naming.values() for _, org, subjects in rows for s in subjects}
     revoked = await revoked_among(ch, sorted(set(keys) | {s for _, s in reached}))
     gone = {str(r["subject"]) for r in revoked}
-    by_org = await org_revoked(own | reached)
+    by_org = await org_revoked(ch, pairs | reached)
     refused: dict[tuple[str, str], str] = {}
     users = {("", scim.user_id(e)): ("", e) for e in emails}
     users |= {(org, scim.user_id(k, org)): (org, k) for org, k in own if is_email(k)}
@@ -300,8 +307,9 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
         if any(s & gone for _, s in deciding):
             refused.setdefault(("", email), "the contact of a revoked row")
         for org, s in deciding:
-            # Its org's own SCIM token revoked the row: the address is refused in that org alone.
-            if (org, email) in own and any((org, x) in by_org for x in s):
+            # Revoked in its org alone, or by its org's own SCIM token: the address is refused
+            # in that org alone.
+            if (org, email) in pairs and any((org, x) in by_org for x in s):
                 refused.setdefault((org, email), "the contact of a revoked row")
     wanted = set(keys)
     out: dict[tuple[str, str], str] = {}
@@ -311,24 +319,44 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
             # An operator's and SCIM's rows of one subject fold to one: the least reason
             # keeps the bundle the same whatever order the store returns them in.
             out[pair] = min(out.get(pair, why), why)
-    out |= {pair: why for pair, why in by_org.items() if pair in own}
+    out |= {pair: why for pair, why in by_org.items() if pair in pairs}
     for pair, why in refused.items():
         out.setdefault(pair, why)
     return [{"org": org, "subject": k, "reason": why} for (org, k), why in sorted(out.items())]
 
 
-async def org_revoked(named: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:
-    """Those of the (org, key) pairs (keys lower-cased) that the org's own SCIM token revoked
-    outright, each with its reason, `PG_PAGE` pairs a statement. Only an org
-    `revocation.scim_org` names has such a token, so under ClickHouse-only nothing is read."""
-    from server.auth.revocation import scim_org
+async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """Those of the (org, key) pairs (keys lower-cased) revoked outright in the org alone, by
+    a revocation there of the key in any case or by the org's own SCIM token
+    (`revocation.scim_org`, under the Postgres authority alone), each with its reason, the
+    least of two: from Postgres under the Postgres authority, `PG_PAGE` pairs a statement;
+    else `_REVOKED_IN_ORG`, in parts one form field carries."""
+    from server.auth.revocation import in_org_key, in_org_parts
+    from server.core.ch_params import chunks
 
-    own = sorted({(org, k) for org, k in named if scim_org(org)})
-    return {
-        (str(r["org"]), str(r["subject"])): str(r["reason"])
-        for start in range(0, len(own), PG_PAGE)
-        for r in await pg_revocation.org_scim_outright_among(own[start : start + PG_PAGE])
-    }
+    wanted = set(named)
+    pairs = sorted(wanted)
+    if pg.enabled():
+        rows = [
+            r
+            for start in range(0, len(pairs), PG_PAGE)
+            for r in await pg_revocation.org_outright_among(pairs[start : start + PG_PAGE])
+        ]
+    else:
+        keys = sorted({in_org_key(org, k).lower() for org, k in pairs})
+        rows = []
+        for part in chunks(keys):
+            for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part}):
+                org, subject = in_org_parts(str(r["key"]))
+                rows.append({"org": org, "subject": subject.lower(), "reason": r["reason"]})
+    # Both stores match the key lower-cased whole, so a row may be of another org spelt with
+    # other capitals: each row names its org as stored, and only an asked pair is kept.
+    found: dict[tuple[str, str], str] = {}
+    for r in rows:
+        pair, why = (str(r["org"]), str(r["subject"])), str(r["reason"])
+        if pair in wanted:
+            found[pair] = min(found.get(pair, why), why)
+    return found
 
 
 async def _deactivated(ch: Any, users: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:

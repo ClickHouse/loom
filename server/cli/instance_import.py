@@ -205,8 +205,8 @@ async def load_target(
         named[g["org"]].add(str(g["subject"]))
     # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked, in every org or by the org's own SCIM token. A map names none of them, as it
-    # names no deleted account.
+    # revoked, in every org, in the org alone or by the org's own SCIM token. A map names
+    # none of them, as it names no deleted account.
     asked = {(org, n.lower()) for org, ns in named.items() for n in ns} | landed
     barred = {(str(r["org"]), str(r["subject"])) for r in await revocations(ch, asked)}
     out: dict[str, TargetOrg] = {}
@@ -323,8 +323,8 @@ async def _name_problems(
 ) -> None:
     """`check`'s created names the target holds no row of: one in use there, as the apply
     tests it (`directory().in_use`), or an account handle that holds access there or that
-    the target revoked outright, in every org or by the target org's own SCIM token, is a
-    problem with another name proposed (`legacy_name`)."""
+    the target revoked outright, in every org, in the target org alone or by its own SCIM
+    token, is a problem with another name proposed (`legacy_name`)."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -343,7 +343,7 @@ async def _name_problems(
     live = {d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)}
     asked = {(d.target_org, d.target.lower()) for d in live}
     gone = {str(r["subject"]) for r in await revoked_among(ch, sorted({n for _, n in asked}))}
-    gone_in_org = await org_revoked(asked)
+    gone_in_org = await org_revoked(ch, asked)
     for d in fresh:
         if await directory().in_use(d.target_org, d.target, ch=ch):
             why = (
@@ -356,8 +356,8 @@ async def _name_problems(
             why = "is revoked on the target, in every org: no token for it would sign in"
         elif d in live and (d.target_org, d.target.lower()) in gone_in_org:
             why = (
-                "is revoked in the target org by its own SCIM token: no token for it would "
-                "sign in there"
+                "is revoked in the target org, by an operator or its own SCIM token: no "
+                "token for it would sign in there"
             )
         else:
             try:

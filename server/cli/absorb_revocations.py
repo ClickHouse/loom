@@ -4,7 +4,8 @@
 `loom.revoked_tokens` has no org column: a revocation spans its deployment. The source's own
 listing tells which org a key names (`revocation.key_org`: an end user's `<org>/user:<id>`
 under its own key, an operator cutoff's or SCIM's, an org admin removal, an org SCIM
-deactivation) and which bot (`revocation.key_bot`). The last pass copies the unexpired rows
+deactivation, a subject's revocation in one org or its cutoff) and which bot
+(`revocation.key_bot`). The last pass copies the unexpired rows
 that name an absorbed org or a bot the absorb carries before the identity tables, so nobody
 the source revoked reaches the orgs here. Of the rest:
 

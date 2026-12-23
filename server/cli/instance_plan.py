@@ -217,8 +217,8 @@ def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
 
 # A deployment's refusals, as a bundle's `revoked` section and the target's reads carry
 # them (`instance_export.revocations`): (org, subject lower-cased) pairs, org '' for one
-# that holds in every org and an org's name for one that its own SCIM token made in it
-# alone.
+# that holds in every org and an org's name for one that holds in that org alone (a
+# revocation there, or its own SCIM token's).
 Refusals = Collection[tuple[str, str]]
 
 
@@ -367,8 +367,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         o.problem(
             f"account {name!r}: the source revoked it after an earlier bundle landed it, and "
             f"{o.target_org}/{held} still signs in on the target: revoke it there (`loom "
-            f"revoke-token --subject {held}`, which revokes {held!r} in every org of the "
-            "deployment), then plan again"
+            f"revoke-token --subject {held} --org {o.target_org}`), then plan again"
         )
         return
     # A claimed or dropped account's namespace goes with it; a mapped one's has its own rule.

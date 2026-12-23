@@ -151,6 +151,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &["agent", "run_id", "session_id", "user_id"],
     ),
+    (
+        "memory.move_to_team",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("memory.clear", true, false, &["namespace", "org"], &[]),
     ("memory.keys", true, true, &["namespace", "org"], &[]),
     (
@@ -13787,6 +13794,12 @@ pub struct MemorySetOutput {
     pub chunks_written: Integer,
     #[serde(default = "default_memory_set_output_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
+    #[serde(default = "default_memory_set_output_private")]
+    pub private: bool,
+    #[serde(default = "default_memory_set_output_private_to")]
+    pub private_to: String,
+    #[serde(default = "default_memory_set_output_recorded_conversation_note")]
+    pub recorded_conversation_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14019,6 +14032,12 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub entities: Option<Vec<String>>,
     #[serde(
         default,
@@ -14169,6 +14188,7 @@ impl MemorySetInput {
             tags: None,
             stage: None,
             only_for: None,
+            private: None,
             entities: None,
             relations: None,
             files: None,
@@ -14240,6 +14260,10 @@ impl MemorySetInput {
     }
     pub fn only_for(mut self, only_for: MemorySetInputOnlyFor) -> Self {
         self.only_for = Some(only_for);
+        self
+    }
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = Some(private);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -99613,6 +99637,69 @@ impl MemoryMoveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryMoveToTeamOutput {
+    pub moved: bool,
+    #[serde(default = "default_memory_move_to_team_output_already_there")]
+    pub already_there: bool,
+    pub version: Integer,
+    pub memory_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryMoveToTeamInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub new_key: Option<String>,
+}
+impl MemoryMoveToTeamInput {
+    pub fn new(memory_key: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            new_key: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn new_key(mut self, new_key: impl Into<String>) -> Self {
+        self.new_key = Some(new_key.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryMoveToTeamOutput>, crate::CallFailure> {
+        client.call("memory.move_to_team", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryOutcomeOutput {
     pub recorded: bool,
     pub evidence_count_after: Integer,
@@ -100444,6 +100531,12 @@ pub struct MemoryPinInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub entities: Option<Vec<String>>,
     #[serde(
         default,
@@ -100594,6 +100687,7 @@ impl MemoryPinInput {
             tags: None,
             stage: None,
             only_for: None,
+            private: None,
             entities: None,
             relations: None,
             files: None,
@@ -100665,6 +100759,10 @@ impl MemoryPinInput {
     }
     pub fn only_for(mut self, only_for: MemoryPinInputOnlyFor) -> Self {
         self.only_for = Some(only_for);
+        self
+    }
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = Some(private);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -146663,6 +146761,15 @@ fn default_ontology_note_suggest() -> String {
 fn default_memory_set_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_set_output_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_set_output_private_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_recorded_conversation_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_ops_capabilities_output_build_commit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -160445,6 +160552,9 @@ fn default_memory_move_output_old_edges_kept() -> bool {
 }
 fn default_memory_move_output_rows_sharing_edges() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_move_to_team_output_already_there() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_outcome_output_quarantined() -> bool {
     serde_json::from_str("false").expect("schema default")

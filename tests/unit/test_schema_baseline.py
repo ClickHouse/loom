@@ -453,7 +453,8 @@ def test_the_journal_files() -> None:
         "371_speaker_mirror_versions_gate.sql",
         "372_memory_protection_gate.sql",
         "373_run_reads.sql",
-        "374_deployment_moves.sql",
+        "374_receipt_coverage_gate.sql",
+        "375_deployment_moves.sql",
     ]
 
 

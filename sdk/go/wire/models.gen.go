@@ -17750,6 +17750,26 @@ type MemoryMoveOutput struct {
 	RowsSharingEdges *int64             `json:"rows_sharing_edges,omitempty"`
 }
 
+// MemoryMoveToTeamInput is the request to memory.move_to_team.
+type MemoryMoveToTeamInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	MemoryKey string  `json:"memory_key"`
+	NewKey    *string `json:"new_key,omitempty"`
+}
+
+// MemoryMoveToTeamOutput is the response from memory.move_to_team.
+type MemoryMoveToTeamOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Moved        bool               `json:"moved"`
+	AlreadyThere *bool              `json:"already_there,omitempty"`
+	Version      int64              `json:"version"`
+	MemoryKey    string             `json:"memory_key"`
+}
+
 // MemoryOutcomeInput is the request to memory.outcome.
 type MemoryOutcomeInput struct {
 	Org       string  `json:"org"`
@@ -18962,6 +18982,7 @@ type MemorySetInput struct {
 	Tags             *[]string          `json:"tags,omitempty"`
 	Stage            *string            `json:"stage,omitempty"`
 	OnlyFor          *string            `json:"only_for,omitempty"`
+	Private          *bool              `json:"private,omitempty"`
 	Entities         *[]string          `json:"entities,omitempty"`
 	Relations        *[][3]string       `json:"relations,omitempty"`
 	Files            Optional[[]string] `json:"files,omitempty"`
@@ -18989,29 +19010,32 @@ type MemorySetInput struct {
 
 // MemorySetOutput is the response from memory.set.
 type MemorySetOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Audience        Optional[string]   `json:"audience,omitempty"`
-	Version         int64              `json:"version"`
-	Pinned          *bool              `json:"pinned,omitempty"`
-	MemoryID        *string            `json:"memory_id,omitempty"`
-	ContentSHA256   *string            `json:"content_sha256,omitempty"`
-	Status          *string            `json:"status,omitempty"`
-	DuplicateOf     *string            `json:"duplicate_of,omitempty"`
-	Namespace       *string            `json:"namespace,omitempty"`
-	MemoryKey       *string            `json:"memory_key,omitempty"`
-	MergedIntoKey   *string            `json:"merged_into_key,omitempty"`
-	RetypedFrom     *string            `json:"retyped_from,omitempty"`
-	ConflictVerdict *string            `json:"conflict_verdict,omitempty"`
-	Peers           *[]MemorySetPeer   `json:"peers,omitempty"`
-	Next            *string            `json:"next,omitempty"`
-	Noop            *bool              `json:"noop,omitempty"`
-	DryRun          *bool              `json:"dry_run,omitempty"`
-	Advisories      *[]string          `json:"advisories,omitempty"`
-	ChunksWritten   *int64             `json:"chunks_written,omitempty"`
-	OntologyNotes   *[]OntologyNote    `json:"ontology_notes,omitempty"`
+	IgnoredArgs              *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean               *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored                 *bool              `json:"mirrored,omitempty"`
+	Degraded                 *[]string          `json:"degraded,omitempty"`
+	Audience                 Optional[string]   `json:"audience,omitempty"`
+	Version                  int64              `json:"version"`
+	Pinned                   *bool              `json:"pinned,omitempty"`
+	MemoryID                 *string            `json:"memory_id,omitempty"`
+	ContentSHA256            *string            `json:"content_sha256,omitempty"`
+	Status                   *string            `json:"status,omitempty"`
+	DuplicateOf              *string            `json:"duplicate_of,omitempty"`
+	Namespace                *string            `json:"namespace,omitempty"`
+	MemoryKey                *string            `json:"memory_key,omitempty"`
+	MergedIntoKey            *string            `json:"merged_into_key,omitempty"`
+	RetypedFrom              *string            `json:"retyped_from,omitempty"`
+	ConflictVerdict          *string            `json:"conflict_verdict,omitempty"`
+	Peers                    *[]MemorySetPeer   `json:"peers,omitempty"`
+	Next                     *string            `json:"next,omitempty"`
+	Noop                     *bool              `json:"noop,omitempty"`
+	DryRun                   *bool              `json:"dry_run,omitempty"`
+	Advisories               *[]string          `json:"advisories,omitempty"`
+	ChunksWritten            *int64             `json:"chunks_written,omitempty"`
+	OntologyNotes            *[]OntologyNote    `json:"ontology_notes,omitempty"`
+	Private                  *bool              `json:"private,omitempty"`
+	PrivateTo                *string            `json:"private_to,omitempty"`
+	RecordedConversationNote *string            `json:"recorded_conversation_note,omitempty"`
 }
 
 // MemorySetPeer is a model used by Loom operations.

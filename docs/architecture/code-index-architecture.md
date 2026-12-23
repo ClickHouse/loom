@@ -3021,7 +3021,7 @@ the same way per server, namespace and commit pair (`code-changed`). `git status
 every call, so an edit is seen at once and no cached answer lags it.
 
 `loom-code-note` reads the same state after a Loom code answer, to name the files whose
-lines are not the checkout's (`lib/code-note.mjs`). It makes no request: with `offline`,
+lines are not the checkout's (`lib/code-note.mjs`). By default it makes no request: with `offline`,
 a base that only the server can compare counts when an earlier call left its list in the
 cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
 read still asks. The state's `mine` lists the files that changed on the checkout's side
@@ -3034,7 +3034,28 @@ the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
 minutes after the index moved on a line can name a file that no longer differs, or miss
 one that does.
 
-The hook lays no local content over the index: a file the checkout changed runs where
+With the person's consent (`working_tree` set to `send`) the hook asks the server the same
+question again with the source files in `mine` as `working_files`, and reports the answer's
+`overlay_changes`. Where git alone cannot tell what changed since the answer's commit, it
+compares again without `offline`, and asks `code.changed_paths` with `as_of: ""` for the
+full commit of an answer whose short one the checkout does not hold. The changes the server
+lists are of calls and of the lines definitions start at. An edit inside a body is none of
+them, nor is a subclass, an override or a call that may be of the function when it moves,
+comes or goes. So the hook compares the two answers itself (`staleFiles`): it keeps the
+plain line for a file with a definition's text, or a row, that only one answer has and no
+listed change accounts for, and for a file named in a block that the server takes from the
+index both times (`uses`, `examples`, `hierarchy`, `touched_symbols`). It keeps that line
+for every file when the first answer has a `neighbours` block, which comes from the index
+and names callers without their files, and when the second lists changes without
+`overlay_changes_known`, counts more calls it could not bind without saying where they
+are, or lists no change and gives another count of the symbols of a hop or of the callers
+beside a definition. `tests/integration/test_edit_drift.py` makes 20 edits in a checkout and
+holds both modes to this: every place an answer gives is on disk as the answer says, or the
+note names it or its file. Consent is read from the process environment alone, and is refused
+while a tracked settings file names the option: the host merges a repository's settings
+into that environment, where the two cannot be told apart.
+
+The read shunt lays no local content over the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the
 call ran nowhere, and ends with how to run it anyway; the identical call within ten
 minutes runs (`repeat_allowed`).

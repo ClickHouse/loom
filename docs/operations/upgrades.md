@@ -907,8 +907,9 @@ is already `public` signs in to nothing: a password sign-in answers 403
 `AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
 page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
 tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
-revocable by name (`loom revoke-token --subject public`, `POST /v1/admin/revoke_subject`),
-which ends the tokens a replica of the previous release still serves. A new grant to its
+revocable by name in each org (`loom revoke-token --subject public --org <org>`,
+`POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
+still serves. A new grant to its
 verified email is refused, since it would be written under the handle, and so is that
 person's `namespace.join` where it would write over a row the handle holds; the grants it
 holds keep serving its email, read through the directory as before. An instance import and
@@ -3145,7 +3146,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 733). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). Under
 the ClickHouse memory authority:
 
 ```sql

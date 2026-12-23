@@ -1943,12 +1943,19 @@ reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds th
 | `unused`     | It was served on 10 or more of the last 90 days to agents that report what they use, and no run ever reported it as used or as evidence. |
 | `not_served` | It was written more than 90 days ago and no agent was served it for 90 days.                                                             |
 
-Only active and conflicted memories are listed. A memory that is pinned, locked, verified
-for its current text, of sensitivity `high`, or of type `episodic` or `profile` is never
-listed, nor is a definition of the whole namespace, and one with file rules only under
-`misleading`. A dashboard read does not count as served. A token narrowed to one user
-lists and counts that user's memories alone, those among the first 1,000 memories of the
-namespace's group: in a larger group some of that user's memories are not listed.
+Only active and conflicted memories are listed. A memory that is pinned, locked,
+verified for its current text, of sensitivity `high`, or of type `episodic` or `profile`
+is never listed, nor is a definition of the whole namespace, and one with file rules
+only under `misleading`. For `not_served`, a memory was served when any `memory` [read
+receipt](../../architecture/read-receipts.md#kinds) names its key: a search, recall or
+read of it, a lesson beside a code answer, a decision a pull request block, a code read
+or a run lists, a version, event or row its history, timeline, related or inspection
+read lists, and a close row a write's conflict check showed. Each put the memory in
+front of an agent, so it was read. `unused` counts only the days a recall served it to a
+run that reports what it used. A dashboard read does not count as served. A token
+narrowed to one user lists and counts that user's memories alone, those among the first
+1,000 memories of the namespace's group: in a larger group some of that user's memories
+are not listed.
 
 Several agents, users or sessions can hold a memory under the same key. A run reports the
 key, so a use of one of these memories keeps all of them out of `unused`, while a day the

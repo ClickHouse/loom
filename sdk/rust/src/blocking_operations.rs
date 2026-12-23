@@ -221,6 +221,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryMoveOutput>, crate::CallFailure> {
         self.call("memory.move", &request, options)
     }
+    /// Call `memory.move_to_team`.
+    pub fn memory_move_to_team(
+        &self,
+        request: crate::MemoryMoveToTeamInput,
+    ) -> Result<crate::MemoryMoveToTeamOutput, crate::Error> {
+        self.memory_move_to_team_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.move_to_team` with per-request options and metadata.
+    pub fn memory_move_to_team_with_options(
+        &self,
+        request: crate::MemoryMoveToTeamInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryMoveToTeamOutput>, crate::CallFailure> {
+        self.call("memory.move_to_team", &request, options)
+    }
     /// Call `memory.clear`.
     pub fn memory_clear(
         &self,

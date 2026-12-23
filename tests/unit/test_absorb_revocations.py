@@ -45,6 +45,12 @@ def _row(key: str, cutoff: datetime | None = None, **kw: object) -> ar.Row:
         (_OA + "acme/al@acme.example", _AT, True),
         (_OA + "globex/al@acme.example", _AT, False),
         (revocation.ORG_SCIM_PREFIX + "acme/bob@acme.example", None, True),
+        # A subject's revocation in one org, and its cutoff, by the org its key encodes: an
+        # org named `acme/eu` is not `acme`.
+        (revocation.in_org_key("acme", "ann@acme.example"), None, True),
+        (revocation.CUTOFF_PREFIX + revocation.in_org_key("acme", "bob@acme.example"), _AT, True),
+        (revocation.in_org_key("globex", "ann@acme.example"), None, False),
+        (revocation.in_org_key("acme/eu", "ann@acme.example"), None, False),
         # A carried bot's subject and its agents', in any letter case.
         ("sa:acme-ci", None, True),
         ("sa:acme-ci:agent-1", None, True),
@@ -144,6 +150,26 @@ def test_a_carried_row_that_names_no_org_or_bot_leaves_its_reason_and_revoker() 
         "acme/user:u-1": ("left", "human:ann@acme.example"),
         "sa:acme-ci": ("left", "human:ann@acme.example"),
     }
+
+
+def test_a_revocation_in_one_org_names_its_org_as_its_key_encodes_it() -> None:
+    """An org name from before the DNS-label rule may hold `/` or `%`, which the key
+    percent-encodes: read raw, it would name no absorbed org and stay behind."""
+    for org in ("acme/eu", "acme%eu"):
+        row = _row(revocation.in_org_key(org, "ann@acme.example"))
+        assert ar.verdict(row, [org], []) is True
+        assert ar.verdict(row, ["acme"], []) is False
+
+
+def test_a_carried_revocation_in_one_org_keeps_its_reason_and_revoker() -> None:
+    """It names its org, so this deployment's org admins of that org list it, as the
+    source's did."""
+    row = _row(
+        revocation.in_org_key("acme", "ann@acme.example"),
+        reason="left the team",
+        revoked_by="human:admin@acme.example",
+    )
+    assert ar.carried([row], ["acme"], []) == [row]
 
 
 def test_a_carried_revocation_over_one_held_here_keeps_both() -> None:

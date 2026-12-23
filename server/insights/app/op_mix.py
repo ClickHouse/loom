@@ -95,6 +95,8 @@ _UPDATE = {
     # A rename revises where the fact lives; the old key
     # stays readable as a redirect, so it is not a delete.
     "memory.move",
+    # So does a private note that becomes the team's
+    "memory.move_to_team",
     # Accepting or rejecting a proposal revises its lifecycle
     "memory.proposal_decide",
     # A new version without the scope tags, or with them back

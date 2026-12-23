@@ -1427,6 +1427,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_crud:MemorySetOutput.conflict_verdict": "enum",
     "server.memory.api.models_crud:MemorySetOutput.degraded": "server_text",
     "server.memory.api.models_crud:MemorySetOutput.duplicate_of": "id",
+    "server.memory.api.models_crud:MemorySetOutput.private_to": "id",
+    "server.memory.api.models_crud:MemorySetOutput.recorded_conversation_note": "server_text",
     "server.memory.api.models_crud:MemorySetOutput.retyped_from": "enum",
     "server.memory.api.models_crud:MemoryStatus.superseded_by": "id",
     "server.memory.api.models_crud:MemorySweepExpiredOutput.failures": "error",

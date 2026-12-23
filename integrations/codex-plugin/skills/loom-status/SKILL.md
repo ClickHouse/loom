@@ -45,8 +45,8 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    `namespace`, `out-of-date checks`, `capture review`, `flush`,
    `instructions`, `hooks`, `pointers`, `recall`, `prompt recall`,
    `error recall`, `memory-free subagents`, `repository rules`,
-   `native memory`, `decisions block offers` (`ok` is false when `server`,
-   `token`, `auth` or `namespace` fails).
+   `native memory`, `decisions block offers`, `code answers` (`ok` is false
+   when `server`, `token`, `auth` or `namespace` fails).
    `source` names where the token was found (in Codex, only the lookup).
    It checks the MCP entry's server in Claude Code, the hooks' in Codex.
    It needs no Loom checkout or Python CLI and sends no test write: a

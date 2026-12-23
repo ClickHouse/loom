@@ -47,7 +47,7 @@ CAP_SETTINGS = {
 }
 RECREATE = "docker compose --project-directory <install dir> up -d --force-recreate loom"
 # Names go into the SQL between backticks; anything else is refused.
-_NAME = re.compile(r"^[A-Za-z0-9_.@-]+$")
+_NAME = re.compile(r"[A-Za-z0-9_.@-]+")
 
 
 def _quote(value: str) -> str:
@@ -516,10 +516,10 @@ def _cmd_ch_setup(args: argparse.Namespace) -> int:
         print("✓ loom_analyst (insights.query): written")
         return 0
     # The reader and admin SQL name these users.
-    if not _NAME.match(user):
+    if not _NAME.fullmatch(user):
         print(f"✗ cannot use user name {user!r} in SQL", file=sys.stderr)
         return 2
-    if reader is not None and not _NAME.match(reader):
+    if reader is not None and not _NAME.fullmatch(reader):
         print(f"✗ cannot use user name {reader!r} in SQL", file=sys.stderr)
         return 2
     if reader == user:
