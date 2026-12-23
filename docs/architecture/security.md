@@ -4255,9 +4255,8 @@ The outbound calls of a server process pass one check, `egress_check` in
   egress proxy vets each host a sandboxed job connects to the same way. A PromQL live
   source's request connects to the address `registrations.pin` (in checklist items
   1 to 7, `checklist.reach`) vetted with `vet_host_addresses`, which runs `egress_check`
-  with the org's approved live source hosts
-  ([approved live hosts](#approved-live-hosts)) before the lookup, as `vet_host` does;
-  each caller that builds the request returns on a refused pin first;
+  with the org's [approved live source hosts](#approved-live-hosts) before the lookup, as
+  `vet_host` does; each caller that builds the request returns on a refused pin first;
 - a repository job on a host without the sandbox runs as a plain process that no proxy
   sees: a git job's remote is checked before git starts, and so is the host of the
   [forward proxy](../operations/code-index-operations.md#git-through-a-forward-proxy) its
