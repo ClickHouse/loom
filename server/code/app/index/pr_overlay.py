@@ -37,19 +37,23 @@ import hashlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, NamedTuple, cast
 
 from server.code.domain.index.overlay_merge import (
+    OVERLAY_TIER,
     SURE,
     CallSite,
     Definition,
     FileMerge,
+    NameTable,
     OverlayChange,
     OverlayEdge,
+    SentText,
     bare,
     lost_definitions,
     merge_file,
@@ -62,7 +66,6 @@ from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.pr_overlay")
 
-OVERLAY_TIER = "overlay"
 MAX_FILES = 50
 MAX_DIFF_BYTES = 1_500_000
 MAX_NAMES = 8000
@@ -75,8 +78,6 @@ MISS_NAMES = 1000  # names one read of declined calls takes
 # not a setting: a bound on one such read; a declined call past it is taken as added
 MISS_ROWS = 50_000
 _CACHE_MAX = 16
-# bare name -> its definitions, each (symbol id, qualified name, kind)
-NameTable = dict[str, list[tuple[str, str, str]]]
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 HEAD_NOT_IN_MIRROR = "head_not_in_mirror"
@@ -288,10 +289,10 @@ def diff_paths(diff: str) -> list[str]:
     return out
 
 
-def deleted_paths(diff: str) -> list[str]:
-    """The paths a unified diff removes, in order: a deleted file's and the old path of a
-    renamed one."""
-    out: dict[str, None] = {}
+def deleted_paths(diff: str) -> dict[str, str]:
+    """The paths a unified diff removes, in order, each with the path its file moved to: ''
+    for a deleted file's, the new path for a renamed one's."""
+    out: dict[str, str] = {}
     path = ""
     for line in diff.splitlines():
         if line.startswith("diff --git "):
@@ -300,10 +301,12 @@ def deleted_paths(diff: str) -> list[str]:
             both = line[len("diff --git ") :]
             path = both[2 : len(both) // 2] if both.startswith("a/") else ""
         elif path and (line.startswith("deleted file mode") or line == "+++ /dev/null"):
-            out[path] = None
+            out[path] = ""
         elif line.startswith("rename from "):
-            out[line[len("rename from ") :]] = None
-    return list(out)
+            path = line[len("rename from ") :]
+        elif path and line.startswith("rename to "):
+            out[path] = line[len("rename to ") :]
+    return out
 
 
 # ---- pure pieces ---------------------------------------------------------------
@@ -343,8 +346,9 @@ def classify_symbols(
     pf_symbols: list[Any],
     indexed: set[str],
     hunks: list[tuple[int, int]],
+    kinds: Collection[str] = ("function", "method"),
 ) -> list[OverlaySymbol]:
-    """The post-image functions of one file against the qualified names the
+    """The post-image definitions of `kinds` in one file against the qualified names the
     index defines anywhere (`indexed`, from the name-keyed side table — a
     point read, so a hub file cannot starve the answer): `added` when the
     index holds no definition of the qualified name, `modified` when a
@@ -355,7 +359,7 @@ def classify_symbols(
 
     out: list[OverlaySymbol] = []
     for s in pf_symbols:
-        if s.kind not in ("function", "method") or not getattr(s, "has_body", True):
+        if s.kind not in kinds or not getattr(s, "has_body", True):
             continue
         if s.qualified_name not in indexed:
             status = "added"
@@ -463,6 +467,12 @@ def _unresolved(r: dict[str, Any]) -> OverlayChange:
         from_id=str(r["from_symbol_id"]),
         to_id=str(r["to_symbol_id"]),
     )
+
+
+def _past_cut(diff: str, read: Mapping[str, object], prefixes: tuple[str, ...]) -> dict[str, str]:
+    """The files of the whole `diff` that its cut left out of `read`, as `PrOverlay.unused`."""
+    hunks = new_side_hunks(diff)
+    return {p: OVER_CAP for p in parsable_paths(list(hunks), prefixes, hunks) if p not in read}
 
 
 def parsable_paths(
@@ -585,8 +595,8 @@ async def load_pr_overlay(
         return ov
     ov.diff, cut = cut_diff(raw, diff_max_bytes)
     ov.hunks = new_side_hunks(ov.diff)
-    if cut:  # the files past the cut are not read
-        ov.unused = dict.fromkeys(new_side_hunks(raw).keys() - ov.hunks.keys(), OVER_CAP)
+    if cut:
+        ov.unused = _past_cut(raw, ov.hunks, path_prefixes)
 
     async def from_mirror(path: str) -> bytes | None:
         # a file over the cap raises BlobTooLarge, which `_capped_read` catches
@@ -657,10 +667,12 @@ async def load_posted_overlay(
         head_sha=img.head_sha or f"{POSTED_PREFIX}{digest[:12]}",
         base_sha=img.base_sha,
     )
-    ov.diff, _ = cut_diff(img.diff, diff_max_bytes)
+    ov.diff, cut = cut_diff(img.diff, diff_max_bytes)
     ov.hunks = new_side_hunks(ov.diff)
     for path in img.files:
         ov.hunks.setdefault(path, [])  # a sent file is a post-image, in the diff or not
+    if cut:
+        ov.unused = _past_cut(img.diff, ov.hunks, path_prefixes)
     ov.changed_paths = list(dict.fromkeys([*img.files, *diff_paths(ov.diff)]))
 
     async def from_request(path: str) -> bytes | None:
@@ -691,6 +703,7 @@ class _Facts(NamedTuple):
     calls_failed: bool = False  # its calls could not be listed: it binds fewer edges
     # every call it writes; None when its language or its parse lists none
     sites: tuple[CallSite, ...] | None = None
+    text: SentText = SentText()
 
 
 class _Edges(NamedTuple):
@@ -714,8 +727,8 @@ class _Sent:
 
 # Per file, so a push that changes one file of a PR re-parses that file alone, for
 # `code_pr_overlay_file_ttl_s`: a parse that raised or ran past its limits too, which the
-# same content does again. Only small results are kept (a parsed file holds its tree and
-# source).
+# same content does again. No parse is kept: its tree is many times the size of the text,
+# which is about what a file's facts hold.
 # (path, content digest) -> its facts.
 _FILE_FACTS: TtlCache[tuple[str, str], _Facts] = TtlCache(
     lambda: settings.code_pr_overlay_file_ttl_s, name="code.pr_file_facts", maxsize=512
@@ -745,14 +758,27 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _binding_digest(names: frozenset[str], table: NameTable) -> str:
-    """What a file's edges depend on besides its text: the rows its names bind to
-    (the index's and the PR's own definitions)."""
-    h = hashlib.sha256()
-    for n in sorted(names):
-        for c in sorted(table.get(n) or ()):
-            h.update("\0".join((n, *c)).encode() + b"\n")
-    return h.hexdigest()
+class _Names(NamedTuple):
+    """The definitions the calls of the changed files can bind to."""
+
+    table: NameTable  # the index's, and those the PR defines
+    lost: frozenset[str] = frozenset()  # the ids of those the PR removes
+    added: frozenset[str] = frozenset()  # the ids of those only the PR has
+
+    def of(self, names: Collection[str]) -> _Names:
+        """What a file that writes `names` can bind to."""
+        table = {n: self.table[n] for n in names if n in self.table}
+        ids = {d[0] for defs in table.values() for d in defs}
+        return _Names(table, self.lost & ids, self.added & ids)
+
+    def digest(self) -> str:
+        """What a file's edges depend on besides its text."""
+        h = hashlib.sha256()
+        for n in sorted(self.table):
+            for d in sorted(self.table[n]):
+                state = "lost" if d[0] in self.lost else "added" if d[0] in self.added else ""
+                h.update("\0".join((n, *d, state)).encode() + b"\n")
+        return h.hexdigest()
 
 
 async def _in_turn[T](
@@ -845,7 +871,12 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
     """(the parse, its facts) of one file; None when the parse could not run here."""
     from server.code.app.index.ingest_parse import parse_timed_out, parse_with_outcome
     from server.code.domain.extract.edges_treesitter import collect_call_names
-    from server.code.domain.extract.overlay_sites import lane_names, sites_of
+    from server.code.domain.extract.overlay_sites import (
+        lane_names,
+        lane_reference_sites,
+        sent_text,
+        sites_of,
+    )
 
     pf, err, ran = parse_with_outcome(path, source)
     if not ran:
@@ -853,20 +884,28 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
     if pf is None or err:
         return None, _Facts((), frozenset(), parse_timed_out(err), bool(err))
     names = {s.name for s in pf.symbols if s.kind in ("function", "method")}
-    calls_failed, sites = False, None
+    calls_failed, sites, text = False, None, SentText()
     try:
-        names |= collect_call_names(pf) | lane_names(pf)
-        sites = sites_of(pf)
+        lane_sites = lane_reference_sites(pf)
+        names |= collect_call_names(pf) | lane_names(pf, lane_sites)
+        sites = sites_of(pf, lane_sites)
+        if sites is not None:
+            text = sent_text(pf)
     except Exception as e:  # noqa: BLE001 — a file whose calls cannot be listed binds nothing
         logger.debug("pr_overlay: calls of %s failed: %s", path, e)
         calls_failed = True
     facts = _Facts(
-        tuple(pf.symbols), frozenset(names), False, calls_failed=calls_failed, sites=sites
+        tuple(pf.symbols),
+        frozenset(names),
+        False,
+        calls_failed=calls_failed,
+        sites=sites,
+        text=text,
     )
     return pf, facts
 
 
-def _parsed_edges(path: str, source: bytes, table: NameTable) -> _Edges | None:
+def _parsed_edges(path: str, source: bytes, names: _Names) -> _Edges | None:
     """`_file_edges` of a file this request holds no parse of, whose cached facts hold
     something to bind: the same content parsed within its limits, so a parse of it that
     fails now (past its limits, raised, or could not run) is the machine's, not the file's,
@@ -874,10 +913,10 @@ def _parsed_edges(path: str, source: bytes, table: NameTable) -> _Edges | None:
     from server.code.app.index.ingest_parse import parse_for_ingest
 
     pf, err = parse_for_ingest(path, source)
-    return None if err or pf is None else _file_edges(pf, table)
+    return None if err or pf is None else _file_edges(pf, names)
 
 
-def _file_edges(pf: Any, table: NameTable) -> _Edges:
+def _file_edges(pf: Any, names: _Names) -> _Edges:
     """The calls and inherits edges of one post-image file, from its parse `pf`, bound
     against the definitions the ingest would let it bind to."""
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
@@ -888,7 +927,7 @@ def _file_edges(pf: Any, table: NameTable) -> _Edges:
     )
 
     try:
-        table = gated_names(pf, table)
+        table = gated_names(pf, names.table, names.lost, names.added)
         edges, misses = extract_edges_and_misses(pf, table, None)
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
@@ -921,12 +960,12 @@ async def _parse_post_image(
     read: Callable[[str], Awaitable[bytes | None]],
     path_prefixes: tuple[str, ...],
     table_at: tuple[str, int] | None,
-    deleted: Sequence[str] = (),
+    deleted: Mapping[str, str] = MappingProxyType({}),
 ) -> None:
     """Parse the post-image into `ov`, classifying and binding against the name table
     `table_at` names (`_table_at`; None: its answers are read, not kept), then merge the
     edges of the files it replaces with their index rows (`_merge_index`). `deleted` are the
-    paths the diff removes. An overlay starts no parse once `code_pr_overlay_parse_window_s`
+    diff's `deleted_paths`. An overlay starts no parse once `code_pr_overlay_parse_window_s`
     have passed since it began. A file over `code_ingest_max_file_bytes` is not parsed, as
     the ingest parses none; the note counts it when a brief would place its added lines
     (`diff.new_side_paths`)."""
@@ -942,16 +981,59 @@ async def _parse_post_image(
         repo, org, ns, names, pr_number=ov.pr_number, table_at=table_at
     )
     indexed = {c[1] for cands in master_table.values() for c in cands}
+    classes = []
     for p, f in sent.items():
-        ov.symbols.extend(classify_symbols(list(f.facts.symbols), indexed, ov.hunks.get(p, [])))
-    await _bind_files((org, ns), ov, sent, merge_name_table(master_table, ov.symbols), deadline)
-    removed = [
-        p
-        for p in deleted
-        if p not in ov.hunks and (not path_prefixes or p.startswith(path_prefixes))
-    ]
-    ov.replaced = frozenset([*removed, *(p for p in sent if p not in ov.unused)])
-    _note_left_out(ov, sent, await _merge_index(repo, org, ns, ov, sent, removed))
+        symbols = list(f.facts.symbols)
+        ov.symbols.extend(classify_symbols(symbols, indexed, ov.hunks.get(p, [])))
+        classes.extend(classify_symbols(symbols, indexed, [], kinds=("class", "struct")))
+    deleted = _indexed_deletions(ov, deleted, path_prefixes)
+    ov.replaced = _replaced_paths(ov, sent, deleted)
+    index, left_out = await _index_rows(repo, org, ns, ov, sent, deleted)
+    defined = [*ov.symbols, *classes]
+    bindable = _Names(
+        merge_name_table(master_table, defined),
+        lost=frozenset[str]().union(*index.lost.values()) if index else frozenset(),
+        added=frozenset(s.symbol_id for s in defined if s.status == "added"),
+    )
+    await _bind_files((org, ns), ov, sent, bindable, deadline)
+    ov.replaced = _replaced_paths(ov, sent, deleted)  # not a file whose calls did not bind
+    left_out += await _merge_index(repo, org, ns, ov, sent, index)
+    _note_left_out(ov, sent, left_out)
+
+
+def _indexed_deletions(
+    ov: PrOverlay, deleted: Mapping[str, str], path_prefixes: tuple[str, ...]
+) -> dict[str, str]:
+    """`deleted` (`deleted_paths`) without the paths the diff writes again or the index does
+    not hold, a file that moved out of the indexed prefixes as a deleted one. A file renamed
+    as it was goes into `ov.unused` when its text was not sent: its diff has no line of it."""
+    out = {}
+    for path, moved_to in deleted.items():
+        if path in ov.hunks or (path_prefixes and not path.startswith(path_prefixes)):
+            continue
+        if path_prefixes and not moved_to.startswith(path_prefixes):
+            moved_to = ""
+        if moved_to and moved_to not in ov.hunks:
+            ov.unused[moved_to] = NOT_PARSED
+        out[path] = moved_to
+    return out
+
+
+def _replaced_paths(
+    ov: PrOverlay, sent: Mapping[str, _Sent], deleted: Mapping[str, str]
+) -> frozenset[str]:
+    """The sent files whose calls are all known, and the deleted ones but for the old path of
+    a file whose calls are not: nothing else has them."""
+    return frozenset(
+        [
+            *(p for p in sent if p not in ov.unused),
+            *(
+                p
+                for p, moved_to in deleted.items()
+                if ov.unused.get(moved_to, LANGUAGE) == LANGUAGE
+            ),
+        ]
+    )
 
 
 async def _read_files(
@@ -990,15 +1072,15 @@ async def _bind_files(
     scope: tuple[str, str],
     ov: PrOverlay,
     sent: dict[str, _Sent],
-    table: NameTable,
+    names: _Names,
     deadline: float,
 ) -> None:
-    """Bind each file's calls against `table`, the index's names and the PR's own."""
+    """Bind each file's calls against `names`."""
     for p, f in sent.items():
         if not (f.facts.symbols or f.facts.sites):
             continue
-        own = {n: table[n] for n in f.facts.names if n in table}
-        key = (p, f.digest, _binding_digest(f.facts.names, own))
+        own = names.of(f.facts.names)
+        key = (p, f.digest, own.digest())
         edges = _FILE_EDGES.get(key)
         if edges is None and f.pf is not None:
             # binding the tree in hand is no parse: in a thread, outside the turn
@@ -1032,55 +1114,102 @@ class _IndexRows(NamedTuple):
     parser_edges: dict[str, list[dict[str, Any]]]
     compiler_symbols: dict[str, list[dict[str, Any]]]
     parser_symbols: dict[str, list[dict[str, Any]]]
-    declined: dict[str, list[CallSite]]
-
-
-async def _merge_index(
-    repo: Any, org: str, ns: str, ov: PrOverlay, sent: dict[str, _Sent], deleted: list[str]
-) -> list[str]:
-    """Merge the edges of the files `ov` replaces with their index rows, and find the
-    definitions the change removes (`ov.gone`). Returns what that left out, for the note.
-    When a read fails the parsed edges answer alone."""
-    changed = {p: f for p, f in sent.items() if p in ov.replaced}
-    ov.misses = {p: f.edges.misses for p, f in changed.items() if f.edges.misses}
-    compared = [*changed, *deleted[:DELETED_MAX]]
-    if not compared:
-        return []
-    left_out = []
-    if len(deleted) > DELETED_MAX:
-        left_out.append(f"callers of {len(deleted) - DELETED_MAX} deleted file(s) not checked")
-    try:
-        index = await _index_rows(repo, org, ns, compared, changed)
-        merged = await asyncio.to_thread(_merged_files, index, compared, changed)
-        defined = {norm(s.qualified_name) for f in sent.values() for s in f.facts.symbols}
-        lost = [
-            key
-            for p in compared
-            for key in lost_definitions(index.parser_symbols[p], index.compiler_symbols[p], defined)
-        ]
-        outside = await repo.ids_defined_outside(org, ns, lost[:LOST_MAX], ov.replaced)
-    except Exception as e:  # noqa: BLE001 — the changed files' parsed edges still answer
-        logger.info("pr_overlay: index rows of PR %s not merged: %s", ov.pr_number, e)
-        degradations.partial("code_index", "overlay_index_rows_unread", e)
-        return [*left_out, INDEX_ROWS_UNREAD]
-    if len(lost) > LOST_MAX:
-        left_out.append(f"callers of {len(lost) - LOST_MAX} removed definition(s) not checked")
-    ov.edges = [e for e in ov.edges if e.path not in changed]
-    ov.edges.extend(e for m in merged.values() for e in m.edges)
-    ov.changes = tuple(
-        sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
-    )
-    ov.changes_known = True
-    ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
-    ov.gone = frozenset(symbol_id for _, symbol_id in lost[:LOST_MAX]) - outside
-    return left_out
+    lost: dict[str, set[str]]  # the ids of the definitions the change removes
 
 
 async def _index_rows(
-    repo: Any, org: str, ns: str, paths: list[str], changed: Mapping[str, _Sent]
-) -> _IndexRows:
-    """What the index holds of `paths`: their edges and definitions in both tiers, and for
-    the `changed` ones the calls it declined, of the names the parse only guesses at."""
+    repo: Any,
+    org: str,
+    ns: str,
+    ov: PrOverlay,
+    sent: Mapping[str, _Sent],
+    deleted: Collection[str],
+) -> tuple[_IndexRows | None, list[str]]:
+    """(what the index holds in both tiers of the files `ov` replaces, what that left out for
+    the note). None when there is no such file or a read fails: the parsed edges then answer
+    alone."""
+    removed = [p for p in deleted if p in ov.replaced]
+    paths = [*(p for p in sent if p in ov.replaced), *removed[:DELETED_MAX]]
+    left_out: list[str] = []
+    if not paths:
+        return None, left_out
+    if len(removed) > DELETED_MAX:
+        left_out.append(f"callers of {len(removed) - DELETED_MAX} deleted file(s) not checked")
+    try:
+        edges, symbols = repo.live_edges_for_paths, repo.live_symbols_for_paths
+        compiler, parser, compiler_defs, parser_defs = await asyncio.gather(
+            edges(org, ns, paths, "scip"),
+            edges(org, ns, paths, "treesitter"),
+            symbols(org, ns, paths, "scip"),
+            symbols(org, ns, paths, "treesitter"),
+        )
+        lost = _lost_definitions(ov, sent, paths, compiler_defs, parser_defs)
+        if len(lost) > LOST_MAX:
+            left_out.append(f"callers of {len(lost) - LOST_MAX} removed definition(s) not checked")
+        lost = lost[:LOST_MAX]
+        keys = [(name, symbol_id) for _, name, symbol_id in lost]
+        outside = await repo.ids_defined_outside(org, ns, keys, ov.replaced)
+    except Exception as e:  # noqa: BLE001 — the changed files' parsed edges still answer
+        return None, [*left_out, _index_unread(ov, e)]
+    lost_ids: dict[str, set[str]] = {}
+    for path, _, symbol_id in lost:
+        if symbol_id not in outside:
+            lost_ids.setdefault(path, set()).add(symbol_id)
+    return _IndexRows(compiler, parser, compiler_defs, parser_defs, lost_ids), left_out
+
+
+def _index_unread(ov: PrOverlay, e: Exception) -> str:
+    logger.info("pr_overlay: index rows of PR %s not merged: %s", ov.pr_number, e)
+    degradations.partial("code_index", "overlay_index_rows_unread", e)
+    return INDEX_ROWS_UNREAD
+
+
+def _lost_definitions(
+    ov: PrOverlay,
+    sent: Mapping[str, _Sent],
+    paths: list[str],
+    compiler: Mapping[str, list[dict[str, Any]]],
+    parser: Mapping[str, list[dict[str, Any]]],
+) -> list[tuple[str, str, str]]:
+    """(path, qualified name, id) of each indexed definition of `paths` that the change
+    removes. While a changed file is unread, only of a name that holds its module: any
+    other can be defined in that file now."""
+    from server.code.domain.extract.lang_python import module_scope
+
+    defined = {norm(s.qualified_name) for f in sent.values() for s in f.facts.symbols}
+    unread = _unread_sources(ov)
+    return [
+        (p, name, symbol_id)
+        for p in paths
+        for name, symbol_id in lost_definitions(parser[p], compiler[p], defined)
+        if not unread or name.startswith(f"{module_scope(p)}::")
+    ]
+
+
+def _unread_sources(ov: PrOverlay) -> list[str]:
+    """The changed files the overlay knows no definition of, though they can have some."""
+    from server.code.app.index.ingest_parse import detect_lang
+    from server.code.domain.extract.overlay_sites import lists_calls
+
+    parsed = set(ov.parsed)
+    return [p for p in ov.unused if p not in parsed and lists_calls(detect_lang(p, b""))]
+
+
+async def _merge_index(
+    repo: Any,
+    org: str,
+    ns: str,
+    ov: PrOverlay,
+    sent: dict[str, _Sent],
+    index: _IndexRows | None,
+) -> list[str]:
+    """Merge the edges of the files `ov` replaces with their `index` rows. Returns what that
+    left out, for the note. Without the rows the parsed edges answer alone."""
+    changed = {p: f for p, f in sent.items() if p in ov.replaced}
+    ov.misses = {p: f.edges.misses for p, f in changed.items() if f.edges.misses}
+    if index is None or not ov.replaced:
+        return []
+    ov.gone = frozenset[str]().union(*(ids for p, ids in index.lost.items() if p in ov.replaced))
     guessed = sorted(
         {
             bare(e.to_qualified_name)
@@ -1089,14 +1218,19 @@ async def _index_rows(
             if e.confidence < SURE
         }
     )
-    compiler, parser, compiler_defs, parser_defs, declined = await asyncio.gather(
-        repo.live_edges_for_paths(org, ns, paths, "scip"),
-        repo.live_edges_for_paths(org, ns, paths, "treesitter"),
-        repo.live_symbols_for_paths(org, ns, paths, "scip"),
-        repo.live_symbols_for_paths(org, ns, paths, "treesitter"),
-        _declined_calls(repo, org, ns, guessed, list(changed)),
+    try:
+        declined = await _declined_calls(repo, org, ns, guessed, list(changed))
+    except Exception as e:  # noqa: BLE001 — the changed files' parsed edges still answer
+        return [_index_unread(ov, e)]
+    merged = await asyncio.to_thread(_merged_files, index, declined, changed, ov)
+    ov.edges = [e for e in ov.edges if e.path not in changed]
+    ov.edges.extend(e for m in merged.values() for e in m.edges)
+    ov.changes = tuple(
+        sorted((c for m in merged.values() for c in m.changes), key=lambda c: (c.path, c.line))
     )
-    return _IndexRows(compiler, parser, compiler_defs, parser_defs, declined)
+    ov.changes_known = True
+    ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
+    return []
 
 
 async def _declined_calls(
@@ -1121,13 +1255,18 @@ async def _declined_calls(
 
 
 def _merged_files(
-    index: _IndexRows, paths: list[str], changed: Mapping[str, _Sent]
+    index: _IndexRows,
+    declined: Mapping[str, list[CallSite]],
+    changed: Mapping[str, _Sent],
+    ov: PrOverlay,
 ) -> dict[str, FileMerge]:
-    """`merge_file` of each of `paths`; one not in `changed` is deleted: it has no text."""
+    """`merge_file` of each replaced file; one not in `changed` is deleted: it has no text."""
     from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 
     out: dict[str, FileMerge] = {}
-    for p in paths:
+    for p in index.parser_edges:
+        if p not in ov.replaced:  # its calls did not bind: its rows stay
+            continue
         f = changed.get(p)
         parser = [r for r in index.parser_edges[p] if str(r["edge_kind"]) in _GRAPH_EDGE_KINDS]
         compiler = [r for r in index.compiler_edges[p] if str(r["edge_kind"]) in _GRAPH_EDGE_KINDS]
@@ -1138,13 +1277,13 @@ def _merged_files(
             parsed=f.edges.found if f else (),
             sites=(f.facts.sites or ()) if f else (),
             missed=f.edges.misses if f else (),
-            declined=index.declined.get(p, ()),
+            declined=declined.get(p, ()),
             was=[
                 _indexed_definition(r) for r in index.parser_symbols[p] or index.compiler_symbols[p]
             ],
             now=[_sent_definition(s) for s in f.facts.symbols] if f else (),
-            # as the parser counts lines
-            lines=f.source.decode("utf-8", "replace").split("\n") if f else (),
+            text=f.facts.text if f else SentText(),
+            lost=ov.gone,
         )
     return out
 
@@ -1206,6 +1345,15 @@ def _note_left_out(ov: PrOverlay, sent: dict[str, _Sent], unmerged: list[str]) -
     oversized = len(too_large.intersection(placed))
     if oversized:
         parts.append(f"{oversized} changed file(s) over code_ingest_max_file_bytes, not parsed")
+    unread = _unread_sources(ov)
+    past_cap = sum(ov.unused[p] == OVER_CAP for p in unread)
+    if past_cap:
+        parts.append(
+            f"{past_cap} changed file(s) past the first {MAX_FILES} or the diff's cut, not read"
+        )
+    no_text = sum(ov.unused[p] == NOT_PARSED and p not in sent for p in unread)
+    if no_text:
+        parts.append(f"{no_text} changed file(s) sent without their text")
     timed_out = sum(f.facts.timed_out for f in sent.values())
     failed = sum(f.facts.degraded for f in sent.values()) - timed_out
     calls_failed = sum(f.facts.calls_failed or f.edges.failed for f in sent.values())

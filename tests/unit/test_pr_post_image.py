@@ -1922,6 +1922,55 @@ def test_a_removed_definition_another_file_still_has_is_not_gone() -> None:
     assert _overlay_of(index, {UTIL: now}).gone == frozenset()
 
 
+STORE = "pkg/store.py"
+
+
+@pytest.mark.parametrize(
+    ("kind", "definition", "call"),
+    [
+        ("function", "def store():\n    return 2\n", "store()"),
+        ("class", "class store:\n    pass\n", "store()"),
+    ],
+)
+def test_a_call_follows_a_definition_that_moves_when_its_import_does(
+    kind: str, definition: str, call: str
+) -> None:
+    """Both files define `store` until the move: only the import says which is called."""
+    util, app = f"def load():\n    return 1\n\n\n{definition}", APP_WAS
+    app_row = ("pkg.app::run", "pkg.util::store", APP, 6)
+    index = _Index({UTIL: util, APP: app}, [app_row])
+    moved = {UTIL: util.replace(definition, ""), STORE: definition}
+    after = app.replace("import load, store", "import load\nfrom pkg.store import store")
+
+    ov = _overlay_of(index, {**moved, APP: after})
+    [edge] = [e for e in ov.edges if e.to_qualified_name.endswith("::store")]
+    assert (edge.to_qualified_name, edge.line) == ("pkg.store::store", 7)
+    assert edge.to_symbol_id not in ov.gone and len(ov.gone) == 1
+    changes = [(c.change, c.callee, c.line) for c in ov.changes]
+    assert ("removed", "pkg.util::store", 6) in changes
+    assert ("added", "pkg.store::store", 7) in changes
+
+    # the import still names the module the definition left
+    ov = _overlay_of(index, {**moved, APP: "\n" + app})
+    [edge] = [e for e in ov.edges if e.to_qualified_name.endswith("::store")]
+    assert (edge.to_qualified_name, edge.line) == ("pkg.util::store", 7)
+    assert edge.to_symbol_id in ov.gone
+
+
+def test_a_guess_does_not_take_a_call_of_a_removed_definition() -> None:
+    """`Db::save` is the only `save` left, and nothing in the caller names it."""
+    was = "class Store:\n    def save(self):\n        return 1\n"
+    db = "class Db:\n    def save(self):\n        return 1\n"
+    app = "def run(s):\n    s.save()\n"
+    index = _Index(
+        {UTIL: was, "pkg/db.py": db, APP: app},
+        [("pkg.app::run", "pkg.util::Store::save", APP, 2)],
+    )
+    ov = _overlay_of(index, {UTIL: "X = 1\n", APP: "\n" + app})
+    assert [(e.to_qualified_name, e.line) for e in ov.edges] == [("pkg.util::Store::save", 3)]
+    assert ov.edges[0].to_symbol_id in ov.gone
+
+
 def test_the_hops_filters_cut_the_overlays_edges() -> None:
     def edge(kind: str, confidence: float) -> po.OverlayEdge:
         return po.OverlayEdge(kind, "a", "b", f"{kind}{confidence}", "m::b", APP, 5, confidence)
@@ -1996,6 +2045,68 @@ def test_the_changed_files_past_the_most_an_overlay_parses_keep_their_rows() -> 
     ov = _overlay_of(_index(), files)
     assert ov.unused == {"pkg/m50.py": po.OVER_CAP, "pkg/m51.py": po.OVER_CAP}
     assert len(ov.replaced) == po.MAX_FILES
+    assert ov.note == "2 changed file(s) past the first 50 or the diff's cut, not read"
+
+
+CPP_WAS = "namespace DB\n{\nvoid load()\n{\n}\n\nvoid run()\n{\n    load();\n}\n}\n"
+
+
+@pytest.mark.parametrize("state", ["no text", "calls unbound", "sent"])
+def test_a_renamed_file_keeps_its_rows_until_the_calls_of_its_new_path_are_known(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The diff of a file renamed as it was has no line of it."""
+    from server.code.domain.extract import edges_treesitter
+
+    def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("extractor bug")
+
+    if state == "calls unbound":
+        monkeypatch.setattr(edges_treesitter, "extract_edges_and_misses", boom)
+    known = state == "sent"
+    index = _Index(
+        {
+            "src/a.cpp": CPP_WAS,
+            "src/c.cpp": "namespace DB\n{\nvoid other()\n{\n    load();\n}\n}\n",
+        },
+        [("DB::run", "DB::load", "src/a.cpp", 9), ("DB::other", "DB::load", "src/c.cpp", 5)],
+    )
+    diff = (
+        "diff --git a/src/a.cpp b/src/b.cpp\nsimilarity index 100%\n"
+        "rename from src/a.cpp\nrename to src/b.cpp\n"
+    )
+    ov = _overlay_of(index, {} if state == "no text" else {"src/b.cpp": CPP_WAS}, diff)
+    load = next(r["symbol_id"] for r in index.symbols if r["name"] == "load")
+    merged = po.apply_overlay(index.edges, ov, [load], direction="callers")
+    assert sorted(r["path"] for r in merged.rows) == [
+        "src/b.cpp" if known else "src/a.cpp",
+        "src/c.cpp",
+    ]
+    assert not any("resolved" in r for r in merged.rows)
+    assert ov.unused == ({} if known else {"src/b.cpp": po.NOT_PARSED})
+    assert (
+        ov.note
+        == {
+            "no text": "1 changed file(s) sent without their text",
+            "calls unbound": "1 changed file(s) whose calls could not be extracted",
+            "sent": "",
+        }[state]
+    )
+
+
+def test_an_unread_file_leaves_only_names_of_a_module_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`DB::load` can be in the file past the cap now; `pkg.util::store` cannot."""
+    monkeypatch.setattr(po, "MAX_FILES", 1)
+    index = _Index({"src/a.cpp": CPP_WAS, UTIL: UTIL_WAS}, [])
+    gone = GONE_DIFF + GONE_DIFF.replace(UTIL, "src/a.cpp")
+    names = {r["symbol_id"]: r["qualified_name"] for r in index.symbols}
+    ov = _overlay_of(index, {APP: APP_WAS, "src/b.cpp": CPP_WAS}, gone)
+    assert ov.unused == {"src/b.cpp": po.OVER_CAP}
+    assert {names[i] for i in ov.gone} == {"pkg.util::load", "pkg.util::store"}
+    ov = _overlay_of(index, {APP: APP_WAS, "docs/b.md": "# b\n"}, gone)
+    assert {names[i] for i in ov.gone} == set(names.values())
 
 
 def test_a_changed_file_without_a_definition_or_a_call_hides_its_rows() -> None:
@@ -2068,7 +2179,7 @@ diff --git a/kept.py b/kept.py
 @@ -1 +0,0 @@
 -x
 """
-    assert po.deleted_paths(diff) == ["bin/run it", "empty.py", "old/a.py"]
+    assert po.deleted_paths(diff) == {"bin/run it": "", "empty.py": "", "old/a.py": "new/a.py"}
 
 
 def test_index_rows_that_do_not_read_leave_the_parsed_edges_and_say_so() -> None:

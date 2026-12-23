@@ -9,8 +9,10 @@ extractor and writes no row, so it is outside the stamp.
 
 from __future__ import annotations
 
+import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Iterator
+from functools import lru_cache
 from typing import Any
 
 from server.code.domain.extract.edges_treesitter import (
@@ -21,6 +23,7 @@ from server.code.domain.extract.edges_treesitter import (
     _caller_spans,
     _class_locator,
     _is_call,
+    remainder_ctor_sites,
 )
 from server.code.domain.extract.lane_units import (
     LANE_UNIT_LANGS,
@@ -32,10 +35,28 @@ from server.code.domain.extract.lang_shell_islands import drop_program_misses
 from server.code.domain.extract.lang_typescript_imports import drop_external_misses
 from server.code.domain.extract.name_scope import drop_test_local_shell_defs, gate_name_table
 from server.code.domain.extract.spans import last_span_at
-from server.code.domain.extract.treesitter import ParsedFile, Symbol
-from server.code.domain.index.overlay_merge import CallSite, norm
+from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
+from server.code.domain.index.overlay_merge import (
+    CONSTRUCTION,
+    ELEMENT,
+    CallSite,
+    NameTable,
+    SentText,
+    norm,
+)
 
-NameTable = dict[str, list[tuple[str, str, str]]]
+_SCRIPTS = ("typescript", "javascript")
+# What a node of the syntax tree is, by its type, in every grammar whose calls are listed
+_IMPORT = re.compile(
+    r"(?:future_)?import(?:_from)?(?:_statement|_declaration)?|(?:namespace_)?use_declaration"
+    r"|using_(?:directive|declaration)|extern_crate_declaration|preproc_include"
+)
+_PROSE = re.compile(r"comment|^regex|^(?:jsx_)?text$|^jsx_closing_element$|^preproc_arg$")
+_STRING = re.compile(r"string|heredoc|escape|char|rune_|str_text")
+_ALIAS = re.compile(r"([\w$]+)\s+(?:as|=>)\s+([\w$]+)")
+# The parts of a text: each byte of it is of one
+_IN_CODE, _IN_STRING, _IN_PROSE, _IN_IMPORT = range(4)
+_PARTS = re.compile(rb"\x00+|\x01+|[\x02\x03]+")
 
 
 def lists_calls(lang: str) -> bool:
@@ -52,37 +73,76 @@ def _call_kinds(lang: str) -> frozenset[str]:
     return frozenset(kind for kind, rule in rules.items() if rule.edge_kind == "calls")
 
 
-def sites_of(pf: ParsedFile) -> tuple[CallSite, ...] | None:
+def lane_reference_sites(pf: ParsedFile) -> list[Any]:
+    """Every reference site of a lane's file; none for a language that is no lane."""
+    return lane_module(pf.lang).reference_sites(pf) if pf.lang in LANE_UNIT_LANGS else []
+
+
+def sites_of(pf: ParsedFile, lane_sites: Iterable[Any]) -> tuple[CallSite, ...] | None:
     """Every call in the file by line, noise names included, or None when they cannot be
     listed. The caller is the innermost function around it, else the class, else the file by
-    its path."""
+    its path. `lane_sites` are the file's `lane_reference_sites`."""
     if not lists_calls(pf.lang):
         return None
     if pf.lang in LANE_UNIT_LANGS:
-        return _lane_sites(pf)
+        return _lane_sites(pf, lane_sites)
     if pf.tree is None:
         return None
     call_node = _CALL_NODE_BY_LANG[pf.lang]
     functions = [s for s in pf.symbols if s.kind in ("function", "test") and s.has_body]
     function_at = last_span_at(_caller_spans(pf, functions))
     class_at = _class_locator(pf)
-    sites: list[CallSite] = []
+    sites = _element_sites(pf) if pf.lang in _SCRIPTS else []
+
+    def add(name: str, line: int) -> None:
+        if name:
+            sites.append(_site(pf, function_at(line) or class_at(line), name, line))
+
     stack = [pf.tree.root_node]
     while stack:
         node = stack.pop()
         stack.extend(node.named_children)
-        if not _is_call(node, call_node, pf.lang):
-            continue
-        name = _call_name(node, pf.source).split("::")[-1].split(".")[-1]
-        if name:
-            line = node.start_point[0] + 1
-            sites.append(_site(pf, function_at(line) or class_at(line), name, line))
+        if _is_call(node, call_node, pf.lang):
+            name = _call_name(node, pf.source) or _base_constructor(node)
+            add(name.split("::")[-1].split(".")[-1], node.start_point[0] + 1)
+    for ctor in remainder_ctor_sites(pf):
+        if ctor.decline != "copy":  # which constructs nothing a row records
+            add(ctor.written.split("::")[-1] or CONSTRUCTION, ctor.line)
     return tuple(sorted(sites, key=lambda s: s.line))
 
 
-def _lane_sites(pf: ParsedFile) -> tuple[CallSite, ...]:
+def _base_constructor(call: Any) -> str:
+    """The base's constructor, by its name in the index, for a TypeScript `super()`."""
+    callee = call.child_by_field_name("function")
+    return "constructor" if callee is not None and callee.type == "super" else ""
+
+
+def _element_sites(pf: ParsedFile) -> list[CallSite]:
+    """The components a script's markup renders and the handlers it names, which the ingest
+    binds as calls (`ingest_edges._ts_reference_edges`)."""
+    from server.code.domain.extract.lang_angular import inline_template_sites
+    from server.code.domain.extract.lang_sfc import is_sfc_path, markup_sites
+    from server.code.domain.extract.lang_typescript_refs import reference_sites
+    from server.code.domain.extract.lang_vue import is_vue_path, template_sites
+
+    found = [s for s in reference_sites(pf) if s[2].startswith("jsx")]
+    if is_vue_path(pf.path):
+        found += template_sites(pf)
+    elif is_sfc_path(pf.path):
+        found += markup_sites(pf)
+    around = _enclosing_by_line(pf, {line for line, _, _ in found})
+    sites = [_site(pf, around.get(line), name, line) for line, name, _ in found]
+    if b"@Component" in pf.source:
+        sites += [
+            CallSite(owner, ELEMENT if kind == "selector" else name, line)
+            for line, name, kind, owner in inline_template_sites(pf)
+        ]
+    return sites
+
+
+def _lane_sites(pf: ParsedFile, lane_sites: Iterable[Any]) -> tuple[CallSite, ...]:
     kinds = _call_kinds(pf.lang)
-    found = [s for s in lane_module(pf.lang).reference_sites(pf) if s[2] in kinds]
+    found = [s for s in lane_sites if s[2] in kinds]
     around = _enclosing_by_line(pf, {s[0] for s in found if len(s) == 3})
     sites = []
     for site in found:
@@ -100,14 +160,81 @@ def _site(pf: ParsedFile, caller: Symbol | None, name: str, line: int) -> CallSi
     return CallSite(caller=owner, name=sys.intern(name), line=line)
 
 
-def lane_names(pf: ParsedFile) -> set[str]:
+def sent_text(pf: ParsedFile) -> SentText:
+    """The file's code apart from its strings, by the syntax tree; empty for a lane without
+    one, whose every edge is one of its sites. So is a component's markup."""
+    if pf.tree is None:
+        return SentText()
+    source = _script_of(pf)
+    parts = bytearray(len(source))
+    aliases: dict[str, tuple[str, ...]] = {}
+    stack = [(pf.tree.root_node, False)]
+    while stack:
+        node, in_string = stack.pop()
+        part = _IN_IMPORT if _names_module(node, source) else _part_of(node.type)
+        if part or in_string:  # what a string interpolates is code
+            size = node.end_byte - node.start_byte
+            parts[node.start_byte : node.end_byte] = bytes([part]) * size
+        if part == _IN_IMPORT:
+            for name, alias in _ALIAS.findall(node_text(node, source)):
+                aliases[name] = (*aliases.get(name, ()), alias)
+        elif part != _IN_PROSE:
+            stack.extend((child, part == _IN_STRING) for child in node.named_children)
+    code, quoted = [], []
+    for run in _PARTS.finditer(parts):
+        text, part = source[run.start() : run.end()], parts[run.start()]
+        blank = b" " + b"\n" * text.count(b"\n")
+        code.append(text if part == _IN_CODE else blank)
+        quoted.append(text if part == _IN_STRING else blank)
+    defaults: dict[str, str] = {}
+    if pf.lang in _SCRIPTS:
+        from server.code.domain.extract.lang_sfc import default_import_bindings
+
+        defaults = default_import_bindings(pf)
+    return SentText(
+        code=b"".join(code).decode("utf-8", "replace"),
+        quoted=b"".join(quoted).decode("utf-8", "replace"),
+        aliases=aliases,
+        defaults=defaults,
+    )
+
+
+def _script_of(pf: ParsedFile) -> bytes:
+    """The bytes the tree was parsed from: a single-file component's script alone."""
+    from server.code.domain.extract.lang_sfc import astro_blocks, is_astro_path, is_svelte_path
+    from server.code.domain.extract.lang_vue import is_vue_path, sfc_blocks, synthetic_script
+
+    if is_astro_path(pf.path):
+        return synthetic_script(pf.source, astro_blocks(pf.source.decode("utf-8", "replace")))
+    if is_vue_path(pf.path) or is_svelte_path(pf.path):
+        return synthetic_script(pf.source, sfc_blocks(pf.source.decode("utf-8", "replace")))
+    return pf.source
+
+
+@lru_cache(maxsize=4096)
+def _part_of(node_type: str) -> int:
+    if _IMPORT.fullmatch(node_type):
+        return _IN_IMPORT
+    if _PROSE.search(node_type):
+        return _IN_PROSE
+    return _IN_STRING if _STRING.search(node_type) else _IN_CODE
+
+
+def _names_module(node: Any, source: bytes) -> bool:
+    """Whether a script's node imports without an import statement."""
+    if node.type == "export_statement":  # `export { x } from "./x"`
+        return node.child_by_field_name("source") is not None
+    if node.type == "variable_declarator":  # `const { x } = require("./x")`
+        value = node.child_by_field_name("value")
+        return value is not None and source.startswith(b"require(", value.start_byte)
+    return False
+
+
+def lane_names(pf: ParsedFile, lane_sites: Iterable[Any]) -> set[str]:
     """The names a lane's sites can bind to anywhere in the repository; none for a language
     that is no lane, whose names `collect_call_names` lists."""
-    if pf.lang not in LANE_UNIT_LANGS:
-        return set()
-    lane = lane_module(pf.lang)
-    rules = lane.SITE_RULES
-    return {s[1] for s in lane.reference_sites(pf) if s[2] in rules and rules[s[2]].allow_repo_wide}
+    rules = lane_module(pf.lang).SITE_RULES if pf.lang in LANE_UNIT_LANGS else {}
+    return {s[1] for s in lane_sites if s[2] in rules and rules[s[2]].allow_repo_wide}
 
 
 def lane_call_edges(pf: ParsedFile, table: NameTable) -> list[Edge]:
@@ -118,10 +245,58 @@ def lane_call_edges(pf: ParsedFile, table: NameTable) -> list[Edge]:
     return bind_lane_sites(pf, lane, lane.reference_sites(pf), table, set(pf.includes))
 
 
-def gated_names(pf: ParsedFile, table: NameTable) -> NameTable:
-    """The definitions the ingest lets a call in this file bind to."""
+def gated_names(
+    pf: ParsedFile, table: NameTable, lost: Collection[str], added: Collection[str]
+) -> NameTable:
+    """The definitions the ingest lets a call in this file bind to, in a change that removes
+    the definitions `lost` and adds `added` (ids)."""
     table = gate_name_table(table, pf.lang)
-    return drop_test_local_shell_defs(table, pf.path) if pf.lang == "shell" else table
+    if pf.lang == "shell":
+        table = drop_test_local_shell_defs(table, pf.path)
+    return {
+        name: _without_lost(pf, defs, lost, added) if any(d[0] in lost for d in defs) else defs
+        for name, defs in table.items()
+    }
+
+
+def _without_lost(
+    pf: ParsedFile, defs: list[tuple[str, str, str]], lost: Collection[str], added: Collection[str]
+) -> list[tuple[str, str, str]]:
+    """The namesakes `defs`, some of them `lost`, that a call in this file can name. Those of
+    the module the file imports the name from, so a caller whose import still names the
+    removed one is told from one that follows a move. Without such an import, all but the
+    lost when the change adds one, since that is where the definition went."""
+    roots = {name.split("::")[1] for i, name, _ in defs if i in lost and "::" in name}
+    members, modules = set(), set()
+    for member, of_member, of_module in _imported_modules(pf):
+        if member in roots:
+            members |= of_member
+        modules |= of_module
+    named = [d for d in defs if d[1].partition("::")[0] in (members or modules)]
+    if named or not any(d[0] in added for d in defs):
+        return named or defs
+    return [d for d in defs if d[0] not in lost]
+
+
+def _imported_modules(pf: ParsedFile) -> Iterator[tuple[str, set[str], set[str]]]:
+    """For each name a Python or a script file imports: the name, the modules it can be
+    imported from and those it can itself be."""
+    from server.code.domain.extract import lang_python, lang_typescript_imports
+
+    def scopes(paths: list[str]) -> set[str]:
+        return {lang_python.module_scope(p) for p in paths}
+
+    if pf.lang == "python":
+        for spec, member in lang_python.py_import_bindings(pf).values():
+            own = lang_python.join_spec(spec, member) if member else spec
+            yield (
+                member,
+                scopes(lang_python.import_candidates(pf.path, spec)),
+                scopes(lang_python.import_candidates(pf.path, own)),
+            )
+    elif pf.lang in _SCRIPTS:
+        for name, spec in lang_typescript_imports.import_bindings(pf).items():
+            yield name, scopes(lang_typescript_imports.import_candidates(pf.path, spec)), set()
 
 
 def declined_sites(pf: ParsedFile, misses: list[CallMiss]) -> tuple[CallSite, ...]:

@@ -622,22 +622,34 @@ in the new text (`server/code/domain/index/overlay_merge.py`):
 
 1. by a parsed edge to the same target;
 2. by a parsed edge below 0.8, whose target the index knows better;
-3. by a call site of that name in the same function (`overlay_sites.py` lists every call);
-4. by the name as a word on a code line of the function: a JSX element, a constructor
-   declaration, a function passed as a value.
+3. by a call site of that name in the same function (`overlay_sites.py` lists every call and
+   every component that markup renders);
+4. by the name as a word of the function's code, without comments, imports and strings: a
+   constructor declaration, a function passed as a value;
+5. for a class, at a site that does not write its name: a C++ member or element whose type a
+   header declares, a base's constructor, an Angular selector. The site must be where the
+   line can have moved to between the nearest places that both texts have.
 
-A row found keeps the target the index gave it, at its new line; one not found is removed. A
-function that moved or was renamed keeps its calls. A parsed edge that answers to no row is
-new, unless it is below 0.8 and the index declined that call: it stays a candidate site.
+Steps 3 and 4 also look for the names that the file's imports give the callee. A row found
+keeps the target the index gave it, at its new line; one not found is removed. A function that
+moved or was renamed keeps its calls. A parsed edge that answers to no row is new, unless it is
+below 0.8 and the index declined that call: it stays a candidate site.
 
 Any other changed file keeps its index rows and hides nothing: its language has no call list,
 its parse, its calls or their binding failed, it was not reached in time, it is over the
-size cap, or it is past the first 50 or the cut of the diff. `PrOverlay.unused` holds the reason.
+size cap, it is past the first 50 or the cut of the diff, or its text was not sent.
+`PrOverlay.unused` holds the reason. The old path of a file that is renamed keeps its rows too
+while the calls of the new path are not known.
 
 A call that still names a definition the pull request removes or renames stays, with
 `resolved: false`. A compiler-tier definition counts as removed only with the parser-tier
 definition around its line, since the two tiers can spell one name differently, and none does
-while a file outside the change still defines its id.
+while a file outside the change still defines its id. While a changed source file is unread, a
+definition counts as removed only when its name holds its module (`pkg.util::store`): any other
+(`DB::load`) can be in that file now.
+
+A call follows a definition that the pull request moves to another module when the import of
+the caller does: the file's imports decide between the removed definition and the added one.
 
 The merge makes one read of the edges and one of the definitions of the changed files for
 each tier, one of their declined calls and one by the ids of the removed definitions, all in

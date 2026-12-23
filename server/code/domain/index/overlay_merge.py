@@ -16,15 +16,20 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any, Literal
 
 from server.code.domain.extract.spans import last_span_at
 from server.core.ttl_cache import memo
 
+OVERLAY_TIER = "overlay"
 SURE = 0.8  # from this confidence the parser bound a call inside its own file or class
 # not a setting: the calls on one side of an exact pairing, whose cost is the product of the
 # two; more are paired in order
 PAIR_MAX = 64
+# The names of the sites whose text does not say what they call, which no source name is:
+CONSTRUCTION = "()"  # a C++ member or element whose type a header declares
+ELEMENT = "<>"  # an Angular element, which has its component's selector
 
 _FUNCTIONS = frozenset({"function", "method", "test"})
 _CLASSES = frozenset({"class", "struct"})
@@ -32,21 +37,12 @@ _CLASSES = frozenset({"class", "struct"})
 _CONSTRUCTORS = frozenset({"constructor", "__init__", "__new__", "__construct", "<init>"})
 _SEPARATOR = re.compile(r"::|[./#]")
 _OPERATOR = re.compile(r"operator(\W.*)")
-_COMMENT = re.compile(r"\s*(?://|#(?!\[)|/\*|\*|--|<!--)")
-# One that this line leaves open; a glob (`src/**/*.ts`) has no space before it
-_BLOCK_COMMENT = re.compile(r"(?:^|\s)/\*(?!.*\*/)")
-# `import(` is TypeScript's expression, not a declaration
-_IMPORT = re.compile(
-    r"\s*(?:import\b(?!\()|from\s+\S+\s+import\b|(?:use|using|package)\s|export\b.*\bfrom\b"
-    r"|(?:const|let|var)\s.*\brequire\()"
-)
-_ALIAS = re.compile(r"([\w$]+)\s+as\s+([\w$]+)")
 _WORD = re.compile(r"[\w$]+")
-_TEXT_BLOCK = re.compile(r"\"{3}|'{3}")
-# One that interpolates nothing: `f"{load()}"` calls
-_STRING = re.compile(r'"[^"\\{$#]*"')
 # The kinds an SQL statement in a string can hold
 _IN_STRINGS = frozenset({"reads", "writes"})
+
+# bare name -> its definitions, each (symbol id, qualified name, kind)
+NameTable = dict[str, list[tuple[str, str, str]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +59,7 @@ class OverlayEdge:
     def row(self) -> dict[str, Any]:
         """The shape `CodeRepo.edges_for_symbols` returns, tier `overlay`."""
         return {
-            "tier": "overlay",
+            "tier": OVERLAY_TIER,
             "edge_kind": self.edge_kind,
             "to_symbol_id": self.to_symbol_id,
             "from_symbol_id": self.from_symbol_id,
@@ -95,7 +91,7 @@ class OverlayChange:
 @dataclass(frozen=True, slots=True)
 class CallSite:
     caller: str  # a function, a class or the file's path
-    name: str  # bare
+    name: str  # bare, or `CONSTRUCTION` or `ELEMENT`
     line: int
     # of a declined call, as `CallMiss` has them
     text: str = ""
@@ -110,6 +106,17 @@ class Definition:
     kind: str
     start: int  # lines from 1, both ends inclusive
     end: int
+
+
+@dataclass(frozen=True, slots=True)
+class SentText:
+    """The sent text as a name is looked for in it: both parts have its lines."""
+
+    code: str = ""  # without its comments, imports and strings
+    quoted: str = ""  # what its strings hold
+    aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # `x as y`: x -> (y,)
+    # a name the file gives another module's default export -> the module as written
+    defaults: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,28 +145,36 @@ def norm(qualified: str) -> str:
 
 
 @memo(maxsize=16_384)
-def _segments(qualified: str) -> tuple[str, ...]:
-    """The name's parts as the source writes it: a constructor is its class."""
+def _segments(qualified: str) -> tuple[tuple[str, ...], str]:
+    """(the name's parts as the source writes it, where a constructor is its class; the
+    constructor's own name, '' for anything else)."""
     head, _, last = norm(qualified).rpartition("::")
     parts = (
         [*_SEPARATOR.split(head), last]
         if _OPERATOR.fullmatch(last)  # `operator/` holds a separator
         else _SEPARATOR.split(f"{head}::{last}" if head else last)
     )
+    constructor = ""
     while len(parts) > 1 and (parts[-1] in _CONSTRUCTORS or parts[-1] == parts[-2]):
+        constructor = constructor or parts[-1]
         parts.pop()
-    return tuple(parts)
+    return tuple(parts), constructor
 
 
 def bare(qualified: str) -> str:
     """The name a call to `qualified` is written with."""
-    return _segments(qualified)[-1]
+    return _segments(qualified)[0][-1]
+
+
+def _constructor(callees: Iterable[str]) -> str:
+    """The own name of a constructor among `callees`, '' when none is one."""
+    return next((name for c in callees if (name := _segments(c)[1])), "")
 
 
 def one_target(a: str, b: str) -> bool:
     """Whether two spellings can name one definition: their last two parts agree, or all of
     the shorter one (`a.b.util::Recv.Name`, `example.com/a/b::Recv::Name`)."""
-    left, right = _segments(a)[-2:], _segments(b)[-2:]
+    left, right = _segments(a)[0][-2:], _segments(b)[0][-2:]
     n = min(len(left), len(right))
     return left[-n:] == right[-n:]
 
@@ -288,27 +303,13 @@ def _gaps(
     return out
 
 
-class _Text:
-    """The sent text's lines, by the words on them, those in strings apart; comment and
-    import lines hold none."""
+class _Words:
+    """The lines of the sent text by the words on them, those in strings apart."""
 
-    def __init__(self, lines: Sequence[str]) -> None:
-        self.lines = lines
-        self.aliases: dict[str, list[str]] = {}
-        self._words: dict[str, list[int]] = {}
-        self._quoted: dict[str, list[int]] = {}
-        self._code: list[int] = []
-        in_block = False
-        for n, (line, prose) in enumerate(zip(lines, _prose(lines), strict=True), start=1):
-            if prose:
-                for name, alias in _ALIAS.findall(line):
-                    self.aliases.setdefault(name, []).append(alias)
-                continue
-            self._code.append(n)
-            code, quoted, in_block = _split_strings(line, in_block)
-            for text, words in ((code, self._words), (quoted, self._quoted)):
-                for word in dict.fromkeys(_WORD.findall(text)):
-                    words.setdefault(word, []).append(n)
+    def __init__(self, text: SentText) -> None:
+        self.lines = text.code.split("\n")
+        self._code = _lines_by_word(self.lines)
+        self._quoted = _lines_by_word(text.quoted.split("\n"))
 
     def decorated(self, start: int) -> int:
         """The first line of the decorators above a definition that starts at `start`."""
@@ -317,12 +318,12 @@ class _Text:
         return start
 
     def holding(self, name: str, start: int, end: int, *, quoted: bool) -> list[int]:
-        """The code lines of `start`..`end` that hold `name` as a whole word, in a string
-        only when `quoted`, or the sign of an operator."""
+        """The lines of `start`..`end` whose code, or strings too when `quoted`, hold `name`
+        as a whole word, or the sign of an operator."""
         if _WORD.fullmatch(name):
             return [
                 n
-                for words in ((self._words, self._quoted) if quoted else (self._words,))
+                for words in ((self._code, self._quoted) if quoted else (self._code,))
                 for found in (words.get(name, []),)
                 for n in found[bisect_left(found, start) : bisect_right(found, end)]
             ]
@@ -330,37 +331,15 @@ class _Text:
         text = {"()": "(", "[]": "["}.get(s := sign[1].strip(), s) if sign else name
         if _WORD.fullmatch(text):  # `operator bool`
             return self.holding(text, start, end, quoted=quoted)
-        code = self._code[bisect_left(self._code, start) : bisect_right(self._code, end)]
-        return [n for n in code if text in self.lines[n - 1]]
+        return [n for n, line in enumerate(self.lines[start - 1 : end], start) if text in line]
 
 
-def _split_strings(line: str, in_block: bool) -> tuple[str, str, bool]:
-    """(the line's code, the text of its strings, whether it ends inside a text block)."""
-    code, quoted = [], []
-    for i, part in enumerate(_TEXT_BLOCK.split(line)):
-        if i:
-            in_block = not in_block
-        if in_block:
-            quoted.append(part)
-        else:
-            code.append(_STRING.sub(" ", part))
-            quoted += _STRING.findall(part)
-    return " ".join(code), " ".join(quoted), in_block
-
-
-def _prose(lines: Sequence[str]) -> Iterator[bool]:
-    """For each line, whether it is a comment or an import, one that spans lines included."""
-    comment, depth = False, 0
-    for line in lines:
-        if comment:
-            comment = "*/" not in line
-            yield True
-        elif depth > 0 or _IMPORT.match(line):
-            depth = max(0, depth + sum((c in "({") - (c in ")}") for c in line))
-            yield True
-        else:
-            comment = _BLOCK_COMMENT.search(line) is not None
-            yield _COMMENT.match(line) is not None
+def _lines_by_word(lines: Sequence[str]) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for n, line in enumerate(lines, start=1):
+        for word in dict.fromkeys(_WORD.findall(line)):
+            out.setdefault(word, []).append(n)
+    return out
 
 
 # ---- pairing -------------------------------------------------------------------
@@ -408,6 +387,7 @@ class _Group:
     caller: _Caller  # in the sent text
     name: str
     was: _Caller  # the indexed caller
+    callees: set[str] = field(default_factory=set)  # qualified: the rows' and the edges'
     calls: list[_Call] = field(default_factory=list)  # not found in the sent text yet
     parsed: list[OverlayEdge] = field(default_factory=list)  # answering to no call yet
     lines: list[int] = field(default_factory=list)  # of the calls found
@@ -433,9 +413,10 @@ class _Merge:
         *,
         was: Iterable[Definition],
         now: Iterable[Definition],
-        lines: Sequence[str],
+        text: SentText,
         sites: Iterable[CallSite],
         declined: Iterable[CallSite],
+        lost: frozenset[str],
     ) -> None:
         self.path = path
         self.was, self.now = _Definitions(path, was), _Definitions(path, now)
@@ -444,7 +425,8 @@ class _Merge:
         self.indexed = {
             (b.name, b.symbol_id): a.symbol_id for a, b in self.kept.items() if a.name == b.name
         }
-        self.text = _Text(lines)
+        self.text = text
+        self.lost = lost
         self.sites: dict[tuple[_Caller, str], list[int]] = {}
         for s in sites:
             self.sites.setdefault((self.now.unit(s.caller, s.line), s.name), []).append(s.line)
@@ -456,6 +438,7 @@ class _Merge:
         self.changes: list[OverlayChange] = []
         self.misses: list[CallSite] = []
         self.bound: set[tuple[str, int]] = set()  # (name as written, line) of the calls kept
+        self.moved: list[tuple[int, int]] = []  # (indexed line, sent line) of the calls kept
 
     def _now_of(self, was: _Caller, line: int) -> _Caller | None:
         """The caller's form in the sent text, None when it is gone."""
@@ -463,7 +446,9 @@ class _Merge:
 
     def _group(self, kind: str, caller: _Caller, callee: str, was: _Caller = "") -> _Group:
         name = bare(callee)
-        return self.groups.setdefault((kind, caller, name), _Group(kind, caller, name, was))
+        group = self.groups.setdefault((kind, caller, name), _Group(kind, caller, name, was))
+        group.callees.add(callee)
+        return group
 
     def add_rows(
         self, rows: Iterable[Mapping[str, Any]], twins: Iterable[Mapping[str, Any]]
@@ -496,7 +481,8 @@ class _Merge:
     def settle(self) -> None:
         """Find each call of a group in the sent text: by a parsed edge of its target, then
         by one the parser is not sure of, then by a call site no edge uses, then by its
-        name on a line. A call not found is removed; a parsed edge left over is new."""
+        name on a line, last at a site that does not write its name. A call not found is
+        removed; a parsed edge left over is new."""
         for group in self.groups.values():
             for target in dict.fromkeys(e.to_qualified_name for e in group.parsed):
                 self._answer(
@@ -504,20 +490,106 @@ class _Merge:
                     [c for c in group.calls if _share_target(c.callees, (target,))],
                     [e for e in group.parsed if e.to_qualified_name == target],
                 )
-            self._answer(group, group.calls, [e for e in group.parsed if e.confidence < SURE])
-            names = [group.name, *self.text.aliases.get(group.name, ())]
-            if group.kind == "calls":
-                used = group.used()
-                sites = sorted(n for w in names for n in self.sites.get((group.caller, w), ()))
-                self._place(group, group.calls, [n for n in sites if not _take(used, n)])
-                self.bound.update((w, n) for w in names for n in group.used())
-            if group.calls:
-                self._place(group, group.calls, self._written(group, names))
+            self._answer(
+                group,
+                # the index knows its target better than a guess, unless the change removes it
+                [c for c in group.calls if self.lost.isdisjoint(_targets(c))],
+                [e for e in group.parsed if e.confidence < SURE],
+            )
+            self._look_for(group, [group.name, *self.text.aliases.get(group.name, ())])
+            if group.calls and (names := self._default_names(group)):
+                self._look_for(group, names)
+        self._place_unnamed()
+        for group in self.groups.values():
             for call in group.calls:
                 for r in call.rows:
                     self._remove(r)
             for e in group.parsed:
                 self._add(e, group)
+
+    def _look_for(self, group: _Group, names: list[str]) -> None:
+        """Place the calls left at the sites, then on the lines, that hold one of `names`."""
+        if group.kind == "calls":
+            used = group.used()
+            sites = sorted(n for w in names for n in self.sites.get((group.caller, w), ()))
+            self._place(group, group.calls, [n for n in sites if not _take(used, n)])
+            self.bound.update((w, n) for w in names for n in group.used())
+        if group.calls:
+            self._place(group, group.calls, self._written(group, names))
+
+    def _default_names(self, group: _Group) -> list[str]:
+        """The names under which the file imports the default export of a callee's module."""
+        modules = {callee.partition("::")[0] for callee in group.callees}
+        return [name for name, of in self._default_modules.items() if modules & of]
+
+    @cached_property
+    def _default_modules(self) -> dict[str, set[str]]:
+        from server.code.domain.extract.lang_python import module_scope
+        from server.code.domain.extract.lang_typescript_imports import import_candidates
+
+        own = {name for _, _, name in self.groups}  # `other` and `load` of one module
+        return {
+            name: {module_scope(p) for p in import_candidates(self.path, spec)}
+            for name, spec in self.text.defaults.items()
+            if name not in own
+        }
+
+    @cached_property
+    def _words(self) -> _Words:
+        return _Words(self.text)
+
+    def _place_unnamed(self) -> None:
+        """Place the calls left of a class at the sites that do not write its name: a
+        construction of a type a header declares, a call of a base's constructor, an Angular
+        element. Nothing in the text tells one such site from the next, so the calls of a
+        caller go in order, each to the first site its line can have moved to."""
+        groups = [g for g in self.groups.values() if g.kind == "calls"]
+        left = [(call, g) for g in groups for call in g.calls]
+        if not left:
+            return
+        heirs = {
+            c.name for kind, c, _ in self.groups if kind == "inherits" and isinstance(c, Definition)
+        }
+        used: dict[_Caller, Counter[int]] = {}  # by a constructor's edges
+        for g in groups:
+            if _constructor(g.callees):
+                used.setdefault(g.caller, Counter()).update(g.used())
+        drift = self._drift()
+        for call, group in sorted(left, key=lambda c: c[0].line):
+            caller, constructor = group.caller, _constructor(call.callees)
+            if not constructor:  # a component is a class, whose name is capitalised
+                names = [ELEMENT] if group.name[:1].isupper() else []
+            elif isinstance(caller, Definition) and caller.name.rpartition("::")[0] in heirs:
+                names = [CONSTRUCTION, constructor]
+            else:
+                names = [CONSTRUCTION]
+            others = Counter(used.get(caller))
+            least, most = drift(call.line)
+            for n in sorted(n for w in names for n in self.sites.get((caller, w), ())):
+                if not _take(others, n) and least <= n - call.line <= most:
+                    self._found(group, call, n)
+                    self.bound.update((w, n) for w in names)
+                    used.setdefault(caller, Counter())[n] += 1
+                    break
+
+    def _drift(self) -> Callable[[int], tuple[int, int]]:
+        """An indexed line -> the least and the most it can have moved: as far as the nearest
+        places before and after it that both texts have, the ends of a definition or a call."""
+        places = sorted(
+            {
+                (0, 0),
+                *((a.start, b.start) for a, b in self.kept.items()),
+                *((a.end, b.end) for a, b in self.kept.items()),
+                *self.moved,
+            }
+        )
+
+        def at(line: int) -> tuple[int, int]:
+            i = bisect_left(places, (line,))
+            moves = [now - was for was, now in places[max(0, i - 1) : i + 1]]
+            return min(moves), max(moves)
+
+        return at
 
     def _answer(self, group: _Group, calls: list[_Call], parsed: list[OverlayEdge]) -> None:
         taken = Counter(self._place(group, calls, [e.line for e in parsed]))
@@ -532,26 +604,29 @@ class _Merge:
             for was, line in pair_lines([c.line for c in calls], lines, group.shift)
         }
         for call, line in placed.items():
-            self._keep(call, line, group)
-        group.calls = [c for c in group.calls if c not in placed]
-        group.lines += placed.values()
+            self._found(group, call, line)
         return list(placed.values())
+
+    def _found(self, group: _Group, call: _Call, line: int) -> None:
+        self._keep(call, line, group)
+        self.moved.append((call.line, line))
+        group.calls.remove(call)
+        group.lines.append(line)
 
     def _written(self, group: _Group, names: list[str]) -> list[int]:
         """The lines of the caller's own text that hold one of `names` and no edge of the
         group."""
         caller = group.caller
         if isinstance(caller, str):
-            start, end = 1, len(self.text.lines)
+            start, end = 1, len(self._words.lines)
         elif group.kind == "inherits" and self.path.endswith(".go"):
             return [caller.start]  # a Go type does not write the interfaces it satisfies
         else:
-            start, end = self.text.decorated(caller.start), caller.end
+            start, end = self._words.decorated(caller.start), caller.end
         quoted = group.kind in _IN_STRINGS
-        held = {n for w in names for n in self.text.holding(w, start, end, quoted=quoted)}
+        held = {n for w in names for n in self._words.holding(w, start, end, quoted=quoted)}
         held -= group.used().keys()
-        if group.kind == "calls":
-            held -= {n for w in names for n in self.now.starts_of(w)}  # its own definition
+        held -= {n for w in names for n in self.now.starts_of(w)}  # its own definition
         if isinstance(caller, str) or caller.kind not in _FUNCTIONS:
             held = {n for n in held if self.now.function_at(n) is None}
         return sorted(held)
@@ -623,6 +698,10 @@ def _edge_of(r: Mapping[str, Any], path: str, line: int) -> OverlayEdge:
     )
 
 
+def _targets(call: _Call) -> Iterator[str]:
+    return (str(r["to_symbol_id"]) for r in call.rows)
+
+
 def _take(counts: Counter[int], line: int) -> bool:
     """Whether `counts` still holds `line`; takes one of it."""
     if counts[line] <= 0:
@@ -656,16 +735,17 @@ def merge_file(
     declined: Iterable[CallSite],
     was: Iterable[Definition],
     now: Iterable[Definition],
-    lines: Sequence[str],
+    text: SentText,
+    lost: frozenset[str] = frozenset(),
 ) -> FileMerge:
     """The edges of one changed file as its sent text has them, and what changed.
 
     `rows` are the index edges that answer for the file and `twins` its parser-tier ones;
     `parsed` the edges bound from the sent text, `sites` every call in it and `missed` the
     calls the extractor declined; `declined` the calls the index declined; `was` and `now`
-    the parser's definitions of the indexed and the sent text; `lines` the sent text, none
-    for a deleted file."""
-    merge = _Merge(path, was=was, now=now, lines=lines, sites=sites, declined=declined)
+    the parser's definitions of the indexed and the sent text; `text` the sent text, empty
+    for a deleted file; `lost` the ids of the definitions the change removes."""
+    merge = _Merge(path, was=was, now=now, text=text, sites=sites, declined=declined, lost=lost)
     merge.add_rows(rows, twins)
     merge.add_parsed(parsed)
     merge.settle()

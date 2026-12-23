@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from server.code.domain.index.overlay_merge import (
     CallSite,
     Definition,
     FileMerge,
+    SentText,
     lost_definitions,
     merge_file,
     norm,
@@ -53,8 +55,8 @@ def _merge(
     path: str,
     was: str,
     now: str,
-    parser: list[_Row] = (),  # type: ignore[assignment]
-    compiler: list[_Row] = (),  # type: ignore[assignment]
+    parser: Sequence[_Row] = (),
+    compiler: Sequence[_Row] = (),
     *,
     table: dict[str, list[tuple[str, str, str]]] | None = None,
     declined: tuple[CallSite, ...] = (),
@@ -66,7 +68,7 @@ def _merge(
     pf, facts = got
     assert facts.sites is not None and not facts.calls_failed
     own = po.classify_symbols(list(facts.symbols), set(), [])
-    edges = po._file_edges(pf, po.merge_name_table(table or {}, own))
+    edges = po._file_edges(pf, po._Names(po.merge_name_table(table or {}, own)))
     assert not edges.failed
     twins = [_row(r) for r in parser]
     return merge_file(
@@ -79,7 +81,7 @@ def _merge(
         declined=declined,
         was=_definitions(path, was, indexed=True),
         now=[po._sent_definition(s) for s in facts.symbols],
-        lines=now.split("\n"),
+        text=facts.text,
     )
 
 
@@ -188,6 +190,73 @@ class Job
   end
 end
 """
+PROPS = """\
+import { Calendar } from "./calendar";
+export function DateRange({ from, to }: Props) {
+  return <Calendar />;
+}
+"""
+CSHARP = """\
+using System;
+class Job {
+    void Run() {
+        using (var s = Open()) {
+            Watch(OnDone);
+        }
+    }
+}
+"""
+HOLDER = """\
+#include "holder.h"
+
+Holder::Holder()
+    : count_(0)
+    , widget_(3)
+{
+}
+
+void Holder::add(std::unique_ptr<Gadget> * out)
+{
+    items_.emplace_back(9);
+    *out = std::make_unique<Gadget>(1);
+}
+"""
+DEFAULT = """\
+import fetchAll from "./api";
+export function Page() {
+  fetchAll();
+}
+"""
+SVELTE = """\
+<script>
+  import BlockViewerCode from './block-viewer-code.svelte';
+</script>
+<BlockViewerCode />
+"""
+VUE = """\
+<template>
+  <data-view />
+</template>
+<script setup lang="ts">
+import DataView from "./DataView.vue";
+</script>
+"""
+ANGULAR = """\
+@Component({
+  selector: "app-page",
+  template: `
+    <app-user-card></app-user-card>
+  `,
+})
+export class PageComponent {}
+"""
+DOCSTRING = '''\
+def run():
+    """Two things:
+
+    * the second item"""
+    return map(convert, [1])
+'''
 
 
 @pytest.mark.parametrize(
@@ -301,6 +370,96 @@ end
             [],
             id="ruby",
         ),
+        pytest.param(
+            "web/range.tsx",
+            PROPS,
+            1,
+            "// a note",
+            [("web.range::DateRange", "web.calendar::Calendar", 3)],
+            [],
+            id="an exported function with a parameter named from",
+        ),
+        pytest.param(
+            "src/Job.cs",
+            CSHARP,
+            1,
+            "// a note",
+            [],
+            [("src.Job::Job::Run", "src.Hooks::Hooks::OnDone", 5)],
+            id="csharp using block",
+        ),
+        pytest.param(
+            "src/holder.cpp",
+            HOLDER,
+            2,
+            "// a note",
+            [("Holder::Holder", "Widget::Widget", 5)],
+            [],
+            id="member initializer of a type the header declares",
+        ),
+        pytest.param(
+            "src/holder.cpp",
+            HOLDER,
+            2,
+            "// a note",
+            [("Holder::add", "Widget::Widget", 11)],
+            [],
+            id="element of a type the header declares",
+        ),
+        pytest.param(
+            "src/holder.cpp",
+            HOLDER,
+            10,
+            "    // a note",
+            [],
+            [("Holder::add", "Gadget::Gadget", 12)],
+            id="assignment through a pointer",
+        ),
+        pytest.param(
+            "web/page.ts",
+            DEFAULT,
+            1,
+            "// a note",
+            [("web.page::Page", "web.api::load", 3)],
+            [],
+            id="default import under another name",
+        ),
+        pytest.param(
+            "web/View.svelte",
+            SVELTE,
+            3,
+            "<!-- a note -->",
+            [("web.View::View", "web.block-viewer-code::block-viewer-code", 4)],
+            [],
+            id="svelte component named after its file",
+        ),
+        pytest.param(
+            "web/Page.vue",
+            VUE,
+            1,
+            "  <!-- data-view -->",
+            [("web.Page::Page", "web.DataView::DataView", 2)],
+            [],
+            id="vue kebab-case tag",
+        ),
+        pytest.param(
+            "web/page.component.ts",
+            ANGULAR,
+            3,
+            "    <p>a note</p>",
+            [("web.page.component::PageComponent", "web.card::UserCardComponent", 4)],
+            [],
+            id="angular selector",
+        ),
+        pytest.param(
+            "pkg/run.py",
+            DOCSTRING,
+            0,
+            "# a note",
+            [("pkg.run::run", "pkg.conv::convert", 5)],
+            [],
+            id="below a docstring line that starts with a star",
+        ),
     ],
 )
 def test_a_comment_line_above_a_call_the_parse_cannot_bind_only_moves_it(
@@ -340,14 +499,14 @@ def test_another_kind_of_edge_moves_with_its_line_and_is_no_changed_call(
 
 
 def test_a_name_in_a_string_is_no_call_and_an_sql_statement_holds_its_table() -> None:
-    was = 'def run(ch):\n    log(load)\n    ch.query("SELECT 1 FROM events")\n'
+    was = "def run(ch):\\n    log(load)\\n    ch.query('SELECT 1 FROM events')\\n"
     now = (
         "def run(ch):\n"
         '    """Runs `load` once\n'
         "    and then load again.\n"
         '    """\n'
-        '    log("load failed")\n'
-        '    ch.query("SELECT 1 FROM events")\n'
+        "    log(\"load failed\", 'load failed')  # was log(load())\n"
+        "    ch.query('SELECT 1 FROM events')\\n"
     )
     rows = [("m::run", "pkg.api::load", 2), ("m::run", "db.events", 3, "reads")]
     m = _merge("m.py", was, now, rows)
@@ -355,6 +514,46 @@ def test_a_name_in_a_string_is_no_call_and_an_sql_statement_holds_its_table() ->
         ("reads", "db.events", 6)
     ]
     assert _changes(m) == [("removed", "pkg.api::load", 2, 2)]
+
+
+def test_a_deleted_element_does_not_move_to_the_closing_tag_of_another() -> None:
+    def text(*cards: str) -> str:
+        body = "".join(f"    <Card>\n      {c}\n    </Card>\n" for c in cards)
+        return f"export function Page() {{\n  return (<div>\n{body}  </div>);\n}}\n"
+
+    rows = [("web.p::Page", "web.card::Card", line) for line in (3, 6)]
+    m = _merge("web/p.tsx", text("a", "b"), text("a"), rows)
+    assert _edges(m) == [("web.p::Page", "web.card::Card", 3)]
+    assert _changes(m) == [("removed", "web.card::Card", 6, 6)]
+
+
+SUPER = """\
+class Job(Mid):
+    def __init__(self):
+        super().__init__()
+        self.lock = Lock()
+"""
+
+
+def test_a_call_of_an_inherited_constructor_stays() -> None:
+    """The text names neither the class nor, through `Mid`, where its constructor is."""
+    root, lock = "pkg.root::Root::__init__", "pkg.lock::Lock::__init__"
+    calls = [("m::Job::__init__", root, 3), ("m::Job::__init__", lock, 4)]
+    heir = ("m::Job", "pkg.mid::Mid", 1, "inherits")
+    m = _merge("m.py", SUPER, "# a note\n" + SUPER, [*calls, heir])
+    assert _changes(m) == [("moved", root, 3, 4), ("moved", lock, 4, 5)]
+    without = SUPER.replace("        self.lock = Lock()\n", "")
+    assert _changes(_merge("m.py", SUPER, without, [*calls, heir])) == [("removed", lock, 4, 4)]
+    # the base is no definition of the index: its constructor's call is no other's
+    assert _changes(_merge("m.py", SUPER, without, calls[1:])) == [("removed", lock, 4, 4)]
+
+
+def test_a_deleted_construction_does_not_move_to_one_whose_type_is_unknown() -> None:
+    was = "void f(H & h)\n{\n    Widget w(1);\n    run();\n    h.ids.emplace_back(9);\n}\n"
+    m = _merge(
+        "src/f.cpp", was, was.replace("    Widget w(1);\n", ""), [("f", "Widget::Widget", 3)]
+    )
+    assert m.edges == () and _changes(m) == [("removed", "Widget::Widget", 3, 3)]
 
 
 CLASS = """\
@@ -443,7 +642,7 @@ def test_a_caller_the_index_files_under_its_header_keeps_its_calls() -> None:
         declined=(),
         was=[],
         now=_definitions("src/foo.c", "\n" + C, indexed=False),
-        lines=("\n" + C.replace("helper(1)", "outside(1)")).split("\n"),
+        text=SentText("\n" + C.replace("helper(1)", "outside(1)")),
     )
     assert _edges(m) == [("src/foo.c::run", "src/bar.c::outside", 6)]
 
@@ -465,7 +664,7 @@ def test_a_deleted_file_has_no_edge_left() -> None:
         declined=(),
         was=_definitions("pkg/c.py", CALLERS, indexed=True),
         now=(),
-        lines=(),
+        text=SentText(),
     )
     assert m.edges == () and _changes(m) == [("removed", "pkg.store::Store::save", 6, 6)]
 
