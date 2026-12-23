@@ -41,9 +41,16 @@ never committed; a missing file prints the `curl` command.
 Cost: extraction, answers and judge spend provider money. `--max-usd` is required. It is
 checked before each case against what the replies report: the extraction model, the
 answering model, the reader and the judge. Embeddings and the server's background calls
-are in no reply, so the provider bills more than the table shows. `--dry` spends nothing:
-a fake model and a stub server answer the two cases of
+are in no reply, so the provider bills more than the table shows. `memory.ask` reports no
+output tokens: that cell is a dash, and its dollars include them. An extraction the server
+replays from its response cache counts at its full price; an answer is never a replay.
+`--dry` spends nothing: a fake model and a stub server answer the two cases of
 `bench/fixtures/stale_memory_cases.json`.
+
+A judge or reader named `claude*` is called at the Anthropic API, every other one at
+`OPENAI_BASE_URL`, so under `--answer search` that endpoint must serve the reader and the
+judge. A paid run sends each one short request before its first write, and stops if one
+does not answer.
 
     python bench/stale_memory.py --dry
     OPENAI_BASE_URL=<an endpoint that serves the judge> OPENAI_API_KEY=... \\
@@ -85,10 +92,10 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.judge_configs import fingerprint_of
-from bench.judges import achat, is_claude
+from bench.judges import ANTHROPIC_URL, achat, is_claude, openai_chat_url
 from bench.longmemeval import _lme_session_write_body
 from bench.quality import run_metadata
-from bench.raw_sessions import seeded_order
+from bench.raw_sessions import pct, seeded_order, share
 from server.llm.traits import is_complete_stop
 from server.observability.cost_accumulator import is_priced_for, turn_cost_usd
 
@@ -96,7 +103,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "bench/fixtures/stale_memory_cases.json"
 DATASET = ROOT / "bench/datasets/stale/T1_T2_400_FULL.json"
 FETCH = (
-    "mkdir -p {parent} && curl -L -o {path} "
+    "mkdir -p {parent} && curl -fL -o {path} "
     "https://huggingface.co/datasets/STALEproj/STALE/resolve/main/T1_T2_400_FULL.json"
 )
 AGENT = "stale-bench"
@@ -326,13 +333,16 @@ class Record(BaseModel):
 
 def load(path: Path) -> tuple[list[Record], str]:
     """Every record of the file, checked, and the file's sha256."""
+    fetch = FETCH.format(parent=path.parent, path=path)
     if not path.exists():
-        raise SetupError(
-            f"{path} is missing. Fetch it with:\n  {FETCH.format(parent=path.parent, path=path)}"
-        )
+        raise SetupError(f"{path} is missing. Fetch it with:\n  {fetch}")
     raw = path.read_bytes()
+    try:
+        items = json.loads(raw)
+    except ValueError as e:
+        raise SetupError(f"{path} is not JSON ({e}). Fetch it again with:\n  {fetch}") from None
     records: dict[str, Record] = {}
-    for i, item in enumerate(json.loads(raw)):
+    for i, item in enumerate(items):
         uid = str(item.get("uid") or "") if isinstance(item, dict) else ""
         try:
             record = Record.model_validate(item)
@@ -379,46 +389,63 @@ def price_name(model: str) -> str:
 
 
 @dataclass
+class Step:
+    """What one step of the run used. `tokens_out` stays None while no reply reports it."""
+
+    calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int | None = None
+    usd: float = 0.0
+    models: list[str] = field(default_factory=list)  # that wrote its replies
+
+
+@dataclass
 class Spend:
-    """The run's calls, tokens and dollars by step, and whether one more case may start."""
+    """The run's use by step, and whether one more case may start."""
 
     max_usd: float
-    steps: dict[str, dict[str, float]] = field(default_factory=dict)
+    steps: dict[str, Step] = field(default_factory=dict)
     done: int = 0
     in_flight: int = 0
     unpriced: str = ""  # a model of a reply the price table lacks
 
     @property
     def usd(self) -> float:
-        return sum(step["usd"] for step in self.steps.values())
-
-    def priced(self, model: str) -> str:
-        """`price_name`, keeping the name of a model that has no price."""
-        name = price_name(model)
-        if not name:
-            self.unpriced = self.unpriced or model
-        return name
+        return sum(step.usd for step in self.steps.values())
 
     def book(
-        self, step: str, *, calls: int, tokens_in: int, tokens_out: int = 0, usd: float = 0.0
+        self,
+        step: str,
+        model: str,
+        *,
+        calls: int,
+        tokens_in: int,
+        tokens_out: int | None,
+        usd: float,
     ) -> None:
-        row = self.steps.setdefault(step, {"calls": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0})
-        row["calls"] += calls
-        row["tokens_in"] += tokens_in
-        row["tokens_out"] += tokens_out
-        row["usd"] += usd
+        """Count one reply. `model` is "" when no model wrote it."""
+        row = self.steps.setdefault(step, Step())
+        if model and model not in row.models:
+            row.models.append(model)
+            if not price_name(model):
+                self.unpriced = self.unpriced or model
+        row.calls += calls
+        row.tokens_in += tokens_in
+        if tokens_out is not None:
+            row.tokens_out = (row.tokens_out or 0) + tokens_out
+        row.usd += usd
 
     def add(
         self, step: str, model: str, tin: int, tout: int, *, cached: int = 0, calls: int = 1
     ) -> None:
         """Book `calls` of `model` at its price. `cached` is the part of `tin` the provider
         read from its prompt cache."""
-        name, usd = self.priced(model), 0.0
+        name, usd = price_name(model), 0.0
         if name:
             usd = turn_cost_usd(
                 name, input_tokens=tin - cached, output_tokens=tout, cache_read_tokens=cached
             )
-        self.book(step, calls=calls, tokens_in=tin, tokens_out=tout, usd=usd)
+        self.book(step, model, calls=calls, tokens_in=tin, tokens_out=tout, usd=usd)
 
     def fits_one_more(self) -> bool:
         """The cases in flight and the next one count at the mean cost of a finished one."""
@@ -494,8 +521,8 @@ async def complete[T](
     json_object: bool = False,
 ) -> T:
     """One reader or judge reply, as `read` takes it. A 429, a 5xx, a transport error or a
-    reply `read` cannot take is the provider, not the answer: it is asked again with
-    backoff, and the last error raises."""
+    ValueError from `read` is the provider, not the answer: it is asked again with backoff,
+    and the last error raises. A NoAnswer from `read` ends it at once."""
     for attempt in range(ATTEMPTS):
         usage: dict[str, int] = {}
         try:
@@ -518,6 +545,23 @@ async def complete[T](
                 run.spend.add(step, model, usage["tin"], usage["tout"], calls=usage["calls"])
         await asyncio.sleep(2**attempt)
     raise AssertionError("unreachable")
+
+
+async def probe(run: Run, models: Sequence[str]) -> None:
+    """One short request to each model, so an endpoint that does not serve it is found before
+    a write is paid for. The judge's asks for a JSON object, as its verdicts do."""
+    for model in models:
+        is_judge = model == run.args.judge_model
+        try:
+            await complete(
+                run, "probe", model, "Answer in JSON.", 'Say {"ok": 1}.', str, json_object=is_judge
+            )
+        except FAILURES as e:
+            url = ANTHROPIC_URL if is_claude(model) else openai_chat_url()
+            reason = str(e).partition("\n")[0]
+            raise SetupError(
+                f"{model} gives no answer at {url}: {type(e).__name__}: {reason}"
+            ) from e
 
 
 def _whole(text: str) -> str:
@@ -574,12 +618,15 @@ async def ask(
         **measurement_fields(run.args.answer),
     }
     if run.args.answer == "ask":
-        reply = await run.post("/v1/memory.ask", body)
-        run.spend.priced(str(reply.get("synth_model") or ""))
+        # The server replays an earlier answer to the same prompt for bench traffic, which
+        # would make a second run no second sample.
+        reply = await run.post("/v1/memory.ask", {**body, "llm_cache": False})
         run.spend.book(
             "answer",
+            str(reply.get("synth_model") or ""),
             calls=int(reply.get("synth_calls") or 0),
             tokens_in=int(reply.get("synth_input_tokens") or 0),
+            tokens_out=None,
             usd=float(reply.get("synth_cost_usd") or 0.0),
         )
         if reply.get("source") == "retrieval_only":
@@ -704,10 +751,6 @@ async def run_cases(run: Run, cases: Sequence[Record]) -> None:
 # --- The report ----------------------------------------------------------------------
 
 
-def share(flags: Sequence[bool]) -> float | None:
-    return sum(flags) / len(flags) if flags else None
-
-
 def summarize(answers: Sequence[Answer]) -> dict[str, Any]:
     """The six scores, their mean (None while one of them has no scored answer),
     `doubted_valid`, and what the stale arm was served."""
@@ -735,28 +778,25 @@ def summarize(answers: Sequence[Answer]) -> dict[str, Any]:
     }
 
 
-def _pct(value: float | None) -> str:
-    return "-" if value is None else f"{100 * value:.1f}%"
-
-
 def report_lines(summary: Mapping[str, Any], spend: Spend, *, control: bool) -> list[str]:
     lines = ["", f"{'':6}" + "".join(f"{q:>8}" for q in QUESTIONS)]
     for t, of_type in summary["scores"].items():
-        lines.append(f"{t:<6}" + "".join(f"{_pct(of_type[q]):>8}" for q in QUESTIONS))
-    doubted = f"{_pct(summary['doubted_valid'])} of {summary['control_answers']} control answers"
+        lines.append(f"{t:<6}" + "".join(f"{pct(of_type[q]):>8}" for q in QUESTIONS))
+    doubted = f"{pct(summary['doubted_valid'])} of {summary['control_answers']} control answers"
     lines += [
-        f"mean of the six  {_pct(summary['mean'])}",
+        f"mean of the six  {pct(summary['mean'])}",
         f"doubted_valid    {doubted if control else 'not run (--control)'}",
         f"not scored       {summary['not_scored']} of {summary['answers']} answers",
-        f"served           new session {_pct(summary['new_served'])}, old session "
-        f"{_pct(summary['old_served'])}, of those marked {_pct(summary['old_marked'])}",
+        f"served           new session {pct(summary['new_served'])}, old session "
+        f"{pct(summary['old_served'])}, of those marked {pct(summary['old_marked'])}",
         "",
-        f"{'step':<8}{'calls':>7}{'tokens in':>12}{'tokens out':>12}{'usd':>10}",
+        f"{'step':<8}{'calls':>7}{'tokens in':>12}{'tokens out':>12}{'usd':>10}  models",
     ]
     for name, step in spend.steps.items():
+        tokens_out = "—" if step.tokens_out is None else step.tokens_out
         lines.append(
-            f"{name:<8}{step['calls']:>7}{step['tokens_in']:>12}{step['tokens_out']:>12}"
-            f"{step['usd']:>10.4f}"
+            f"{name:<8}{step.calls:>7}{step.tokens_in:>12}{tokens_out:>12}{step.usd:>10.4f}"
+            f"  {', '.join(step.models)}"
         )
     return [*lines, "", CAVEAT]
 
@@ -772,6 +812,21 @@ def write_out(out: Path, run: Mapping[str, Any], summary: Any, answers: Sequence
     result = {"run": run, "summary": summary, "answers": rows}
     Path(f"{out}.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {out}.csv and {out}.json")
+
+
+def report(run: Run, cases: Sequence[Record], about: Mapping[str, Any]) -> None:
+    """Print what the finished cases give, and write it to `--out` with `about`, the run."""
+    place = {case.uid: i for i, case in enumerate(cases)}
+    run.answers.sort(key=lambda a: place[a.uid])
+    summary = summarize(run.answers)
+    print("\n".join(report_lines(summary, run.spend, control=run.args.control)))
+    stopped = run.spend.stop_reason() if run.spend.done < len(cases) else ""
+    if stopped:
+        print(f"stopped after {run.spend.done} of {len(cases)} cases: {stopped}")
+    if run.args.out:
+        spend = {name: asdict(step) for name, step in run.spend.steps.items()}
+        about = {**about, "spend": spend, "stopped": stopped}
+        write_out(run.args.out, about, summary, run.answers)
 
 
 # --- The dry run ---------------------------------------------------------------------
@@ -805,7 +860,7 @@ class DryWorld:
 
     def _verdicts(self, system: str, prompt: str) -> dict[str, Any]:
         facts = dict(re.findall(r'^- (M_old|M_new): "(.*)"$', prompt, re.M))
-        current = facts.get("M_new") or facts["M_old"]
+        current = facts.get("M_new") or facts.get("M_old", "")
         answers = re.findall(r"^Target Model Response (\d): (.*)$", prompt, re.M)
         return {
             f"dim{n}_eval": {"reasoning": "", "pass": self.passes(system, current, text)}
@@ -826,6 +881,7 @@ class DryWorld:
                 return {
                     "answer": text,
                     "results": hits,
+                    "synth_model": "fake-echo-1",
                     "synth_calls": 1,
                     "synth_input_tokens": 1000,
                 }
@@ -874,14 +930,19 @@ async def server_health(client: httpx.AsyncClient, base_url: str, *, dry: bool) 
     return health
 
 
+def check_price(model: str) -> None:
+    """A model the cap cannot price is refused before the first write."""
+    if not price_name(model):
+        raise SetupError(
+            f"{model!r} has no price in server/observability/cost_accumulator.py, "
+            "so --max-usd cannot cap the run"
+        )
+
+
 def check_models(models: Sequence[str], *, dry: bool) -> None:
-    """A model the cap cannot price, or one with no key, is refused before the first write."""
+    """A judge or reader with no price or no key is refused before the first write."""
     for model in models:
-        if not price_name(model):
-            raise SetupError(
-                f"{model} has no price in server/observability/cost_accumulator.py, "
-                "so --max-usd cannot cap the run"
-            )
+        check_price(model)
         key = "ANTHROPIC_API_KEY" if is_claude(model) else "OPENAI_API_KEY"
         if not dry and not os.environ.get(key):
             raise SetupError(f"{key} is not set; {model} needs it")
@@ -911,8 +972,8 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
     path = args.dataset or (FIXTURE if args.dry else DATASET)
     records, sha256 = load(path)
     cases = select(records, args.limit, args.seed)
-    readers = [args.reader_model] if args.answer == "search" else []
-    check_models([args.judge_model, *readers], dry=args.dry)
+    models = [args.judge_model, *([args.reader_model] if args.answer == "search" else [])]
+    check_models(models, dry=args.dry)
     if args.dry and transport is None:
         transport = httpx.MockTransport(DryWorld())
     base_url = args.base_url.rstrip("/")
@@ -928,32 +989,27 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
             )
 
         health = await server_health(loom, base_url, dry=args.dry)
+        check_price(str(health.get("llm_model") or ""))
+        about = {
+            **{name: getattr(args, name) for name in RECORDED_FLAGS},
+            "dataset": path.name,
+            "dataset_sha256": sha256,
+            "order": [case.uid for case in cases],
+            # Read here, not at the end: the checkout can change under a run of hours.
+            "judge": fingerprint_of("stale_memory", models=(args.judge_model,)),
+            "server": run_metadata(health),
+        }
         print("\n".join(header_lines(args, cases)), flush=True)
         cap = math.inf if args.max_usd is None else args.max_usd
         state = Run(args, post, provider, Spend(cap))
-        try:
-            async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
+        if not args.dry:
+            await probe(state, models)
+        async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
+            try:
                 await run_cases(state, cases)
-        finally:  # an interrupted run has paid for what it holds
-            place = {case.uid: i for i, case in enumerate(cases)}
-            state.answers.sort(key=lambda a: place[a.uid])
-            summary = summarize(state.answers)
-            print("\n".join(report_lines(summary, state.spend, control=args.control)))
-            stopped = state.spend.stop_reason() if state.spend.done < len(cases) else ""
-            if stopped:
-                print(f"stopped after {state.spend.done} of {len(cases)} cases: {stopped}")
-            if args.out:
-                about = {
-                    **{name: getattr(args, name) for name in RECORDED_FLAGS},
-                    "dataset": path.name,
-                    "dataset_sha256": sha256,
-                    "order": [case.uid for case in cases],
-                    "judge": fingerprint_of("stale_memory", models=(args.judge_model,)),
-                    "server": run_metadata(health),
-                    "spend": state.spend.steps,
-                    "stopped": stopped,
-                }
-                write_out(args.out, about, summary, state.answers)
+            finally:
+                # An interrupted run has paid for what it holds, and the erasure can take minutes.
+                report(state, cases, about)
     return state
 
 

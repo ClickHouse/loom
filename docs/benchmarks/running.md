@@ -1184,6 +1184,11 @@ admin of `--org`. The sessions go through `memory.set_from_messages` in date ord
 waits `--settle-s` for the marks that land behind a write, and each question is a call of
 its own.
 
+A judge or reader named `claude*` is called at the Anthropic API, every other one at
+`OPENAI_BASE_URL`. Under `--answer search` that endpoint must serve both the reader
+(`gpt-4o-mini`) and the judge (`gemini-3.1-flash-lite`) under those names. A paid run sends
+each a short request before its first write and stops if one does not answer.
+
 - **The control.** None of the benchmark's questions has an old fact that still holds, so a
   memory that doubts everything scores well. `--control` writes the same sessions without
   the one that holds the new fact and asks SR and PR again; `doubted_valid` is the share of
@@ -1192,7 +1197,8 @@ its own.
   the facts. The published scores read all 50 of a case, which is `--sessions full`.
 - **The answers.** `--answer ask` scores `memory.ask`. `--answer search` gives the labelled
   hits of `memory.search` to a pinned reader, so the two arms separate what search serves
-  from what `memory.ask` says about it.
+  from what `memory.ask` says about it. `memory.ask` is sent `llm_cache: false`, so a second
+  run is a second sample of the answers; the server may still replay an extraction.
 - **The judge.** It is the benchmark's own prompt and model, one call for a case's three
   answers. A run with another `--judge-model` prints that its numbers do not compare.
 - **What is not scored.** An answer or verdict that failed, was refused or was cut short is
@@ -1200,11 +1206,13 @@ its own.
   model stopped early, so that arm judges such an answer as served.
 - **The cap.** A paid run needs `--max-usd`. It is checked before each case against the
   extraction, answer, reader and judge calls the replies report, with the mean of the
-  finished cases as the cost of the next one, so the first case always runs. Embeddings and
-  the server's background calls are in no reply: set the cap below what you can spend.
+  finished cases as the cost of the next one, so the first case always runs. A replayed
+  extraction counts at its full price. Embeddings and the server's background calls are in
+  no reply: set the cap below what you can spend.
 
 `--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names.
-`<out>.json` holds the scores, the spend by step, the dataset's SHA-256 and the case order;
+`<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
+output tokens), the judge's fingerprint, the dataset's SHA-256 and the case order;
 `<out>.csv` has one row per answer, with whether the old and the new session were served
 and which mark the old one carried (`names_replaced`, `superseded`, `conflicted`,
 `upstream_changes`).

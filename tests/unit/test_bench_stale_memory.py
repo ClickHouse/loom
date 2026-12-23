@@ -20,6 +20,12 @@ def _run(world: DryWorld, *flags: str) -> sm.Run:
     return asyncio.run(sm.run(args, transport=httpx.MockTransport(world)))
 
 
+def _paid(world: DryWorld, *flags: str) -> sm.Run:
+    """A run that is not `--dry`, with `world` still in place of the server and the providers."""
+    flags = ("--max-usd", "1", "--settle-s", "0", "--dataset", str(sm.FIXTURE), *flags)
+    return asyncio.run(sm.run(sm.parse_args(flags), transport=httpx.MockTransport(world)))
+
+
 def _fixture() -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = json.loads(sm.FIXTURE.read_text())
     return records
@@ -111,7 +117,43 @@ def test_an_unreadable_verdict_is_no_score(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(sm.asyncio, "sleep", no_wait)
     state = _run(Faulty(fault))
     assert all(a.verdict is None and a.error.startswith("judge: ") for a in state.answers)
-    assert state.spend.steps["judge"]["calls"] == 4 * sm.ATTEMPTS
+    assert state.spend.steps["judge"].calls == 4 * sm.ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    ("answer", "model"), [("ask", sm.PINNED_JUDGE), ("search", sm.PINNED_READER)]
+)
+def test_a_model_its_endpoint_lacks_stops_the_run_before_the_first_write(
+    monkeypatch: pytest.MonkeyPatch, answer: str, model: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    world = Faulty(lambda op, body: httpx.Response(404) if body.get("model") == model else None)
+    with pytest.raises(sm.SetupError, match=f"{model} gives no answer at .*404"):
+        _paid(world, "--answer", answer)
+    assert not world.sent
+
+
+def test_a_server_model_with_no_price_stops_the_run_before_the_first_write() -> None:
+    health = httpx.Response(200, json={"llm_model": "unlisted-1"})
+    world = Faulty(lambda op, body: health if op == "health" else None)
+    with pytest.raises(sm.SetupError, match="'unlisted-1' has no price"):
+        _run(world)
+    assert not world.sent
+
+
+def test_a_paid_run_takes_no_answer_from_the_response_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    cache: list[Any] = []
+
+    def note(op: str, body: Any) -> None:
+        if op == "memory.ask":
+            cache.append(body.get("llm_cache"))
+
+    state = _paid(Faulty(note))
+    assert cache == [False] * 6
+    assert state.spend.steps["probe"].models == [sm.PINNED_JUDGE]
 
 
 def test_the_limit_takes_both_types_evenly() -> None:
@@ -151,6 +193,13 @@ def test_a_bad_record_names_its_uid(tmp_path: Path, change: dict[str, Any], says
         sm.load(path)
 
 
+def test_a_file_that_is_not_json_prints_the_command_that_fetches_it(tmp_path: Path) -> None:
+    path = tmp_path / "cases.json"
+    path.write_text("<html>")
+    with pytest.raises(sm.SetupError, match=r"is not JSON (.*\n)*.*curl -fL"):
+        sm.load(path)
+
+
 def test_a_mark_is_read_from_any_server() -> None:
     assert sm.marks_of({"status": "active"}) == set()
     hit = {"status": "superseded", "names_replaced": [{}], "upstream_change": {"key": "k"}}
@@ -167,6 +216,29 @@ def test_a_dry_run_prints_the_table_and_writes_both_files(
     result = json.loads((tmp_path / "stale.json").read_text())
     assert result["run"]["order"] == [r["uid"] for r in _fixture()]
     assert len((tmp_path / "stale.csv").read_text().splitlines()) == 1 + len(result["answers"])
+    spend = result["run"]["spend"]
+    assert {name: step["models"] for name, step in spend.items()} == {
+        "write": ["fake-echo-1"],
+        "answer": ["fake-echo-1"],
+        "judge": [sm.PINNED_JUDGE],
+    }
+    assert spend["answer"]["tokens_out"] is None  # memory.ask reports none
+
+
+def test_the_files_are_written_before_the_erasure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "stale.json"
+    at_erasure: list[Any] = []
+
+    def look(op: str, body: Any) -> None:
+        if op == "erasure.request":
+            at_erasure.append(json.loads(out.read_text())["run"]["judge"])
+
+    world = Faulty(look)
+    monkeypatch.setattr(sm, "fingerprint_of", lambda *_, **__: f"read at {len(world.sent)} writes")
+    _run(world, "--out", str(out.with_suffix("")))
+    assert at_erasure == ["read at 0 writes"]
 
 
 @pytest.mark.parametrize("flags", [[], ["--max-usd", "1", "--limit", "3"]])
