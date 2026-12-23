@@ -15493,7 +15493,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-672. **A repository names the audiences it is served to** (`351_repo_audience.sql`): the
+678. **A repository names the audiences it is served to** (`353_repo_audience.sql`): the
      migration adds `loom.code_repo_audience`, which no earlier build reads or writes. N
      takes `audience_grants` on `code.repo.set_access`, lists it on `code.repos`, and
      under an audience serves a repository besides the org-readable ones only when its
@@ -15699,7 +15699,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `ignored_args` by a base build that does not know the field, which stores no audience
   row, and this build stores it; the base build then refuses a code search of the
   repository under that group, which it serves the caller alone
-  (`repo_audience_across`, rule 672; skipped where the base build declares the field,
+  (`repo_audience_across`, rule 678; skipped where the base build declares the field,
   and the search where it carries no audience gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
