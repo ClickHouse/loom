@@ -33,6 +33,7 @@ from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_sources import (
     PreviewItem,
+    PreviewKey,
     PreviewLink,
     PreviewMatch,
     ProfileAnswer,
@@ -48,12 +49,20 @@ from server.knowledge.domain.addresses import (
     is_person_address,
     strip_mirror,
 )
-from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec
+from server.knowledge.domain.extraction import (
+    KEY_CAPPED,
+    KEY_HIDDEN,
+    KEY_READ_IN_PART,
+    CompiledExtractor,
+    ContainerSpec,
+)
+from server.knowledge.domain.item_keys import KEY_KIND_CHARS_MAX, KEY_TOO_LONG, KeyRun, KeySpan
 from server.knowledge.domain.item_links import (
     INVALIDS,
     REFUSALS,
     Contribution,
     DeriveInput,
+    ItemRef,
     LinkAssertion,
     LiveRow,
 )
@@ -97,6 +106,8 @@ PREVIEW_LINKS: Final = 20
 PREVIEW_MATCHES_PER_ITEM: Final = 10
 # The profile keys a change sends that check its extractors again (`validate_all`).
 EXTRACTOR_KEYS: Final = frozenset({"extractors", "container"})
+# not a setting: the keys a listed item shows
+PREVIEW_KEYS_PER_ITEM: Final = 20
 # The placeholder ends a field rule's relation is checked with.
 _FROM, _TO = "profile:from", "profile:to"
 # Counts that say how a link was stored or a range check or scan went, not that one was
@@ -211,6 +222,25 @@ async def read(src: KnowledgeSource) -> StoredProfile:
     stored."""
     key = (src.namespace, src.name)
     return (await for_sources(src.org, [key], ids={key: src.source_id}))[key]
+
+
+async def for_item(
+    org: str, namespace: str, source_uri: str, tags: Sequence[str]
+) -> tuple[ItemRef, StoredProfile] | None:
+    """The owner reference and the profile a derive of a sync's item at `source_uri`
+    with `tags` in `namespace` reads (`item_links_write.item_source`, then
+    `for_sources`), so the write path keys its chunks under the profile the derive and a
+    stored-keys check read; None for an item no source profile governs. Raises as
+    `for_sources` does."""
+    # Imported here: the link writer imports this module.
+    from server.knowledge.app import item_links_write
+
+    found = await item_links_write.item_source(org, namespace, source_uri, tags)
+    if found is None:
+        return None
+    item, source, sid = found
+    stored = await for_sources(org, [source], ids={source: sid} if sid else None)
+    return item, stored[source]
 
 
 async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredProfile]:
@@ -340,15 +370,18 @@ async def validate_extractors(
     (`extractors_max`), an id no field rule takes, since a trust entry's `rule` names one
     origin (`rule_id_shared`, and `rule_id_reserved` for the stated links' id), a rule and
     container rule that compile (`reference_rules.compile`'s and `container_of`'s
-    refusals), no key output (`extractor_output_unsupported`), no output naming people
-    while `person_edges` is off (`person_edges_off`), and each output's relation
-    registered and active with ends that fit (`relation_unknown`, `relation_retired`,
-    `profile_endpoint_type`). Each a ValidationError with its reason, the extractor and
-    the field at fault. Without `own`, for a change that leaves the stored extractors and
-    container as they are, only the checks its other keys can fail run: the ids the
-    field rules take and the people the outputs name. A stored extractor passed when it
-    was stored; checked again, a rule a later build admits or a count past a lowered
-    limit would refuse a change that does not touch it."""
+    refusals), each key output's kind at most 32 characters (`profile_key_kind`) and
+    naming no kind a source row carries, a name a key kind may not take
+    (`profile_key_kind_reserved`),
+    no output naming people while `person_edges` is off (`person_edges_off`), and each
+    other output's relation registered and active with ends that fit
+    (`relation_unknown`, `relation_retired`, `profile_endpoint_type`). Each a
+    ValidationError with its reason, the extractor and the field at fault. Without
+    `own`, for a change that leaves the stored extractors and container as they are,
+    only the checks its other keys can fail run: the ids the field rules take and the
+    people the outputs name. A stored extractor passed when it was stored; checked again,
+    a rule a later build admits or a count past a lowered limit would refuse a change
+    that does not touch it."""
     shipped = reference_rules.default_rules()
     at = _positions(p.extractors, {r.id for r in shipped}, own=own)
     specs = profiles.extractor_specs(p.extractors, shipped)
@@ -449,8 +482,8 @@ def _check_rules(
 def _check_rule(s: ExtractorSpec, i: int, context: frozenset[str], index: RelationIndex) -> None:
     """Refuse the extractor at `profile.extractors[i]` for a rule that does not compile
     with the container fields `context`, its `field` the refused part's path, a key
-    output, and an output whose relation the registry does not hold, has retired, or
-    whose ends do not fit."""
+    output whose kind is not a key kind (`_check_key_kind`), and any other output whose
+    relation the registry does not hold, has retired, or whose ends do not fit."""
     rule, where = s.rule, f"profile.extractors[{i}]"
     try:
         reference_rules.compiled_json(s.rule_json, context)
@@ -464,9 +497,8 @@ def _check_rule(s: ExtractorSpec, i: int, context: frozenset[str], index: Relati
     for j, o in enumerate(rule.output):
         out = f"{where}.output[{j}]"
         if o.type == "key":
-            raise _extractor_refused(
-                out, rule.id, "key outputs are not written yet", "extractor_output_unsupported"
-            )
+            _check_key_kind(f"{out}.kind", rule.id, o.kind)
+            continue
         # each end typed as the derive types the address it writes; a mention's
         # relation is `mentions`, decided by its entity kind
         name, to, part = (
@@ -484,6 +516,27 @@ def _check_rule(s: ExtractorSpec, i: int, context: frozenset[str], index: Relati
         else:
             text, reason = f"relation {name} takes no {n.detail} end", "profile_endpoint_type"
         raise _extractor_refused(f"{out}.{part}", rule.id, text, reason, relation=name)
+
+
+def _check_key_kind(where: str, rule_id: str, kind: str) -> None:
+    """Refuse a key output's kind that is longer than a key kind, or that names a kind a
+    source row carries (`sources.ROW_KINDS`, the worker kind among them), which a search's
+    `kinds` would read as that source kind; the profile's schema checks its characters."""
+    if len(kind) > KEY_KIND_CHARS_MAX:
+        raise _extractor_refused(
+            where,
+            rule_id,
+            f'kind "{kind}" is not a key kind: at most {KEY_KIND_CHARS_MAX} characters',
+            "profile_key_kind",
+        )
+    if kind in domain.ROW_KINDS:
+        raise _extractor_refused(
+            where,
+            rule_id,
+            f'kind "{kind}" names a source kind, a name a key kind may not take: choose '
+            "another key kind",
+            "profile_key_kind_reserved",
+        )
 
 
 # ---- extracting ----
@@ -518,17 +571,18 @@ class Loaded:
 NOT_LOADED: Final = Loaded()
 
 
-def compiled_extractors(p: SourceProfile) -> Loaded:
+def compiled_extractors(p: SourceProfile, *, keys: bool = False) -> Loaded:
     """The effective extractors of `p` and its container rule compiled, and the defaults
-    it names that this build does not ship. Each rule comes from
-    `reference_rules.compiled_json`, the one cache of compiled rules, so its bound holds
-    every rule a replica keeps compiled: nothing here outlives the derive or preview that
-    asked, and a profile shares each rule with every other that runs it, whatever their
-    trust policies. A rule that cache no longer holds compiles again, so the derive and
-    the preview call this in a worker thread (both caches are thread-safe) and pass the
-    result to the derive (`DeriveInput.extractors`, `.container`). A stored rule this
-    build cannot compile (a later build's, or one an older check let through) and a
-    default it does not ship are left `unloaded`."""
+    it names that this build does not ship; with `keys`, of the extractors only those
+    with a key output, which a write keys its chunks by (`key_outputs.keyed`). Each rule
+    comes from `reference_rules.compiled_json`, the one cache of compiled rules, so its
+    bound holds every rule a replica keeps compiled: nothing here outlives the derive or
+    preview that asked, and a profile shares each rule with every other that runs it,
+    whatever their trust policies. A rule that cache no longer holds compiles again, so
+    the derive, the preview and a write call this in a worker thread (both caches are
+    thread-safe) and pass the result to the matcher (`DeriveInput.extractors`,
+    `.container`). A stored rule this build cannot compile (a later build's, or one an
+    older check let through) and a default it does not ship are left `unloaded`."""
     if not p.extractors:
         return NOT_LOADED
     shipped = reference_rules.default_rules()
@@ -541,6 +595,8 @@ def compiled_extractors(p: SourceProfile) -> Loaded:
     container = container_spec(p)
     compiled: list[CompiledExtractor] = []
     for spec in profiles.extractor_specs(p.extractors, shipped):
+        if keys and not spec.emits_keys:
+            continue
         try:
             rule = reference_rules.compiled_json(spec.rule_json, container.fields)
         except ValidationError:
@@ -605,9 +661,10 @@ async def known_numbers(
     """The highest number stored under each container prefix of `owners` (their
     canonical addresses), read once per prefix (`documents_store.highest_number`) and
     cached 300 s; {} without a container rule that reads a number, or without an
-    extractor of `loaded` (the profile's, compiled) that checks a range. A prefix whose
-    read fails is left out, so the range check abstains on its items (`range_unchecked`);
-    logged once a call, with why."""
+    extractor of `loaded` that checks a range: the profile's compiled extractors the
+    caller runs, the derive's link and mention extractors or the write path's key
+    extractors. A prefix whose read fails is left out, so the range check abstains on
+    its items (`range_unchecked`); logged once a call, with why."""
     rule, container = profile.container, loaded.container
     if rule is None or not any(c.compiled.ranged for c in loaded.compiled):
         return {}
@@ -666,11 +723,13 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     row first (each rule's kind, id, version, hash and length before and after; never a
     rule's text), then the rows of the kinds this build runs at one version, the trust
     rows dropped from the policy and the rows another source of the name left written
-    removed (`_rows`). A merged profile equal to the stored one writes nothing, and a
-    stored row this build cannot read refuses it (`_stored`). Each item takes it when it
-    is derived again: at its next write, or at a sync turn that compares its stored copy
-    (`item_links_write.behind`)."""
-    # Imported here: the sources handlers import this module.
+    removed (`_rows`), and this replica's declared key kinds of the org dropped
+    (`key_outputs.forget_declared`). A merged profile equal to the stored one writes
+    nothing, and a stored row this build cannot read refuses it (`_stored`). Each item
+    takes it when it is derived again: at its next write, or at a sync turn that compares
+    its stored copy (`item_links_write.behind`)."""
+    # Imported here: the sources handlers and the key outputs module import this module.
+    from server.knowledge.app import key_outputs
     from server.knowledge.app import sources as source_ops
 
     await source_ops.require_source_admin(src.org, src.namespace, ADMIN_REASON)
@@ -702,6 +761,7 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             )
             row_version = await source_rules.rules_next_version(src.org, src.namespace, src.name)
             await source_rules.insert(_rows(src, rows, p, version, before, actor, row_version))
+    key_outputs.forget_declared(src.org)
     log.info(
         "source profile applied: source=%s version=%d digest=%s",
         src.source_id,
@@ -759,15 +819,16 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     rewrite (a new authority, trust entry or attributes) and remove on up to
     PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice as
     many (`sample_source_uris`), with each item's extractor matches, their spans and a
-    little context either side. An item the caller may not read is neither listed nor
-    counted, nor read by a range check, and a stored row this build cannot read refuses
-    the preview (`_stored`). Each listed item is noted at the revision read
-    (`note_document`), for the receipts of the update op's dry run. A deployment's rules
-    read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
-    preview's scans. The update op's gate admits a writer of the namespace: a writer
-    previews what an admin applies."""
-    # Imported here: the link writer imports this module.
-    from server.knowledge.app import item_links_write
+    little context either side, and the keys a write under the change would give its
+    chunks, by the write path's matcher (`key_outputs.key_spans`). An item the caller may
+    not read is neither listed nor counted, nor read by a range check, and a stored row
+    this build cannot read refuses the preview (`_stored`). Each listed item is noted at
+    the revision read (`note_document`), for the receipts of the update op's dry run. A
+    deployment's rules read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which
+    bounds the preview's scans. The update op's gate admits a writer of the namespace: a
+    writer previews what an admin applies."""
+    # Imported here: the link writer and the key outputs module import this module.
+    from server.knowledge.app import item_links_write, key_outputs
 
     with query_step_tag("knowledge.source.profile"):
         _, before = await _stored(src)
@@ -775,16 +836,20 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         await validate_all(src.org, src.namespace, candidate, sent.model_fields_set)
         rules = profiles.rule_changes(before.profile, candidate)
         stored = StoredProfile(candidate, before.version + 1)
-        # Compiled in a worker thread, as the derive compiles them. A stored extractor
-        # this build does not run, left as it is by the change, holds its links as the
-        # derive does.
+        # Compiled in a worker thread, as the derive compiles them, while `link_edges` is
+        # on or an extractor has a key output, which keys a write either way. A stored
+        # extractor this build does not run, left as it is by the change, holds its links
+        # as the derive does.
+        specs = profiles.extractor_specs(candidate.extractors, reference_rules.default_rules())
         loaded = (
             await asyncio.to_thread(compiled_extractors, candidate)
-            if candidate.link_edges and candidate.extractors
+            if (candidate.link_edges and candidate.extractors) or any(s.emits_keys for s in specs)
             else NOT_LOADED
         )
         extractors = loaded.compiled
-        sample = _Sample(extracting=bool(extractors))
+        linking = candidate.link_edges and any(e.asserts for e in extractors)
+        keying = any(e.emits_keys for e in extractors)
+        sample = _Sample(extracting=linking, keying=keying)
         namespace = await item_links_write.home_of(src)
         uris = await _readable(src, namespace) if namespace else {}
         # A range check reads the highest number of the items the caller may read, never
@@ -797,11 +862,17 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         ext = item_links_write.Extracting(extractors, known, loaded.unloaded_ids, loaded.container)
         async with contextlib.aclosing(_texts(src, namespace, uris)) as chunks:
             async for rows in chunks:
-                p = await item_links_write.preview_plan(
-                    src.namespace, rows, stored, ext, notes=PREVIEW_MATCHES_PER_ITEM
+                p, keys = await item_links_write.preview_plan(
+                    src.namespace,
+                    rows,
+                    stored,
+                    ext,
+                    notes=PREVIEW_MATCHES_PER_ITEM,
+                    beside=key_outputs.rows_matcher(stored, rows) if keying else None,
                 )
-                for row, o in zip(rows, p.owners, strict=True):
-                    if sample.add(strip_mirror(row.source_uri, row.tags), row.title, o):
+                for i, (row, o) in enumerate(zip(rows, p.owners, strict=True)):
+                    uri = strip_mirror(row.source_uri, row.tags)
+                    if sample.add(uri, row.title, o, keys[i] if keying else None):
                         note_document(
                             namespace,
                             row.source_uri,
@@ -883,19 +954,25 @@ def _link(a: LinkAssertion | LiveRow) -> PreviewLink:
 class _Sample:
     """A preview's sums and listed items, as the plans of its chunks come in; while
     `extracting`, each item's extractor matches and the sums of what they matched and
-    dropped."""
+    dropped; with `keying`, each item's keys and the sums of the keys and of the key
+    matches that give none."""
 
-    def __init__(self, *, extracting: bool = False) -> None:
+    def __init__(self, *, extracting: bool = False, keying: bool = False) -> None:
         self.extracting = extracting
+        self.keying = keying
         self.sampled = 0
         self.items: list[PreviewItem] = []
         self.totals: Counter[str] = Counter()
         self.reasons: Counter[str] = Counter()  # the extractors' drops, by reason
         self.truncated = False
 
-    def add(self, uri: str, title: str, o: Owned) -> bool:
-        """Count one sampled item; whether it is listed, its title and matches shown."""
+    def add(self, uri: str, title: str, o: Owned, keyed: KeyRun | None = None) -> bool:
+        """Count one sampled item; whether it is listed, its title, matches and keys
+        shown."""
         self.sampled += 1
+        spans, no_key = keyed if keyed is not None else ([], Counter[str]())
+        self.totals.update(no_key)
+        self.totals["keys"] += len(spans)
         reasons = o.counts.reasons
         added: list[PreviewLink] = []
         changed: list[PreviewLink] = []  # kept, with a new authority, entry or attributes
@@ -932,13 +1009,17 @@ class _Sample:
             read_in_part=int(any(c.read_in_part for c in extracted)),
         )
         notes = o.entry.notes
-        if not (added or changed or removed or o.counts.refused or invalid or dropped or notes):
+        listed = added or changed or removed or o.counts.refused or invalid or dropped
+        if not (listed or notes or spans):
             return False
         if len(self.items) == PREVIEW_LISTED:
             self.truncated = True
             return False
         if max(len(added), len(changed), len(removed)) > PREVIEW_LINKS:
             self.truncated = True
+        if len(spans) > PREVIEW_KEYS_PER_ITEM:
+            self.truncated = True
+        shown = sorted(spans, key=lambda s: (s.start, s.end))[:PREVIEW_KEYS_PER_ITEM]
         self.items.append(
             PreviewItem(
                 source_uri=uri,
@@ -952,6 +1033,8 @@ class _Sample:
                 dropped=dropped,
                 matches=[_match(n) for n in notes] if self.extracting else None,
                 matches_total=found if self.extracting else None,
+                keys=[_key(s) for s in shown] if self.keying else None,
+                keys_total=len(spans) if self.keying else None,
             )
         )
         return True
@@ -973,6 +1056,9 @@ class _Sample:
             totals["read_in_part"] = self.totals["read_in_part"]
             # `match_<reason>`: a match reason such as `invalid` names no link count
             totals |= {f"match_{r}": n for r, n in sorted(self.reasons.items())}
+        if self.keying:
+            keyed = ("keys", KEY_HIDDEN, KEY_TOO_LONG, KEY_CAPPED, KEY_READ_IN_PART)
+            totals |= {k: self.totals[k] for k in keyed}
         return ProfilePreview(
             sampled=self.sampled,
             items=self.items,
@@ -980,6 +1066,10 @@ class _Sample:
             rules=dict(rules),
             truncated=self.truncated,
         )
+
+
+def _key(s: KeySpan) -> PreviewKey:
+    return PreviewKey(kind=s.kind, value=s.value, span=(s.start, s.end))
 
 
 def _match(n: extraction.MatchNote) -> PreviewMatch:

@@ -38,6 +38,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import (
     item_links_read,
     item_links_write,
+    key_outputs,
     source_corpus,
     source_profile,
     source_publication,
@@ -434,6 +435,17 @@ async def test_profile_change_needs_namespace_admin_and_is_audited(
     again = await source_profile.apply(SOURCE, sent)
     assert (again.profile_version, again.changed) == (1, False)
     assert len(profile_world.audits) == 1 and len(profile_world.inserts) == 1
+
+
+async def test_an_apply_drops_this_replicas_declared_key_kinds_of_the_org(
+    profile_world: ProfileWorld,
+) -> None:
+    """Fails when a search after an apply on this replica reads the key kinds the profile
+    declared before it, until the cache's life ends, or another org's entry is dropped."""
+    for org in (SOURCE.org, "globex"):
+        key_outputs._DECLARED.put(org, {})
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"links": [PARENT]}))
+    assert SOURCE.org not in key_outputs._DECLARED and "globex" in key_outputs._DECLARED
 
 
 async def test_the_defaults_on_a_source_with_none_write_nothing(

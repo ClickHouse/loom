@@ -1494,6 +1494,8 @@ read-only scope, lists any tenancy row the directory does not place.
   `loom provider-lock clear` write through the schema runner's own client and are not gated,
   except that `loom migrate --discard-failed-model-change` runs the write gate before it
   takes the provider lock, since the discard writes settings and copies.
+  `loom backup restore --apply` is not gated either: its restore step runs on a client of
+  its own (`run_restore_step`) in the fresh database its first migrate created.
   A census test fails on a connect that declares neither, on an org-free one that does not
   say which kind it is, on a connect under `server/cli/` outside `_ch.py`, and on a
   `loom code` command that resolves its org without connecting for it. A holder of the

@@ -303,7 +303,11 @@ def test_stage_a_reads_on_the_scopes_serving_method(
 def test_a_full_precision_stage_a_sends_no_codes_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     exact = conflict_candidates._peer_candidates_sql(50, quantized=False)
-    assert "vector_search_use_quantized_codes" not in exact and "SETTINGS" not in exact
+    assert "vector_search_use_quantized_codes" not in exact
+    assert exact.rstrip().endswith(
+        "SETTINGS merge_tree_min_rows_for_concurrent_read = "
+        f"{settings.vector_scan_concurrent_read_min_rows}"
+    )
     assert "LIMIT {k:UInt32}" in exact and "ORDER BY dist ASC" in exact
 
 

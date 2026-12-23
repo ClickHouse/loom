@@ -34,6 +34,13 @@ from server.code.app.common import (
     tier_of,
 )
 from server.code.app.grep_source import GREP_MATCH_TEXT_CHARS
+from server.code.app.index.pr_overlay import (
+    WORKING_SHAPE,
+    has_working,
+    index_alone,
+    reads_post_image,
+)
+from server.code.app.index.sent_text import sent_tree
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import (
     code_span,
@@ -53,7 +60,7 @@ from server.code.app.symbol.neighbours import (
     _soft,
     documented_in_for,
 )
-from server.code.app.symbol.outline import _container_skeleton, _is_large_container
+from server.code.app.symbol.outline import _container_skeleton, _is_large_container, sent_unit
 from server.code.app.symbol.resolve import (
     _indexed_commit,
     _parse_file_symbol,
@@ -65,8 +72,10 @@ from server.code.app.symbol.resolve import (
     symbol_body,
     symbols_at_locations,
 )
+from server.code.app.symbol.sent import SentLookup, sent_lookup
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
+from server.code.domain.index.overlay_merge import OVERLAY_TIER, OverlayChange
 from server.code.domain.lesson import code_lessons
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
@@ -133,7 +142,7 @@ async def _dependency_presence(
     presence run, one deadline). Loom added those namespaces, so one the caller cannot
     read is left out unnamed; one whose grant could not be read is noted, unnamed, as a
     possibly short answer. A location, a symbol_id or an entry without dependencies asks
-    nothing."""
+    nothing. The files a request sent are of this namespace alone."""
     if input.symbol_id or not input.name or _parse_location(input.name):
         return [], {}
     from server.code.domain.index.repos import repo_for_namespace
@@ -158,6 +167,9 @@ async def _dependency_presence(
                 "include_lessons": False,
                 "uses": False,
                 "lead": False,
+                "working_files": {},
+                "working_deleted": [],
+                "working_diff": "",
             }
         )
 
@@ -168,7 +180,7 @@ async def _dependency_presence(
         readable = [d for d, ok in zip(deps, verdicts, strict=True) if ok]
         if not readable:
             return [], {}
-        with code_span("symbol.dependency", seeds=len(readable)):
+        with code_span("symbol.dependency", seeds=len(readable)), index_alone():
             rows = await code_presence.run(
                 input,
                 readable,
@@ -197,6 +209,7 @@ async def _pinned_leads(
     head: list[dict[str, Any]],
     input: CodeSymbolInput,
     *,
+    indexed: list[dict[str, Any]],
     started: float,
     shape: str,
 ) -> code_lead.Block:
@@ -216,6 +229,7 @@ async def _pinned_leads(
         org,
         ns,
         head,
+        indexed=indexed,
         agent=input.agent,
         user_id=input.user_id,
         started=started,
@@ -243,9 +257,15 @@ class _SymbolLegs:
         matched_members: bool,
         related_test_names: tuple[str, ...],
         started: float,
+        sent: SentLookup | None,
     ) -> None:
-        head = rows if matched_members else rows[:MAX_DEFINITIONS]
-        self.hashes = asyncio.ensure_future(_chunk_hashes(repo, org, ns, head))
+        served = rows if matched_members else rows[:MAX_DEFINITIONS]
+        # every read but the lead's is of what is kept about the indexed code
+        rows = sent.as_indexed(rows) if sent is not None else rows
+        head = rows[: len(served)]
+        self.hashes = asyncio.ensure_future(
+            _chunk_hashes(repo, org, ns, [r for r in served if r.get("tier") != OVERLAY_TIER])
+        )
         # uses leg: the grep for the name's mentions runs beside the body reads, never
         # after them; additive, never fatal.
         self.uses = (
@@ -287,8 +307,9 @@ class _SymbolLegs:
                     _pinned_leads(
                         org,
                         ns,
-                        head,
+                        served,
                         input,
+                        indexed=head,
                         started=started,
                         shape=self.shape,
                     ),
@@ -297,6 +318,7 @@ class _SymbolLegs:
             if input.lead and not for_edit
             else None
         )
+        self.leads = self.lead is not None and code_lead.lead_definition(served) is not None
         if self.lead is not None:
             # read when it is dropped unjoined, so a refused commit is not logged as lost
             self.lead.add_done_callback(code_lead.retrieved)
@@ -330,7 +352,10 @@ class _SymbolLegs:
         picked = code_lead.lead_definition(head)
         if self.lead is not None and not (picked and code_lead.served([picked], units)):
             self.lead.cancel()
-            self.lead = None
+            self.lead, self.leads = None, False
+
+    async def lead_block(self) -> code_lead.Block:
+        return await self.lead if self.lead is not None else code_lead.Block([], ran=False)
 
     def cancel(self) -> None:
         for t in (
@@ -373,10 +398,19 @@ async def _symbol_bodies(
     head: list[dict[str, Any]],
     *,
     expected_commit: str | None = None,
+    sent: SentLookup | None = None,
 ) -> list[tuple[str, list[dict[str, Any]], str, str]]:
-    """Complete bodies by default; explicitly capped large containers use outlines."""
+    """Complete bodies by default; explicitly capped large containers use outlines. A
+    definition of a file in `sent` is read from its text."""
 
     async def one(r: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str, str]:
+        if sent is not None and r.get("tier") == OVERLAY_TIER:
+            return sent_unit(
+                sent.tree.files[r["path"]],
+                r,
+                include_body=input.include_body,
+                token_budget=input.token_budget,
+            )
         if input.include_body:
             if not input.token_budget or not _is_large_container(r):
                 if expected_commit is None:
@@ -411,7 +445,8 @@ def _unit_with_body(
 
     text, outline, next_step, granularity = body
     u = unit_from_symbol(r, body=text)
-    u.body_hash = hashes.get(str(r.get("symbol_id") or ""), "")
+    if r.get("tier") != OVERLAY_TIER:  # its id can be that of an indexed body
+        u.body_hash = hashes.get(str(r.get("symbol_id") or ""), "")
     if granularity == "skeleton":
         u.outline = outline
         u.granularity = "skeleton"
@@ -1543,10 +1578,11 @@ def _matches_source(unit: Any, matches: list[dict[str, Any]]) -> bool:
 
 
 async def _unresolved_symbol(
-    repo: CodeRepo, org: str, ns: str, input: CodeSymbolInput
+    repo: CodeRepo, org: str, ns: str, input: CodeSymbolInput, sent: SentLookup | None
 ) -> CodeSymbolOutput:
     with code_span("symbol.resolve", route="symbol_fuzzy") as sp:
         near = await near_misses(repo, org, ns, input.name, fallback=input.symbol_id)
+        near = sent.candidates(near) if sent is not None else near
         span_attrs(sp, results=len(near))
     dep_rows, dep_summary = await _dependency_presence(input, org, ns)
     set_code_span_attributes(
@@ -1563,7 +1599,27 @@ async def _unresolved_symbol(
         presence=dep_rows,
         summary=dep_summary,
         resolved_by="dependency" if dep_summary.get("present") else "",
+        **_overlay_fields(sent),
     )
+
+
+def _overlay_fields(
+    sent: SentLookup | None, callers: Any = None, *, led: bool = False
+) -> dict[str, Any]:
+    """The answer's overlay fields: what the edits changed among its definitions, then among
+    the `callers` its `lead` block read, and the files either did not use. A block that leads
+    with a definition (`led`) and did not read them leaves the changes unknown."""
+    if sent is None:
+        return {}
+    if callers is None:
+        return sent.tree.disclosure(sent.changes, known=sent.known and not led)
+    changes = [*sent.changes, *(OverlayChange(**dict(c)) for c in callers.overlay_changes)]
+    fields = sent.tree.disclosure(changes, known=sent.known and callers.overlay_changes_known)
+    fields["overlay_changes_more"] += callers.overlay_changes_more
+    # a file whose definitions were read, but not its calls
+    more = (u for u in callers.overlay_unused if u.path not in sent.tree.unused)
+    fields["overlay_unused"] += more
+    return fields
 
 
 async def _rank_symbol_rows(
@@ -1623,6 +1679,20 @@ def _unverified_clues(
     return CodeSymbolOutput(definitions=[], trace_run_id=trace_id)
 
 
+async def _definition_rows(
+    repo: CodeRepo, org: str, ns: str, input: CodeSymbolInput
+) -> tuple[list[dict[str, Any]], SentLookup | None]:
+    """The definitions the input names, and the lookup that found them when the request sent
+    edited files."""
+    tree = await sent_tree(org, ns)
+    if tree is None:
+        rows = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
+        return rows, None
+    sent = await sent_lookup(repo, org, ns, tree, symbol_id=input.symbol_id, name=input.name)
+    return sent.rows, sent
+
+
+@reads_post_image
 async def handle_code_symbol(
     input: CodeSymbolInput,
     *,
@@ -1654,12 +1724,12 @@ async def handle_code_symbol(
     await shipments.begin(repo, org, [ns])  # a shipped entry's state, before any index read
 
     with code_span("symbol.resolve") as sp:
-        rows = matched_rows
+        rows, sent = matched_rows, None
         if rows is None:
-            rows = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
+            rows, sent = await _definition_rows(repo, org, ns, input)
         span_attrs(sp, results=len(rows), tier=tier_of(rows))
     if not rows:
-        return await _unresolved_symbol(repo, org, ns, input)
+        return await _unresolved_symbol(repo, org, ns, input, sent)
 
     rows, picked_by = await _rank_symbol_rows(repo, org, ns, input, rows)
 
@@ -1678,11 +1748,12 @@ async def handle_code_symbol(
         matched_members=matched_members,
         related_test_names=related_test_names,
         started=started,
+        sent=sent,
     )
     try:
         with code_span("symbol.bodies", results=len(head)):
             bodies = await _symbol_bodies(
-                repo, org, ns, input, head, expected_commit=expected_commit
+                repo, org, ns, input, head, expected_commit=expected_commit, sent=sent
             )
         hashes = await legs.hashes
         units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
@@ -1705,7 +1776,7 @@ async def handle_code_symbol(
         hierarchy = await legs.hierarchy
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
-        lead_rows, lead_ran = await legs.lead if legs.lead is not None else ([], False)
+        lead_rows, lead_ran, lead_callers = await legs.lead_block()
         uses_leg = legs.uses
         uses_read = await uses_leg if uses_leg is not None else (None, False, "")
         calls: dict[str, Any] = await legs.calls if legs.calls is not None else {}
@@ -1820,6 +1891,7 @@ async def handle_code_symbol(
         neighbours=block,
         anchors=len(block),
         neighbour_tokens=block_tokens,
+        **_overlay_fields(sent, lead_callers, led=legs.leads),
     )
 
 
@@ -1827,7 +1899,10 @@ def _call_shape(input: CodeSymbolInput, *, brief_started: bool) -> str:
     """The shape a lookup is priced by: it bounds the lead legs' wall, prices the request's
     budget and is written on the trace row, so each shape's p99 is measurable. A ranked
     lookup and one that reads the compact uses block keep their own budgets, which cover
-    the lead legs they run; any other prices the `lead` shape when its legs ran."""
+    the lead legs they run; any other prices the `lead` shape when its legs ran. A request
+    that sent edited files has the shape of their parse, which it is priced by in the end."""
+    if has_working():
+        return WORKING_SHAPE
     if input.near_paths or input.pr_number:
         return "ranked"
     return "uses_brief" if brief_started else code_lead.LEAD_SHAPE
@@ -1838,7 +1913,9 @@ def _served_shape(input: CodeSymbolInput, brief: dict[str, Any]) -> str:
     their definition filtered out, or every leg refused, denied or unresolved at once),
     priced as without the block: a ranked lookup `ranked`, one that serves the uses brief
     `uses_brief`, any other the op's base budget. A brief withheld by `token_budget` or
-    empty prices nothing."""
+    empty prices nothing. Edited files keep the shape of their parse."""
+    if has_working():
+        return WORKING_SHAPE
     if input.near_paths or input.pr_number:
         return "ranked"
     return "uses_brief" if brief else ""

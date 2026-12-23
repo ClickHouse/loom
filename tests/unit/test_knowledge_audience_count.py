@@ -259,6 +259,31 @@ class _CutFails:
         return []
 
 
+async def test_the_cut_read_names_the_vector_leg_and_leaves_the_pages_tier(
+    settings_override: Any,
+) -> None:
+    """Fails when the cut read's statements stop naming the vector leg, whose CPU they
+    spend, or when its slow statement makes the page's reads cold: it ranks nothing the
+    answer serves."""
+    from server.core import leg_work
+    from server.knowledge.app import vector_index_read
+
+    settings_override(vector_cold_read_ms=150)
+    legs: list[str] = []
+
+    class Timed:
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            legs.append(leg_work.comment_word().rpartition(":")[0])
+            page = "k" in params["nss"]
+            leg_work.note({"elapsed_ns": (10 if page else 500) * 1_000_000})
+            return [{**_hit("k", "a"), "distance": 0.1}] if page else []
+
+    with vector_index_read.reporting() as report:
+        await search.hybrid_search(_query(audience_withheld=("s",)), ch=Timed())
+    assert legs == ["leg:knowledge_vector"] * 2
+    assert report.tier() == "warm"
+
+
 async def test_a_cut_read_that_fails_leaves_the_page_and_marks_the_tally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

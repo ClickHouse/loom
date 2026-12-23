@@ -2391,7 +2391,8 @@ twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 Before rolling back to a build without the coded copy of document vectors, stop every
 process of the newer build, empty the copy and delete the state rows that describe it:
 each namespace's `copy/documents` row, which a search reads the copy by once it says
-`ready`, and its `generation` row, which names clusters of the copy's rows. An erasure
+`ready`, its `generation` row, which names clusters of the copy's rows, and its
+`maintenance` and `recentre` rows, which name them too. An erasure
 the older build runs does not reach the copy's rows, and a `ready` row kept over the
 emptied copy would have the newer build, once upgraded to again, read the namespace from
 a copy that lacks its rows
@@ -2399,7 +2400,8 @@ a copy that lacks its rows
 
 ```sql
 TRUNCATE TABLE loom.chunk_ivf;
-DELETE FROM loom.chunk_vector_state WHERE slot IN ('copy/documents', 'generation');
+DELETE FROM loom.chunk_vector_state
+WHERE slot IN ('copy/documents', 'generation', 'maintenance', 'recentre');
 ```
 
 Under the Postgres authority the document index's state is in Postgres: run the `DELETE`

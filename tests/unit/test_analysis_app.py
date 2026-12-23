@@ -134,6 +134,60 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
     assert f"{prefix}loom_sig" not in str(caught.value) and "quoting" not in str(caught.value)
+    # The name can come from the statement ClickHouse quotes: no cause is made up.
+    assert "Code 62" in str(caught.value) and "must not set" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Code: 452. DB::Exception: Setting SQL_loom_analyst_version should not be changed. "
+        "(SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+        "Code: 452. DB::Exception: loom_analyst: Setting SQL_loom_exp shouldn't be greater "
+        "than 1. (SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+        "Code: 164. DB::Exception: loom_analyst: Cannot modify 'SQL_loom_org' setting in "
+        "readonly mode. (READONLY) (version 26.5.1.882 (official build))",
+    ],
+)
+def test_a_refused_change_of_an_analysis_setting_says_so(
+    monkeypatch: pytest.MonkeyPatch, ready: None, message: str
+) -> None:
+    code = message.removeprefix("Code: ").split(".")[0]
+    refused = f"Received ClickHouse exception, code: {code}, server response: {message}"
+    monkeypatch.setattr(app.store, "run_statement", _failing(refused))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert "a statement must not set Loom's analysis settings" in str(caught.value)
+    assert "SQL_loom_" not in str(caught.value)
+
+
+def test_a_statement_using_unhex_keeps_clickhouse_s_cause(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    failed = (
+        "Code: 43. DB::Exception: Illegal types of arguments (String, UInt8) of function "
+        "plus: In scope SELECT unhex('4142') + 1. (ILLEGAL_TYPE_OF_ARGUMENT) "
+        "(version 26.5.1.882 (official build))"
+    )
+    monkeypatch.setattr(app.store, "run_statement", _failing(failed))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    answer = str(caught.value)
+    assert "Illegal types of arguments (String, UInt8) of function plus" in answer
+    assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "must not set" not in answer
+    # A statement's literal looks like a key's: it is cut out all the same.
+    assert "SELECT unhex(…) + 1" in answer and "4142" not in answer
+
+
+def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # The 400-character cut falls inside the literal.
+    leak = "Code: 62. DB::Exception: " + "x" * 360 + " unhex('" + "36" * 64 + "')"
+    monkeypatch.setattr(app.store, "run_statement", _failing(leak))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert "x" * 360 in str(caught.value) and "3636" not in str(caught.value)
 
 
 def test_a_namespace_with_a_comma_is_refused(ready: None) -> None:

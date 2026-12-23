@@ -174,6 +174,8 @@ def _ivf(out: dict[str, Any]) -> list[str]:
         if block["checked_recall_strict"] is not None:
             line += f" (strict {block['checked_recall_strict']:.3f})"
     line += f", fresh tier {block['fresh_rows']:,} rows"
+    if block.get("recentre_due"):  # a server before the field reports none
+        line += ", upkeep due"
     if block["phase"]:
         line += f"; build {block['phase']}"
     return [line + "." + (f" {block['detail']}" if block["detail"] else "")]

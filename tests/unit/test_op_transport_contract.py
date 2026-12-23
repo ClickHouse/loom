@@ -43,7 +43,7 @@ import annotated_types
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
@@ -259,6 +259,8 @@ def _value(ann: Any, metadata: tuple[Any, ...] = ()) -> Any:
             return 0.5
         if issubclass(ann, BaseModel):
             return _required(ann)
+        if ann is AwareDatetime:  # no datetime subclass: it only validates one
+            return "2020-01-01T00:00:00Z"
         if issubclass(ann, datetime.datetime):
             return "2020-01-01T00:00:00"
         if issubclass(ann, datetime.date):

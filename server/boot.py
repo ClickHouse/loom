@@ -1626,6 +1626,28 @@ async def ensure_default_namespace() -> None:
     from server.auth.default_namespace import ensure_default_namespace_cached
 
     await ensure_default_namespace_cached()
+    await _warn_of_resting_protection()
+
+
+async def _warn_of_resting_protection() -> None:
+    """Say that the memory protection stored for these namespaces keeps nothing while the
+    server requires no sign-in: no call can be told from a person's."""
+    from server.memory.store import protected_reads
+
+    log = logging.getLogger(__name__)
+    named = 10  # not a setting: the namespaces the line names
+    try:
+        found = await protected_reads.namespaces_with_rule(named + 1)
+    except Exception as e:  # noqa: BLE001 — a log line never fails the start
+        log.warning("memory protection not read at start: %s", type(e).__name__)
+        return
+    if found:
+        log.warning(
+            "sign-in is off, so memory_protection keeps nothing in %s%s: any caller changes "
+            "a pinned or verified memory there. It holds again once sign-in is required.",
+            ", ".join(found[:named]),
+            " and more" if len(found) > named else "",
+        )
 
 
 def start_probe_listener() -> Listener | None:

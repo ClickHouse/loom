@@ -23,6 +23,7 @@ Reason = Literal[
     "",
     "blacklist",
     "blacklist_unchecked",
+    "memory_protected",
     "pinned",
     "locked",
     "pinned_peer",

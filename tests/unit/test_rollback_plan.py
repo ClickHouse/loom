@@ -115,6 +115,15 @@ def test_tombstoned_head_at_t_is_still_reinstated_as_tombstone() -> None:
     assert plan.reinstate[0].version_to == 250
 
 
+def test_a_key_only_a_person_may_change_is_counted_and_planned_for_nothing() -> None:
+    rows = [_r("plain", 300, 200), _r("pinned", 300, 200), _r("born", 300, 0)]
+    # The count is of every such key, the ones past the page too.
+    rows = [{**r, "protected_now": int(i > 0), "protected": 7} for i, r in enumerate(rows)]
+    plan = plan_rollback(rows)
+    assert [a.memory_key for a in plan.reinstate] == ["plain"]
+    assert (plan.remove, plan.skipped_protected) == ([], 7)
+
+
 def test_plan_orders_reinstate_before_remove_in_sample_order() -> None:
     plan = plan_rollback([_r("b", 300, 0), _r("a", 300, 200), _r("c", 0, 100)])
     assert [a.memory_key for a in plan.reinstate] == ["a"]
