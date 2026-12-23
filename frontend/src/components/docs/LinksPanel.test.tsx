@@ -445,6 +445,46 @@ describe("LinksPanel", () => {
       expect(await axeViolations(container)).toEqual([]);
     });
 
+    it.each([
+      ["the stored link it added", [node("specs/pay.md", "Payment spec")], "Payment spec"],
+      ["the last stored link shown when it adds none the reader can read", [], "Cart spec"],
+    ])(
+      "keeps the first read's derived links while a cut's page merges, the focus going to %s",
+      async (_, added: LinkNode[], focused) => {
+        const next = {
+          op: "knowledge.get",
+          arguments: { namespace: "team", source_uri: URI, links: { cursor: "n1" }, fields: ["source_uri", "graph"] },
+        };
+        const first = { ...WITH_DERIVED, truncated: true, cut: { reason: "nodes" as const, next } };
+        // A page carries no derived link: the server derives them on a read's first page.
+        const page = graphOf(
+          added,
+          added.map((n) => edge(n.address, "references")),
+          { derived_warnings: [] },
+        );
+        stubGet((body) => (body.links?.cursor ? answer(page) : answer(body.links?.derived ? first : STRONG)));
+        render(<LinksPanel place={PLACE} sourceUri={URI} onOpen={vi.fn()} />);
+        await openLinks();
+        await screen.findByText("Cart spec");
+        await includeDerived();
+        const derivedRows = rows(await derivedRegion());
+        expect(derivedRows).toHaveLength(2);
+        await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+        await vi.waitFor(() => expect(screen.queryByText("Stopped at the node limit.")).toBeNull());
+        // The hops list stored links alone, and the first read's derived links stay as they were.
+        expect(rows()).toEqual([
+          "Batch price lookupsfixed_by · incoming",
+          "Cart specreferences · outgoing",
+          ...added.map((n) => `${n.title}references · outgoing`),
+          ...derivedRows,
+        ]);
+        expect(rows(screen.getByRole("region", { name: "Derived" }))).toEqual(derivedRows);
+        // The page removed the Show more that held the focus: a stored row takes it, never a derived one.
+        expect(screen.getByRole("button", { name: focused })).toHaveFocus();
+        expect(document.activeElement?.closest("li")).toHaveAttribute("data-link");
+      },
+    );
+
     it("says a relation filter chose the rules when a filtered read finds no derived link, never that there are none", async () => {
       // As the server answers: a filter naming only stored relations applies no rule.
       const fetchMock = stubGet((body) =>

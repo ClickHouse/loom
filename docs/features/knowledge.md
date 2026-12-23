@@ -6911,9 +6911,9 @@ links again, so a changed or deleted link or item changes the next answer. A sea
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
 none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
 `hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its
-path is longer than the limit allows now). The dashboard's document view lists them
-under **Include derived** in its **Links** section ([the Documents
-page](dashboard.md#documents)). How rules are checked and walked:
+path is longer than the limit allows now). The dashboard's document view lists the
+derived links and these warnings under **Include derived** in its **Links** section
+([the Documents page](dashboard.md#documents)). How rules are checked and walked:
 [derived rules](../architecture/links.md#derived-rules).
 
 ### Expanding hits with links

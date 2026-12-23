@@ -77,6 +77,7 @@ function DerivedRead({
               key={edgeKey(edge)}
               edge={edge}
               node={byAddress.get(edge.to)}
+              pageNs={pageNs}
               nameOf={nameOf}
               onOpen={onOpen}
             />
@@ -102,19 +103,22 @@ function DerivedRead({
 }
 
 /** One derived link: its rule, the linked item (which opens in the Library when it is
- *  current or revised), the items its path passed and the rule's facet values of it. */
+ *  current or revised), the items its path passed and the rule's facet values of it.
+ *  `node` is the linked item's, named here; `nameOf` names the items passed. */
 function DerivedItem({
   edge,
   node,
+  pageNs,
   nameOf,
   onOpen,
 }: {
   edge: DerivedEdge;
   node: LinkNode | undefined;
+  pageNs: string;
   nameOf: (address: string) => string;
   onOpen?: OpenDocument;
 }) {
-  const name = nameOf(edge.to);
+  const name = node ? nodeName(node, pageNs) : edge.to;
   const facets = Object.entries(edge.projected ?? {}).filter(([, values]) => values.length > 0);
   return (
     <li data-derived={edgeKey(edge)} tabIndex={-1} className="space-y-1 py-1">
