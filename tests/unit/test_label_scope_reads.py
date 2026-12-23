@@ -788,6 +788,10 @@ PLAIN_SCOPE: dict[str, str] = {
         "a hypothesis's status is the namespace's: its recompute reads every row it sets and "
         "every experiment that may assess it, whoever asked"
     ),
+    "server.memory.store.conflict_candidates:pinned_key_holders": (
+        "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
+        "out still guards its key, and the holder is returned marked `hidden`"
+    ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
