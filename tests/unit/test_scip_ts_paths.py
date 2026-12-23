@@ -7,7 +7,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -486,9 +486,12 @@ class _Recorded:
         self.asked.append(path)
         return path.is_dir()
 
-    def entries(self, directory: Path) -> list[tuple[str, bool]]:
+    def entries(
+        self, directory: Path, keep: Callable[[str], bool] | None = None
+    ) -> list[tuple[str, bool]]:
         self.asked.append(directory)
-        return [(entry.name, entry.is_file()) for entry in sorted(directory.iterdir())]
+        listed = sorted(directory.iterdir())
+        return [(e.name, e.is_file()) for e in listed if keep is None or keep(e.name)]
 
 
 def test_a_pattern_export_of_a_build_directory_expands_over_the_package_s_own_entries(
@@ -555,10 +558,13 @@ class _Tree:
     def is_dir(self, path: Path) -> bool:
         return path in self._dirs
 
-    def entries(self, directory: Path) -> Iterator[tuple[str, bool]]:
+    def entries(
+        self, directory: Path, keep: Callable[[str], bool] | None = None
+    ) -> Iterator[tuple[str, bool]]:
         for path in sorted(p for p in self._files | self._dirs if p.parent == directory):
-            self.taken += 1
-            yield path.name, path in self._files
+            if keep is None or keep(path.name):
+                self.taken += 1
+                yield path.name, path in self._files
 
 
 @pytest.mark.parametrize("window", ["builds", "removes-the-build"])
@@ -566,10 +572,10 @@ def test_a_pattern_target_s_roots_hold_where_the_rewrite_expands_it_at_either_en
     tmp_path: Path, window: str
 ) -> None:
     """`./*` exports `./dist/*.js`, and `dist/` holds a dot-file at both ends of a window
-    that adds `dist/b.js` and deletes `src/a.ts`, or the reverse: the rewrite expands the
-    pattern over `dist/` at the end that holds `b.js` and over `src/` at the other, so the
-    roots hold both. Each tree's read takes the first entry `*` takes in a directory, and
-    no more."""
+    that adds `dist/b.js` and `dist/c.js` and deletes `src/a.ts` and `src/z.ts`, or the
+    reverse: the rewrite expands the pattern over `dist/` at the end that holds `b.js` and
+    over `src/` at the other, so the roots hold both. Each tree's read takes the first
+    entry the `*` takes in a directory, and no other: not the dot-file."""
     rewrite = _load("scip_ts_paths")
     lib = tmp_path / "lib"
     data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
@@ -582,7 +588,28 @@ def test_a_pattern_target_s_roots_hold_where_the_rewrite_expands_it_at_either_en
     at_base = _Tree(lib, base)
     _, roots = rewrite.resolution_candidates(lib, data, at_base)
     assert sorted(roots) == [lib / "dist", lib / "src"]
-    assert at_base.taken == 2  # `.gitkeep`, then `a.ts` or `b.js`
+    assert at_base.taken == 1  # `a.ts` or `b.js`
+
+
+def test_a_link_that_loops_or_passes_a_file_in_a_pattern_s_directory_is_no_file(
+    tmp_path: Path,
+) -> None:
+    """`./*` exports `./dist/*.js` with no `dist/`, and `src/` holds `a.ts`, a link to
+    itself and a link through `package.json`: the checkout's listing reads both links as
+    entries that are no file, as `Path.is_file` does, so the rewrite maps `a` alone and the
+    move check reads `src/`, and neither raises."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    (lib / "src").mkdir(parents=True)
+    data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
+    (lib / "package.json").write_text(json.dumps(data))
+    (lib / "src" / "a.ts").write_text("export const a = 1;\n")
+    (lib / "src" / "loop").symlink_to("loop")
+    (lib / "src" / "notdir").symlink_to("../package.json/x")
+    listed = list(rewrite._ON_DISK.entries(lib / "src"))
+    assert listed == [("a.ts", True), ("loop", False), ("notdir", False)]
+    assert rewrite.package_sources("@x/lib", lib, data) == {"@x/lib/a": lib / "src" / "a.ts"}
+    assert rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)[1] == [lib / "src"]
 
 
 def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(

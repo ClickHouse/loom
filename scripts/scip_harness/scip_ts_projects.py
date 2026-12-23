@@ -55,7 +55,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, NoReturn
 
@@ -3266,9 +3266,12 @@ class _ReadPaths:
         self.asked.add(path)
         return path.is_dir()
 
-    def entries(self, directory: Path) -> Iterator[tuple[str, bool]]:
+    def entries(
+        self, directory: Path, keep: Callable[[str], bool] | None = None
+    ) -> Iterator[tuple[str, bool]]:
         self.asked.add(directory)
-        return ((entry.name, entry.is_file()) for entry in sorted(directory.iterdir()))
+        names = sorted(name for name in os.listdir(directory) if keep is None or keep(name))
+        return ((name, os.path.isfile(directory / name)) for name in names)
 
 
 def _reads_through(root: Path, relinked: frozenset[str], asked: Iterable[Path]) -> bool:
@@ -3418,7 +3421,9 @@ class _FilesAtBase:
     def is_dir(self, path: Path) -> bool:
         return bool(self._own(path) & self._held) or (path.is_dir() and not self._new(path))
 
-    def entries(self, directory: Path) -> Iterator[tuple[str, bool]]:
+    def entries(
+        self, directory: Path, keep: Callable[[str], bool] | None = None
+    ) -> Iterator[tuple[str, bool]]:
         # what the window deleted there reads as it was; a checkout entry the base lacks
         # (`_new`) is left out, read as it is asked for, which is the cost of a listing
         deleted: dict[str, bool] = {}
@@ -3429,9 +3434,10 @@ class _FilesAtBase:
                     first, below, _ = path[len(prefix) :].partition("/")
                     deleted[first] = not below
         held = set(os.listdir(directory)) if directory.is_dir() else set()
+        names = sorted(n for n in held | deleted.keys() if keep is None or keep(n))
         return (
             (name, deleted[name] if name in deleted else self.is_file(directory / name))
-            for name in sorted(held | deleted.keys())
+            for name in names
             if name in deleted or not self._new(directory / name)
         )
 
