@@ -255,6 +255,21 @@ def test_pin_and_files_survive_the_round_trip() -> None:
     assert not {"pinned", "files"} & (set(plain.loom) | set(okf.concept_to_memory(plain)))
 
 
+@pytest.mark.parametrize(
+    ("row", "carried"),
+    [
+        ({"status": "conflicted"}, True),
+        ({"status": "superseded"}, False),
+        ({"status": "duplicate"}, False),
+        ({"tombstoned_at": "2026-09-10T09:00:00"}, False),
+    ],
+)
+def test_only_a_pin_in_force_is_carried(row: dict[str, Any], carried: bool) -> None:
+    # An import writes every concept as a live row, so a retired row's pin would come back
+    # to life in the copy.
+    assert ("pinned" in _written_and_read(pinned=True, **row).loom) == carried
+
+
 @pytest.mark.parametrize("mark", [False, "yes", 1])
 def test_only_yaml_true_is_a_pin(mark: object) -> None:
     c = _written_and_read(pinned=True)

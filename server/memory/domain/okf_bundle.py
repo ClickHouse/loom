@@ -62,6 +62,7 @@ from server.knowledge.domain.section_split import frontmatter_block
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import normalize_files
 from server.memory.domain.sensitivity import LEVELS, is_high
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 OKF_VERSION = "0.2"
 RESERVED_FILES = frozenset({"index.md", "log.md", "AGENTS.md", "README.md"})
@@ -339,7 +340,12 @@ def memory_to_concept(
     loom_extra["superseded_by"] = str(entry.get("superseded_by") or "")
     if entry.get("valid_to"):
         loom_extra["valid_to"] = _iso(entry["valid_to"])
-    if entry.get("pinned"):
+    # A retired row's pin guards nothing, and an import would write that row live.
+    if (
+        entry.get("pinned")
+        and not entry.get("tombstoned_at")
+        and loom_extra["status"] in SERVED_STATUSES
+    ):
         loom_extra["pinned"] = True
     if entry.get("files"):
         loom_extra["files"] = [str(f) for f in entry["files"]]

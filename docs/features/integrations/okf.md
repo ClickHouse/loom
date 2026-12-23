@@ -71,7 +71,7 @@ The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit 
 | `status`                           | `active` → `stable`, `conflicted` → `draft`, anything else → `deprecated`                                                                                                                                                                                                                                                                                                                                  |
 | `expires_at`                       | `stale_after`, a review-by date                                                                                                                                                                                                                                                                                                                                                                            |
 | `source_resource_id`               | `sources: [{resource}]`                                                                                                                                                                                                                                                                                                                                                                                    |
-| `pinned`                           | `loom.pinned: true`, on a pinned memory only                                                                                                                                                                                                                                                                                                                                                               |
+| `pinned`                           | `loom.pinned: true`, on a pinned memory that is `active` or `conflicted` only: a retired row's pin guards nothing                                                                                                                                                                                                                                                                                          |
 | `files`                            | `loom.files`, the repository files the memory is about; left out when it names none                                                                                                                                                                                                                                                                                                                        |
 | everything Loom-specific           | the `loom:` block, including `source_class`, `sensitivity`, `superseded_by`, `valid_to` and `content_sha256`, with `body_sha256`, the hash of what a reader gets back from the body, when that differs: the body drops a value's outer whitespace and writes line breaks as `\n`, and a reader strips a value's own leading `# <title>` line or `# Related` section and reads a fenced JSON string as JSON |
 
@@ -204,7 +204,11 @@ An import adds pins and never removes one. `loom.pinned: true` pins the row it w
 file without that mark leaves a pinned row pinned, and when its text differs from the
 row's, the target refuses it (409 `PINNED_CONFLICT`) and the run counts it as failed. A
 memory unpinned and then edited at the source fails that way on every run until an admin
-runs `memory.unpin` on the copy.
+runs `memory.unpin` on the copy. So does a new or changed text close to a pinned copy
+under another key. When the target row already holds the concept's text and pin, and the
+refused change is to other fields such as its tags, the run prints
+`skipped <path>: a pinned memory refuses the change to its metadata`, counts the concept
+as unchanged and does not fail.
 
 Concepts that pin are written after the others, because a
 [pinned row refuses](../memory/conflicts-and-refusal.md#pinned-facts) an unpinned row of
@@ -231,9 +235,12 @@ them:
 - a concept with `sources:`, which is written on every run because the reads the import
   makes do not return its source;
 - a concept the target merges into another key, which is sent again on every run and
-  reinforces that row (counted as merged);
+  reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
+  each run names the file and the key on standard error;
 - a duplicate at the source that a pinned row at the target refuses, which is sent again on
   every run (counted as merged);
+- a concept whose changed metadata a pinned row at the target refuses, which is sent again
+  on every run (counted as unchanged);
 - a concept whose [text was deleted at the target](#a-text-deleted-at-the-target), which
   is sent again on every run and refused.
 

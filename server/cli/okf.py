@@ -1401,7 +1401,7 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     tags = _without_owned_and_marks(sent, home)
     row_tags = _without_owned_and_marks(row.get("tags") or [], home)
     return (
-        row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
+        _holds_text_and_pin(payload, row, exported_sha256)
         and row.get("memory_type") == memory_type
         and (home or row.get("source_trace") == payload["source_trace"])
         and _comparable_tags(row_tags, tags) == set(tags)
@@ -1414,12 +1414,20 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         and _when(row.get("valid_at")) == _when(payload.get("valid_at"))
         and _when(row.get("valid_to")) == _when(payload.get("valid_to"))
         and _stored_class_matches(row, payload, home=home)
-        # An import never takes a pin away: a bundle without the mark says nothing of it.
-        and (not payload.get("pinned") or bool(row.get("pinned")))
         # Without `files` the target keeps its own, detected from the text.
         and (
             "files" not in payload or _file_names(row.get("files")) == _file_names(payload["files"])
         )
+    )
+
+
+def _holds_text_and_pin(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
+    """Whether the row holds the concept's text, as the file reads or as it was exported,
+    and its pin. An import never takes a pin away: a bundle without the mark says nothing
+    of it."""
+    texts = {sha256_value(payload["value"]), exported_sha256} - {""}
+    return row.get("content_sha256") in texts and (
+        not payload.get("pinned") or bool(row.get("pinned"))
     )
 
 
@@ -1508,13 +1516,20 @@ async def _import_concepts(
         try:
             res = await client.post("memory.set", _set_body(payload, row))
         except RuntimeError as e:
-            n.update(_refusal_counts(e, c))
+            held = row is not None and _holds_text_and_pin(payload, row, _exported_sha256(c))
+            n.update(_refusal_counts(e, c, held=held))
             continue
         verdict = res.get("conflict_verdict")
         if verdict == "merge":
             # Folded into another key's row, so nothing lands at this key and the next run
             # sends it again.
             n["merged"] += 1
+            if payload.get("pinned"):
+                print(
+                    f"  ! {c.path}: merged into {res.get('merged_into_key') or 'another key'}; "
+                    "its pin was not written",
+                    file=sys.stderr,
+                )
             continue
         if stored_as_proposal(res):
             # Stored, and served to nobody until a review accepts it.
@@ -1535,8 +1550,10 @@ def _is_duplicate(c: okf.Concept) -> bool:
     return str(c.loom.get("status") or "") == "duplicate"
 
 
-def _refusal_counts(e: RuntimeError, c: okf.Concept) -> list[str]:
-    """The summary counts a refused write adds to; it prints the concept's line."""
+def _refusal_counts(e: RuntimeError, c: okf.Concept, *, held: bool) -> list[str]:
+    """The summary counts a refused write adds to; it prints the concept's line, except for
+    a duplicate a pin refuses, which is only counted. `held`: the target row already holds
+    the concept's text and pin (`_holds_text_and_pin`)."""
     code, detail = (e.code, e.detail) if isinstance(e, _OpRefused) else ("", {})
     if code == "VALIDATION_FAILED" and detail.get("reason") == "forgotten":
         # A previous deletion at the target intentionally refuses this text.
@@ -1546,6 +1563,14 @@ def _refusal_counts(e: RuntimeError, c: okf.Concept) -> list[str]:
         # In the source's own words it adds nothing to the pinned row it repeats; a refused
         # edit of it would be lost, so that one is a failure.
         return ["merged"]
+    if code == "PINNED_CONFLICT" and held:
+        # Only metadata differs, and the pin refuses it on every run: a scheduled copy that
+        # has the text must not fail each time.
+        print(
+            f"  skipped {c.path}: a pinned memory refuses the change to its metadata; "
+            "its text is already there"
+        )
+        return ["unchanged"]
     suite = _suite_refusal(e)
     print(f"  ✗ {c.path}: {suite or e}", file=sys.stderr)
     if suite:

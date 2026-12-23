@@ -7,12 +7,12 @@ stay; a link removed at the source leaves the target with the import's own row o
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; a pinned row with files and an older
-row of its key, copied to another namespace, and one beside its duplicates; a copy deleted
-at the target, which stays deleted and fails no run, beside a rejected one, which is
-written again; a raw chunk that quotes the deleted copy, which is left out while the chunk
-beside it is written; rows the target stores with other tags or another type than the
-bundle sends, which are written once; and the commands with no token on a server without
-sign-in, as Loom Lite runs."""
+row of its key, copied to another namespace, one beside its duplicates, and one retired by
+a decision at the source; a copy deleted at the target, which stays deleted and fails no
+run, beside a rejected one, which is written again; a raw chunk that quotes the deleted
+copy, which is left out while the chunk beside it is written; rows the target stores with
+other tags or another type than the bundle sends, which are written once; and the commands
+with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -478,6 +478,53 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
         assert f"{written} written, {unchanged} unchanged, 0 failed, 2 merged into" in ran
         got = _op(url, token, org, "memory.get", {"namespace": dst, **pinned})
         assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
+
+
+def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_pin(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A pinned row and an unpinned one in conflict with it, copied, then settled at the
+    source for the unpinned one. The copy's pin refuses the new tags of the row that won,
+    whose text is there already, and the run still exits 0. A first copy made after the
+    decision holds the retired row without its pin."""
+    url, org = control_plane_url, unique_org("okfsettled")
+    src, dst, later = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("open", "copy", "later"))
+    token = mint_test_token(org=org, namespaces=[src, dst, later], subject="copier")
+    admin = mint_test_token(org=org, namespaces=[src], roles=["admin"], subject="reviewer")
+    rule = (
+        "Never raise the retry attempts of the upload queue above {}, whatever the provider says."
+    )
+    pinned, won = "rules/retry-limit", "notes/retry-limit"
+    ids: dict[str, str] = {}
+    for key, value in ((pinned, rule.format(3)), (won, rule.format(5))):
+        row = {"namespace": src, "agent": "claude", "memory_key": key, "value": value}
+        ids[key] = _op(url, token, org, "memory.set", row)["memory_id"]
+    held = {"namespace": src, "agent": "claude", "memory_key": pinned, "value": rule.format(3)}
+    _op(url, token, org, "memory.pin", held)
+
+    def copied(bundle: str, ns: str) -> tuple[str, dict[str, bool]]:
+        out = str(tmp_path / bundle)
+        _loom(url, token, "export", "--org", org, "--namespace", src, "--out", out)
+        ran = _loom(url, token, "import", out, "--org", org, "--namespace", ns)
+        pins = {}
+        for key in ids:
+            at = {"namespace": ns, "agent": "claude", "memory_key": key}
+            pins[key] = _op(url, token, org, "memory.get", at)["pinned"]
+        return ran, pins
+
+    ran, pins = copied("open", dst)
+    assert "2 written, 0 unchanged, 0 failed" in ran
+    assert pins == {pinned: True, won: False}
+    settled = {"namespace": src, "memory_id": ids[won], "decision": "revise"}
+    assert _op(url, admin, org, "conflicts.resolve", settled)["resolved"]
+
+    ran, pins = copied("settled", dst)
+    assert "skipped semantic/notes-retry-limit.md: a pinned memory refuses" in ran
+    assert "1 written, 1 unchanged, 0 failed" in ran
+    assert pins == {pinned: True, won: False}  # an import never takes a pin away
+    ran, pins = copied("settled", later)
+    assert "2 written, 0 unchanged, 0 failed" in ran
+    assert pins == {pinned: False, won: False}
 
 
 def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(

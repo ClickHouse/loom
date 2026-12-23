@@ -22,8 +22,9 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   declared class, else `imported`), and the entities, the pin and the files when the
   bundle carries them. Tags `memory.set` adds itself (`sensitivity:`, `attribute:`) are
   not a difference, nor are the
-  [tags the server owns](../concepts/memory.md#how-the-state-is-stored) (`kind-status:`, `set-aside:`, `decision:owner:`, `decision:maker:` and their
-  companions), which the public Loom drops from a write, nor the `semantic` type it stores
+  [tags the server owns](../concepts/memory.md#how-the-state-is-stored) (`kind-status:`,
+  `set-aside:`, `decision:owner:`, `decision:maker:` and their companions), which the
+  public Loom drops from a write, nor the `semantic` type it stores
   a `procedural` concept under when the value is not a procedure body. It skips an edge
   that is already live. When several concepts in the bundle share a key (rows of different
   writers), the most recently updated one is written. Re-sending an identical row would
@@ -44,11 +45,16 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   `derived` or `external` keeps that class; every other row is stored as `imported`,
   which the server derives from the `okf:` trace. With the same org and namespace on both
   sides the copy carries no `origin:` tags.
-- **A pin, and never its removal.** The copy of a pinned memory is pinned, and stays pinned
-  when the source unpins it. When that memory's text then changes at the source, the public
-  Loom refuses the new text (409 `PINNED_CONFLICT`): the copy keeps the earlier text, and each run
-  counts the concept as failed and exits 1 until an admin of the public namespace runs
-  `memory.unpin` on the copy. The job's writer token cannot.
+- **A pin, and never its removal.** The copy of a pinned memory is pinned, and stays
+  pinned when the source unpins or retires it. When that memory's text then changes at the
+  source, or another memory gets a text close to it, the public Loom refuses the new text
+  (409 `PINNED_CONFLICT`): the copy keeps the earlier text, if any, and each run counts
+  the concept as failed and exits 1 until an admin of the public namespace runs
+  `memory.unpin` on the pinned copy. The job's writer token cannot. A refused change to a
+  memory's tags or other metadata alone fails no run: the text is already in the copy, so
+  the run prints `skipped <path>` and counts the concept as unchanged. A pinned memory
+  that the public Loom merges into another key's row does not pin that row: each run names
+  the file and that key on standard error.
 - **One `memory.delete_version` per pruned row.** `--prune` deletes only rows under the
   import's `--agent`, written by its token, whose `source_trace` starts with `okf:` and
   whose key is no longer in the bundle, a pending proposal among them: it is withdrawn

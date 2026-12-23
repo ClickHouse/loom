@@ -1213,12 +1213,16 @@ def test_a_concept_merged_into_another_key_is_counted_apart(
     async def merges(op: str, body: dict[str, Any]) -> dict[str, Any]:
         if op == "memory.set":
             loom.calls.append((op, body))
-            return {"status": "", "conflict_verdict": "merge"}
+            return {"status": "", "conflict_verdict": "merge", "merged_into_key": "kept"}
         return await serve(op, body)
 
     monkeypatch.setattr(loom, "post", merges)
-    assert _run(_bundle(tmp_path / "b", [_entry("a")])) == 0
-    assert "0 written, 0 unchanged, 0 failed, 1 merged into another key" in capsys.readouterr().out
+    assert _run(_bundle(tmp_path / "b", [_entry("a"), _entry("b", pinned=True)])) == 0
+    ran = capsys.readouterr()
+    assert "0 written, 0 unchanged, 0 failed, 2 merged into another key" in ran.out
+    # The row a pinned concept merged into takes no pin from it, so the run says so.
+    assert "! semantic/b.md: merged into kept; its pin was not written" in ran.err
+    assert "semantic/a.md: merged" not in ran.err
 
 
 def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
@@ -1947,6 +1951,18 @@ def test_pins_are_written_after_other_rows_and_before_duplicates(
     assert sent == [("b", "second"), ("c", "writer-a"), ("b", "first"), ("a", "writer-a")]
 
 
+def _pin_refuses_every_set(loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve = loom.post
+
+    async def refuses(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set":
+            raw = json.dumps({"detail": pin_guard.pinned_refusal("a", "").detail}).encode()
+            raise cli_okf._OpRefused(f"{op} → HTTP 409 PINNED_CONFLICT", raw)
+        return await serve(op, body)
+
+    monkeypatch.setattr(loom, "post", refuses)
+
+
 @pytest.mark.parametrize(
     ("status", "edited", "counted"),
     [
@@ -1964,15 +1980,7 @@ def test_a_duplicate_a_pin_refuses_is_a_failure_only_once_edited(
     edited: bool,
     counted: str,
 ) -> None:
-    serve = loom.post
-
-    async def refuses(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        if op == "memory.set":
-            raw = json.dumps({"detail": pin_guard.pinned_refusal("a", "").detail}).encode()
-            raise cli_okf._OpRefused(f"{op} → HTTP 409 PINNED_CONFLICT", raw)
-        return await serve(op, body)
-
-    monkeypatch.setattr(loom, "post", refuses)
+    _pin_refuses_every_set(loom, monkeypatch)
     value = "Retries stop after 3 attempts."
     entry = _entry("a", value=value, content_sha256=sha256_value(value), status=status)
     root = _bundle(tmp_path / "b", [entry])
@@ -1981,6 +1989,33 @@ def test_a_duplicate_a_pin_refuses_is_a_failure_only_once_edited(
         concept.write_text(concept.read_text().replace("3 attempts", "5 attempts"))
     assert _run(root) == ("1 failed" in counted)
     assert f"0 written, 0 unchanged, {counted}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("changed", "counted"),
+    [
+        ({"tags": ["lesson", "queue"]}, "1 unchanged, 0 failed"),
+        ({"value": "Retries stop after 5 attempts."}, "0 unchanged, 1 failed ("),
+        ({"pinned": True}, "0 unchanged, 1 failed ("),
+    ],
+    ids=["tags", "text", "pin"],
+)
+def test_a_change_a_pin_refuses_fails_the_run_unless_the_row_has_the_text(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    changed: dict[str, Any],
+    counted: str,
+) -> None:
+    assert _run(_bundle(tmp_path / "1", [_entry("a")])) == 0
+    _pin_refuses_every_set(loom, monkeypatch)
+    capsys.readouterr()
+    failed = _run(_bundle(tmp_path / "2", [_entry("a", **changed)]))
+    out = capsys.readouterr().out
+    assert f"0 written, {counted}" in out
+    assert failed == ("1 failed" in counted)
+    assert ("skipped semantic/a.md: a pinned memory refuses" in out) == (not failed)
 
 
 def test_a_concept_with_a_source_is_written_on_every_run(tmp_path: Path, loom: _FakeLoom):
