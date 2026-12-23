@@ -424,9 +424,11 @@ Each op declares `required_role`.
   ([what an org admin reaches](#what-an-org-admin-reaches)). Removing it ends that org's
   `org_admin` tokens of the subject, never the same name's tokens in another org. No new
   account takes a name holding a live `loom.org_admins` row: self-signup refuses it as a
-  taken name and JIT sign-in passes to the next name, so a row a failed redeem left live
-  makes nobody an org admin. `loom mint-token --roles` mints `org_admin` too, but only for a
-  subject whose `loom.org_admins` row of the token's org is live: `server/cli/access.py`
+  taken name and JIT sign-in passes to the next name, but for a personal org's first
+  account, which becomes its admin anyway, so its retry takes the row its failed sign-in
+  left. A row a failed redeem left live therefore makes nobody else an org admin.
+  `loom mint-token --roles` mints `org_admin` too, but only for a subject whose
+  `loom.org_admins` row of the token's org is live: `server/cli/access.py`
   (`_org_admin_refusal`).
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
