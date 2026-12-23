@@ -4,6 +4,7 @@ candidates by key."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import random
 import string
 
@@ -11,6 +12,7 @@ import pytest
 
 from server.memory.app.entity_resolution import _MIN_FUZZY_SCORE, entity_similarity
 from server.memory.domain.entity_blocking import (
+    MAX_CLEN,
     matched,
     name_keys,
     prefix_range,
@@ -23,9 +25,9 @@ from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.insert_encoding import encode_insert
 
-# A blob an older build stored as a name, before names were bounded: longer than the
-# UInt16 `clen` column holds.
-_LONG = "".join(random.Random(7).choices(string.ascii_lowercase + string.digits, k=70_000))
+# A blob an older build stored as a name before names were bounded, in the shape a
+# deployment held: base64, whose `/` make it a file identifier.
+_BLOB = base64.b64encode(random.Random(7).randbytes(52_500)).decode()
 
 
 def _found(new: str, stored: str) -> bool:
@@ -128,21 +130,17 @@ def test_a_new_name_finds_another_spelling_of_itself(new: str, stored: str) -> N
     assert _found(canonical_entity_text(new), canonical_entity_text(stored))
 
 
-def test_a_name_longer_than_the_length_column_is_filed_and_read_at_its_top() -> None:
-    filed, read = name_keys(_LONG), query_keys(_LONG)
-    assert max(k.clen for k in filed) == 65_535
-    assert max(q.hi for q in read) == 65_535
-    assert {(q.lo, q.hi) for q in read if q.windowed} == {(65_535, 65_535)}
-    assert _found(_LONG, _LONG)
-    # One edit apart, both still share a window key at the saturated length.
-    assert _found(_LONG[:-1], _LONG)
-    assert _found(_LONG, _LONG[1:])
+def test_a_name_longer_than_the_length_column_is_filed_under_no_key() -> None:
+    assert len(_BLOB) > MAX_CLEN and identifier_kind(_BLOB) == "file"
+    assert name_keys(_BLOB) == []
+    assert entity_store.key_rows("acme", "home", [_BLOB]) == []
 
 
-def test_the_key_rows_of_a_name_longer_than_the_length_column_encode() -> None:
-    rows = entity_store.key_rows("acme", "home", [_LONG])
+def test_the_key_rows_of_a_name_at_the_top_of_the_length_column_encode() -> None:
+    top = "".join(random.Random(7).choices(string.ascii_lowercase + string.digits, k=MAX_CLEN))
+    rows = entity_store.key_rows("acme", "home", [top])
     encode_insert(entity_store.KEYS, rows)
-    assert {r["clen"] for r in rows} == {65_535}
+    assert {r["clen"] for r in rows} == {MAX_CLEN}
 
 
 def test_a_cut_file_name_reads_the_longer_files_by_range() -> None:

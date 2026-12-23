@@ -15,6 +15,7 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendTimeoutError
 from server.memory.app import entity_redecide as app
+from server.memory.domain.entity_blocking import MAX_CLEN
 from server.memory.domain.entity_identity import (
     Facts,
     MapRow,
@@ -651,6 +652,31 @@ async def test_person_held_stars_are_left_out_of_variant_joins(monkeypatch) -> N
     assert await work._held("o", "n") == {"hx", "y", "z", "github-actions", "q"}
     await work._variants("o", "n")
     assert store.joins == joins and store.inserts == 0
+
+
+@pytest.mark.asyncio
+async def test_variants_pass_over_heads_longer_than_the_keys_file(monkeypatch) -> None:
+    spaced, underscored = " ".join(["northwind"] * 7_000), "_".join(["northwind"] * 7_000)
+    assert len(spaced) > MAX_CLEN and compact_canonical(spaced) == compact_canonical(underscored)
+    joins = {
+        spaced: spaced,
+        underscored: underscored,
+        "github actions": "github actions",
+        "github-actions": "github-actions",
+    }
+    store = _Map(joins)
+    store.install(monkeypatch)
+    read: list[tuple[str, str]] = []
+    fake = store.candidates_by_point
+
+    async def recorded(ch: Any, *, org: str, namespace: str, windowed, plain):
+        read.extend(plain)
+        return await fake(ch, org=org, namespace=namespace, windowed=windowed, plain=plain)
+
+    monkeypatch.setattr(app.identity_store, "candidates_by_point", recorded)
+    await app._Pass(None, SWEEPING, time.monotonic() + 900)._variants("o", "n")
+    assert read == [("c", "githubactions")]
+    assert store.joins == {**joins, "github-actions": "github actions"}
 
 
 # Names of two compact forms, and names the gate refuses against most of them.
