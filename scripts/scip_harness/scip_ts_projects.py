@@ -2538,7 +2538,7 @@ def _named_moved(
         return False
     stems: set[str] = set()
     for (_name, pkg_dir, data), keys in entries:
-        for path in rewrite.resolution_candidates(pkg_dir, data, at_base, keys)[0]:
+        for path in rewrite.resolution_candidates(pkg_dir, data, at_base, keys, roots=False)[0]:
             ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
             if stem := path.name[: len(path.name) - len(ext)]:
                 stems |= _reported_names(path.with_name(stem), root, root)
@@ -3266,11 +3266,9 @@ class _ReadPaths:
         self.asked.add(path)
         return path.is_dir()
 
-    def entries(
-        self, directory: Path, keep: Callable[[str], bool] | None = None
-    ) -> Iterator[tuple[str, bool]]:
+    def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterator[tuple[str, bool]]:
         self.asked.add(directory)
-        names = sorted(name for name in os.listdir(directory) if keep is None or keep(name))
+        names = sorted(filter(keep, os.listdir(directory)))
         return ((name, os.path.isfile(directory / name)) for name in names)
 
 
@@ -3421,11 +3419,10 @@ class _FilesAtBase:
     def is_dir(self, path: Path) -> bool:
         return bool(self._own(path) & self._held) or (path.is_dir() and not self._new(path))
 
-    def entries(
-        self, directory: Path, keep: Callable[[str], bool] | None = None
-    ) -> Iterator[tuple[str, bool]]:
+    def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterator[tuple[str, bool]]:
         # what the window deleted there reads as it was; a checkout entry the base lacks
-        # (`_new`) is left out, read as it is asked for, which is the cost of a listing
+        # (`_new`) is left out, each read as it is asked for: `_new` reads an entry's
+        # names, a read a listing of a large directory would pay for every entry
         deleted: dict[str, bool] = {}
         for name in self._own(directory):
             prefix = "" if name == "." else f"{name}/"
@@ -3434,7 +3431,7 @@ class _FilesAtBase:
                     first, below, _ = path[len(prefix) :].partition("/")
                     deleted[first] = not below
         held = set(os.listdir(directory)) if directory.is_dir() else set()
-        names = sorted(n for n in held | deleted.keys() if keep is None or keep(n))
+        names = sorted(filter(keep, held | deleted.keys()))
         return (
             (name, deleted[name] if name in deleted else self.is_file(directory / name))
             for name in names

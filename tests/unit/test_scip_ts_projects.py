@@ -3940,33 +3940,44 @@ def test_sources_moved_reads_a_pattern_export_through_a_linked_source_root(
 
 
 @pytest.mark.parametrize(
-    ("exports", "before", "after", "spec"),
+    ("exports", "before", "after", "also", "spec"),
     [
-        ({"./foo-*": "./dist/foo-*.js"}, "foo-a.ts", "bar.ts", "@x/lib/foo-a"),
+        ({"./foo-*": "./dist/foo-*.js"}, "foo-a.ts", "bar.ts", [], "@x/lib/foo-a"),
         (
             {"./features/*": "./dist/features/*/index.js"},
             "features/a/index.ts",
             "features/.gitkeep",
+            [],
+            "@x/lib/features/a",
+        ),
+        (
+            {"./features/*": "./dist/features/*.js"},
+            "features/a.ts",
+            "features/.gitkeep",
+            ["dist/features/.gitkeep", "features/x.ts"],
             "@x/lib/features/a",
         ),
     ],
-    ids=["prefix", "nested"],
+    ids=["prefix", "nested", "middle-form"],
 )
 def test_a_window_that_retargets_a_link_a_pattern_export_reads_through_moves_its_import(
-    tmp_path: Path, exports: dict[str, str], before: str, after: str, spec: str
+    tmp_path: Path, exports: dict[str, str], before: str, after: str, also: list[str], spec: str
 ) -> None:
     """`@x/lib`'s config extends a file that does not exist, so its options are unknown,
     and `index.ts` imports the package by its own name through a pattern export. `src` is
     a link to `v1`, which holds the entry the import takes, and the window retargets it to
     `v2`, which holds none the `*` takes: the window moves the import, as a config that
     sets `outDir` takes `src/foo-a.ts` (or `src/features/a/index.ts`) at the base and
-    nothing at the head."""
+    nothing at the head. So it does where `src` is the middle form: `dist/features/`
+    holds only a dot-file, and the rewrite expands over the package's own `features/`."""
     lib = tmp_path / "packages/lib"
     _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
     _write(lib, "tsconfig.json", json.dumps({"extends": "./missing.json", "include": ["*.ts"]}))
     _write(lib, "index.ts", f'import {{ a }} from "{spec}";\nexport const x = a;\n')
     _write(lib, f"v1/{before}", "export const a = 1;\n")
     _write(lib, f"v2/{after}", "export const b = 1;\n")
+    for rel in also:
+        _write(lib, rel, "export const c = 1;\n")
     (lib / "src").symlink_to("v1")
     base = _commit(tmp_path, "base")
     (lib / "src").unlink()

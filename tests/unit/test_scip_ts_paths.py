@@ -486,12 +486,9 @@ class _Recorded:
         self.asked.append(path)
         return path.is_dir()
 
-    def entries(
-        self, directory: Path, keep: Callable[[str], bool] | None = None
-    ) -> list[tuple[str, bool]]:
+    def entries(self, directory: Path, keep: Callable[[str], bool]) -> list[tuple[str, bool]]:
         self.asked.append(directory)
-        listed = sorted(directory.iterdir())
-        return [(e.name, e.is_file()) for e in listed if keep is None or keep(e.name)]
+        return [(e.name, e.is_file()) for e in sorted(directory.iterdir()) if keep(e.name)]
 
 
 def test_a_pattern_export_of_a_build_directory_expands_over_the_package_s_own_entries(
@@ -558,11 +555,9 @@ class _Tree:
     def is_dir(self, path: Path) -> bool:
         return path in self._dirs
 
-    def entries(
-        self, directory: Path, keep: Callable[[str], bool] | None = None
-    ) -> Iterator[tuple[str, bool]]:
+    def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterator[tuple[str, bool]]:
         for path in sorted(p for p in self._files | self._dirs if p.parent == directory):
-            if keep is None or keep(path.name):
+            if keep(path.name):
                 self.taken += 1
                 yield path.name, path in self._files
 
@@ -606,10 +601,64 @@ def test_a_link_that_loops_or_passes_a_file_in_a_pattern_s_directory_is_no_file(
     (lib / "src" / "a.ts").write_text("export const a = 1;\n")
     (lib / "src" / "loop").symlink_to("loop")
     (lib / "src" / "notdir").symlink_to("../package.json/x")
-    listed = list(rewrite._ON_DISK.entries(lib / "src"))
+    listed = list(rewrite._ON_DISK.entries(lib / "src", lambda name: True))
     assert listed == [("a.ts", True), ("loop", False), ("notdir", False)]
     assert rewrite.package_sources("@x/lib", lib, data) == {"@x/lib/a": lib / "src" / "a.ts"}
     assert rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)[1] == [lib / "src"]
+
+
+@pytest.mark.parametrize("target", ["/dist/*.js", ".//dist/*.js"])
+def test_a_pattern_target_with_a_leading_slash_reads_inside_its_package(
+    tmp_path: Path, target: str
+) -> None:
+    """`./*` exports `/dist/*.js`, or `.//dist/*.js`, and `typesVersions` sends `*` to
+    `/types/*`: the rewrite and the move check read each inside the package, as the
+    compiler reads `.//dist/a.js` as `dist/a.js`, never the host's `/dist` or `/types`. An
+    entry named the prefix alone, `foo-` for `./foo-*`, gives the `*` nothing."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    (lib / "dist").mkdir(parents=True)
+    (lib / "dist" / "a.js").write_text("export const a = 1;\n")
+    (lib / "dist" / "foo-").mkdir()
+    data = {
+        "name": "@x/lib",
+        "exports": {"./*": target},
+        "typesVersions": {"*": {"*": ["/types/*"]}},
+    }
+    read = _Recorded()
+    assert rewrite.package_sources("@x/lib", lib, data, read) == {"@x/lib/a": lib / "dist" / "a.js"}
+    assert [path for path in read.asked if lib not in (path, *path.parents)] == []
+    _, roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)
+    assert roots and all(lib in (root, *root.parents) for root in roots)
+    assert list(rewrite._stars(rewrite._ON_DISK, lib / "dist", "foo-")) == []
+
+
+class _Unreadable(_Tree):
+    """`_Tree` whose directory `closed` cannot be listed, as one mode 000 leaves."""
+
+    def __init__(self, top: Path, paths: list[str], closed: Path) -> None:
+        super().__init__(top, paths)
+        self._closed = closed
+
+    def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterator[tuple[str, bool]]:
+        if directory == self._closed:
+            raise PermissionError(13, "Permission denied", str(directory))
+        return super().entries(directory, keep)
+
+
+def test_a_pattern_directory_that_cannot_be_listed_is_a_root_and_ends_the_read(
+    tmp_path: Path,
+) -> None:
+    """`./*` exports `./dist/*.js`, and the base's `dist/` cannot be listed: the move check
+    counts `dist/` whole and reads no later form of it there, and raises nothing."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    (lib / "dist").mkdir(parents=True)
+    (lib / "dist" / "a.js").write_text("export const a = 1;\n")
+    data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
+    at_base = _Unreadable(lib, ["dist/a.js", "src/b.ts"], lib / "dist")
+    _, roots = rewrite.resolution_candidates(lib, data, at_base)
+    assert roots == [lib / "dist"]
 
 
 def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(

@@ -70,12 +70,10 @@ class Files(Protocol):
 
     def is_dir(self, path: Path) -> bool: ...
 
-    def entries(
-        self, directory: Path, keep: Callable[[str], bool] | None = None
-    ) -> Iterable[tuple[str, bool]]:
+    def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterable[tuple[str, bool]]:
         """(name, whether it is a file) of each entry of `directory` whose name `keep`
-        takes (each, for None), by name. The names are listed first, and each entry is
-        then read as it is asked for: a read that stops early reads no more entries."""
+        takes, by name. The names are listed first, and each entry is then read as it is
+        asked for: a read that stops early reads no more entries."""
         ...
 
 
@@ -88,10 +86,8 @@ class _Disk:
     def is_dir(self, path: Path) -> bool:
         return path.is_dir()
 
-    def entries(
-        self, directory: Path, keep: Callable[[str], bool] | None = None
-    ) -> Iterator[tuple[str, bool]]:
-        names = sorted(name for name in os.listdir(directory) if keep is None or keep(name))
+    def entries(self, directory: Path, keep: Callable[[str], bool]) -> Iterator[tuple[str, bool]]:
+        names = sorted(filter(keep, os.listdir(directory)))
         # a link that loops, or that passes a file, is no file, as `Path.is_file` reads it
         return ((name, os.path.isfile(directory / name)) for name in names)
 
@@ -99,9 +95,15 @@ class _Disk:
 _ON_DISK: Files = _Disk()
 
 
+def _in_package(target: str) -> str:
+    """`target`, or the part of one before its `*`, relative to its package: without a
+    leading `./`, and without a leading `/` after it, as the rewrite reads both."""
+    return target.removeprefix("./").lstrip("/")
+
+
 def _source_for(pkg_dir: Path, target: str, files: Files = _ON_DISK) -> Path | None:
     """The source file a build target was emitted from, if it exists."""
-    rel = target[2:] if target.startswith("./") else target.lstrip("/")
+    rel = _in_package(target)
     stem = re.sub(r"\.d\.ts$|\.(js|mjs|cjs|jsx|ts|tsx)$", "", rel)
     forms = [stem]
     segs = stem.split("/")
@@ -225,15 +227,14 @@ def package_tree(
 
 def _pattern_dirs(pkg_dir: Path, rel: str, files: Files) -> Iterator[tuple[Path, Iterator[str]]]:
     """Each directory `files` holds of the forms of a pattern target whose part before its
-    `*` is `rel`, relative to the package in `pkg_dir` (a leading `/` too), in order, with
-    what the `*` takes for each entry of it, read as it is asked for (`_stars`): the
+    `*` is `rel`, relative to the package in `pkg_dir` (`_in_package`), in order, with
+    what the `*` takes for each entry of it, listed as it is asked for (`_stars`): the
     target's directory, and for one directly below a build directory its source form,
     then the form without the build directory (`dist/*` → `dist/`, `src/`, then the
     package's own directory; `dist/src/features/*/index.js` → `dist/src/features/`,
     `src/src/features/`, then `src/features/`). The rewrite expands the pattern in the
     first that lists an entry the `*` takes (`_expand_pattern`): an empty `dist/`, or one
     that holds only a dot-file, lists none."""
-    rel = rel.lstrip("/")
     segs = rel.rstrip("/").split("/") if rel.strip("/") else []
     roots = [rel]
     if segs and segs[0] in _BUILD_DIRS:
@@ -246,7 +247,7 @@ def _pattern_dirs(pkg_dir: Path, rel: str, files: Files) -> Iterator[tuple[Path,
         parent = base if root.endswith("/") or not root else base.parent
         prefix = "" if root.endswith("/") or not root else base.name
         if files.is_dir(parent):
-            yield parent, _stars(files.entries(parent, functools.partial(_takes, prefix)), prefix)
+            yield parent, _stars(files, parent, prefix)
 
 
 def _takes(prefix: str, name: str) -> bool:
@@ -255,24 +256,31 @@ def _takes(prefix: str, name: str) -> bool:
     return name.startswith(prefix) and name[len(prefix) : len(prefix) + 1] not in ("", ".")
 
 
-def _stars(entries: Iterable[tuple[str, bool]], prefix: str) -> Iterator[str]:
-    """What a pattern's `*` takes for each of a directory's `entries`, those whose name it
-    takes after `prefix` (`_takes`): the rest of the name, a file's without its
-    extension."""
-    for name, is_file in entries:
-        star = name[len(prefix) :]
-        yield re.sub(r"\.(d\.ts|tsx?|jsx?|mjs|cjs)$", "", star) if is_file else star
+def _stars(files: Files, directory: Path, prefix: str) -> Iterator[str]:
+    """What a pattern's `*` after `prefix` takes for each entry of `directory` it takes
+    (`_takes`), listed in `files` once the first is asked for: the rest of the name, a
+    file's without its extension. The tree's own filter spares it the read of the
+    others."""
+    takes = functools.partial(_takes, prefix)
+    for name, is_file in files.entries(directory, takes):
+        if takes(name):
+            star = name[len(prefix) :]
+            yield re.sub(r"\.(d\.ts|tsx?|jsx?|mjs|cjs)$", "", star) if is_file else star
 
 
 def _pattern_roots(pkg_dir: Path, rel: str, files: Files) -> list[Path]:
     """The directories of a pattern target's forms (`_pattern_dirs`) up to the one the
     rewrite expands it in, that one included, each read up to its first entry the `*`
-    takes; every one where none lists one. An earlier one the window changes, such as a
-    link it retargets, moves the pattern as much (`_reads_through`)."""
+    takes; every one where none lists one, and none past one that cannot be listed. An
+    earlier one the window changes, such as a link it retargets, moves the pattern as
+    much (`_reads_through`)."""
     out = []
     for parent, stars in _pattern_dirs(pkg_dir, rel, files):
         out.append(parent)
-        if next(stars, None) is not None:
+        try:
+            if next(stars, None) is not None:
+                break
+        except OSError:  # unreadable here: it counts whole, as no later form may
             break
     return out
 
@@ -283,7 +291,7 @@ def _expand_pattern(
     """Every concrete (subpath, target) a `*` export names, a star for each entry of the
     directory the rewrite expands it in (`_pattern_dirs`)."""
     head = target.partition("*")[0]
-    for _parent, stars in _pattern_dirs(pkg_dir, head.removeprefix("./"), files):
+    for _parent, stars in _pattern_dirs(pkg_dir, _in_package(head), files):
         if found := list(stars):
             return [(key.replace("*", star), target.replace("*", star)) for star in found]
     return []
@@ -365,7 +373,7 @@ def _star_of(pattern: str, rel: str) -> str | None:
 def _redirected(target: str, data: dict[str, Any]) -> list[str]:
     """`target`, relative to its package, and each path a `typesVersions` mapping of the
     package's `package.json` (`data`) sends it to, under any version range."""
-    rel = target[2:] if target.startswith("./") else target.lstrip("/")
+    rel = _in_package(target)
     out = [rel]
     versions = data.get("typesVersions")
     for mapping in versions.values() if isinstance(versions, dict) else ():
@@ -374,7 +382,7 @@ def _redirected(target: str, data: dict[str, Any]) -> list[str]:
                 continue
             for to in sent if isinstance(sent, list) else [sent]:
                 if isinstance(to, str):
-                    out.append(to.replace("*", part).removeprefix("./"))
+                    out.append(_in_package(to.replace("*", part)))
     return out
 
 
@@ -389,7 +397,12 @@ def export_entries(data: dict[str, Any]) -> list[tuple[str, Any]]:
 
 
 def resolution_candidates(
-    pkg_dir: Path, data: dict[str, Any], base: Files, keys: Container[str] | None = None
+    pkg_dir: Path,
+    data: dict[str, Any],
+    base: Files,
+    keys: Container[str] | None = None,
+    *,
+    roots: bool = True,
 ) -> tuple[list[Path], list[Path]]:
     """The files the compiler can resolve an import of an entry of the package whose
     `package.json`, in `pkg_dir`, holds `data`, to with no `paths` alias, whatever the
@@ -401,11 +414,12 @@ def resolution_candidates(
     JavaScript's, `.css` or `.json`, the declaration the compiler tries for it,
     `src/index.d.css.ts` for `src/index.css`, whether `allowArbitraryExtensions` is set or
     not, as without it the compiler resolves the import to that file all the same and
-    reports it. Also the directories a pattern target's entries lie in, in the checkout or
-    another tree of it (`base`, such as a window's base): the target's own, below which
-    the compiler can take any entry, and the one the rewrite expands the pattern in, in
-    each tree, the first of its forms that lists an entry (`_pattern_root`), `src/` where
-    `dist/` is empty. A subpath import of a package with no `exports` names no entry.
+    reports it. Also, unless not `roots`, the directories a pattern target's entries lie
+    in, in the checkout or another tree of it (`base`, such as a window's base): where
+    `keys` is given, the target's own, below which the compiler can take any entry;
+    without, in each tree, every directory of the target's forms up to the one the
+    rewrite expands the pattern in, that one included (`_pattern_roots`), `src/` after an
+    empty `dist/`. A subpath import of a package with no `exports` names no entry.
     Where `keys` is given, only the entries of those keys (`export_entries`), `.` with the
     fields and the `index`, and each by the target's own form alone, as the compiler reads
     it through a link in node_modules; for a config the rewrite patches, a source of
@@ -443,14 +457,15 @@ def resolution_candidates(
         for form in forms:
             files += [pkg_dir / f"{form}{ext}" for ext in RESOLVED_EXTS]
             files += [pkg_dir / form / f"index{ext}" for ext in RESOLVED_EXTS]
-    roots: list[Path] = []
     trees = (_ON_DISK, base)
-    for head in (h.lstrip("/") for h in heads):
+    below: list[Path] = []
+    for head in heads if roots else ():
+        own = pkg_dir / head.rpartition("/")[0]
         if keys is None:
-            roots += [found for t in trees for found in _pattern_roots(pkg_dir, head, t)]
-        elif any(t.is_dir(own := pkg_dir / head.rpartition("/")[0]) for t in trees):
-            roots.append(own)
-    return list(dict.fromkeys(files)), list(dict.fromkeys(roots))
+            below += [found for t in trees for found in _pattern_roots(pkg_dir, head, t)]
+        elif any(t.is_dir(own) for t in trees):
+            below.append(own)
+    return list(dict.fromkeys(files)), list(dict.fromkeys(below))
 
 
 def paths_for(
