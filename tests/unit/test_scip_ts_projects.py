@@ -4928,7 +4928,7 @@ def test_the_own_name_check_reads_a_config_that_emits_first_and_skips_its_match(
         (native, True, False): {"b"},
         (plain, False, False): {"c"},
     }
-    moving = _MOD._named_moving(Path("/r"), None, {pkg[1]: (pkg, tries)}, None)
+    moving = _MOD._named_moving(Path("/r"), None, {pkg[1]: (pkg, tries)}, None, ())
     assert moving == ([(pkg, {"b"})] if emitted_moves else [])
     skipped = set() if emitted_moves else {(native, False, False)}
     assert sorted(calls, key=repr) == sorted(set(tries) - skipped, key=repr)

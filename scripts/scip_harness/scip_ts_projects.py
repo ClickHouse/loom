@@ -2527,7 +2527,7 @@ def _named_moving(
     rewrite: Any,
     named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]],
     window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
-    linked: Collection[Path] = (),
+    linked: Collection[Path],
 ) -> list[tuple[tuple[str, Path, dict[str, Any]], set[str]]]:
     """Each package of `named`, with the projects of the configs that reach it by its own
     name under one `_Tries`, whose import of it the `window` moves (`_named_moved`), a
@@ -2557,7 +2557,7 @@ def _named_moved(
     package: tuple[str, Path, dict[str, Any]],
     how: _Tries,
     window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
-    linked: bool = False,
+    linked: bool,
 ) -> bool:
     """Whether a `window`, the base it reads (`_FilesAtBase`), the paths it adds or deletes
     and those it relinks, moves an import the files of `package` make by its own name, or
@@ -2591,10 +2591,10 @@ def _named_moved(
     for (_name, pkg_dir, data), keys in entries:
         # not the package's own path as a file, which the compiler tries through a link
         # alone, where any module below the package counts (`linked`)
-        named = rewrite.resolution_candidates(
+        files, _roots = rewrite.resolution_candidates(
             pkg_dir, data, at_base, keys, roots=False, own_path=False
         )
-        for path in named[0]:
+        for path in files:
             ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
             if (stem := path.name[: len(path.name) - len(ext)]) not in ("", "."):
                 stems |= _reported_names(path.with_name(stem), root, root)
