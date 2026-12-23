@@ -28,11 +28,11 @@ A failed step prints what it expected and what the server answered, and the run 
 ## What it does
 
 - It creates two namespaces, `evaluate-<id>` and `evaluate-<id>-copy`, writes only there, and erases both at the end, also after a failure or Ctrl-C. When the server refuses the erasure, the command prints the line that removes them.
-- It needs no model key. Every key and word it checks matches exactly, so the result does not depend on the embedder.
+- It needs no model key. The numbered steps match keys and words exactly, so they do not depend on the embedder. The control does: it passes when the server's own abstain rule finds every score too low.
 - It reads and changes no memory you already have.
 - On a server with sign-in, it needs a token that may create a namespace and write in it.
 
-The sections below send the same calls by hand, in a namespace of their own. On a server with sign-in, add `-H "Authorization: Bearer $LOOM_API_KEY"` to each call and name your organization in place of `dev`. Create the namespace first:
+The sections below send the same calls by hand, in a namespace of their own. On a server with sign-in, add `-H "Authorization: Bearer $LOOM_API_KEY"` to each call and name your organization in place of `dev`. The commands that run in the container do not see your shell's variables: export `LOOM_API_KEY` and pass it with `exec -e LOOM_API_KEY loom loom ...`. Create the namespace first:
 
 ```bash
 curl -s http://localhost:7777/v1/namespace.register -H 'Content-Type: application/json' -d '{
@@ -54,7 +54,7 @@ curl -s http://localhost:7777/v1/memory.set -H 'Content-Type: application/json' 
 }' | jq '{status, pinned}'
 ```
 
-**Proves it:** `status` is `active` and `pinned` is `true`. In an organization that reviews writes, `status` is `proposed`, and no agent is served the memory until a person accepts it.
+**Proves it:** `status` is `active` and `pinned` is `true`.
 
 ## 2. Agent B finds it
 
@@ -62,7 +62,7 @@ A second agent, which never saw the first one's session, finds the decision by a
 
 ```bash
 curl -s http://localhost:7777/v1/memory.search -H 'Content-Type: application/json' -d '{
-  "org": "dev", "namespace": "evaluate-by-hand",
+  "org": "dev", "namespace": "evaluate-by-hand", "namespace_scope": "this",
   "query": "how long does retry_delay wait"
 }' | jq '.results[0] | {memory_key, agent, content_excerpt}'
 
@@ -85,7 +85,7 @@ curl -s http://localhost:7777/v1/memory.update -H 'Content-Type: application/jso
 }' | jq '{updated}'
 
 curl -s http://localhost:7777/v1/memory.search -H 'Content-Type: application/json' -d '{
-  "org": "dev", "namespace": "evaluate-by-hand",
+  "org": "dev", "namespace": "evaluate-by-hand", "namespace_scope": "this",
   "query": "how long does retry_delay wait"
 }' | jq '[.results[].content_excerpt]'
 ```
@@ -153,7 +153,7 @@ curl -s http://localhost:7777/v1/memory.get -H 'Content-Type: application/json' 
 
 ```bash
 curl -s http://localhost:7777/v1/memory.search -H 'Content-Type: application/json' -d '{
-  "org": "dev", "namespace": "evaluate-by-hand",
+  "org": "dev", "namespace": "evaluate-by-hand", "namespace_scope": "this",
   "query": "what is the wifi password of the Lisbon office"
 }' | jq '{abstain, abstain_reason}'
 ```
@@ -187,9 +187,11 @@ docker compose --project-directory "$HOME/.loom" exec loom loom evaluate memory 
 pass  7 The code changed, and the memory reads Code changed since 4be1c22
 ```
 
-It makes a small Git repository with `src/retry.py`, indexes it as `code-evaluate-<id>`, saves the decision there and waits until its code reads `fresh`. Then it commits a change to `retry_delay()` and waits until `memory.get` reads `changed`, with that commit in `changed_since`, and `memory.for_file` says so too. The repository and its index are removed at the end.
+It makes a small Git repository with `src/retry.py`, indexes it as `code-evaluate-<id>`, saves the decision there and waits until its code reads `fresh`. Then it commits a change to `retry_delay()` and waits until `memory.get` reads `changed`, with that commit in `changed_since`, and `memory.for_file` says so too. The repository, its index and the memory in it are removed at the end.
 
-It waits for the server's own workers, usually 5 to 8 minutes with the default intervals. It indexes a path on the server's disk, so it runs only in the container, with `LOOM_CODE_INGEST_ENABLED` and `LOOM_MEMORY_CODE_LINKS_ENABLED` on. To see the same on your own repository, follow [memory linked to code](../use-cases/memory-linked-to-code.md).
+A part-two run that is killed, or run with `--keep`, leaves the repository `code-evaluate-<id>`. Remove it on the dashboard's Repositories page, which also erases its memory, then delete its directory under the repository root (`LOOM_CODE_REPOS_ROOT`) in the container.
+
+It waits for the server's own workers, usually 5 to 8 minutes with the default intervals. It indexes a path on the server's disk, so it runs only in the container, with `LOOM_CODE_INGEST_ENABLED`, `LOOM_CODE_SELF_SERVICE_ENABLED` and `LOOM_MEMORY_CODE_LINKS_ENABLED` on. To see the same on your own repository, follow [memory linked to code](../use-cases/memory-linked-to-code.md).
 
 ## Not covered
 

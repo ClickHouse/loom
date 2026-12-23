@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.cli import evaluate
-from server.cli._ch import ClickHouseUnreachable
+from server.cli._ch import ClickHouseUnreachable, OrgNotHeld
 from server.code.app import repo_admin
 from server.settings import settings
 from tests.unit.login_session import empty_home
@@ -128,8 +128,10 @@ def test_every_step_passes_against_a_faithful_server(
     assert "refused (409 PINNED_CONFLICT)\n        A plain write cannot replace" in out
     assert "7 of 7 passed" in out and "FAIL" not in out
     assert out.rstrip().endswith(f"loom evaluate memory --server-url {URL} --part-two")
-    # A search that names an agent reads that agent's own memories alone.
+    # A search that names an agent reads that agent's own memories alone, and one that names
+    # no scope reads the server's default, which can be every namespace of the caller.
     assert all("agent" not in body for body in fake.ops("memory.search"))
+    assert {body.get("namespace_scope") for body in fake.ops("memory.search")} == {"this"}
     assert {body["kind"] for body in fake.ops("namespace.register")} == {"bench"}
     erased = [body["scope_value"] for body in fake.ops("erasure.request")]
     assert erased == [first, copy] == [b["namespace"] for b in fake.ops("namespace.delete")]
@@ -289,7 +291,9 @@ def test_part_two_outside_the_container_writes_nothing(
     assert not fake.posts
 
 
-@pytest.mark.parametrize("off", ["code_ingest_enabled", "memory_code_links_enabled"])
+@pytest.mark.parametrize(
+    "off", ["code_ingest_enabled", "code_self_service_enabled", "memory_code_links_enabled"]
+)
 def test_part_two_names_the_setting_that_is_off(
     fake: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], off: str
 ) -> None:
@@ -301,10 +305,13 @@ def test_part_two_names_the_setting_that_is_off(
 
 class CodePlane:
     """The workers of the scripted server: a repository's memory reads each of `states` in
-    turn, one read each, then the last one for good; `changed` names the checkout's head."""
+    turn, one read each, then the last one for good; `changed` names the commit `since`, or
+    the checkout's head, and `memory.for_file` answers `code_state`."""
 
     def __init__(self, fake: FakeServer, monkeypatch: pytest.MonkeyPatch, states: list[str]):
         self.states = states
+        self.since = ""
+        self.code_state = "changed"
         self.repo: dict[str, str] = {}
         self.clock = 0.0
         fake.wrong["memory.get"] = self._read
@@ -335,12 +342,16 @@ class CodePlane:
         if body["namespace"] != self.repo.get("namespace"):
             return answer
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        since = self._head() if state == "changed" else ""
+        since = (self.since or self._head()) if state == "changed" else ""
         code = [{"state": state, "changed_since": since}] if state else []
         return 200, {**answer[1], "code": code}
 
     def _hits(self, body: Body, answer: Answer) -> Answer:
-        return 200, {"hits": [{**hit, "code_state": "changed"} for hit in answer[1]["hits"]]}
+        return 200, {"hits": [{**hit, "code_state": self.code_state} for hit in answer[1]["hits"]]}
+
+
+def _not_a_repo(*_: Any) -> Answer:
+    return 422, {"detail": {"code": "NOT_A_REPO", "message": "not a repository index"}}
 
 
 def test_part_two_waits_for_the_change_and_removes_the_repository(
@@ -366,6 +377,89 @@ def test_a_wait_that_ends_fails_the_step_with_the_last_state(
     seconds = settings.code_ingest_interval_seconds + waits + 180
     assert step["got"] == f"fresh after {seconds} s"
     assert fake.ops("code.repo.remove")
+
+
+@pytest.mark.parametrize(
+    ("field", "answer", "expected"),
+    [
+        ("since", "0" * 40, "changed since "),
+        ("code_state", "", "memory.for_file reads changed"),
+    ],
+    ids=["another-commit", "no-state-for-the-file"],
+)
+def test_a_change_read_wrong_fails_step_7(
+    fake: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    answer: str,
+    expected: str,
+) -> None:
+    setattr(CodePlane(fake, monkeypatch, ["fresh", "changed"]), field, answer)
+    assert _run("--part-two", "--json") == 1
+    (failed,) = [s for s in json.loads(capsys.readouterr().out)["steps"] if s["status"] != "pass"]
+    assert (failed["n"], failed["status"]) == (7, "fail")
+    assert failed["expected"].startswith(expected) and answer in failed["got"]
+
+
+def test_a_refused_connection_fails_step_7_and_the_run_still_reports(
+    fake: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refuses(*_: Any, **__: Any) -> None:
+        raise OrgNotHeld("refusing: another cell holds dev")
+
+    monkeypatch.setattr(evaluate, "run_connected", refuses)
+    fake.wrong["code.repo.remove"] = _not_a_repo  # nothing was registered
+    assert _run("--part-two", "--json") == 1
+    printed = capsys.readouterr()
+    report = json.loads(printed.out)
+    assert "another cell holds dev" in report["steps"][-1]["got"]
+    assert (report["passed"], report["failed"], report["removed"]) == (7, 1, True)
+    assert "FAIL  7 The code changed" in printed.err and "7 of 8 passed" in printed.err
+    assert not list((tmp_path / "repos" / "self").iterdir())
+
+
+def test_a_registered_repository_the_server_does_not_know_is_reported_as_left(
+    fake: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plane = CodePlane(fake, monkeypatch, ["fresh", "changed"])
+    fake.wrong["code.repo.remove"] = _not_a_repo
+    assert _run("--part-two", "--json") == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["removed"] is False
+    namespace, path = plane.repo["namespace"], plane.repo["path"]
+    assert f"Not removed: the repository {namespace} (" in printed.err
+    assert f"Remove {namespace} on the dashboard's Repositories page, then delete {path}." in (
+        printed.err
+    )
+    assert Path(path).exists()
+
+
+def test_keep_leaves_everything_and_says_how_to_remove_the_repository(
+    fake: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plane = CodePlane(fake, monkeypatch, ["fresh", "changed"])
+    assert _run("--part-two", "--keep") == 0
+    first, copy = (body["namespace"] for body in fake.ops("namespace.register"))
+    namespace, path = plane.repo["namespace"], plane.repo["path"]
+    assert capsys.readouterr().out.endswith(
+        f" Kept: {first}, {copy}, {namespace}. Remove {namespace} on the dashboard's "
+        f"Repositories page, then delete {path}.\n"
+    )
+    assert not fake.ops("erasure.request") and not fake.ops("code.repo.remove")
+    assert Path(path).exists()
+
+
+def test_a_failed_git_command_is_shown_with_what_git_said(tmp_path: Path) -> None:
+    (tmp_path / evaluate.FILE).parent.mkdir()
+    (tmp_path / evaluate.FILE).touch()  # a checkout already made, but no repository
+    with pytest.raises(evaluate.Failed) as failed:
+        evaluate._commit(tmp_path, 5)
+    assert failed.value.expected == "git add exits 0"
+    assert "not a git repository" in failed.value.got
 
 
 def test_the_first_version_instant_keeps_its_microseconds() -> None:

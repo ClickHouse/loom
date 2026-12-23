@@ -2,8 +2,9 @@
 
 Each step is one claim of `docs/guides/evaluate-team-memory.md`: the calls that prove it, and
 a line that says `pass`, `FAIL` or `skip`. The run writes only in namespaces it makes and
-removes them at the end. No step calls a model, and none depends on which embedder the server
-runs: the keys and the words match exactly.
+removes them at the end. No step calls a model. The numbered steps match keys and words
+exactly, so they pass with any embedder; the control passes on the server's own abstain rule,
+which reads the embedder's scores.
 
 Part two (`--part-two`) commits a change to a repository of its own and waits for the workers
 to mark the memory that names the code. It registers the repository in the server's stores by
@@ -121,6 +122,7 @@ class Run:
     made: list[str] = field(default_factory=list)  # the namespaces registered
     version: int = 0  # of the memory's first text
     checkout: Path | None = None  # part two's repository
+    registered: bool = False  # the server's stores list `checkout`
 
     @property
     def copy(self) -> str:
@@ -130,6 +132,13 @@ class Run:
     @property
     def code(self) -> str:
         return f"code-{self.namespace}"
+
+    @property
+    def by_hand(self) -> str:
+        """How a person removes part two's repository: no clean-up takes it."""
+        return (
+            f"Remove {self.code} on the dashboard's Repositories page, then delete {self.checkout}."
+        )
 
     def call(self, op: str, *, timeout: float = 90.0, **body: Any) -> tuple[int, dict[str, Any]]:
         """The status of `op` and its answer."""
@@ -185,7 +194,6 @@ def _recorded(run: Run) -> str:
         files=[FILE],
         source_trace="manual:evaluate",
     )
-    # An org that reviews writes answers `proposed`: no reader is served the memory yet.
     stored = {name: out.get(name) for name in ("status", "pinned")}
     _want(stored == {"status": "active", "pinned": True}, "an active, pinned memory", stored)
     run.version = int(out["version"])
@@ -194,8 +202,9 @@ def _recorded(run: Run) -> str:
 
 def _results(run: Run, query: str) -> tuple[list[dict[str, Any]], bool]:
     """The entries `memory.search` answers and whether it abstains. It names no `agent`,
-    which would read that agent's own memories alone."""
-    out = run.post("memory.search", query=query)
+    which would read that agent's own memories alone, and names the scope, since a server's
+    default can be every namespace the caller owns."""
+    out = run.post("memory.search", query=query, namespace_scope="this")
     results = out.get("results")
     if not isinstance(results, list):
         raise Failed("an answer with `results`", f"the fields {sorted(out)}")
@@ -329,11 +338,12 @@ def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
     held = root if root.exists() else root.parent
     if health.get("instance_label") != instance_label() or not os.access(held, os.W_OK | os.X_OK):
         return NOT_BESIDE_THE_SERVER
-    for name in ("code_ingest_enabled", "memory_code_links_enabled"):
+    # With self-service off the server does not read the registry part two writes to.
+    for name in ("code_ingest_enabled", "code_self_service_enabled", "memory_code_links_enabled"):
         if not getattr(settings, name):
             return (
-                "Part two needs `LOOM_CODE_INGEST_ENABLED` and `LOOM_MEMORY_CODE_LINKS_ENABLED` "
-                f"on; `LOOM_{name.upper()}` is off."
+                "Part two needs `LOOM_CODE_INGEST_ENABLED`, `LOOM_CODE_SELF_SERVICE_ENABLED` and "
+                f"`LOOM_MEMORY_CODE_LINKS_ENABLED` on; `LOOM_{name.upper()}` is off."
             )
 
     async def answers(_ch: object) -> None: ...
@@ -352,15 +362,16 @@ def _commit(checkout: Path, seconds: int) -> str:
 
     def git(*args: str) -> str:
         who = ("-c", "user.name=loom", "-c", "user.email=evaluate@loom.invalid")
-        return subprocess.run(
+        done = subprocess.run(
             ["git", *who, *args],
             cwd=checkout,
             env=auth_env(remote=str(checkout)),
             capture_output=True,
             text=True,
             timeout=30,
-            check=True,
-        ).stdout.strip()
+        )
+        _want(done.returncode == 0, f"git {args[0]} exits 0", done.stderr)
+        return done.stdout.strip()
 
     if not (checkout / FILE).exists():
         (checkout / FILE).parent.mkdir(parents=True)
@@ -404,6 +415,7 @@ def _code_changed(run: Run) -> str:
         ),
         orgs=(run.org,),
     )
+    run.registered = True
     run.post("memory.set", namespace=run.code, agent="agent-a", memory_key=KEY, value=WAS)
     ingest = settings.code_ingest_interval_seconds
     links = settings.memory_code_links_interval_seconds + settings.memory_code_links_settle_seconds
@@ -435,7 +447,8 @@ def walk(run: Run, checks: Sequence[Check]) -> Iterator[Step]:
             title = c.title + c.prove(run)
         except Failed as e:
             yield Step(c.n, c.title, "fail", e.expected, e.got)
-        except Exception as e:  # noqa: BLE001 — the other steps still run, and the removal
+        # `run_connected` refuses with a SystemExit: an org not held, no ClickHouse.
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — the other steps and the removal run
             yield Step(c.n, c.title, "fail", "an answer the step can read", repr(e)[:200])
         else:
             passed.add(c.n)
@@ -466,14 +479,12 @@ def remove(run: Run) -> list[str]:
         lines.append(f"Not removed. To remove it: {printed_command(words)}")
     if run.checkout:
         status, out = run.call("code.repo.remove", namespace=run.code, confirm=run.code)
-        # NOT_A_REPO: the step ended before the repository was registered.
-        if status == 200 or _code(out) == "NOT_A_REPO":
+        # NOT_A_REPO for a registered repository: the server has not read the registry.
+        if status == 200 or (not run.registered and _code(out) == "NOT_A_REPO"):
             shutil.rmtree(run.checkout, ignore_errors=True)
         else:
-            lines.append(
-                f"Not removed: the repository {run.code} ({_refusal(status, out)}). Remove it on "
-                f"the dashboard's Code page, then delete {run.checkout}."
-            )
+            why = _refusal(status, out)
+            lines.append(f"Not removed: the repository {run.code} ({why}). {run.by_hand}")
     return lines
 
 
@@ -544,6 +555,7 @@ def _cmd_evaluate_memory(args: argparse.Namespace) -> int:
     summary = f"{passed} of {len(steps)} passed in {took:.0f} s."
     if args.keep:
         summary += f" Kept: {', '.join([*run.made, *([run.code] if run.checkout else [])])}."
+        summary += f" {run.by_hand}" if run.checkout else ""
     elif passed == len(steps) and not args.part_two:
         again = printed_command(["loom", "evaluate", "memory"], session_words(args), ["--part-two"])
         summary += f" Part two follows a code change: {again}"
