@@ -382,7 +382,7 @@ manager has not unwrapped it, or the root it answered is refused). The Helm char
 default embedder is `text-embedding-3-large`. An older build served such a process with
 the fake n-gram embedder and wrote its vectors under `fake-ngram-<LOOM_EMBEDDING_DIM>`,
 while its code-index reads asked for the configured model's label and found none of them
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 685).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 703).
 
 Before the upgrade, check the running deployment: `/v1/health` lists
 `embedder_key_missing`, and `fake_embedding` is true. Or run `loom doctor` from the new
@@ -1293,7 +1293,7 @@ Upgrading to the first release after 1.4 does not roll: it is
    build refuses to start on one, and one already running stops applying model changes
    (rule 177). Wait until then, too, to save a `compatible` embedder without a key when
    the previous build requires one: its processes apply the configuration and serve the
-   fake n-gram embedder for it (rule 697).
+   fake n-gram embedder for it (rule 703).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
