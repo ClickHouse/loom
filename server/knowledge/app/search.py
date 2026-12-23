@@ -861,8 +861,9 @@ def _link_terms(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
 
 
 # Every statement of a request binds the same lists, of up to
-# `knowledge_links_traverse_max_nodes` addresses each: rendered once and kept for the
-# last few requests, no longer than an erasure's bound on process caches.
+# `knowledge_links_traverse_max_nodes` addresses each: rendered once and answered from
+# for the last few requests, never from an entry older than an erasure's bound on process
+# caches (`ttl_cache.memo`).
 @ttl_cache.memo(maxsize=4)
 def _document_terms(
     linked: tuple[tuple[str, str], ...] | None, unlinked: tuple[tuple[str, str], ...]

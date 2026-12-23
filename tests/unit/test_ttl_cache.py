@@ -531,7 +531,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/identity/domain/relation_map.py::stored_form": (
-        "none: a relation name or alias an ontology registered"
+        "none: a relation spelling an admin's ontology register names"
     ),
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
     "server/knowledge/domain/extraction.py::container_of": (
