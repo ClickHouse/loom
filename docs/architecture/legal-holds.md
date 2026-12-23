@@ -220,7 +220,8 @@ needs it and no stored version of a document under an active hold of the namespa
 it: the head, an older version whose row is stored, or the head of a deleted document
 (`legal_holds.held_originals`).
 Under the Postgres authority the step also keeps an original that a stored version names at
-an address whose head committed in Postgres a hold covers, published to ClickHouse or not.
+an address whose head committed in Postgres, published to ClickHouse or not, carries a held
+source's tag.
 For the hashes the statement leaves it reads the addresses of the namespace whose stored
 versions name one of them (one statement over the namespace's stored versions), then the
 heads committed in Postgres at those addresses (one keyed read) and the holds (one keyed
