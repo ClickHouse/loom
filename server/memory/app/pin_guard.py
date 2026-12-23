@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.memory.app.set_commit import _peer_in_read_scope
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, protection
 from server.memory.domain.conflicts import pinned_key_text
 from server.memory.domain.protection import AGENT, MemoryProtectedError
 from server.memory.domain.temporal_sql import LIVE_STATUSES
@@ -56,6 +56,18 @@ def outranked(holder: PinnedHolder | None) -> bool:
     """Whether an agent's new pin or pinned text would stand beside a row of another
     identity that a person stands behind, over which reads would rank it."""
     return holder is not None and not holder.own and bool(holder.held_by)
+
+
+def pin_stands(
+    head: MemoryRow | Mapping[str, Any] | None, scope_id: str, *, restated: bool
+) -> bool:
+    """Whether a pinned version over `head`, the writer's own row, gives the reads of
+    `scope_id` no new pinned text: it says again (`restated`) what the pinned head serves
+    there. One over a protected head is the commit's to judge."""
+    if head is None or not row_field(head, "pinned"):
+        return False
+    sha = str(row_field(head, "content_sha256"))
+    return protection.is_protected(head) or (restated and _keeps_text(head, sha, scope_id))
 
 
 async def pin_refusal(

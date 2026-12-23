@@ -171,7 +171,8 @@ def test_a_restatement_never_weakens(team: _Team) -> None:
     """An agent that sends the text again with a lower confidence, another type and no pin
     is answered, and the memory keeps what the person gave it."""
     mid = team.set("ann", pinned=True, confidence=0.9)["memory_id"]
-    team.set("bot", confidence=0.3, memory_type="episodic")
+    said = team.set("bot", confidence=0.3, memory_type="episodic")
+    assert not [a for a in said["advisories"] if a.startswith("not_searchable")]  # it kept its type
     kept = team.head(mid)
     assert (kept.pinned, kept.expires_at, kept.memory_type) == (True, None, "semantic")
     assert kept.confidence == pytest.approx(0.9)
@@ -272,6 +273,22 @@ def test_restate_update_then_pin_beside_a_persons_pin_is_refused(team: _Team) ->
     assert out["skipped_pinned"] == [KEY], out
     # The person pins it there themselves.
     team.call("ann", "memory.pin", **_note(OTHER, agent="other"))
+
+
+def test_a_new_text_under_an_agents_own_pin_beside_a_persons_is_refused(team: _Team) -> None:
+    """The agent's row was pinned first: its text may stay, and take no other."""
+    own = team.set("bot", agent="other", pinned=True)["memory_id"]
+    mid = team.set("ann", pinned=True)["memory_id"]
+    for op in ("memory.set", "memory.pin"):
+        body = _note(OTHER, agent="other", pinned=True)
+        team.refused(mid, "text", team.post("bot", op, **body))
+        team.call("bot", op, **{**body, "value": TEXT})
+    for value, skipped in ((OTHER, [KEY]), (TEXT, [])):
+        entries = [_pinned_entry(value)]
+        out = team.call("bot", "memory.bulk_set", agent="other", entries=entries)
+        assert out["skipped_pinned"] == skipped, out
+    kept = team.head(own)
+    assert (kept.value, kept.pinned, kept.pinned_by) == (TEXT, True, "agent")
 
 
 def _pinned_entry(value: str) -> dict[str, Any]:

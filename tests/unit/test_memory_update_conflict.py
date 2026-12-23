@@ -330,7 +330,9 @@ async def test_a_new_text_for_a_key_another_row_pins_is_refused_before_it_is_emb
 ) -> None:
     asked: list[Any] = []
 
-    async def holders(_ch: Any, _writer: Any, keys: Any, scope_ids: Any) -> dict[Any, Any]:
+    async def holders(
+        _ch: Any, _writer: Any, keys: Any, scope_ids: Any, **_: Any
+    ) -> dict[Any, Any]:
         asked.append((keys, scope_ids))
         pin = conflict_candidates.PinnedHolder("everywhere", _ID_P, "-", "-", "p" * 64, own=False)
         return {("deploy_day", "everywhere"): pin}

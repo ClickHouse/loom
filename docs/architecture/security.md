@@ -1768,15 +1768,16 @@ and in every scope.
   end pass. The refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
   (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
-  an agent's new pin, and a new text under a pin an agent made, answer the same 423 while a
-  protected row holds the key and scope under another identity (`pin_guard.pin_refusal`). A
-  `memory.bulk_set` answers such an entry in `skipped_pinned`.
+  an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
+  while a pinned row a person stands behind holds the key and scope under another identity
+  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in `skipped_pinned`.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its restatement of a protected row keeps the row's type,
   scope, end and higher confidence, with the rule on or off.
 - **A person's edit vouches.** A person who changes a text a person verified, on their own
-  call, verifies the new text (`protection.vouched`).
+  call, verifies the new text (`protection.vouched`). Text an extraction wrote on that call
+  (`memory.set_from_messages`) is not theirs: the attestation stays on the text it replaced.
 - **Before the first write.** The commit reads both rules in one statement an organisation
   (`review_gate.rules_for`) with sequential consistency and no cache, and a read that
   fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
@@ -1784,8 +1785,11 @@ and in every scope.
   stored record is judged, and the review worker writes what it says inside
   `protection.exempt("review_record")`, which nothing else enters.
 - **Sign-in off.** No call can be told from a person's, so the rule judges none.
-- **The cost** is the review rule's read, for a private write and a person's write through
-  an agent too. A person's own call sends no statement for it.
+- **The cost** is the review rule's read, also for the commits that rule does not cover: a
+  private write, a person's write through an agent, and an agent's or a worker's delete,
+  rejection or proposal. Under Postgres those commits hold the policy generation too, so a
+  register between their read and their commit answers 503 `ADMISSION_CONTENDED`. A person's
+  own call sends no statement for it.
 
 ### Who decides a proposal
 

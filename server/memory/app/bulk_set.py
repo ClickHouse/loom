@@ -176,13 +176,15 @@ async def _kept_scope_holders(
         for r in held
         if r.memory_key in keys and fact_scope.is_scoped(r.tags)
     }
-    return await conflict_candidates.pinned_key_holders(ch, writer, kept.keys(), kept.values())
+    return await conflict_candidates.pinned_key_holders(
+        ch, writer, kept.keys(), kept.values(), others=True
+    )
 
 
 async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 1: one batched read of the live rows under this session's keys —
     id, content hash, pin, creation time and the carried columns per key — and one of the
-    pinned rows that hold those keys under any identity, into `state`, and whether the rows
+    pinned rows that hold those keys under another identity, into `state`, and whether the rows
     store the evidence class each entry states (`evidence_stored`) and who made its pins
     (`provenance.hold_mark`), read once a pass. Fails closed: without the live rows a batch
     would overwrite a read-only key, unpin a pinned one or write beside it, and announce
@@ -213,6 +215,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
                 writer,
                 {e.memory_key for e in input.entries if judged or not e.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
+                others=True,
             ),
         )
         held, state.pinned_holders = reads
@@ -250,8 +253,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     state.states_evidence = await evidence_stored()
     if any(entry.pinned for entry in input.entries):
         state.hold_mark = await hold_mark()
-        if judged and any(map(pin_guard.outranked, state.pinned_holders.values())):
-            state.people_only = bool(await protection_gate.of(input.org, input.namespace, ch=ch))
+    # Asked for a batch that sends no pin too: a repeat of a pinned text keeps its pin.
+    if judged and any(map(pin_guard.outranked, state.pinned_holders.values())):
+        state.people_only = bool(await protection_gate.of(input.org, input.namespace, ch=ch))
 
 
 async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -1798,6 +1802,7 @@ async def _bulk_set_once(
         reinforce=reinforce,
         strict_append=strict_append,
         states_scope=input._states_scope,
+        extracted=input._extracted,
         entity_types=entity_types,
     )
     if pg.enabled():

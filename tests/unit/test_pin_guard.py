@@ -23,7 +23,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app import blacklist_guard, pin_guard
+from server.memory.app import blacklist_guard, bulk_set, pin_guard, write
 from server.memory.app.bulk_rows import _bulk_build_rows, _bulk_skip_gate, _BulkWriteState
 from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
@@ -249,6 +249,70 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
         assert state.skipped_pinned == blocked
 
 
+@pytest.mark.parametrize(
+    ("sent", "fields", "own", "refused"),
+    [
+        (_OTHER, {"pinned": True}, {}, True),
+        (_THIRD, {"pinned": True}, {}, False),
+        (_THIRD, {}, {"tags": ["scope:session"]}, False),  # it keeps its own scope
+        (_THIRD, {"tags": ["scope:session", "lineage:l1"]}, {}, True),
+        (_THIRD, {"pinned": True, "ttl_seconds": 60}, {"expires_at": _PAST}, True),
+        # The commit judges a head a person stands behind.
+        (_OTHER, {"pinned": True}, {"pinned_by": ""}, False),
+    ],
+    ids=["new-text", "restated", "scope-kept", "new-scope", "expired", "a-persons-own"],
+)
+async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row(
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+    fields: dict[str, Any],
+    own: dict[str, Any],
+    refused: bool,
+) -> None:
+    """A set and a batch entry over the agent's own pinned row answer alike."""
+    head = _head(_THIRD, **({"pinned": True, "pinned_by": "agent"} | own))
+    scope_id = "session|l1" if fields.get("tags") else "everywhere"
+    persons = _holder(held_by="pin", scope_id=scope_id)
+    with review_policy.known(PEOPLE_ONLY):
+        if refused:
+            with pytest.raises(MemoryProtectedError):
+                await _guard_existing_row(head, _set(sent, **fields), "", persons)
+        else:
+            answer = await _guard_existing_row(head, _set(sent, **fields), "", persons)
+            assert answer == (sent == _THIRD, None)
+    state = await _batch(
+        monkeypatch, {"value": sent, **fields}, stored=head, holder=persons, people_only=True
+    )
+    assert state.skipped_pinned == [_KEY] * refused
+    assert {r.pinned_blocker_id for r in state.results} == {"pin-1" if refused else ""}
+
+
+@pytest.mark.pinned_holders
+async def test_a_pinning_write_asks_for_another_identitys_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writer's own pinned row would come first and hide it."""
+    asked: list[bool] = []
+
+    async def holders(*_: Any, others: bool) -> dict[tuple[str, str], PinnedHolder]:
+        asked.append(others)
+        return {}
+
+    async def no_rows(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", no_rows)
+    await write._key_holder(_set(_OTHER, pinned=True), [], None)
+    await write._key_holder(_set(_OTHER), [], None)
+    assert asked == [True, False]
+    batch = MemoryBulkSetInput(
+        **_WRITER.model_dump(), entries=[{"memory_key": _KEY, "value": _OTHER, "pinned": True}]
+    )
+    await bulk_set._bulk_existing_lookup(None, batch, _BulkWriteState())
+    assert asked[2:] == [True, True]
+
+
 @pytest.mark.pinned_holders
 async def test_a_new_text_under_an_agents_own_pin_asks_who_else_holds_the_key(
     monkeypatch: pytest.MonkeyPatch,
@@ -286,9 +350,11 @@ async def _batch(
     *entries: dict[str, Any],
     stored: MemoryRow | None = None,
     verdicts: dict[int, ConflictResult] | None = None,
+    holder: PinnedHolder | None = None,
+    people_only: bool = False,
 ) -> _BulkWriteState:
-    """The settled state of a memory.bulk_set of `entries` for one key, beside `_holder()` and
-    over the writer's own `stored` row."""
+    """The settled state of a memory.bulk_set of `entries` for one key, beside `holder`
+    (`_holder()`) and over the writer's own `stored` row."""
 
     async def no_match(**_: Any) -> None:
         return None
@@ -298,7 +364,10 @@ async def _batch(
         **_WRITER.model_dump(),
         entries=[{"memory_key": _KEY, "memory_type": "semantic", **e} for e in entries],
     )
-    state = _BulkWriteState(pinned_holders={(_KEY, "everywhere"): _holder()})
+    holder = holder or _holder()
+    state = _BulkWriteState(
+        pinned_holders={(_KEY, holder.scope_id): holder}, people_only=people_only
+    )
     if stored is not None:
         state.existing_rows = {_KEY: stored}
         state.existing_ids = {_KEY: stored.memory_id}

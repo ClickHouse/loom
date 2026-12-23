@@ -199,10 +199,10 @@ class _BulkWriteState:
     existing_carried: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The live rows themselves, from the same read: a revision carries them forward.
     existing_rows: dict[str, MemoryRow] = field(default_factory=dict)
-    # The pinned row that holds each key and scope id under any identity, from the same
-    # step: an entry that does not pin is skipped beside it, and with `people_only` (an
-    # agent's batch where only people change protected memories) one that newly pins too,
-    # beside a row a person stands behind.
+    # The pinned row that holds each key and scope id under another identity, from the same
+    # step (the writer's own is in `existing_pinned`): an entry that does not pin is skipped
+    # beside it, and with `people_only` (an agent's batch where only people change protected
+    # memories) a new pin or a new pinned text too, beside a row a person stands behind.
     pinned_holders: dict[tuple[str, str], PinnedHolder] = field(default_factory=dict)
     people_only: bool = False
     # Who a new pin of the batch records as its maker (`provenance.hold_mark`).
@@ -283,6 +283,8 @@ class _BulkWriteState:
     strict_append: bool = False
     # Each entry's tags say in full where it applies (`MemoryBulkSetInput._states_scope`).
     states_scope: bool = False
+    # A model wrote the entries' text (`MemoryBulkSetInput._extracted`).
+    extracted: bool = False
     # The namespace's review rule decides this batch (a writer who is not a person, the
     # namespace-wide scope, the rule on): each entry lands as a proposal, but for one
     # over a key of `fact_keys`, the batch's keys that hold an accepted fact under any
@@ -370,15 +372,17 @@ def _full_version_row(
 ) -> dict[str, Any]:
     """Every row carries every column (one insert, one column list): a revision
     carries the live row forward (`build_revision_row`), verified by the person whose own
-    call changes a text a person verified (`vouched`), a first write takes the DDL
-    defaults (`build_first_version_row`)."""
+    call changes a text a person verified (`vouched`; an extracted text, which nobody
+    read, is vouched for by nobody), a first write takes the DDL defaults
+    (`build_first_version_row`)."""
     import server.memory.store as memory_repo
 
     live = state.existing_rows.get(str(memory_row["memory_key"]))
     if live is not None:
+        sha = str(memory_row["content_sha256"])
         return memory_repo.build_revision_row(
             live,
-            memory_row | vouched(live, str(memory_row["content_sha256"]), at=now),
+            memory_row | ({} if state.extracted else vouched(live, sha, at=now)),
             capture_origin=revision_capture_origin(
                 str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),
@@ -435,12 +439,16 @@ def _pin_blocker(
     holds, as memory.set's refusal names it. For one that does not pin: the key's own row
     (`own_id`), else the `holder` of the key and scope; the text of the writer's own pinned
     row passes whatever other row is pinned. For one that pins (`pins`): a `holder` its new
-    pin would outrank. None when neither refuses."""
+    pin or new pinned text would outrank. None when neither refuses."""
+    restated = held.sha == sha
     if pins:
-        if holder is None or held.pinned or not (state.people_only and pin_guard.outranked(holder)):
+        if (
+            holder is None
+            or not (state.people_only and pin_guard.outranked(holder))
+            or pin_guard.pin_stands(held.row, holder.scope_id, restated=restated)
+        ):
             return None
         return pin_guard.blocker_id(holder)
-    restated = held.sha == sha
     if held.pinned:
         return None if restated else own_id
     if holder is None or not pin_guard.refuses(holder, sha, held.row if restated else None):
@@ -602,10 +610,9 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
-    stored = _stored_held(state, entry.memory_key)
     # A person's own pin over an agent's changes who pinned it.
     adds_pin = bool(getattr(entry, "pinned", False)) and (
-        not stored.pinned or _pin_mark(state, entry, stored) != stored.pinned_by
+        not held.pinned or _pin_mark(state, entry, held) != held.pinned_by
     )
     return (
         named_level in ("", stored_level)

@@ -131,11 +131,13 @@ def _writer(input: MemorySetInput) -> Identity:
 
 
 async def _key_holder(input: MemorySetInput, tags: list[str], ch: Any) -> PinnedHolder | None:
-    """The pinned row that holds the write's key in the scope of `tags`, under any identity.
-    A person's write that pins asks for none."""
+    """The pinned row that holds the write's key in the scope of `tags`, under any identity,
+    or under another one for a write that pins. A person's write that pins asks for none."""
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
     guarded = [key] if not input.pinned or protection_gate.judges() else []
-    holders = await conflict_candidates.pinned_key_holders(ch, _writer(input), guarded, [scope_id])
+    holders = await conflict_candidates.pinned_key_holders(
+        ch, _writer(input), guarded, [scope_id], others=input.pinned
+    )
     return holders.get((key, scope_id))
 
 
@@ -151,8 +153,9 @@ async def _guard_existing_row(
     stands beside one — 409 PINNED_CONFLICT, the refusal a close write against a pinned
     peer gets, applied also to the same key the peer search excludes. A restatement that
     keeps its row's scope answers to the pin there. Where only people change protected
-    memories, an agent's new pin stands beside none either (423, `pin_guard.pin_refusal`).
-    A dry run answers the refusal as a verdict instead of raising.
+    memories, an agent's new pin, and a new text or scope under a pin it has, stands beside
+    none either (423, `pin_guard.pin_refusal`). A dry run answers the refusal as a verdict
+    instead of raising.
 
     A row the caller's label scope leaves out restates nothing, so a value that passes its
     lock or pin confirms none of its content: its lock refuses every value and its pin every
@@ -172,15 +175,19 @@ async def _guard_existing_row(
         if input.clear_expiry or input.ttl_seconds is not None:
             _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
     own_pin = bool(getattr(existing, "pinned", False))
-    if restated and not own_pin and (kept := _kept_tags(input, existing)) != input.tags:
-        holder = await _key_holder(input, kept, get_client())
-    if input.pinned:
+    if restated and (kept := _kept_tags(input, existing)) != input.tags:
+        # A pinned row that keeps its scope stands where it stood.
+        holder = None if own_pin else await _key_holder(input, kept, get_client())
+    if input.pinned or (own_pin and restated):
         over = None
-        if not own_pin:
+        if holder is not None and not pin_guard.pin_stands(
+            existing, holder.scope_id, restated=restated
+        ):
             over = await pin_guard.pin_refusal(
                 input.memory_key, holder, org=input.org, namespace=input.namespace
             )
         if over is None:
+            input.pinned = True
             return restated, None
         if input.dry_run:
             return restated, _pinned_dry_run_output(
@@ -188,9 +195,6 @@ async def _guard_existing_row(
             )
         raise over
     if own_pin:
-        if restated:
-            input.pinned = True
-            return restated, None
         blocker = str(getattr(existing, "memory_id", "") or "")
     elif (
         holder is None
@@ -874,13 +878,6 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     version = next_version()
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
-    # A base64, double-encoded or over-cap value is stored as given (a value is a value), and
-    # so is a type memory.search leaves out: the answer says so once per line, a dry run
-    # included, by the type the classify hook resolved, so the agent can fix its side.
-    advice = value_shape_advisories(input.value, resolved_memory_type)
-    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
-        advice.append(unsearchable)
-
     _cfg_task, head, holder = await _set_fetch_existing(input, ch)
     existing = head if head is not None and head.tombstoned_at is None else None
     if existing is None and not input.dry_run:
@@ -892,6 +889,16 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
     _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
+    holds = _restated and protection_gate.judges() and protection.is_protected(existing)
+    if holds and existing is not None:
+        resolved_memory_type = existing.memory_type  # `_as_held` keeps it
+    # A base64, double-encoded or over-cap value is stored as given (a value is a value), and
+    # so is a type memory.search leaves out: the answer says so once per line, a dry run
+    # included, by the type the classify hook resolved or a held row keeps, so the agent can
+    # fix its side.
+    advice = value_shape_advisories(input.value, resolved_memory_type)
+    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
+        advice.append(unsearchable)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
@@ -907,7 +914,6 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             input = input.model_copy(update={"tags": kept})
             advice.append(fact_scope.KEPT_ADVISORY)
 
-    holds = _restated and protection_gate.judges() and protection.is_protected(existing)
     if holds and existing is not None:
         input = _as_held(input, existing)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, holds=holds)

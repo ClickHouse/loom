@@ -1,11 +1,12 @@
 """Which memories are protected, and which change of one an agent may not make.
 
 A memory is protected while a person stands behind it: they pinned it, or their
-attestation binds its current text. In a namespace whose `memory_protection` is `people`,
-a write that is not a person's own call may not delete, reword, retire, unpin or weaken
-one. Nothing here reads a store: the commit function of each storage authority reads the
-rule before its commit section and hands it in (`server/memory/store/protection_gate.py`),
-and `admission.admit` judges the batch over the heads it locked."""
+attestation binds its current text. In a namespace whose `memory_protection` is on
+(`rule_on`), a write that is not a person's own call may not delete, reword, retire, unpin
+or weaken one. Nothing here reads a store: the commit function of each storage authority
+reads the rule before its commit section and hands it in
+(`server/memory/store/protection_gate.py`), and `admission.admit` judges the batch over the
+heads it locked."""
 
 from __future__ import annotations
 
@@ -26,9 +27,9 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 # The stored values of `loom.namespaces.memory_protection`.
 OFF: Final = ""
 PEOPLE: Final = "people"
-# The stored value of `pinned_by` and `verified_via` for a pin or an attestation an agent
-# made with a person's token. '' is a person's: a row older than the columns errs to
-# protected.
+# The stored value of `pinned_by` and `verified_via` for a pin or an attestation made by any
+# call but a person's own (`provenance.hold_mark`). '' is a person's: a row older than the
+# columns errs to protected.
 AGENT: Final = "agent"
 
 Action = Literal[

@@ -11,10 +11,14 @@ import pytest
 
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
+from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.memory.app import bulk_set, provenance
 from server.memory.domain import protection as p
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.record_kinds import SET_ASIDE_TAGS
+from server.memory.store import protection_gate
 from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
+from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 NOW = naive_utc_now().replace(microsecond=0)
@@ -185,6 +189,34 @@ def test_only_a_changed_text_a_person_verified_is_vouched_for() -> None:
     assert p.vouched(_head(**VERIFIED), sha256_value(TEXT), **vouch) == {}
     assert p.vouched(_head(**AGENT_VERIFIED), sha, **vouch) == {}
     assert p.vouched(_head(**PINNED), sha, **vouch) == {}
+
+
+@pytest.mark.parametrize("extracted", [False, True])
+async def test_a_persons_batch_vouches_for_its_text_and_an_extraction_for_none(
+    monkeypatch: pytest.MonkeyPatch, extracted: bool
+) -> None:
+    """Both on the person's own call, over a text they verified: nobody read the text a model
+    took from their messages, so the attestation stays on the one it replaced."""
+    held = {"memory_key": "refunds", "value": f'"{TEXT}"', "content_sha256": sha256_value(TEXT)}
+    ch = StubCH([held | VERIFIED])
+    no_delete_in_flight(monkeypatch)
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: True)
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:bo@acme.com")
+    batch = MemoryBulkSetInput(
+        org="test",
+        namespace="personal",
+        agent="cursor",
+        user_id="u",
+        session_id="s",
+        entries=[{"memory_key": "refunds", "value": OTHER}],
+    )
+    batch._extracted = extracted
+    await bulk_set.handle_memory_bulk_set(batch)
+    (row,) = ch.rows_for("loom.memory")
+    by, text = ("human:ann@acme.com", TEXT) if extracted else ("human:bo@acme.com", OTHER)
+    assert (row["verified_by"], row["verified_sha256"]) == (by, sha256_value(text))
+    assert row["content_sha256"] == sha256_value(OTHER)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
