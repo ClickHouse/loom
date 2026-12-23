@@ -929,17 +929,21 @@ async def test_turning_it_off_retires_the_legs_documents(world: World) -> None:
 async def test_a_branch_from_another_remote_leaves_the_repositorys_documents(
     world: World,
 ) -> None:
-    """The reviewer's repro: acme/handbook on `main` with its documents, then a branch
-    `main` from another remote named `fork`, whose namespace sorts first. Fails where the
-    next unchanged pass takes the fork for the trunk and retires the documents."""
+    """acme/handbook on `main` with its documents, then a branch `main` from another remote
+    named `fork`, whose namespace sorts first. Fails where the next unchanged pass takes
+    the fork for the trunk and retires the documents."""
     world.commit(_TREE)
     world.option()
     await world.run()
     assert len(world.docs) == 3
+    added = dataclasses.replace(world.cfg, source="registry", created_at=datetime(2026, 1, 1))
     fork = dataclasses.replace(
-        world.cfg, namespace="code-fork", git_remote="https://git.example/fork/handbook.git"
+        added,
+        namespace="code-fork",
+        git_remote="https://git.example/fork/handbook.git",
+        created_at=datetime(2026, 1, 2),
     )
-    world.members = [fork, world.cfg]
+    world.members = repos.repo_members(ORG, "acme/handbook", [fork, added])
     await world.run()
     assert len(world.docs) == 3 and world.retired == []
 

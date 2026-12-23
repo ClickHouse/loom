@@ -115,7 +115,6 @@ from server.code.app.index import gitrepo
 from server.code.app.index.denylist import denylist_for, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
-from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import repo_members
 from server.core import org_quota
 from server.core.ch import get_client
@@ -245,11 +244,8 @@ class _Keeps:
 
 
 def _trunk_of(cfg: Any) -> Any | None:
-    """The trunk entry of `cfg`'s repository among the entries of its remote, whose
-    documents are at its addresses (an entry from another remote, a fork, writes other
-    ones); None when it has no entry left."""
-    key = repo_key(cfg.repo, cfg.git_remote)
-    members = [c for c in repo_members(cfg.org, cfg.repo) if repo_key(c.repo, c.git_remote) == key]
+    """The trunk entry of `cfg`'s repository; None when it has no entry left."""
+    members = repo_members(cfg.org, cfg.repo)
     return members[0] if members else None
 
 

@@ -422,6 +422,10 @@ the caller's admin grant, and its classification and join rule are the index's. 
 readers are not the forge's, here or on any branch: the administrator keeps the branch's
 access in line with its remote (`code.repo.set_access`).
 
+The repository's documents stay with its own remote: the one its operator's entries fetch,
+else the one its first registered entry does. The other remote's `main` reads them there as
+any branch does, and `code.repo.set_documents` is refused on it.
+
 ### A repository's name
 
 `repo` names the remote, and the entry's repository takes the name the remote gives

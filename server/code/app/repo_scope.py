@@ -79,11 +79,11 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     entries = [c for c in configured_repos() if slug and c.org == org and repo_slug(c.repo) == slug]
     if not entries:
         return "", ""
-    # The entries that spell the repository as the first does; any of them may be the one
-    # that names the remote.
-    same = [c for c in entries if c.repo == entries[0].repo]
+    # The entries that spell the repository as the first does, its trunk first; any of them
+    # may be the one that names the remote.
+    same = repo_members(org, entries[0].repo, entries)
     tag = next((t for c in same if (t := entry_tag(c.git_remote, c.repo))), "")
-    return trunk_namespace_of(org, entries[0].namespace), tag
+    return same[0].namespace, tag
 
 
 def namespace_repo_tag(org: str, namespace: str) -> str:

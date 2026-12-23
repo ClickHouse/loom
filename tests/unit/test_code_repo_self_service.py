@@ -2418,6 +2418,58 @@ async def test_a_branch_from_another_remote_takes_no_git_proxy_identity_and_need
     assert [r["git_proxy_identity"] for r in _registered(plane)] == [IDENTITY, ""]
 
 
+@pytest.mark.asyncio
+async def test_the_original_keeps_its_documents_option_beside_a_forks_main(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's repro: acme/handbook on `main`, then a second `main` entry from
+    fork/handbook named `fork`, whose namespace sorts first. Fails when turning the
+    documents off on the original is refused and sent to the fork, or when a pass, the
+    settings and the listing name different owners."""
+    from server.code.api.models_repos import CodeRepoSetDocumentsInput
+    from server.code.app import repo_scope
+    from server.code.app.index import repo_documents as leg
+    from server.code.domain.index import repo_documents as docs
+    from server.knowledge.app import catalog_admin
+    from server.memory.app import provenance
+
+    async def _no_state(self: Any, org: str, ns: str) -> dict[str, Any]:
+        return {}
+
+    async def _no_card(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo.all_state", _no_state)
+    monkeypatch.setattr(catalog_admin, "repository_card", _no_card)
+    monkeypatch.setattr(provenance, "setter_actor", lambda: "human:alice@x")
+    _probes(monkeypatch)
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/handbook", branch="main"))
+    plane.ch.heads["code-handbook"] = "b" * 40
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-handbook",
+            branch="main",
+            git_remote="fork/handbook",
+            name="fork",
+        )
+    )
+    assert [r["namespace"] for r in _registered(plane)] == ["code-handbook", "code-fork"]
+
+    out = await admin.handle_code_repo_set_documents(
+        CodeRepoSetDocumentsInput(org=ORG, namespace="code-handbook", enabled=False)
+    )
+    assert (out.namespace, out.enabled) == ("code-handbook", False)
+    assert (ORG, "code-handbook", docs.STATE_KEY, "off") in plane.states
+    with pytest.raises(ValidationError, match="trunk code namespace, code-handbook"):
+        await admin.handle_code_repo_set_documents(
+            CodeRepoSetDocumentsInput(org=ORG, namespace="code-fork", enabled=False)
+        )
+    for ns in ("code-handbook", "code-fork"):
+        assert repo_scope.trunk_namespace_of(ORG, ns) == "code-handbook"
+        assert leg._trunk_of(repos.repo_for_namespace(ORG, ns)).namespace == "code-handbook"
+
+
 @pytest.mark.parametrize("identity", ["acme:widgets", "two words", "a/b", "x" * 129, "ok\n"])
 def test_a_git_proxy_identity_outside_its_shape_is_refused_on_the_wire(identity: str) -> None:
     from pydantic import ValidationError as WireError

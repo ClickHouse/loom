@@ -437,3 +437,41 @@ async def test_a_readable_row_carries_the_repositorys_key_with_its_host(
     assert [(r.namespace, r.repo, r.repo_key) for r in rows] == [
         ("code-app", "team/app", "git.example.com/team/app")
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_fork_row_shows_the_documents_of_the_repositorys_own_remote(
+    plane, github, monkeypatch
+) -> None:
+    """Fails when a branch from another remote is listed as the documents' namespace, or
+    its row's `documents.repo_id` is its own remote's: no document has that address."""
+    from datetime import datetime
+
+    import server.code.domain.index.repos as repos
+    from server.code.domain.index import repo_documents
+
+    def entry(ns: str, remote: str, day: int):
+        return repo_config(
+            org=ORG,
+            namespace=ns,
+            repo="acme/handbook",
+            git_remote=remote,
+            git_branch="main",
+            org_readable=True,
+            source="registry",
+            created_at=datetime(2026, 1, day),
+        )
+
+    own = "https://github.com/acme/handbook.git"
+    entries = [
+        entry("code-fork", "https://github.com/fork/handbook.git", 2),
+        entry("code-handbook", own, 1),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    index_status.reset_repo_status_cache()
+    rows = await _repos()
+    assert {r.namespace for r in rows} == {"code-fork", "code-handbook"}
+    assert {r.docs_namespace for r in rows} == {"code-handbook"}
+    want = repo_documents.repo_id(own, "acme/handbook")
+    assert {r.documents.repo_id for r in rows} == {want}
+    index_status.reset_repo_status_cache()
