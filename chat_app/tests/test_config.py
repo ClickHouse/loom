@@ -181,13 +181,21 @@ def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["ftp://collector.example.com", "http://", "collector.example.com:4318"]
+    "endpoint",
+    [
+        "ftp://collector.example.com",
+        "http://",
+        "collector.example.com:4318",
+        # A host that changes under NFKC normalisation, which the URL parser refuses.
+        "http://collector\u2100.example.com:4318",
+    ],
 )
 def test_an_otlp_endpoint_that_is_no_http_url_is_refused(
     tmp_path: Path, files: dict[str, str], endpoint: str
 ) -> None:
     error = refused(tmp_path, {**valid(files), "telemetry": {"otlp_endpoint": endpoint}})
     assert (error.code, error.path) == ("invalid_value", "telemetry.otlp_endpoint")
+    assert "collector" not in str(error)
 
 
 def test_an_otlp_endpoint_loads_without_its_trailing_slash(
@@ -272,6 +280,110 @@ def test_a_bot_key_takes_the_least_time_left_its_renewal_keeps(
     error = refused(tmp_path, data)
     assert (error.code, error.path) == ("out_of_bounds", "readiness.token_min_left_s")
     assert "at most 1740 with a bot key" in str(error)
+
+
+def keyed(files: dict[str, str], **delegation: Any) -> dict[str, Any]:
+    """A valid config on a bot key with `delegation`."""
+    data = valid(files)
+    del data["loom"]["token_file"]
+    data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
+    return {**data, "delegation": delegation}
+
+
+def test_delegation_loads_off_with_its_defaults(tmp_path: Path, files: dict[str, str]) -> None:
+    delegation = load(write(tmp_path, valid(files))).delegation
+    assert (delegation.enabled, delegation.return_url, delegation.state_key_file) == (
+        False,
+        None,
+        None,
+    )
+    assert delegation.prompt_interval_days == 7
+    assert (delegation.callback.port, delegation.callback.path) == (8080, "/delegation/callback")
+    url = "https://chat.example.com:443/delegation/callback"
+    on = keyed(files, enabled=True, return_url=url, state_key_file=files["token"])
+    # The redirect URI is kept as written: Loom compares it with the registered one.
+    assert load(write(tmp_path, on)).delegation.return_url == url
+
+
+@pytest.mark.parametrize(
+    ("data", "code", "path"),
+    [
+        (
+            lambda f: {**valid(f), "delegation": {"enabled": True}},
+            "delegation_needs_key",
+            "delegation.enabled",
+        ),
+        (
+            lambda f: keyed(f, enabled=True, state_key_file=f["token"]),
+            "delegation_return_url_required",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, enabled=True, return_url="https://chat.example.com/cb"),
+            "delegation_state_key_required",
+            "delegation.state_key_file",
+        ),
+        (
+            lambda f: keyed(f, return_url="http://chat.example.com/cb"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://chat.example.com/cb#done"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://bot@chat.example.com/cb"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://chat\u2100.example.com/delegation/callback"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(f, return_url="https://chat.example.com/" + "c" * 490),
+            "out_of_bounds",
+            "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(
+                f, enabled=True, return_url="https://chat.example.com/cb", state_key_file=f["token"]
+            ),
+            "invalid_value",
+            "delegation.callback.path",
+        ),
+        (
+            lambda f: keyed(f, prompt_interval_days=0),
+            "out_of_bounds",
+            "delegation.prompt_interval_days",
+        ),
+        (
+            lambda f: keyed(f, prompt_interval_days=91),
+            "out_of_bounds",
+            "delegation.prompt_interval_days",
+        ),
+        (lambda f: keyed(f, callback={"port": 80}), "out_of_bounds", "delegation.callback.port"),
+        (lambda f: keyed(f, callback={"path": "cb"}), "invalid_value", "delegation.callback.path"),
+    ],
+)
+def test_delegation_is_refused_by_its_code_and_path(
+    tmp_path: Path, files: dict[str, str], data: Any, code: str, path: str
+) -> None:
+    error = refused(tmp_path, data(files))
+    assert (error.code, error.path) == (code, path)
+    assert "example.com" not in str(error)
+
+
+@pytest.mark.parametrize("days", [1, 90])
+def test_the_prompt_interval_loads_at_its_bounds(
+    tmp_path: Path, files: dict[str, str], days: int
+) -> None:
+    # Read with delegation off too: a renewal line needs it.
+    data = {**valid(files), "delegation": {"prompt_interval_days": days}}
+    assert load(write(tmp_path, data)).delegation.prompt_interval_days == days
 
 
 @pytest.mark.parametrize("as_json", [False, True])

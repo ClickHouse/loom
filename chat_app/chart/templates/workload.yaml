@@ -63,6 +63,13 @@ spec:
           args: [--config, /etc/loom-chat-app/config.yaml, serve]
           securityContext:
             {{- include "loom-chat-app.containerSecurity" . | nindent 12 }}
+          {{- if .Values.delegation.enabled }}
+          # The consent callback, the app's one inbound port.
+          ports:
+            - name: callback
+              containerPort: {{ include "loom-chat-app.callbackPort" . }}
+              protocol: TCP
+          {{- end }}
           readinessProbe:
             exec:
               command: [python, -IB, -c, {{ $ready | quote }}]
@@ -129,6 +136,13 @@ spec:
                     {{- range $credential, $key := .Values.secrets.platform.keys }}
                     - {key: {{ $key | quote }}, path: {{ printf "platform-%s" $credential | quote }}}
                     {{- end }}
+              {{- if .Values.delegation.enabled }}
+              - secret:
+                  name: {{ .Values.secrets.stateKey.name | quote }}
+                  optional: false
+                  items:
+                    - {key: {{ .Values.secrets.stateKey.key | quote }}, path: delegation-state-key}
+              {{- end }}
               {{- if not $embedded }}
               - secret:
                   name: {{ .Values.store.dsnSecret.name | quote }}

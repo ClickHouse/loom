@@ -1843,6 +1843,119 @@ def test_a_sealing_step_runs_as_a_process_of_the_build(monkeypatch: pytest.Monke
     assert scenario.sealing("N", previous, "root", sealed) == "sealing_previous"
 
 
+_SERVES = ("336_delegation_gate.sql", "347_audience_gate.sql")
+
+
+@pytest.mark.parametrize(
+    ("carried", "links", "answers", "failures"),
+    [
+        # Served without audiences, refused with them beside N-1 and once more after its
+        # stop; the approval through N-1 stores none, and N-1 refuses N's bound token.
+        pytest.param(_SERVES, [200, 503, 503, 200], {}, 0, id="waits"),
+        pytest.param(_SERVES, [200, 200], {}, 1, id="served-beside-n-1"),
+        pytest.param(_SERVES, [200, 503], {}, 1, id="refused-after-stop"),
+        pytest.param(_SERVES, [200, 503, 200], {"stored": ["everyone"]}, 1, id="n-1-stores"),
+        pytest.param(_SERVES, [200, 503, 200], {"bound": ""}, 1, id="n-binds-nothing"),
+        pytest.param(_SERVES, [200, 503, 200], {"refused": 200}, 1, id="n-1-serves-bound"),
+        pytest.param(_SERVES[:1], [200, 503, 200], {"refused": 200}, 0, id="n-1-reads-none"),
+        pytest.param(("357_consent_audiences.sql",), [200], {}, 0, id="base-has-the-migration"),
+        pytest.param((), [200], {}, 0, id="base-serves-no-delegation"),
+    ],
+)
+def test_n_asks_a_consent_for_audiences_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    links: list[int],
+    answers: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when N serves a consent link that asks for audiences beside a replica of N-1,
+    refuses one that asks for none, or serves none within REOPEN_WAIT_S of N-1's stop;
+    when N-1's approval of a link without audiences stores any; or when N binds no token
+    of a consent of one audience, or N-1, started again, serves another audience on it
+    where it reads audiences. Delegation is turned off and the bot disabled before the
+    case ends, and nothing is asked beside a base build that carries the migration or
+    serves no delegation. The last answer of `links` repeats."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("-- gate\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    stored, bound = answers.get("stored", []), answers.get("bound", "everyone")
+    statuses, steps = list(links), []
+
+    def post(url: str, *, json: object = None, data: object = None, **_: object) -> SimpleNamespace:
+        path = url.split("//", 1)[1].partition("/")[2]
+        status, body, headers = 200, {}, {}
+        if path == "v1/delegation.consent_link":
+            status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+            asked = isinstance(json, dict) and "audiences" in json
+            steps.append(f"link {'audiences ' if asked else ''}{status}")
+            if status == 503:
+                body, headers = {"detail": {"reason": "rollout_incomplete"}}, {"Retry-After": "30"}
+            else:
+                body = {"url": f"http://n/oauth/delegate?state=s{len(steps)}"}
+        elif path == "v1/delegation.grant":
+            steps.append(f"approve {url.split('//', 1)[1].partition('/')[0]}")
+            back = "https://bot.example.com/loom/return?code=c1"
+            body = {"consent_id": "c1", "redirect_url": back}
+        elif path == "v1/delegation.list":
+            body = {"delegations": [{"consent_id": "c1", "audiences": stored}]}
+        elif path == "oauth/token":
+            steps.append(f"redeem {data['code'] if isinstance(data, dict) else ''}")
+            body = {"access_token": "bound-token", "aud_principal": bound}
+        else:
+            steps.append(path)
+            status = int(str(answers.get("refused", 403)))
+            body = {"detail": {"reason": "audience_bound"}} if status == 403 else {}
+        return SimpleNamespace(status_code=status, json=lambda: body, headers=headers)
+
+    def call(_build: str, op: str, body: dict[str, object], _token: str) -> dict[str, object]:
+        steps.append(f"{op} clear" if body.get("clear") else op)
+        return {"private_key_pem": "pem"}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    base = SimpleNamespace(
+        tree=tmp_path,
+        url="http://n-1",
+        stop=lambda: steps.append("stop"),
+        start=lambda: steps.append("start"),
+    )
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base, "N": SimpleNamespace(url="http://n")}  # type: ignore[dict-item]
+    scenario.new = scenario.builds["N"]  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"namespace": "ns"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.client_assertion = lambda *_a: "assertion"  # type: ignore[method-assign]
+    scenario.consent_audiences_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if "336_delegation_gate.sql" not in carried:
+        assert steps == []
+        return
+    assert steps[:6] == [
+        "admin/bots.create",
+        "admin/settings.set",
+        "link 200",
+        "approve n-1",
+        f"link audiences {links[1]}",
+        "stop",
+    ]
+    served = links[-1] == 200  # once N-1 stops
+    tail = [
+        *(["approve n", "redeem c1"] if served else []),
+        "start",
+        *(["v1/knowledge.search"] if served and "347_audience_gate.sql" in carried else []),
+        "admin/settings.set clear",
+        "admin/bots.disable",
+    ]
+    assert steps[-len(tail) :] == tail, steps
+    assert clock.t <= mixed_version.OVERRIDE_WAIT_S + mixed_version.REOPEN_WAIT_S + 2
+
+
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
     """A promote refuses a text that the builds' conflict threshold judges close to a
     shared copy under another key, as it judges the two facts of `memories_read_across`:
