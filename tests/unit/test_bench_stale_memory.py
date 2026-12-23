@@ -202,8 +202,8 @@ def test_a_file_that_is_not_json_prints_the_command_that_fetches_it(tmp_path: Pa
 
 def test_a_mark_is_read_from_any_server() -> None:
     assert sm.marks_of({"status": "active"}) == set()
-    hit = {"status": "superseded", "names_replaced": [{}], "upstream_change": {"key": "k"}}
-    assert sm.marks_of(hit) == {"superseded", "names_replaced", "upstream_changes"}
+    hit = {"status": "superseded", "upstream_change": {"key": "k"}}
+    assert sm.marks_of(hit) == {"superseded", "upstream_changes"}
 
 
 def test_a_dry_run_prints_the_table_and_writes_both_files(

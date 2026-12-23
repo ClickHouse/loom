@@ -492,7 +492,6 @@ def marks_of(hit: Mapping[str, Any]) -> set[str]:
     """What a served memory says against itself. A server without a field gives no such mark."""
     status = str(hit.get("status") or "")
     return {
-        *(["names_replaced"] if hit.get("names_replaced") else []),
         *([status] if status in ("superseded", "conflicted") else []),
         *(["upstream_changes"] if hit.get("upstream_change") else []),
     }
