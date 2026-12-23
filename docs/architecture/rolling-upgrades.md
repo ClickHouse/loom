@@ -16723,7 +16723,7 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
      digest and N's pages; the mixed-version gate does not check this rule.
 
-723. **A run again of an abandoned erasure reads the steps its ledger row records**
+724. **A run again of an abandoned erasure reads the steps its ledger row records**
      (`loom erasure-re-verify --resume`; no migration, no stored form): under the
      Postgres authority N's run writes the erasure's record, reads the steps the
      Postgres ledger row records, and runs each step with a Postgres side that the row
