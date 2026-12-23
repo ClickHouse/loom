@@ -179,7 +179,7 @@ def test_a_projected_get_echoes_the_audience_it_was_served_for(always: frozenset
     out = _get_out()
     out._projection = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
     with reach.bound(reach.Reach(org="o", audience=reach.parse_audience("group:g"))):
-        echoed = gates._echoed(OPERATIONS_BY_NAME["memory.get"], out)
+        echoed = gates.echoed(OPERATIONS_BY_NAME["memory.get"], out)
     dumped = echoed.model_dump(mode="json")
     assert dumped["audience"] == "group:g" and dumped["value"] == {"a": 1}
     assert "tags" not in dumped and "audience" not in out.model_dump(mode="json")

@@ -110,6 +110,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
         "the audit chain's removal markers: stream, record time and hash, reason, removal id.",
     ),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
+    "loom.backup_points": ("deployment", "each native backup attempt of a table group."),
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
     "loom.cell_heartbeats": ("deployment", "each process's heartbeat on a cell."),
