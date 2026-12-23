@@ -923,14 +923,15 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.context_offloads",
                 "pg:loom.jobs",
                 "pg:loom.tasks",
+                "pg:loom.run_reads",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, and "
-            "conversation heads and ended tasks past their retention, which a restore brings "
-            "back past it again"
+            "deliveries, finished jobs, expired replay keys, uploads and offload heads, run "
+            "read records past their expiry, and conversation heads and ended tasks past "
+            "their retention, which a restore brings back past it again"
         ),
     ),
     "store.settled": PathRule(
