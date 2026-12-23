@@ -21,6 +21,7 @@ from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
+from tests.unit import clickhouse_local
 from tests.unit.test_past_time_read import INSTANTS, KEY, NOW, _bounds, _head, _row, _stub
 
 A, B, C = (("a", "-", "-", key) for key in ("alpha", "beta", "gamma"))
@@ -116,6 +117,45 @@ async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) 
     assert sent == ["value_distance", "score"]
     assert [h.matched_on for h in out.results] == ["vector"] and out.degraded == []
     assert out.coverage is not None and out.coverage.complete is True
+
+
+def _past_the_vector_legs_limit(
+    monkeypatch: pytest.MonkeyPatch, stored: float | None
+) -> list[dict[str, Any]]:
+    """The one key held, which the words leg returns and the vector leg ranks past its
+    limit; the stored vector of its text is at the distance `stored`, or there is none.
+    The parameters of each read of stored vectors are appended to the list returned."""
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    asked: list[dict[str, Any]] = []
+
+    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        if "{held:Array" in sql:
+            asked.append(params)
+            return [] if stored is None else [Candidate(KEY, "abc", stored)]
+        return [] if measure == "value_distance" else [Candidate(KEY, "abc", 2.0)]
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("stored", "matched_on", "similarity"), [(0.25, "vector", 0.75), (None, "words", 0.0)]
+)
+async def test_a_hit_only_the_words_leg_returned_takes_its_texts_stored_vector(
+    monkeypatch: pytest.MonkeyPatch, stored: float | None, matched_on: str, similarity: float
+) -> None:
+    """A key whose vector ranks past the vector leg's limit is returned by the words leg
+    alone. When its text has its stored vector, the hit is served at that vector's
+    similarity and found by its `vector`, in the place its words gave it; with none it
+    stays a `words` hit of similarity 0, the one kind the precision floor does not judge.
+    Fails when such a hit is served as `words` at 0 although its text has a vector."""
+    asked = _past_the_vector_legs_limit(monkeypatch, stored)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(), INSTANTS)
+    [hit] = out.results
+    assert (hit.matched_on, hit.similarity) == (matched_on, similarity)
+    assert hit.distance == (1.0 if stored is None else stored)
+    assert [(p["keys"], p["held"], p["leg_limit"]) for p in asked] == [([KEY], [(*KEY, "abc")], 1)]
 
 
 @pytest.mark.parametrize(("agent", "noted"), [("*", False), ("-", False), ("cc", True)])
@@ -348,6 +388,41 @@ def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     where = sql.split("WHERE", 1)[1]
     for live in ("e.tombstoned_at", "e.expires_at", "e.status", "e.valid_to"):
         assert live not in where.split(as_of.by_hash())[0], live
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() -> None:
+    """On clickhouse-local against `loom.memory_embeddings`: of the versions asked for,
+    the read answers each whose text has the key's stored vector, at its distance. A key
+    whose text changed since (its newest row has another hash), a vector of another
+    model and a key not asked for answer nothing."""
+
+    def put(key: str, sha: str, version: int, model: str = "m") -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+            " embedding_model, embedding_dim, version, valid_at, created_at,"
+            " last_reinforced_at, content_sha256)"
+            f" SELECT 'o', 'n', 'a', '-', '-', '{key}', 'semantic', 'private', 'text',"
+            " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), '{sha}'"
+        )
+
+    setup = [
+        *clickhouse_local.EMBEDDINGS,
+        put("same", "s1", 1),
+        put("changed", "c1", 1),
+        put("changed", "c2", 2),
+        put("other", "o1", 1, model="m2"),
+        put("unasked", "u1", 1),
+    ]
+    held = [(("a", "-", "-", key), sha) for key, sha in (("same", "s1"), ("changed", "c1"))]
+    held.append((("a", "-", "-", "other"), "o1"))
+    sql, params = store.stored_vectors("o", "n", "m", [0.1] * 3072, held)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [(r["memory_key"], r["sha"], round(float(r["value_distance"]), 2)) for r in rows] == [
+        ("same", "s1", 0.0)
+    ]
 
 
 def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
@@ -847,6 +922,39 @@ async def test_a_copy_the_history_no_longer_serves_gives_its_place_to_the_next_r
     assert [[key for key, _ in pairs] for pairs in asked] == [["s00", "s01", "s02", "s03", "s04"]]
     assert out.candidates_total == 4
     assert out.coverage is not None and out.coverage.complete is True
+
+
+@pytest.mark.parametrize("stored", [0.25, None])
+async def test_a_copy_only_the_words_leg_returned_takes_its_texts_stored_vector(
+    monkeypatch: pytest.MonkeyPatch, stored: float | None
+) -> None:
+    """Shared copies the words leg alone returns, the vector leg having ranked them past
+    its limit: the stored vectors of the served copies alone are read, and a copy whose
+    text has one is served at its similarity, found by its `vector`; with none it stays
+    a `words` hit of similarity 0."""
+    _copies_held(monkeypatch, 5)
+    words_leg = store.shared_candidates
+    asked: list[list[tuple[str, int]]] = []
+
+    async def _shared_candidates(
+        sql: str, params: dict[str, Any], pairs: Any, measure: str
+    ) -> list[Candidate]:
+        if measure == "value_distance" and params["leg_limit"] < 60:
+            asked.append(list(pairs))
+            if stored is None:
+                return []
+            return [Candidate((*store.SHARED_IDENTITY, key), "", stored) for key, _ in pairs]
+        return await words_leg(sql, params, pairs, measure)
+
+    monkeypatch.setattr(store, "shared_candidates", _shared_candidates)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(scope="shared", top_k=2), INSTANTS)
+    assert asked == [[("s00", 300), ("s01", 300)]]
+    matched = ("words", 0.0) if stored is None else ("vector", 0.75)
+    assert [(h.memory_key, h.matched_on, h.similarity) for h in out.results] == [
+        ("s00", *matched),
+        ("s01", *matched),
+    ]
 
 
 async def test_candidates_total_counts_the_ranked_shared_copies(

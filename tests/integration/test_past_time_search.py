@@ -580,6 +580,24 @@ async def test_unified_search_reads_the_addressed_namespace_only(
     assert out["coverage"]["namespace"] == me["namespace"]
 
 
+async def test_unified_search_in_lexical_mode_serves_the_memory_its_words_found_then(
+    client, me, ch_client
+) -> None:
+    """search.query at another time in `lexical` mode ranks no vector: each memory hit is
+    found by its words at similarity 0, which the precision floor does not judge, so the
+    hit is served."""
+    now = _now()
+    _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
+    r = await _call(
+        client, me, "search.query", "Osaka office", known_as_of=now - _h(2), search_mode="lexical"
+    )
+    assert r.status_code == 200, r.text
+    hits = r.json()["memory"]["results"]
+    assert [(h["memory_key"], h["matched_on"], h["similarity"]) for h in hits] == [
+        ("k", "words", 0.0)
+    ]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

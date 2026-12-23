@@ -156,9 +156,10 @@ def precision_floor() -> float:
 
 
 def found_by_words(hit: dict[str, Any]) -> bool:
-    """Whether a hit of a search at another time was found by the words of its text alone
-    (`matched_on`): a version with no vector, whose `similarity` of 0 judges nothing. A hit
-    found by its vector can read 0 too, at a distance of 1 or more."""
+    """Whether a hit of a search at another time is a version with no stored vector of its
+    text, found by its words (`matched_on`): its `similarity` of 0 judges nothing. A hit
+    whose text has its vector is `vector`, whichever leg returned it, and can read 0 too,
+    at a distance of 1 or more."""
     return hit.get("matched_on") == "words"
 
 
@@ -169,7 +170,7 @@ def apply_precision_floor(
     a hit from another namespace below the floor plus
     `mcp_loom_search_foreign_margin` — and return the number withheld. A hit
     without a similarity (a pinned or structural row) is kept, and so is a hit of a
-    search at another time that the words of its text matched (`found_by_words`).
+    search at another time whose text has no stored vector (`found_by_words`).
     Pure apart from reading the settings."""
     from server.settings import settings
 
@@ -261,9 +262,9 @@ def answer_first(
     """Withhold, in place, the sections of `payload` a leading home fact makes redundant
     (see the module docstring), and put that fact first whether or not anything was
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
-    `home_margin`, a hit found by its words at another time whatever its similarity
-    (`found_by_words`), and the first `keep_conversations` past-session turns (all of them
-    for None). The rows kept are the same dict objects (`search_sections` maps each
+    `home_margin`, a hit at another time whose text has no stored vector whatever its
+    similarity (`found_by_words`), and the first `keep_conversations` past-session turns
+    (all of them for None). The rows kept are the same dict objects (`search_sections` maps each
     back to its search model by id); `HELD_BACK` is added only when something was
     withheld. Under `explain` nothing is withheld: the same lead goes first and every other
     row keeps its place."""

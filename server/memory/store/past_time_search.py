@@ -241,6 +241,41 @@ def vector_leg(
     return sql, params
 
 
+def stored_vectors(
+    org: str, namespace: str, model: str, vector: list[float], held: Sequence[tuple[KeyId, str]]
+) -> tuple[str, dict[str, Any]]:
+    """The vector leg's statement for the versions `held` alone, each a key with its
+    content hash: the distance of each whose text still has its stored vector. A key's
+    identity is stable across versions, so it narrows the read in `PREWHERE`; the hash
+    is tested after `FINAL`, as the leg tests it."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "scope": "private",
+        "model": model,
+        "q": vector,
+        "keys": [key for key, _sha in held],
+        "held": [(*key, sha) for key, sha in held],
+        "leg_limit": len(held),
+    }
+    sql = """
+        SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
+               e.memory_key AS memory_key, e.content_sha256 AS sha,
+               cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance
+        FROM loom.memory_embeddings AS e FINAL
+        PREWHERE e.org = {org:String} AND e.namespace = {ns:String}
+             AND e.scope = {scope:String}
+             AND (e.agent, e.user_id, e.session_id, e.memory_key)
+                 IN {keys:Array(Tuple(String, String, String, String))}
+        WHERE e.embedding_model = {model:String} AND e.embedding_dim > 0
+          AND e.content_sha256 != ''
+          AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256)
+              IN {held:Array(Tuple(String, String, String, String, String))}
+        LIMIT {leg_limit:UInt32}
+        """
+    return sql, params
+
+
 async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
     """The `SETTINGS` fragment of a vector leg of `limit` rows, as the fact leg of a
     search with no time field carries it: the concurrent-read threshold, and the

@@ -415,7 +415,9 @@ The search reads the version history of the addressed namespace and nothing else
    key's current text, so a key edited since has none for its old text. The words leg
    scores the first 2,048 characters of each version's text against the query's words.
    The two orders are fused by reciprocal rank. `search_mode` `semantic` or `lexical`
-   keeps one leg.
+   keeps one leg. A served hit that only the words leg returned, whose text has its
+   stored vector (the vector leg ranked it past its limit), is given that vector's
+   distance from one further read of the served hits alone, and keeps its place.
 3. **The guards of a read by key** then judge the candidates in rank order: the head
    check, the retention window, the rule of the two clocks and the refusal check. A
    candidate they turn down is not a hit, and the coverage counts it as a read of that
@@ -436,13 +438,13 @@ The search reads the version history of the addressed namespace and nothing else
 
 Each hit carries, beside the fields of a hit of today's search:
 
-| Field                                                   | Meaning                                                                                              |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `matched_on`                                            | `vector` (the stored vector of a text unchanged since) or `words`. A `words` hit has `similarity` 0. |
-| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                           |
-| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.  |
-| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                        |
-| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.            |
+| Field                                                   | Meaning                                                                                                                                               |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `matched_on`                                            | `vector` (a text unchanged since, with its stored vector's similarity) or `words` (a text with no stored vector, found by its words; `similarity` 0). |
+| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                                                                            |
+| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.                                                   |
+| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                                                                         |
+| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.                                                             |
 
 Every field of a hit comes from the version row, never from today's row.
 

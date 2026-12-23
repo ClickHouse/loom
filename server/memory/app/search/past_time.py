@@ -340,7 +340,8 @@ def _hit(
 ) -> _MemorySearchHit:
     """One hit, every field from the version served, scored as the place it holds
     (`seat`). A refused text is a hit with no text. A key only the words leg returned
-    has no vector distance: it carries the distance of no similarity."""
+    has no vector distance: it carries the distance of no similarity until
+    `_stored_vectors` finds the stored vector of its text."""
     decision = answer.decision
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0
@@ -479,7 +480,8 @@ def _shared_hit(input: MemorySearchInput, served: SharedServed, c: _Fused) -> _M
     """One hit for a shared copy, every field from the row of the history of shared
     copies: the identity a shared row carries with no time field, the version that was
     current at the time asked and who promoted it. A refused text is a hit with no
-    text; a copy only the words leg returned carries the distance of no similarity."""
+    text; a copy only the words leg returned carries the distance of no similarity until
+    `_stored_vectors` finds the stored vector of its text."""
     copy, row = served.copy, served.row
     by_vector = c.distance is not None
     distance = float(c.distance) if c.distance is not None else 1.0
@@ -708,6 +710,47 @@ async def _shared_hits(
     return shared, hits, pool
 
 
+async def _stored_vectors(
+    input: MemorySearchInput,
+    search: SearchSet,
+    hits: Sequence[_MemorySearchHit],
+    vector: list[float] | None,
+    model: str,
+) -> None:
+    """Gives each of `hits` that only the words leg returned the distance of its text's
+    stored vector, when the text has one: the vector leg ranked it past its limit. The
+    hit is then found by its `vector` (`matched_on`) at that similarity, as one the leg
+    returned, and keeps its place; a hit left `words` has no vector of its text, which
+    the precision floor reads (`answer_first.found_by_words`). One read of each kind,
+    of the served hits alone."""
+    words = [h for h in hits if h.matched_on == "words"]
+    if vector is None or not words:
+        return
+    shared = [h for h in words if h._row_identity == store.SHARED_IDENTITY]
+    held = [
+        ((*h._row_identity, h.memory_key), h._row_content_sha256)
+        for h in words
+        if h._row_identity is not None and h._row_identity != store.SHARED_IDENTITY
+    ]
+    pairs = [(h.memory_key, int(h.version or 0)) for h in shared]
+    org, namespace = input.org, input.namespace
+    found: list[Candidate] = []
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH), tenant_slots.vector_scan(org):
+        if held:
+            sql, params = store.stored_vectors(org, namespace, model, vector, held)
+            found += await store.candidates(sql, params, "value_distance")
+        if pairs:
+            types = (search.memory_type, search.excluded_types)
+            sql, params = store.shared_vector_leg(org, namespace, model, vector, len(pairs), *types)
+            found += await store.shared_candidates(sql, params, pairs, "value_distance")
+    distances = {c.key: c.measure for c in found}
+    for h in words:
+        distance = distances.get((*(h._row_identity or ()), h.memory_key))
+        if distance is not None:
+            h.distance, h.similarity = distance, max(0.0, 1.0 - distance)
+            h.matched_on = "vector"
+
+
 async def search_at(
     input: MemorySearchInput, instants: Instants, *, searched: Sequence[Kind] = MEMORY_KINDS
 ) -> MemorySearchOutput:
@@ -752,6 +795,7 @@ async def search_at(
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
     hits = [hit for hit, _ in served]
+    await _stored_vectors(input, search, hits, vector, model)
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text
