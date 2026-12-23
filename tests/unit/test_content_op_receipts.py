@@ -20,6 +20,7 @@ from server.live.api.models import LiveCallResult, LiveHandleRef
 from server.live.app import query
 from server.live.domain import jsonrows
 from server.live.domain.model import ResultTable
+from server.memory.app import after_write
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
     CODE_UNIT,
@@ -281,10 +282,11 @@ _OP = "n/warehouse/orders_by_region"
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-def _filled(id: str, table: ResultTable, inline: int, **fields: Any) -> Any:
-    """A call the planner filled in with the first `inline` rows of `table`."""
+def _filled(at: int, table: ResultTable, inline: int, id: str = "c0", **fields: Any) -> Any:
+    """The call at place `at` of the request, which the planner filled in with the first
+    `inline` rows of `table`."""
     base = LiveCallResult(id=id, op=_OP, status="ok")
-    return query._Done(at=0, base=base, table=table, fmt="objects", inline=inline, **fields)
+    return query._Done(at=at, base=base, table=table, fmt="objects", inline=inline, **fields)
 
 
 def test_live_query_hands_on_the_legs_of_the_calls_its_reply_answers() -> None:
@@ -299,11 +301,11 @@ def test_live_query_hands_on_the_legs_of_the_calls_its_reply_answers() -> None:
     reduced = dataclasses.replace(served, id="c3")
     groups = jsonrows.table_of([("n", "UInt64")], [(2,)], exact=True)
     done = [
-        _filled("c0", table, 2),
-        _filled("c1", table, 0, refusal={"min_reply_chars": 9}),
-        _filled("c3", groups, 1, reduced=LiveHandleRef(id="h", expires_at=_NOW, bytes=9)),
+        _filled(0, table, 2),
+        _filled(1, table, 0, refusal={"min_reply_chars": 9}),
+        _filled(3, groups, 1, reduced=LiveHandleRef(id="h", expires_at=_NOW, bytes=9)),
     ]
-    legs = [served, refused, unstored, reduced]
+    legs = list(enumerate([served, refused, unstored, reduced]))
     assert query._served_legs(legs, done) == (served, reduced)
 
 
@@ -314,9 +316,90 @@ def test_a_cut_live_call_receipts_the_rows_its_reply_or_its_handle_holds() -> No
     table = jsonrows.table_of([("region", "String")], [("eu",), ("us",), ("ap",)], exact=True)
     leg = _live_leg(table=table, rows=3, bytes=sum(table.sizes), locators=("a", "b", "c"))
     handle = LiveHandleRef(id="h", expires_at=_NOW, bytes=9)
-    assert query._served_legs([leg], [_filled("c0", table, 0, handle=handle)]) == (leg,)
-    (cut,) = query._served_legs([leg], [_filled("c0", table, 1)])
+    assert query._served_legs([(0, leg)], [_filled(0, table, 0, handle=handle)]) == (leg,)
+    (cut,) = query._served_legs([(0, leg)], [_filled(0, table, 1)])
     assert (cut.rows, cut.bytes, cut.locators) == (1, table.sizes[0], ("a",))
     assert live_receipt_items([cut])[0].rows == 1
     # a reply that carries every row serves the leg as it read them
-    assert query._served_legs([leg], [_filled("c0", table, 3)]) == (leg,)
+    assert query._served_legs([(0, leg)], [_filled(0, table, 3)]) == (leg,)
+
+
+@pytest.mark.parametrize("second", ["refused", "stored"])
+def test_live_legs_follow_their_calls_place_not_their_label(second: str) -> None:
+    """A call's id is the caller's label, which another call's can equal: each leg is
+    matched to its call by its place in the request, so a refused or handle-stored call
+    never takes the receipts or the cut of another call with the same label."""
+    table = jsonrows.table_of([("region", "String")], [("eu",), ("us",), ("ap",)], exact=True)
+    first = _live_leg(id="x", table=table, rows=3, bytes=sum(table.sizes), locators=("a", "b", "c"))
+    other = dataclasses.replace(first, registration_id="src-other")
+    fields: dict[str, Any] = (
+        {"refusal": {"min_reply_chars": 9}}
+        if second == "refused"
+        else {"handle": LiveHandleRef(id="h", expires_at=_NOW, bytes=9)}
+    )
+    # both calls labelled "x"; the first answers one row inline, its rest unstored
+    done = [_filled(0, table, 1, id="x"), _filled(1, table, 0, id="x", **fields)]
+    served = query._served_legs([(0, first), (1, other)], done)
+    want_other = () if second == "refused" else (other,)
+    assert [leg.registration_id for leg in served] == [
+        "src-live",
+        *(o.registration_id for o in want_other),
+    ]
+    assert served[0].rows == 1
+
+
+def test_an_mcp_code_search_receipts_only_the_places_it_sent(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Over MCP a code.search lists places, and its last places leave past the places
+    token budget (`code_search_places_token_budget`): a unit the reply does not send, and
+    the lessons printed beside it, have no receipt."""
+    from server.observability import invocation
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import serve_probe
+    from tests.unit.test_read_receipts import _receipts_wrapper
+
+    op = OPERATIONS_BY_NAME["code.search"]
+    probe = serve_probe(monkeypatch)
+
+    def unit(i: int) -> Any:
+        lesson = {"memory_key": f"k{i}", "namespace": "n", "excerpt": "e", "path": f"m{i}.py"}
+        return _code_unit(unit_id=f"u{i}", path=f"m{i}.py", lessons=[lesson])
+
+    async def _search(_input: Any) -> Any:
+        return CodeSearchOutput(results=[unit(i) for i in range(3)], route="hybrid")
+
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _search)
+    monkeypatch.setattr(settings, "code_search_places_token_budget", 1)
+    arguments = {"org": "acme", "namespace": "n", "query": "q"}
+
+    async def _go() -> dict[str, Any]:
+        with invocation.mcp_call({}, {}, op.name, toolset="coding"):
+            out = await mcp_call._call_tool(
+                1,
+                {"name": op.mcp_tool_name, "arguments": arguments},
+                auth=probe["tokens"]["alice"],
+                mcp_session_id="conn-9",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    sent = out["result"]["structuredContent"]["results"]
+    assert [place["path"] for place in sent] == ["m0.py"]
+    assert {(r[0], r[2]) for r in _receipts(written)} == {(CODE_UNIT, "u0"), (MEMORY, "k0")}
+
+
+def test_a_lean_prefix_and_the_fits_cut_combine_into_the_answers_kept_items() -> None:
+    """The fit cuts the lean reply's list, which holds a prefix of the answer's: the
+    receipts follow the items of that prefix the fit kept, of all the answer held."""
+    from server.transport.mcp_outcome import _answer_kept
+
+    answer = {"results": [1, 2, 3, 4], "lessons": [1]}
+    assert _answer_kept({}, {"results": 2}, answer) == {"results": (0, 2, 4)}
+    assert _answer_kept({"results": (0, 1, 2)}, {"results": 2}, answer) == {"results": (0, 1, 4)}
+    # a prefix as long as the answer's list, and a fit that cut another list, stay as they are
+    assert _answer_kept({"lessons": (0, 0, 1)}, {"results": 4}, answer) == {"lessons": (0, 0, 1)}

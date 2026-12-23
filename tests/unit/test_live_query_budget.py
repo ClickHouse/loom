@@ -268,6 +268,19 @@ async def test_a_cut_stored_for_its_next_names_every_row_its_leg_read_for_receip
     assert c.handle is None and [leg.rows for leg in out._live_legs] == [c.row_count]
 
 
+async def test_a_label_equal_to_an_automatic_id_takes_no_other_calls_receipts(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """The first call takes the automatic id `c0` and the second is labelled `c0`; the
+    reply budget refuses the second. Each leg is matched to its call by its place in the
+    request, so the refused call's leg names nothing, and the first's names its own."""
+    _serve(monkeypatch, engine, large=_rows(1000, 200), huge=_rows(1, 50_000))
+    out = await _ask(_call("large"), _call("huge", id="c0"))
+    assert [c.id for c in out.calls] == ["c0", "c0"]
+    assert out.calls[1].reason == "reply_budget_too_small"
+    assert [(leg.operation_id, leg.rows) for leg in out._live_legs] == [("large", 1000)]
+
+
 @pytest.mark.parametrize(("fleet", "bound"), [(False, 1 << 30), (True, 1024 * 1024)])
 async def test_no_handle_is_stored_behind_the_fleet_or_past_the_org_bound(
     monkeypatch: pytest.MonkeyPatch,

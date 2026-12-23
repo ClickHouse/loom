@@ -327,6 +327,7 @@ async def _fill(
         *(["decision_paths_cut"] if paths_cut else []),
     ]
     out.causes = list(dict.fromkeys(causes))
+    out._run_decisions = _run_decisions(runs)
     listed = [
         _pr(row, target, (heads or {}).get(int(row["pr_number"])), runs, linked, trunk)
         for row in rows
@@ -335,6 +336,22 @@ async def _fill(
     out.groups = _GROUPS.validate_python(
         [{"module": module, "prs": group} for module, group in cu.group(listed, modules)]
     )
+
+
+def _run_decisions(views: LinkedViews) -> dict[tuple[str, str], tuple[str, int]]:
+    """Each decision the linked runs recorded, by the (namespace, key) its `via: run` ref
+    names (`run_links.run_decision_refs`), as (the namespace that holds the row, the
+    version of the head its record was read with): `_pr` lists each run without its
+    decisions, so this keeps their versions for the read receipts of the refs."""
+    return {
+        (str(run["namespace"]), str(d["memory_key"])): (
+            str(d.get("namespace") or run["namespace"]),
+            int(d.get("version") or 0),
+        )
+        for pr_runs in views.by_pr.values()
+        for run in pr_runs
+        for d in run.get("decisions") or ()
+    }
 
 
 def _top_paths(rows: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:

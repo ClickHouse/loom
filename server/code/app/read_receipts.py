@@ -28,6 +28,7 @@ from server.code.app.why import handle_code_why
 from server.memory.app.read_receipts import keyed_items, records_receipts, run_decision_items
 from server.memory.domain.read_receipts import (
     CODE_UNIT,
+    MEMORY,
     RECEIPT_COVERAGE_MIGRATION,
     Item,
 )
@@ -57,7 +58,10 @@ def unit_items(input: Any, out: Any) -> list[Item]:
     """code.search, code.symbol, code.edit_context and code.trace: each unit the answer
     serves (`results`, or `definitions`), each followed by the lessons it carries, then
     the lessons of the answer's files (`lessons`, code.search's)."""
-    namespace = result_lessons.searched_namespace(input, out)
+    # A repository group left with one member is searched as that member, which the
+    # answer names and the input does not.
+    served = str(getattr(out, "_served_namespace", "") or "")
+    namespace = served or result_lessons.searched_namespace(input)
     items: list[Item] = []
     for unit in getattr(out, "results", None) or getattr(out, "definitions", None) or ():
         if (item := _unit_item(unit, namespace)) is not None:
@@ -96,11 +100,19 @@ def why_items(input: Any, out: Any) -> list[Item]:
 
 
 def catch_up_items(input: Any, out: Any) -> list[Item]:
-    """code.catch_up: each pull request's decisions (`decisions`) and those of its linked
-    runs."""
-    prs = [pr for group in out.groups for pr in group.prs]
-    refs = [ref for pr in prs for ref in pr.decisions]
-    return keyed_items(_refs(refs)) + run_decision_items(run for pr in prs for run in pr.runs)
+    """code.catch_up: each decision a pull request lists (`decisions`): a row linked to a
+    path at the version the path read noted, and one a linked run recorded (`via: run`)
+    at the version of the head its record was read with (`_run_decisions`), not recorded
+    where it has none. The runs themselves are listed without their decisions."""
+    runs = getattr(out, "_run_decisions", {})
+    items: list[Item] = []
+    for ref in (ref for group in out.groups for pr in group.prs for ref in pr.decisions):
+        if ref.via != "run":
+            items += keyed_items([(ref.namespace, ref.memory_key)])
+        elif ref.namespace and ref.memory_key:
+            namespace, version = runs.get((ref.namespace, ref.memory_key), (ref.namespace, 0))
+            items.append(Item(MEMORY, namespace, ref.memory_key, version))
+    return items
 
 
 def brief_items(input: Any, out: Any) -> list[Item]:

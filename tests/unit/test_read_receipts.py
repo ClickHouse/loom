@@ -103,6 +103,7 @@ RECEIPTED = {
     "memory.timeline",
     "memory.related",
     "memory.inspect",
+    "run.get",
     *_WRITES,
 }
 
@@ -551,6 +552,20 @@ def test_the_run_is_the_one_every_ledger_files_the_request_under(
     asyncio.run(_go("", reads("run-named")))
     asyncio.run(_go("", reads(None)))
     assert [rows[0]["run_id"] for rows in written] == ["run-named", "run-bound", "run-named", "-"]
+
+
+@pytest.mark.parametrize("bound", ["session-run", ""])
+def test_a_read_of_a_run_files_its_receipts_under_the_readers_run(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], bound: str
+) -> None:
+    """run.get names in its `run_id` the run it reads, not the run the call is made in, so
+    its receipts take the run the request is bound to, `-` with none: a run read on the
+    dashboard, or from another session, is not served its own decisions."""
+    from server.observability import run_context
+
+    monkeypatch.setattr(run_context, "current_ledger_run", lambda: bound)
+    _serve(monkeypatch, "run.get")
+    assert written and {row["run_id"] for rows in written for row in rows} == {bound or "-"}
 
 
 def test_a_document_read_names_the_reader_the_request_named(
@@ -1037,6 +1052,7 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page
         "live.query",
         "decision.pr_block",
         "memory.inspect",
+        "run.get",
         *_CODE_READS,
     }
     assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query", *_CODE_READS}
@@ -2791,6 +2807,7 @@ def _record_answers(
     from server.memory.api.models_inspect import MemoryInspectInput, MemoryInspectOutput
     from server.memory.api.models_pr_block import DecisionPrBlockInput, DecisionPrBlockOutput
     from server.memory.api.models_temporal import MemoryTimelineInput, MemoryTimelineOutput
+    from server.tasks.api.models_run import RunGetInput, RunGetOutput
 
     ident = {"org": "o", "namespace": "n", "agent": "codex"}
     ref = {"memory_key": "k", "namespace": "n"}
@@ -2810,6 +2827,24 @@ def _record_answers(
         }
     )
     brief._rationale_namespace = "n"
+    # As the handler answers: a pull request lists its runs without their decisions, a run's
+    # decision as a `via: run` ref, and keeps that decision's version off the wire.
+    by_run = {**ref, "memory_key": "d", "via": "run", "run_id": "r"}
+    caught_up = CodeCatchUpOutput(
+        groups=[
+            {
+                "module": "m",
+                "prs": [
+                    {
+                        "pr_number": 1,
+                        "decisions": [ref, by_run],
+                        "runs": [{**run, "decisions": None}],
+                    }
+                ],
+            }
+        ]
+    )
+    caught_up._run_decisions = {("n", "d"): ("n", 4)}
     newest = {
         "memory_key": "k",
         "memory_id": "m",
@@ -2852,11 +2887,7 @@ def _record_answers(
         ),
         "code.catch_up": (
             CodeCatchUpInput(org="o", namespace="n"),
-            CodeCatchUpOutput(
-                groups=[
-                    {"module": "m", "prs": [{"pr_number": 1, "decisions": [ref], "runs": [run]}]}
-                ]
-            ),
+            caught_up,
             note_row,
             row + linked,
         ),
@@ -2866,6 +2897,13 @@ def _record_answers(
             brief,
             note_row,
             row + [_receipt(MEMORY, "n", "e", 0)],
+        ),
+        # A decision recorded under the run, at the version of the head it was read with.
+        "run.get": (
+            RunGetInput(org="o", namespace="n", run_id="r"),
+            RunGetOutput(found=True, decisions=run["decisions"]),
+            _no_note,
+            linked,
         ),
         "decision.pr_block": (
             DecisionPrBlockInput(org="o", namespace="n"),
@@ -2952,11 +2990,12 @@ def test_every_content_op_writes_receipts_or_names_why_not() -> None:
 
 def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     """Over MCP the session's run is bound for an op whose input has `run_id`, and by
-    name for a receipted op whose input has none. A receipt is filed under the label of
-    its request and cannot take one later, so no receipted op is left without it: the
-    design page names the ops labelled by name. A receipted read is labelled, never
-    stamped: a `run_id` the transport added would narrow the read to that run's rows. A
-    receipted write is stamped, and its receipts take the run it names."""
+    name for a receipted op whose input has none, or whose `run_id` names the run it
+    reads (`run.get`). A receipt is filed under the label of its request and cannot take
+    one later, so no receipted op is left without it: the design page names the ops
+    labelled by name. A receipted read is labelled, never stamped: a `run_id` the
+    transport added would narrow the read to that run's rows. A receipted write is
+    stamped, and its receipts take the run it names."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
@@ -2966,9 +3005,10 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     assert {name for name in RECEIPTED if not ops[name].read_only} == _WRITES
     without_field = {n for n in RECEIPTED if "run_id" not in ops[n].input_model.model_fields}
     assert (
-        without_field
+        without_field | {"run.get"}
         == _LABELLED_READS
         == {
+            "run.get",
             "search.query",
             "knowledge.search",
             "knowledge.get",

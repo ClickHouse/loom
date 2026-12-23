@@ -250,10 +250,12 @@ _LIVE_HITS: Final = "live.results"
 
 def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
     """`out` with the list at each path of `kept` cut to the items the reply kept, where
-    `out` holds a list there as long as the answer's was: HTTP's reply is `out`'s dump, and
-    MCP's lean shape keeps a list's items one for one. A list of another length, one the
-    reply reshaped, is left whole. A cut of the live hits cuts the hits its live legs name
-    with them (`_cut_legs`). Copies are shallow, so private attributes stay."""
+    `out` holds a list there of the `held` items the transport names: HTTP's reply is
+    `out`'s dump, MCP's lean shape keeps most lists' items one for one, and where it keeps
+    only a prefix of one (code.search's places) the transport names the answer's length
+    with the items of that prefix the reply kept. A list of another length, one the reply
+    reshaped, is left whole. A cut of the live hits cuts the hits its live legs name with
+    them (`_cut_legs`). Copies are shallow, so private attributes stay."""
     for path, (first, end, held) in kept.items():
         out = _cut_at(out, path.split("."), slice(first, end), held)
     if (live := kept.get(_LIVE_HITS)) is not None:
@@ -483,6 +485,7 @@ def records_receipts(
     *,
     required_from: int | None = None,
     writes: bool | Callable[[Any], bool] = False,
+    reads_run: bool = False,
 ) -> _KeepsSignature:
     """Wrap an op's handler so each item of its answer (`items_of`) gets a receipt, and so
     does each live leg it served from. With no `items_of`, or one that answers None, the
@@ -496,7 +499,9 @@ def records_receipts(
     whose call changes state only when asked) queues its receipts after the answer
     whatever `audit_reads_required` says, since refusing the reply would not undo the
     change; a dry run (`dry_run`) writes nothing and is a read like any other
-    (`_commits_first`)."""
+    (`_commits_first`). An op that `reads_run` names in its `run_id` the run it reads,
+    which is not the run the call is made in: its receipts take the run the request is
+    bound to, as those of a read that names none do (`receipt_reader`)."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
@@ -517,13 +522,14 @@ def records_receipts(
                 _notes.reset(token)
             # No await from here to the built rows or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
+            read_as = _named_no_run(input) if reads_run else input
             scope = _deferred.get()
             # A continued call's reply leaves out what earlier pages served, so it waits
             # for the fitted reply as a call under a budget does.
             if scope is not None and (current_budget().chars is not None or continues(input)):
                 held = _Answer(
                     handler.__name__,
-                    input,
+                    read_as,
                     out,
                     items_of,
                     bag.copy(),
@@ -532,12 +538,20 @@ def records_receipts(
                 )
                 scope.answers.append(held)
             else:
-                await _commit_answer(handler.__name__, input, out, items_of, bag, required=required)
+                await _commit_answer(
+                    handler.__name__, read_as, out, items_of, bag, required=required
+                )
             return out
 
         return handle
 
     return wrap
+
+
+def _named_no_run(input: Any) -> Any:
+    """The request as its receipts read it when its `run_id` names the run it reads: with
+    no run of its own."""
+    return input.model_copy(update={"run_id": ""})
 
 
 def _commits_first(

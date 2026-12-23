@@ -542,6 +542,22 @@ async def test_a_pr_without_a_stored_brief_has_no_headline(wired) -> None:
     assert (pr.headline, pr.brief_stored, pr.callers_changed) == ("", False, [])
 
 
+async def test_a_run_decision_the_pr_lists_is_receipted_at_its_heads_version(wired) -> None:
+    """The handler lists a pull request's runs without their decisions and a run's
+    decision as a `via: run` ref, which carries no version: the answer keeps the version
+    its record was read with, and the ref's read receipt names it."""
+    from server.code.app.read_receipts import catch_up_items
+    from server.memory.domain.read_receipts import MEMORY, Item
+
+    wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
+    decision = {"memory_key": "decision:rounding", "namespace": "team-a", "version": 4}
+    wired.views = LinkedViews({812: [_run(decisions=[{**decision, "scenario": "s"}])]}, 0, ())
+    out = await catch_up.handle_code_catch_up(_input())
+    pr = out.groups[0].prs[0]
+    assert pr.runs[0].decisions is None and [r.via for r in pr.decisions] == ["run"]
+    assert catch_up_items(_input(), out) == [Item(MEMORY, "team-a", "decision:rounding", 4)]
+
+
 async def test_runs_are_listed_by_goal_with_their_checks_and_decisions_at_the_pr(wired) -> None:
     wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
     wired.views = LinkedViews({812: [_run(), _run(run_id="run-2", checks=None)]}, 0, ())

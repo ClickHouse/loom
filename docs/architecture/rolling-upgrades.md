@@ -16400,13 +16400,14 @@ in ClickHouse as before.
      digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
      checks N's side; the mixed-version gate does not check this rule.
 
-713. **Receipts of the history, grep, live, code, decision, timeline, related and inspect
-     reads and of a write's conflict check** (rows of `loom.read_receipts` and
+713. **Receipts of the history, grep, live, code, decision, run, timeline, related and
+     inspect reads and of a write's conflict check** (rows of `loom.read_receipts` and
      `loom.read_receipts_private`; migration 367 holds no statement): N writes a
      `memory` receipt for each version `memory.history` lists, each event, related row
      and listed row of `memory.timeline`, `memory.related` and `memory.inspect`, each
      decision `decision.pr_block`, `code.why`, `code.catch_up` and `code.review_brief`
-     print, and each close row the conflict check of `memory.set`, `memory.pin`,
+     print and `run.get` lists, filing those of `run.get` under the run the call is made
+     in rather than the run it reads, and each close row the conflict check of `memory.set`, `memory.pin`,
      `memory.bulk_set` and `memory.set_from_messages` serves as `peers`; a `document`
      receipt for each document a `knowledge.grep` line was served from; `live_op` and
      `live_item` receipts for the legs `live.query` served, counting every row of a call
@@ -16416,7 +16417,7 @@ in ClickHouse as before.
      both builds label `memory.history`, `memory.timeline`, `memory.related` and
      `decision.pr_block` with the session's run and stamp it into the writes, through
      their `run_id` field (`takes_run`); N also labels `knowledge.grep`, `live.query`,
-     `memory.inspect` and the eight code reads by name, so on N the first of them in a
+     `memory.inspect`, `run.get` and the eight code reads by name, so on N the first of them in a
      session begins its run (`mcp_runs.ensure` writes the run's row), and a session of
      code reads alone has a run on N and none on N-1. While both serve, such a read has
      receipts or none by the replica that answered, and a missing receipt means "not

@@ -861,14 +861,20 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         fitted = await _plan(
             out, done, budget, store=lambda cut: _store_handles(input.org, cut, owner, ttl_s)
         )
-        fitted._live_legs = _served_legs(leg_results, done)
+        # Each leg at its call's place in the request: a call's id is the caller's label,
+        # which another call's, or an automatic `c<i>`, can equal.
+        placed = [i for i, p in enumerate(plans) if isinstance(p, _Planned)]
+        fitted._live_legs = _served_legs(list(zip(placed, leg_results, strict=True)), done)
         return fitted
 
 
-def _served_legs(legs: Sequence[LegResult], done: Sequence[_Done]) -> tuple[LegResult, ...]:
-    """The legs the answer served from, for its read receipts: the leg of each call whose
-    answer holds what it read (`done`, the calls the planner filled in), less one the
-    reply budget refused (`reply_budget_too_small`). A call that answers none of its rows
+def _served_legs(
+    legs: Sequence[tuple[int, LegResult]], done: Sequence[_Done]
+) -> tuple[LegResult, ...]:
+    """The legs the answer served from, for its read receipts, each with its call's place
+    in the request (`_Done.at`): the leg of each call whose answer holds what it read
+    (`done`, the calls the planner filled in), less one the reply budget refused
+    (`reply_budget_too_small`). A call that answers none of its rows
     drops its leg: a reduction whose rows could not be stored (`unavailable: budget`),
     whose handle was gone (`not_found: handle_not_found`) or whose statement stopped. A
     call whose reply carries its first `inline` rows, the rest stored in a handle for its
@@ -878,10 +884,10 @@ def _served_legs(legs: Sequence[LegResult], done: Sequence[_Done]) -> tuple[LegR
     cut of `search.query`'s live list does; a reduction's groups stand for every row its
     leg read. A leg that answered nothing writes no receipt either
     (`live_receipt_items`)."""
-    filled = {d.base.id: d for d in done if d.refusal is None}
+    filled = {d.at: d for d in done if d.refusal is None}
     served: list[LegResult] = []
-    for leg in legs:
-        d = filled.get(leg.id)
+    for at, leg in legs:
+        d = filled.get(at)
         if d is None:
             continue
         whole = d.reduced is not None or d.handle is not None

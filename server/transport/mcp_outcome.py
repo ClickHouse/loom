@@ -22,6 +22,7 @@ from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
 from server.transport._common import ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
+from server.transport.code_lean import lean_prefixes
 from server.transport.lean_results import (
     fit_for_assistant,
     keep_coverage,
@@ -336,6 +337,23 @@ def _search_blocks(
     return text, structured
 
 
+def _answer_kept(
+    kept: dict[str, tuple[int, int, int]], prefixes: dict[str, int], answer: Any
+) -> dict[str, tuple[int, int, int]]:
+    """The fit's `kept`, of the lean reply's lists, as the answer's, for its read receipts:
+    a list the lean shape keeps a prefix of (`lean_prefixes`) holds the items of that
+    prefix the fit kept, of every item the answer's list held, so an item the lean shape
+    left out has no receipt either."""
+    out = dict(kept)
+    for path, n in prefixes.items():
+        held = value_at(answer, path)
+        if not isinstance(held, list) or n >= len(held):
+            continue
+        first, end, _ = kept.get(path, (0, n, n))
+        out[path] = (min(first, n), min(end, n), len(held))
+    return out
+
+
 def _kept_hits(
     full: dict[str, Any], fitted: dict[str, Any], shape: ReplyShape | None
 ) -> tuple[dict[str, Any], mcp_tools.SearchCut | None]:
@@ -449,6 +467,7 @@ async def _success_response(
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
     )
+    prefixes = lean_prefixes(op.name, arguments, lean_dict)
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     from server.transport.namespace_resolve import RESOLVED
@@ -481,7 +500,8 @@ async def _success_response(
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     # The receipts follow each kept hit whole, never the form it is sent as.
-    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
+    kept = _answer_kept(fitted.kept, prefixes, result_dict)
+    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     text, lean_dict = sent.blocks(fitted.payload)
     return request_work.flag_response(
         _ok(

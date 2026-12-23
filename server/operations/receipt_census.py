@@ -126,14 +126,14 @@ _OTHER_RECORD_OPS: Final = (
     "knowledge.corrections.checkpoint", "knowledge.corrections.close", "knowledge.corrections.get",
     "knowledge.corrections.list", "knowledge.corrections.open", "knowledge.dataset_get",
     "knowledge.reports.get", "knowledge.reports.list", "memory.record.conflicts",
-    "memory.record.history", "memory.record.query", "run.active", "run.get", "run.list",
-    "session.brief_list", "task.accept", "task.block", "task.cancel", "task.claim", "task.complete",
-    "task.create", "task.defer", "task.fail", "task.get", "task.heartbeat", "task.history",
-    "task.list", "task.progress", "task.pull", "task.reassign", "task.reopen", "task.resume",
-    "task.unblock", "task.update", "task.updates", "task.wont_do", "tracker.answer",
-    "tracker.component", "tracker.contract", "tracker.duplicate_check", "tracker.flaky",
-    "tracker.item", "tracker.links", "tracker.release", "tracker.similar", "tracker.test_signal",
-    "working_memory.get", "working_memory.render",
+    "memory.record.history", "memory.record.query", "run.active", "run.list", "session.brief_list",
+    "task.accept", "task.block", "task.cancel", "task.claim", "task.complete", "task.create",
+    "task.defer", "task.fail", "task.get", "task.heartbeat", "task.history", "task.list",
+    "task.progress", "task.pull", "task.reassign", "task.reopen", "task.resume", "task.unblock",
+    "task.update", "task.updates", "task.wont_do", "tracker.answer", "tracker.component",
+    "tracker.contract", "tracker.duplicate_check", "tracker.flaky", "tracker.item", "tracker.links",
+    "tracker.release", "tracker.similar", "tracker.test_signal", "working_memory.get",
+    "working_memory.render",
 )  # fmt: skip
 
 _CODE_HISTORY_OPS: Final = (

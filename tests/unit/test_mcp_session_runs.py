@@ -151,9 +151,11 @@ def test_writes_stamp_reads_label_and_the_ledger_and_code_writes_never() -> None
         assert mcp_runs.takes_run(ops[name]), name
         assert not mcp_runs.stamps_run(ops[name]), name
     # The ledger's own verbs are outside the session run, and so is the code plane but for
-    # the reads that write a read receipt, which it labels and never stamps.
-    for name in ("run.begin", "run.complete", "run.get"):
+    # the reads that write a read receipt, which it labels and never stamps: `run.get` is
+    # one, its `run_id` naming the run it reads.
+    for name in ("run.begin", "run.complete"):
         assert not mcp_runs.takes_run(ops[name]), name
+    assert mcp_runs.takes_run(ops["run.get"]) and not mcp_runs.stamps_run(ops["run.get"])
     code = [o for n, o in ops.items() if n.startswith("code.")]
     assert code and not any(mcp_runs.stamps_run(o) for o in code)
     assert {o.name for o in code if mcp_runs.takes_run(o)} == {

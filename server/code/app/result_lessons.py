@@ -78,13 +78,9 @@ async def _scoped_lesson_paths(
     return sorted(paths, key=lambda path: path not in linked)[:limit]
 
 
-def searched_namespace(input: Any, out: Any = None) -> str:
-    """The code namespace the answer was read from: the one a code.search answer names
-    (`_served_namespace`, a repository group's one member left included), else a one-entry
-    `namespaces` list, searched in place of `namespace` (code.search's fan-out
-    normalisation)."""
-    if served := getattr(out, "_served_namespace", ""):
-        return str(served)
+def searched_namespace(input: Any) -> str:
+    """The code namespace the answer was read from: a one-entry `namespaces` list is
+    searched in place of `namespace` (code.search's fan-out normalisation)."""
     names = list(getattr(input, "namespaces", None) or [])
     return str(names[0] if len(names) == 1 else input.namespace)
 
