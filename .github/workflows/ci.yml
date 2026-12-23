@@ -1774,17 +1774,24 @@ jobs:
       - name: Let ClickHouse reach Postgres (the SQL surface's grants)
         run: docker network connect loom-pg-net loom-ch
       # psql, pg_dump and pg_restore of the server's major, first on PATH, for the
-      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py); and
-      # in every profile pg_repack's client, which an erasure runs: the build of the
-      # image's PG_REPACK_VERSION, as the container's extension is
-      # (dev/ci_start_postgres.sh), from the PGDG archive, which keeps every build. Its
-      # package needs a server package, which would start a second Postgres here, so the
-      # binary alone is taken.
-      - name: Install the Postgres client and pg_repack of the server's major
+      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py).
+      - name: Install the Postgres client of the server's major
+        if: ${{ matrix.profile == 'storage' }}
         env:
           PG_MAJOR: ${{ matrix.postgres }}
-          PROFILE: ${{ matrix.profile }}
-        run: bash dev/ci_pg_repack.sh client
+        run: |
+          set -euo pipefail
+          keys=/usr/share/postgresql-common/pgdg
+          sudo install -d "$keys"
+          # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
+          sudo curl -fsSL -o "$keys/apt.postgresql.org.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c -
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
+          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Create the router directory's database
         run: docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
       - name: Start Postgres with pg_clickhouse

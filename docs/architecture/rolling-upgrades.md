@@ -16779,17 +16779,31 @@ in ClickHouse as before.
      `tests/integration/test_settled_recall.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-726. **A decision of a branch's inheritance keeps the registry row's `updated_at`** (no
+726. **Content keys stored wrapped** (Postgres migration `154_content_key_wraps.sql`, which
+     rebuilds `loom.content_keys` with a `wrap` column and drops
+     `loom.erasure_ledger.keys_deleted`; wire change: `erasure.status` answers
+     `keys_retired`, and `/v1/health` no longer answers `pg_repack_unusable`). N stores
+     every content key encrypted under its org's wrap and opens it in the statement that
+     reads it ([storage authority](storage-authority.md#content-keys)). N-1 would read a
+     wrapped key as a plain one, so no sealed row would open for it, and its key insert
+     names no `wrap`, which the column refuses. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves on migration 154. A rollback is the
+     full stop's restore: the migration copies the keys and drops the plain table. Under the
+     ClickHouse authority nothing changes. No gate holds the rollout, and the mixed-version
+     gate does not check this rule.
+
+727. **A decision of a branch's inheritance keeps the registry row's `updated_at`** (no
      migration; no stored form; no wire change). N's refresher writes a decided
-     `inherits_trunk_access` with every other column of the branch's registry row as
-     stored, `updated_at` among them, in ClickHouse and on the Postgres head. N-1's
-     writes the time of the decision into `updated_at`. The registrar of either build
-     orders a registry row's `updated_at` against its directory row's to tell which row
-     holds the newer access, so a row that an N-1 replica decides during the rollout
-     reads to it as written at the decision. A `code.repo.set_access` on the branch
-     writes both rows with the access it names. Rollback: nothing stored differs in
-     form. `tests/unit/test_code_repo_decision_time.py` checks N's side; the
-     mixed-version gate does not check this rule.
+     `inherits_trunk_access` and a new `version`, and keeps every other column of the
+     branch's registry row as stored, `updated_at` among them, in ClickHouse and on the
+     Postgres head. N-1's writes the time of the decision into `updated_at`. The
+     registrar of either build orders a registry row's `updated_at` against its
+     directory row's to tell which row holds the newer access, so a row that N-1 decided
+     reads to it as written at the decision, until the row's next access change. A
+     `code.repo.set_access` on the branch writes both rows with the access it names.
+     Rollback: nothing stored differs in form.
+     `tests/unit/test_code_repo_decision_time.py` and `tests/unit/test_pg_code_repos.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

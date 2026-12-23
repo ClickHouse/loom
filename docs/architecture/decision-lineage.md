@@ -679,20 +679,17 @@ written again at the address.
 ### The document purge
 
 The `knowledge_document_purge` worker walks the privacy records in state `removed` in key
-order and purges up to 16 batches a pass, each of at most 1,000 addresses of one
-namespace, then reads the residue and writes `purged` for each address that reads clean.
-It starts no batch past 80% of its 900-second deadline, or 50% under the Postgres
-authority, where the rest also holds the org's key rewrite and the records of every batch
-it purged ([content keys](storage-authority.md#content-keys)). It stops while a mutation
-of a table it purges is unfinished; a pass cut by the batch bound, a full page or the
-deadline runs again after `knowledge_document_purge_behind_interval_seconds`. A batch that
-raises (a bucket that refuses a delete, a store error) is noted on the pass and counted
-`left`: its records stay `removed`, and the walk moves past it to the batches of the orgs
-after it, so a cut pass still runs again after the behind interval, while a walk that ends
-with a failed batch waits the 600-second interval before it reads those records again.
-After its batches it deletes the finished records, selecting them at most every 6 hours; a
-failed selection or delete of finished records runs again at the next pass, after the
-interval.
+order and purges up to 16 batches a pass, each of at most 1,000 addresses of one namespace,
+then reads the residue and writes `purged` for each address that reads clean. It starts no
+batch past 80% of its 900-second deadline and stops while a mutation of a table it purges is
+unfinished; a pass cut by the batch bound, a full page or the deadline runs again after
+`knowledge_document_purge_behind_interval_seconds`. A batch that raises (a bucket that
+refuses a delete, a store error) is noted on the pass and counted `left`: its records stay
+`removed`, and the walk moves past it to the batches of the orgs after it, so a cut pass
+still runs again after the behind interval, while a walk that ends with a failed batch waits
+the 600-second interval before it reads those records again. After its batches it deletes
+the finished records, selecting them at most every 6 hours; a failed selection or delete of
+finished records runs again at the next pass, after the interval.
 
 `document_purge.purge_documents` reads, before any delete, every version of each address:
 the revision of the live head when one is left, every `doc_id` the address held, and each
@@ -780,19 +777,20 @@ namespace, in groups of at most 500 keys:
    no ClickHouse table yet. Then the names only the group's rows hold leave the entity
    alias map (below).
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
-   Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
-   usage counters and content keys of every id, in one transaction with the commit's lock
-   order (heads, generations, deliveries), each id kept as evidence, and the wait for the
-   removed deliveries' leases (a delivery's send holds no stripe); then, in a second
-   transaction under each key's record lock, the extractor's decision heads of the keys
-   (their `record_fields` with them) and every record id's rows in the record jobs, and
+   Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
+   counters and content keys of every id, in one transaction with the commit's lock order
+   (heads, generations, deliveries) that marks the org owed a content key retirement last
+   ([content keys](storage-authority.md#content-keys)), each id kept as evidence, and the
+   wait for the removed deliveries' leases (a delivery's send holds no stripe); then, in a
+   second transaction under each key's record lock, the extractor's decision heads of the
+   keys (their `record_fields` with them) and every record id's rows in the record jobs, and
    the wait for those jobs' sends; then, under Postgres, the namespace's content delivery
-   rows are read and waited for, within half the fence's time left (a content send holds
-   no stripe either, and one admitted under a key's head lock before the purge's opened
-   its row before that commit); then the embeddings and the memory index's purge request,
-   records, conflicts, chunks, statistics, the entity rows, the graph rows no other key
-   links, the key links, entity vectors, by-id references, cached answers and precedents,
-   the history and the heads last.
+   rows are read and waited for, within half the fence's time left (a content send holds no
+   stripe either, and one admitted under a key's head lock before the purge's opened its row
+   before that commit); then the embeddings and the memory index's purge request, records,
+   conflicts, chunks, statistics, the entity rows, the graph rows no other key links, the
+   key links, entity vectors, by-id references, cached answers and precedents, the history
+   and the heads last.
 3. Outside the fence: the consolidated summaries that cited a key are downgraded, a
    `memory.tombstoned` webhook for each live head, then the residue check, bound a part
    of the group at a time as the deletes are, so its keys and ids fit one form field.
@@ -836,14 +834,15 @@ link rows, while their mutations run, still give it.
 `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so their
 deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for, sent by a group
 inside its fence after the heads (`store.send_mutations`): the entity rows by the ids a
-table still holds, the history by identity and key, one statement a table binding what
-one form field holds, the rest left to a later call. The history names every id until its
-mutation finishes, so a row's is sent only once no entity table holds a row of its ids,
-and no table takes one while one of its own runs. An edge is written `deleted` only for a
-key whose rows all read clean; a key with rows left is answered unconfirmed and its caller
-calls again. The purge records no content refusal: a purged decision is not refused.
-`decision_purge.mutations_behind` tells a caller to defer while a table holds two
-unfinished mutations.
+table still holds, the history by identity and key, one statement a table binding what one
+form field holds, the rest left to a later call. The history names every id until its
+mutation finishes, so a row's is sent only once no entity table holds a row of its ids, and
+no table takes one while one of its own runs. An edge is written `deleted` only for a key
+whose rows all read clean; a key with rows left is answered unconfirmed and its caller calls
+again. No edge waits for the org's content key retirement, after which no copy of the keys'
+content keys can be unwrapped. The purge records no content refusal: a purged decision is
+not refused. `decision_purge.mutations_behind` tells a caller to defer while a table holds
+two unfinished mutations.
 
 `decision_purge.purge_derived` removes the rows derived from a decision a provider's
 terms delete ([terms causes](#terms-causes)) by the same steps, one identity's keys a
@@ -873,15 +872,13 @@ reaches:
 Its groups send no mutation. Once they ran, the call sends the mutations of the rows they
 left in one fence over them, one statement a table for the rows of every writer: a table
 takes no mutation while one runs, so a mutation each group sent would keep every later
-group's rows waiting a pass. A statement binds what one form field holds, and a list
-longer than that leaves the rest to a later call, which finds it still held. Its residue
-check alone confirms a row, and it answers both the rows whose deletes ran, which the
-cascade audits, and those confirmed. It writes no lineage edge, and under Postgres
-rewrites no key partition: the decision purge that follows rewrites it before any edge
-reads `deleted`. Its reads run as the extractor's do, and so do the cascade's reads of
-the edges and marks that decide which rows it is given: sequential, with the condition
-cache off.
-`DERIVED_NOT_PURGED` names the tables it leaves and why.
+group's rows waiting a pass. A statement binds what one form field holds, and a list longer
+than that leaves the rest to a later call, which finds it still held. Its residue check
+alone confirms a row, and it answers both the rows whose deletes ran, which the cascade
+audits, and those confirmed. It writes no lineage edge. Its reads run as the extractor's do,
+and so do the cascade's reads of the edges and marks that decide which rows it is given:
+sequential, with the condition cache off. `DERIVED_NOT_PURGED` names the tables it leaves
+and why.
 
 ### Restore
 

@@ -991,6 +991,12 @@ class PreconditionFailedError(LoomServerError):
     or replace it first), and a stale ref that changed at a commit not among
     `seen_commits` (`reason: "ontology_changed_since_seen"`, with `unseen`, each `{ref,
     commit}`: read those changes and confirm again).
+    `namespace.register_ontology` answers it, with nothing written, to an
+    `if_match_sha256` that is not the term's digest now (`reason: "ontology_entry_moved"`,
+    with `changed_by` and `changed_at`, `changed_by` empty and `changed_at` null for a term
+    no longer stored);
+    `current_sha256` holds the digest now: show what changed, then send it to save over the
+    change.
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
     expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
     approval that may not have been recorded: nothing was recorded now; ask the bot for a
@@ -1791,7 +1797,9 @@ class OverloadedError(LoomServerError):
     plan) while a shipped index is half applied to an entry another Loom instance indexes
     (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built);
     `compliance.export` and its pack route while a live replica lacks the export table
-    (`reason: "rollout_incomplete"`, `retry_after_s` 30).
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
+    while another save of the namespace's vocabulary held its claim past the 5 s wait
+    (`retry_after_s` 1; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

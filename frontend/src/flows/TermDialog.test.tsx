@@ -14,6 +14,7 @@ import {
   refFiles,
   refSymbols,
   registerOntologyTerm,
+  type EntitySpec,
   type OntologyEntry,
   type OntologyRef,
   type TryPreview,
@@ -145,7 +146,12 @@ describe("TermDialog", () => {
     await userEvent.type(screen.getByLabelText("Aliases"), "client, account holder,");
     await save();
     await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({ kind: "entity_type", name: "Customer" });
+    // Added only while no term has the name.
+    expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({
+      kind: "entity_type",
+      name: "Customer",
+      sha256: "absent",
+    });
     expect(sent()).toEqual({
       description: "A paying account.",
       cardinality: "",
@@ -443,6 +449,135 @@ describe("TermDialog", () => {
     await save();
     expect(await screen.findByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
     expect(registerOntologyTerm).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a term changed after the dialog opened", () => {
+    const opened = term("entity_type", "Customer", { description: "A paying account.", sha256: "a".repeat(64) });
+    const now = { ...opened, description: "Pays monthly.", usage_notes: "Excludes tests.", sha256: "b".repeat(64) };
+    const moved = () =>
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "Customer changed since it was read",
+        detail: {
+          reason: "ontology_entry_moved",
+          current_sha256: "b".repeat(64),
+          changed_by: "ann@acme.com",
+          changed_at: new Date(Date.now() - 12 * 60_000 - 5_000).toISOString(),
+        },
+      });
+
+    // Fails if a save lands over a change made since the dialog opened, or if the form is
+    // lost when it is refused.
+    it("says who changed it and what, and saves over it with the digest it holds now", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
+      let read: (found: OntologyEntry[]) => void = () => undefined;
+      vi.mocked(listOntologyNames).mockReturnValueOnce(
+        new Promise((resolve) => {
+          read = resolve;
+        }),
+      );
+      const { onClose } = open(opened);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "Mine.");
+      await save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "ann@acme.com changed this term 12m ago, after you opened it.",
+      );
+      expect(screen.getByText("Checking what changed…")).toBeInTheDocument();
+      expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({ sha256: "a".repeat(64) });
+      expect(listOntologyNames).toHaveBeenCalledWith(scope, ["Customer"]);
+      act(() => read([now]));
+      const table = await screen.findByRole("table", { name: "What changed in Customer" });
+      expect(
+        within(table)
+          .getAllByRole("row")
+          .map((r) => r.textContent),
+      ).toEqual(["FieldBeforeNow", "DescriptionA paying account.Pays monthly.", "Usage notesNoneExcludes tests."]);
+      expect(screen.getByLabelText("Usage notes")).toHaveValue("Mine.");
+      expect(await axeViolations(screen.getByRole("dialog", { name: "Entity type Customer" }))).toEqual([]);
+      await userEvent.click(screen.getByRole("button", { name: "Save mine over it" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      const [, over, changes] = vi.mocked(registerOntologyTerm).mock.calls[1];
+      expect(over).toMatchObject({ sha256: "b".repeat(64) });
+      expect(changes).toMatchObject({ usage_notes: "Mine." });
+    });
+
+    // Fails if a save a server a release behind answered without comparing the digest reads
+    // as a plain save: it may have landed over a change made since the dialog opened.
+    it("says when the server that answered did not check whether the term changed", async () => {
+      vi.mocked(registerOntologyTerm).mockResolvedValueOnce({ registered: true, ignored_args: ["if_match_sha256"] });
+      const { onClose } = open(opened);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "Mine.");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({ sha256: "a".repeat(64) });
+      expect(toast).toHaveBeenCalledExactlyOnceWith(
+        "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
+        "info",
+      );
+    });
+
+    // Fails if a save the server answered `written: false` (the term already stood so, as
+    // after the retry of a save that landed) reads as a save that stored something.
+    it("says nothing changed when the term already stood as saved", async () => {
+      vi.mocked(registerOntologyTerm).mockResolvedValueOnce({ registered: true, written: false });
+      const { onClose } = open(opened);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "Mine.");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(toast).toHaveBeenCalledExactlyOnceWith("Customer is already stored this way; nothing changed.", "info");
+    });
+
+    // Fails if a change the digest covers but the table leaves out (refs the reader cannot
+    // read, an entity kind) shows the notice with no word of what changed.
+    const spec: EntitySpec = {
+      key_pattern: "[a-z]+",
+      names: [],
+      match_keys: [],
+      context: [],
+      identity_attributes: [],
+      tie_rule: { context: null, window_s: 0 },
+      suggest_min_score: 0.8,
+      person: false,
+    };
+    it.each<[string, Partial<OntologyEntry>, string[]]>([
+      ["refs the reader cannot read", { code_refs_hidden: 1 }, ["Code refsNone+1 in repositories you cannot read"]],
+      ["the entity kind", { entity: spec }, []],
+    ])("says what changed when the change is to %s", async (_what, change, changed) => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
+      vi.mocked(listOntologyNames).mockResolvedValueOnce([{ ...opened, ...change, sha256: "b".repeat(64) }]);
+      open(opened);
+      await save();
+      const unshown = "The change is to fields this dialog does not show, such as the entity kind.";
+      if (changed.length) {
+        const table = await screen.findByRole("table", { name: "What changed in Customer" });
+        expect(
+          within(table)
+            .getAllByRole("row")
+            .map((r) => r.textContent),
+        ).toEqual(["FieldBeforeNow", ...changed]);
+        expect(screen.queryByText(unshown)).toBeNull();
+      } else {
+        expect(await screen.findByText(unshown)).toBeInTheDocument();
+        expect(screen.queryByRole("table")).toBeNull();
+      }
+    });
+
+    it("reloads the term as read, and reads it again when that read failed", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
+      vi.mocked(listOntologyNames).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce([now]);
+      const { onOpenOther } = open(opened);
+      await save();
+      expect(await screen.findByText("Couldn't read the term as it is now.")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("ann@acme.com changed this term 12m ago");
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(screen.getByRole("button", { name: "Save mine over it" })).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await screen.findByRole("table", { name: "What changed in Customer" });
+      expect(onOpenOther).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(onOpenOther).toHaveBeenCalledWith(now);
+    });
   });
 
   describe("code refs", () => {

@@ -107,7 +107,7 @@ async def _purge(org: str, ns: str) -> tuple[int, int, int]:
     """The worker's batch over the namespace's removed records, purged and recorded:
     (purged, left, deferred)."""
     batch = await document_removals.purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
-    counts = await worker._record_run([batch], "p_t2")
+    counts = await worker._record(batch, "p_t2")
     return counts["purged"], counts["left"], counts["deferred"]
 
 
