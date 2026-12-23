@@ -423,6 +423,25 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
     return out
 
 
+def cap_rows_per_session(ranked: list[Any], cap: int) -> list[Any]:
+    """`ranked` with at most `cap` rows of one (namespace, session): evidence completion, not
+    early hit. A row of no session is neither counted nor capped, and one seated as its key's
+    newest is kept and counted. A cap of 0 caps nothing."""
+    if cap <= 0:
+        return ranked
+    served: dict[tuple[str, str], int] = {}
+    out: list[Any] = []
+    for h in ranked:
+        if sid := session_of_hit(h):
+            ident = (str(getattr(h, "namespace", "") or ""), sid)
+            n = served.get(ident, 0)
+            if n >= cap and not _holds_newest_seat(h):
+                continue
+            served[ident] = n + 1
+        out.append(h)
+    return out
+
+
 def assemble_context_block(
     pool: list[Any],
     *,
@@ -531,23 +550,7 @@ def assemble_context_block(
             kept_rows.append(h)
         ranked = kept_rows
 
-    # Per-session cap: evidence completion, not early hit. The
-    # (k+1)-th row of a session steps aside for the next session in rank order.
-    if int(per_session_cap) > 0:
-        per_session: dict[tuple[str, str], int] = {}
-        spread: list[Any] = []
-        for h in ranked:
-            sid = session_of_hit(h)
-            if not sid:
-                spread.append(h)
-                continue
-            ident_s = (str(getattr(h, "namespace", "") or ""), sid)
-            n = per_session.get(ident_s, 0)
-            if n >= int(per_session_cap) and not _holds_newest_seat(h):
-                continue
-            per_session[ident_s] = n + 1
-            spread.append(h)
-        ranked = spread
+    ranked = cap_rows_per_session(ranked, int(per_session_cap))
     # Breadth bound (constraint #1): the tier-1 tail is the baseline top_k slice.
     # The curated budget only trims redundant / signal-free chunks WITHIN it; it
     # never imposes a relevance knee.
