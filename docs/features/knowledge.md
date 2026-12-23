@@ -378,9 +378,10 @@ operation.
   shows in `knowledge.source.inspect`'s `sync.traversal`
   ([a page store's workspace](#a-page-stores-workspace)).
 - A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
-  `knowledge.source.update`): in the dashboard, its Edit items' **Unshare bound** in hours
-  and minutes; `loom knowledge source update --kind-option unshare_bound_s=<seconds>`;
-  `loom call knowledge.source.update`; over MCP, through `loom_op`. Its id pass shows in
+  `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
+  in hours and minutes; `loom knowledge source add` or `update` with
+  `--kind-option unshare_bound_s=<seconds>`; `loom call knowledge.source.update`; over MCP,
+  through `loom_op`. Its id pass shows in
   `knowledge.source.inspect`'s `sync.unshare`, printed by `loom knowledge source inspect`
   ([a page store's unshare bound](#a-page-stores-unshare-bound)).
 - A source's declared upstream rate (`rate_budget` on `knowledge.source.add` and
@@ -3601,36 +3602,41 @@ cursor restarts the listing.
 
 A `notion` source that holds its own integration token stops serving a page unshared from
 the integration within its unshare bound, `kind_options.unshare_bound_s`: 21,600 seconds
-(6 hours) by default, 900 (15 minutes) to 604,800 (7 days). Each turn, after its own
-reading, goes on with the source's id pass once one is due, every half bound: the pass
-lists the page ids the store's search returns, fetching no page, then looks up each stored
-page the search did not return. A page the store answers not found, in the trash or
-archived is retired, its removal record decided by `lookup`; any other is kept, since the
-store documents its search as incomplete and a page's absence from it retires nothing. A
-lookup that fails decides nothing and is asked again by the next turn, and the pass is not
-done until each one is decided. A pass looks up at most 4% of the source's pages, those the
-pass before did not reach first. A rate limit, a refused token or the end of the pass's
-time stops the pass; the next turn resumes it from the search's cursor.
+(6 hours) by default, up to 604,800 (7 days). Each turn, after its own reading, goes on
+with the source's id pass once one is due, every half bound: the pass lists the page ids
+the store's search returns, fetching no page, then looks up each stored page the search
+did not return. A page the store answers not found, in the trash or archived is retired,
+its removal record decided by `lookup`; any other is kept, since the store documents its
+search as incomplete and a page's absence from it retires nothing. A lookup that fails
+decides nothing and is asked again by the next turn, and the pass is not done until each
+one is decided. A pass looks up at most 4% of the source's pages, starting after the page
+the pass before reached; the rest wait for a later pass. While they wait, the bound counts
+from the end of the pass before the one that first left them. A rate limit, a refused token
+or the end of the pass's time stops the pass; the next turn resumes it from the search's
+cursor.
 
-The pass spends one search request for each 100 pages and a lookup for each 100 more, and
+A pass spends one search request and one lookup for each 100 pages the source stores, and
 two passes a bound must fit in a quarter of the source's rate budget: its declared
-`default` rate, else the store's published one (about 2.9 requests a second). An update
-that sets a bound the budget cannot meet for the pages the source stores is refused with
-422 `VALIDATION_FAILED`, reason `cadence_unmeetable`, whose `detail.smallest_s` is the
-smallest bound it meets, rounded up to a minute: 2,700 seconds for 50,000 pages at 3
-requests a second. A source that grows past its bound after it is set keeps its bound, and
-its passes run as often as the budget lets them. An update that sends the option answers
-503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom
-process runs the build that holds the bound
-([rolling upgrades](../architecture/rolling-upgrades.md)).
+`default` rate, else the store's published one (about 2.9 requests a second). A pass runs
+only in a sync turn, so no bound below twice `knowledge_source_sync_interval_seconds` plus
+`knowledge_source_sync_max_pass_seconds` holds: 2,400 seconds (40 minutes) at the
+defaults. An add or update that sets a bound below the smallest the source holds is
+refused with 422 `VALIDATION_FAILED`, reason `cadence_unmeetable`, whose
+`detail.smallest_s` is that smallest bound, rounded up to a minute: 2,700 seconds for
+50,000 pages at 3 requests a second. A source that grows past its bound after it is set
+keeps its bound, and its passes run as often as the turns and the budget let them. An add
+or update that sends the option answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
+build that holds the bound ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
 when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the `pages` the source
-stores, the `smallest_bound_s` its budget meets for them, and the pages retired past the
-bound (`missed`). `loom knowledge source inspect` prints it in hours and minutes, and the
-dashboard's source details show it as **Unshare bound**, with a warning once the smallest
-bound passes the source's own. A source past its bound logs a WARNING naming it, never a
-page, and raises [`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed).
+stores, the `smallest_bound_s` it holds for them, the pages left to a later pass
+(`deferred`) and the pages retired past the bound (`missed`). `loom knowledge source
+inspect` prints it in hours and minutes, and the dashboard's source details show it as
+**Unshare bound**, with a warning once the smallest bound passes the source's own. A source
+past its bound logs a WARNING naming it, never a page, and raises
+[`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed).
 
 #### How a retirement is recorded
 

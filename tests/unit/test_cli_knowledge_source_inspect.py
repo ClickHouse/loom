@@ -586,21 +586,22 @@ def test_an_unshare_bound_prints_in_hours_and_minutes(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a page store source's unshare bound prints as JSON or in seconds, or when
-    the last id pass's age, the smallest bound its budget meets or the pages retired past
-    the bound go unsaid."""
+    the last id pass's age, the smallest bound it holds, the pages left to a later pass or
+    those retired past the bound go unsaid."""
 
     def line(**fields: Any) -> str:
         unshare = KnowledgeSourceUnshare(**({"bound_s": 7200, "pages": 50_000} | fields))
         return _shown(monkeypatch, capsys, _plain(sync=KnowledgeSourceSync(unshare=unshare)))[-1]
 
     assert line(pass_age_s=720, smallest_bound_s=2700) == (
-        "  unshare: bound 2 h · last id pass 12 min ago · smallest the budget meets: 45 min"
+        "  unshare: bound 2 h · last id pass 12 min ago · smallest it holds: 45 min"
     )
-    assert line(smallest_bound_s=900) == (
-        "  unshare: bound 2 h · no id pass yet · smallest the budget meets: 15 min"
+    assert line(smallest_bound_s=2400) == (
+        "  unshare: bound 2 h · no id pass yet · smallest it holds: 40 min"
     )
-    assert line(bound_s=9000, pass_age_s=30, missed=3) == (
-        "  unshare: bound 2 h 30 min · last id pass 30 s ago · 3 retired past the bound"
+    assert line(bound_s=9000, pass_age_s=30, deferred=2, missed=3) == (
+        "  unshare: bound 2 h 30 min · last id pass 30 s ago · 2 left to a later pass"
+        " · 3 retired past the bound"
     )
 
 

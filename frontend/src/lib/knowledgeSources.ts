@@ -989,9 +989,13 @@ export interface KnowledgeSourceUnshare {
   last_pass_at: string;
   /** Seconds since then; null before one did. */
   pass_age_s: number | null;
-  /** The pages the source stores, and the smallest bound its rate budget meets for them. */
+  /** The pages the source stores, and the smallest bound it holds for them: its sync turns'
+   *  and its rate budget's. */
   pages: number;
   smallest_bound_s: number;
+  /** Stored pages the search missed past the last pass's lookups, left to a later pass;
+   *  absent from an older server. */
+  deferred?: number;
   /** Pages retired more than the bound after the pass before ended. */
   missed: number;
 }
@@ -1001,7 +1005,7 @@ export const UNSHARE_BOUND_MIN_S = 900;
 export const UNSHARE_BOUND_MAX_S = 604_800;
 export const UNSHARE_BOUND_LABEL = "Unshare bound";
 export const UNSHARE_BOUND_HELP =
-  "15 min to 7 days. A page unshared from the integration stops being served within this time; a shorter bound spends more of the source's rate budget.";
+  "Up to 7 days, and at least twice the server's sync interval plus a sync pass (40 min by default). A page unshared from the integration stops being served within this time; a shorter bound spends more of the source's rate budget.";
 export const UNSHARE_BOUND_PROBLEM = "Unshare bound: 15 min to 7 days, in whole hours and minutes.";
 
 /** `seconds` in hours and minutes: `2 h 30 min`, `2 h`, `45 min`; seconds under one. */
@@ -1046,12 +1050,12 @@ export function cadenceSmallest(error: unknown): number | null {
 
 /** What the form says of that refusal. */
 export function cadenceRefusalLine(smallest: number): string {
-  return `This source's rate budget meets an unshare bound of ${hoursMinutes(smallest)} at the least for the pages it stores. Set at least ${hoursMinutes(smallest)}, or raise its rate budget.`;
+  return `This source holds an unshare bound of ${hoursMinutes(smallest)} at the least for the pages it stores, between its sync turns and its rate budget. Set at least ${hoursMinutes(smallest)}.`;
 }
 
-/** A page store source's unshare bound, for its details: the bound and the last id pass's
- *  age, and a warning once the smallest bound its rate budget meets passes the bound; null
- *  for any other source. */
+/** A page store source's unshare bound, for its details: the bound, the last id pass's age
+ *  and the pages left to a later pass, and a warning once the smallest bound the source
+ *  holds passes the bound; null for any other source. */
 export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | null } | null }): {
   text: string;
   warn: string;
@@ -1059,10 +1063,15 @@ export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | nul
   const held = s.sync?.unshare;
   if (!held) return null;
   const age = held.pass_age_s;
-  const text = `${hoursMinutes(held.bound_s)} · ${age === null ? "no id pass yet" : `last id pass ${hoursMinutes(age)} ago`}`;
+  const deferred = held.deferred ?? 0;
+  const text = [
+    hoursMinutes(held.bound_s),
+    age === null ? "no id pass yet" : `last id pass ${hoursMinutes(age)} ago`,
+    ...(deferred > 0 ? [`${fmtInt(deferred)} ${deferred === 1 ? "page" : "pages"} left to a later pass`] : []),
+  ].join(" · ");
   const warn =
     held.smallest_bound_s > held.bound_s
-      ? `The unshare bound ${hoursMinutes(held.bound_s)} is below what the rate budget meets for ${fmtInt(held.pages)} pages (${hoursMinutes(held.smallest_bound_s)}).`
+      ? `The unshare bound ${hoursMinutes(held.bound_s)} is below the smallest this source holds for ${fmtInt(held.pages)} pages (${hoursMinutes(held.smallest_bound_s)}).`
       : "";
   return { text, warn };
 }

@@ -5,19 +5,22 @@ Each turn of a source that holds its own token goes on with the pass once it is 
 every half bound (`kinds.notion.unshare_due`), after the turn's own listing and within the
 pass's budget. The pass lists the page ids the search returns, fetching no page, then looks
 up each stored page the search did not return, at most `kinds.notion.lookup_cap` of them a
-pass. A page the store answers not found, in the trash or archived is retired, recorded as
-decided by `lookup`; one it answers otherwise is kept, since the store documents its search
-as incomplete: absence alone retires nothing. A lookup that fails decides nothing and is
-asked again by the next turn, and the pass is not done until every one is decided. The
-search cursor, the ids listed so far and the pages left to look up live in the sync state,
-so a rate limit, a refused token or the pass's budget stops the pass and the next turn
-resumes it.
+pass, the rest left to a later pass. A page the store answers not found, in the trash or
+archived is retired, recorded as decided by `lookup`; one it answers otherwise is kept,
+since the store documents its search as incomplete: absence alone retires nothing. A lookup
+that fails decides nothing and is asked again by the next turn, and the pass is not done
+until every one is decided. The search cursor, the stored pages listed so far
+(`kinds.notion.UNSHARE_SEEN`) and the pages left to look up live in the sync state, so a
+rate limit, a refused token or the pass's budget stops the pass and the next turn resumes
+it.
 
-Every turn measures the source against its bound, whether or not the pass ran: a source
-whose last pass ended more than the bound ago is overdue, and a page retired more than the
-bound after the pass before it ended may have been served past it. Each logs a WARNING
-naming the source, never a page, which `loom.knowledge.unshare_pass_overdue_seconds` and
-`loom.knowledge.unshare_bound_missed` cannot name.
+Every turn measures the source against its bound, whether or not the pass ran: a source is
+overdue once more than the bound has passed since its last pass ended, or, while pages a
+pass left to a later one wait, since the pass before the one that first left them ended.
+A page retired more than the bound after that time may have been served past it. Each
+logs a WARNING naming the source, never a page, which
+`loom.knowledge.unshare_pass_overdue_seconds` and `loom.knowledge.unshare_bound_missed`
+cannot name.
 """
 
 from __future__ import annotations
@@ -31,13 +34,12 @@ from typing import Any, Literal
 
 from server.clients import notion
 from server.clients._checked_access import Credential
-from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import source_draw
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
 from server.knowledge.domain import kinds
 from server.knowledge.domain.kinds import notion as kind
-from server.knowledge.domain.kinds.notion import UNSHARE, UnsharePass
+from server.knowledge.domain.kinds.notion import UNSHARE, UNSHARE_SEEN, UnsharePass
 from server.knowledge.domain.sources import KnowledgeSource
 from server.observability import metrics
 
@@ -80,9 +82,20 @@ async def id_pass(
     )
     now = _now()
     if _fit(result) and kind.unshare_due(p, bound, now):
-        if await _go_on(_Pass(src, token, run, result, p, bound), stored, now):
-            p.step, p.done_at, p.cursor, p.seen, p.missing = "done", _iso(_now()), "", [], []
+        t = _Go(src, token, run, result, p, bound, seen=_seen(detail.get(UNSHARE_SEEN)))
+        if await _go_on(t, stored, now):
+            # Pages left to a later pass keep the bound counted from before the pass that
+            # first left them: they may have been unshared since then.
+            since = p.since()
+            p.deferred_since = _iso(since) if p.deferred and since is not None else ""
+            p.step, p.done_at, p.cursor, p.missing = "done", _iso(_now()), "", []
+        result.kind_state[UNSHARE_SEEN] = dict.fromkeys(sorted(t.seen), 1)
     _record(src, p, bound, result)
+
+
+def _seen(raw: Any) -> set[str]:
+    """The stored pages the pass's search listed in earlier turns, as the state keeps them."""
+    return {str(k) for k in raw} if isinstance(raw, Mapping) else set()
 
 
 def measure(src: KnowledgeSource, detail: Mapping[str, Any], result: sync.TurnResult) -> None:
@@ -94,18 +107,19 @@ def measure(src: KnowledgeSource, detail: Mapping[str, Any], result: sync.TurnRe
     _record(src, UnsharePass.of(detail.get(UNSHARE)), bound, result)
 
 
-async def _go_on(t: _Pass, stored: set[str], now: datetime) -> bool:
+async def _go_on(t: _Go, stored: set[str], now: datetime) -> bool:
     """One turn's go at the pass, from its stored step; True once it is done. A source
     that stores no page has nothing to look up, and asks nothing."""
     p = t.p
     if not stored:
+        p.missing, p.deferred, t.seen = [], 0, set()
         return True
     if p.step == "done":
         p.step, p.started_at, p.cursor = "pages", _iso(now), ""
     if p.step == "pages":
-        if not await _list(t):
+        if not await _list(t, stored):
             return False
-        _to_look_up(p, stored)
+        _to_look_up(t, stored)
     return await _look_up(t)
 
 
@@ -132,7 +146,7 @@ def _record(src: KnowledgeSource, p: UnsharePass, bound: int, result: sync.TurnR
 
 
 @dataclass
-class _Pass:
+class _Go:
     """One turn's go at the id pass."""
 
     src: KnowledgeSource
@@ -141,88 +155,84 @@ class _Pass:
     result: sync.TurnResult
     p: UnsharePass
     bound: int
+    # The stored pages the pass's search has listed, this turn and the earlier ones.
+    seen: set[str] = field(default_factory=set)
     # Each looked-up page's answer, by id.
     answers: dict[str, Answer] = field(default_factory=dict)
-    # A rate limit or a refused token ended the turn during the lookups.
-    stopped: bool = False
 
 
-async def _list(t: _Pass) -> bool:
-    """The search's page ids from the stored cursor into `seen`, a request at a time while
-    the pass's time lasts; True once the search has no page left. A rate limit or a
-    refused token ends the turn; any other failure leaves the pass for the next turn."""
-    p, seen = t.p, set(t.p.seen)
-    try:
-        while True:
-            if t.run.budget.exhausted():
+async def _list(t: _Go, stored: set[str]) -> bool:
+    """The search's page ids from the stored cursor, a request at a time while the pass's
+    time lasts, those of `stored` pages into `seen`: only a stored page's absence is looked
+    up. True once the search has no page left. A rate limit or a refused token ends the
+    turn; any other failure leaves the pass for the next turn."""
+    p = t.p
+    while True:
+        if t.run.budget.exhausted():
+            return False
+        try:
+            found = await notion.search(t.token, object_type="page", cursor=p.cursor)
+        except notion.VendorError as e:
+            if pages.ends_turn(e):
+                pages.fail_turn(t.result, e)
                 return False
-            try:
-                found = await notion.search(t.token, object_type="page", cursor=p.cursor)
-            except notion.VendorError as e:
-                if pages.ends_turn(e):
-                    pages.fail_turn(t.result, e)
-                    return False
-                if e.status == 400 and p.cursor:
-                    p.cursor = ""  # an expired cursor: the listing starts over, its ids kept
-                    continue
-                t.result.note = t.result.note or f"unshare id pass: {sync.client_error(e)}"
-                return False
-            seen.update(i for o in found.results if notion.valid_id(i := str(o.get("id") or "")))
-            p.cursor = found.next_cursor
-            if not p.cursor:
-                return True
-    finally:
-        p.seen = sorted(seen)
+            if e.status == 400 and p.cursor:
+                p.cursor = ""  # an expired cursor: the listing starts over, its ids kept
+                continue
+            t.result.note = t.result.note or f"unshare id pass: {sync.client_error(e)}"
+            return False
+        t.seen.update(i for o in found.results if (i := str(o.get("id") or "")) in stored)
+        p.cursor = found.next_cursor
+        if not p.cursor:
+            return True
 
 
-def _to_look_up(p: UnsharePass, stored: set[str]) -> None:
+def _to_look_up(t: _Go, stored: set[str]) -> None:
     """The listing is done: the stored pages it did not list become the pass's lookups,
-    those after the page the last pass reached first, `lookup_cap` of them at most."""
-    listed = set(p.seen)
-    absent = sorted(i for i in stored if i not in listed)
+    those after the page the last pass reached first, `lookup_cap` of them at most; the
+    rest are left to a later pass."""
+    p = t.p
+    absent = sorted(stored - t.seen)
     after = [i for i in absent if i > p.looked_up_to]
     ordered = after + absent[: len(absent) - len(after)]
     cap = kind.lookup_cap(len(stored))
     p.missing, p.deferred = ordered[:cap], max(0, len(ordered) - cap)
-    p.step, p.seen, p.cursor = "lookup", [], ""
+    # The pass is not done until each of them is decided, so the next one starts after.
+    p.looked_up_to = p.missing[-1] if p.missing else p.looked_up_to
+    p.step, p.cursor, t.seen = "lookup", "", set()
 
 
-async def _look_up(t: _Pass) -> bool:
-    """Look up the pass's missing pages and retire the gone ones (`sync.retire_absent`,
-    each recorded as decided by `lookup`), as many as the turn's document budget takes;
-    True once each is decided. A page whose lookup failed, and one not reached, stays."""
+async def _look_up(t: _Go) -> bool:
+    """Look up the pass's missing pages in order and retire the gone ones
+    (`sync.retire_absent`, each recorded as decided by `lookup`), as many as the turn's
+    document budget takes; True once each is decided. A page whose lookup failed, one not
+    reached and every one when unread holds retired nothing stay."""
     p, result = t.p, t.result
-    wanted = set(p.missing)
-    copies = [d for d in result.copies or () if d["file_id"] in wanted]
-    held = {d["file_id"] for d in copies}
-    if t.run.budget.exhausted() or t.run.left <= 0:
-        p.missing = [i for i in p.missing if i in held]
-        return not p.missing
-    # Unread legal holds retire nothing: the lookups wait for a turn that reads them.
-    if copies and await sync.turn_holds(t.src, result) is None:
-        return False
-    # Within the turn's documents, so the lookups do not mark the turn cut.
-    judged, cut, removed = copies[: t.run.left], result.cut, result.removed
-    await sync.retire_absent(
-        t.src,
-        {},
-        lambda file_id: _gone(t, file_id),
-        t.run,
-        result,
-        copies=judged,
-        mechanism_of=lambda _file_id: "lookup",
+    if not p.missing:
+        return True
+    rank = {i: n for n, i in enumerate(p.missing)}
+    copies = sorted(
+        (d for d in result.copies or () if d["file_id"] in rank), key=lambda d: rank[d["file_id"]]
     )
-    reached = {d["file_id"] for d in judged}
-    stopped = t.stopped or (result.cut and not cut) or not _fit(result)
-    if asked := [i for i in p.missing if i in t.answers]:
-        p.looked_up_to = asked[-1]
+    still_stored = {d["file_id"] for d in copies}
+    # Within the turn's documents, so the lookups do not mark the turn cut.
+    judged = [] if t.run.budget.exhausted() else copies[: max(t.run.left, 0)]
+    settled: set[str] = set()
+    removed = result.removed
+    if judged:
+        _, settled = await sync.retire_absent(
+            t.src,
+            {},
+            lambda file_id: _gone(t, file_id),
+            t.run,
+            result,
+            copies=judged,
+            mechanism_of=lambda _file_id: "lookup",
+        )
     p.missing = [
         i
         for i in p.missing
-        if i in held
-        and t.answers.get(i) not in ("gone", "kept")
-        # One the retirement left without asking (deferred or written already) is decided.
-        and (i not in reached or t.answers.get(i) == "failed" or (stopped and i not in t.answers))
+        if i in still_stored and i not in settled and t.answers.get(i) not in ("gone", "kept")
     ]
     gone = [d["source_uri"] for d in judged if t.answers.get(d["file_id"]) == "gone"]
     # The turn's own retirement leaves them: they are decided.
@@ -237,7 +247,7 @@ async def _look_up(t: _Pass) -> bool:
     return not p.missing
 
 
-async def _gone(t: _Pass, file_id: str) -> bool | None:
+async def _gone(t: _Go, file_id: str) -> bool | None:
     """Whether a stored page the search did not list is gone, by its own lookup, as
     `sync.retire_absent` asks: not found, in the trash or archived. A refusal keeps it; a
     failure keeps it and is asked again; a rate limit or a refused token ends the turn."""
@@ -254,7 +264,6 @@ async def _gone(t: _Pass, file_id: str) -> bool | None:
     except notion.VendorError as e:
         if pages.ends_turn(e):
             pages.fail_turn(t.result, e)
-            t.stopped = True
             return None
         t.answers[file_id] = "kept" if e.refused else "failed"
         return False
@@ -263,13 +272,15 @@ async def _gone(t: _Pass, file_id: str) -> bool | None:
     return gone
 
 
-def _count_missed(t: _Pass, retired: int) -> None:
-    """The pages this turn retired more than the bound after the last pass ended, which
-    may have been served past it: counted, and logged naming the source."""
-    done = parse_iso_aware(t.p.done_at)
-    if not retired or done is None:
+def _count_missed(t: _Go, retired: int) -> None:
+    """The pages this turn retired more than the bound after what it is counted from
+    (`UnsharePass.since`: the last pass's end, or before pages a pass left to a later one),
+    which may have been served past it: counted, and logged naming the source. A source's
+    first pass counts none."""
+    since = t.p.since() if t.p.done_at else None
+    if not retired or since is None:
         return
-    late = int((_now() - done).total_seconds()) - t.bound
+    late = int((_now() - since).total_seconds()) - t.bound
     if late <= 0:
         return
     t.p.missed += retired

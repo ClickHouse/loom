@@ -395,7 +395,7 @@ describe("EditSourceItemsDialog", () => {
         status: 422,
         code: "VALIDATION_FAILED",
         message:
-          "unshare_bound_s: an id pass over this source's 50,000 pages takes 1,350 s of its rate budget; set at least 2,700 s",
+          "unshare_bound_s: an id pass runs in this source's sync turns, 900 s apart at the least, and lists its 50,000 pages within a quarter of its rate budget; set at least 2,700 s",
         detail: { reason: "cadence_unmeetable", smallest_s: 2700 },
       }),
     );
@@ -418,7 +418,7 @@ describe("EditSourceItemsDialog", () => {
       kind_options: { unshare_bound_s: 9000 },
     });
     // The refusal wrote nothing: the form names the smallest bound in hours and minutes.
-    expect(await screen.findByText(/meets an unshare bound of 45 min at the least/)).toBeInTheDocument();
+    expect(await screen.findByText(/holds an unshare bound of 45 min at the least/)).toBeInTheDocument();
     cleanup();
 
     // Another kind, and a server that does not answer the bound, have no field.

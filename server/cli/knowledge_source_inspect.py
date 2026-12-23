@@ -240,15 +240,18 @@ def _revocation(held: dict[str, Any]) -> str:
 
 def _unshare(held: dict[str, Any]) -> str:
     """A page store source's unshare bound in words: the bound, the last id pass's age and
-    the smallest bound its rate budget meets, in hours and minutes, then the pages retired
-    past the bound when there are any; a value a newer server leaves out is not said."""
+    the smallest bound the source holds, in hours and minutes, then the pages left to a
+    later pass and those retired past the bound when there are any; a value an older
+    server leaves out is not said."""
     words = []
     if type(bound := held.get("bound_s")) is int:
         words.append(f"bound {_span(bound)}")
     age = held.get("pass_age_s")
     words.append(f"last id pass {_span(age)} ago" if type(age) is int else "no id pass yet")
     if type(smallest := held.get("smallest_bound_s")) is int and smallest > 0:
-        words.append(f"smallest the budget meets: {_span(smallest)}")
+        words.append(f"smallest it holds: {_span(smallest)}")
+    if type(deferred := held.get("deferred")) is int and deferred > 0:
+        words.append(f"{deferred} left to a later pass")
     if type(missed := held.get("missed")) is int and missed > 0:
         words.append(f"{missed} retired past the bound")
     return " · ".join(words)

@@ -27234,6 +27234,7 @@ class KnowledgeSourceUnshare(TypedDict, total=False):
     pass_age_s: NotRequired[Optional[int]]
     pages: NotRequired[int]
     smallest_bound_s: NotRequired[int]
+    deferred: NotRequired[int]
     missed: NotRequired[int]
 
 

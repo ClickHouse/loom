@@ -51,6 +51,11 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.kinds.notion import (
+    UNSHARE_BOUND,
+    UNSHARE_BOUND_MAX_S,
+    UNSHARE_BOUND_MIN_S,
+)
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -1059,12 +1064,19 @@ class KnowledgeSourceUnshare(BaseModel):
     # Seconds since the last id pass ended; null before one did. Past `bound_s`, a page
     # unshared from the integration may be served past the bound.
     pass_age_s: int | None = None
-    # The pages the source stores, and the smallest bound its rate budget meets for them, in
-    # seconds, as its last turn counted them; above `bound_s`, the passes run as often as
-    # the budget lets them and the source falls behind its bound.
+    # The pages the source stores, and the smallest bound it holds for them, in seconds, as
+    # its last turn counted them: twice the sync interval plus a sync pass at the least,
+    # more when an id pass over the pages needs it of the rate budget. Above `bound_s`, the
+    # passes run as often as the turns and the budget let them, and the source falls behind
+    # its bound.
     pages: int = 0
     smallest_bound_s: int = 0
-    # Pages retired more than the bound after the pass before ended, every pass counted.
+    # Stored pages the search missed past the lookups of the pass that listed last, left to
+    # a later pass. While any wait, the bound counts from before the pass that first left
+    # them, so the source may be past it however recent the last pass.
+    deferred: int = 0
+    # Pages retired more than the bound after the pass before ended, or after pages a pass
+    # left began to wait, every pass counted.
     missed: int = 0
 
 
@@ -1704,9 +1716,9 @@ class KnowledgeSourceSync(BaseModel):
     unshare: KnowledgeSourceUnshare | None = Field(
         default=None,
         description="notion holding its own token only: its id pass against its unshare "
-        "bound, when the last one ended, the pages it stores and the smallest bound the "
-        "rate budget meets for them. Null for other sources and before the source's first "
-        "turn.",
+        "bound, when the last one ended, the pages it stores, the smallest bound it holds "
+        "for them and the pages left to a later pass. Null for other sources, for one this "
+        "build does not serve and before the source's first turn.",
     )
     held_now: int | None = Field(
         default=None,
@@ -2049,15 +2061,18 @@ class KnowledgeSourceKindOptions(ClosedModel):
     )
     unshare_bound_s: int | None = Field(
         default=None,
-        ge=900,
-        le=604_800,
+        ge=UNSHARE_BOUND_MIN_S,
+        le=UNSHARE_BOUND_MAX_S,
         description="notion only: the longest, in seconds, a page unshared from the "
-        "integration is still served. An id pass runs every half of it, listing the "
-        "integration's page ids through the search and looking up each stored page the "
-        "search no longer returns. An update below the smallest bound the source's rate "
-        "budget meets for its stored pages is refused (VALIDATION_FAILED, reason "
-        "cadence_unmeetable, naming it in smallest_s). Default 21,600 (6 hours); null keeps "
-        "the stored value on update.",
+        "integration is still served. An id pass runs every half of it, in the source's sync "
+        "turns, listing the integration's page ids through the search and looking up each "
+        "stored page the search no longer returns. A bound below the smallest the source "
+        "holds is refused (VALIDATION_FAILED, reason cadence_unmeetable, naming it in "
+        "smallest_s): twice knowledge_source_sync_interval_seconds plus "
+        "knowledge_source_sync_max_pass_seconds, or more when the source's rate budget needs "
+        "it for the pages it stores. "
+        f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
+        "keeps the stored value on update.",
     )
 
 

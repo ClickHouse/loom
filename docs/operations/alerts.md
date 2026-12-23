@@ -575,10 +575,11 @@ Causes and remedies:
 
 A `notion` source that holds its own token is past its unshare bound
 (`kind_options.unshare_bound_s`), for 15 minutes: its last id pass ended more than the
-bound ago (gauge `loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it of the
-furthest source), or a pass retired pages more than the bound after the pass before it
-ended (counter `loom.knowledge.unshare_bound_missed`, any increase within an hour). A page
-unshared from the integration in that time may have been served past the bound
+bound ago, or pages a pass left to a later one have waited past it (gauge
+`loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it of the furthest
+source), or a pass retired pages more than the bound after that time (counter
+`loom.knowledge.unshare_bound_missed`, any increase within an hour). A page unshared from
+the integration in that time may have been served past the bound
 ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
 
 First step: the workers' WARNING line names the source, as `unshare pass of
@@ -587,12 +588,15 @@ First step: the workers' WARNING line names the source, as `unshare pass of
 Causes and remedies:
 
 1. `loom knowledge source inspect --namespace <ns> --name <source>` prints its `unshare`
-   line: the bound, the last id pass's age and the smallest bound the source's rate
-   budget meets for the pages it stores.
-2. A source that grew past what its budget meets for the bound: set the bound to at
-   least that smallest one (`loom knowledge source update --kind-option
-unshare_bound_s=<seconds>`), or raise the source's rate budget.
-3. Turns of the source that end `rate_limited` or `credential_invalid` stop the pass
+   line: the bound, the last id pass's age, the smallest bound the source holds for the
+   pages it stores, and the pages left to a later pass.
+2. A source that grew past what its budget meets for the bound, or a sync interval raised
+   past it: set the bound to at least that smallest one, or raise the source's rate
+   budget. `loom knowledge source update --kind-option unshare_bound_s=<seconds>` sets it.
+3. Pages left to a later pass: more of the source's pages were unshared at once than one
+   pass looks up (4% of its pages). Each pass looks up the next of them, and the source
+   is back inside its bound once a pass leaves none.
+4. Turns of the source that end `rate_limited` or `credential_invalid` stop the pass
    until the next turn: the source's `status` and `error` in `inspect` say which. A
    turn the pass's budget cut resumes the pass at the next one; one that keeps being cut
    needs a longer pass (`knowledge_source_sync_max_pass_seconds`).

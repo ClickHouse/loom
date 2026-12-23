@@ -1222,12 +1222,15 @@ describe("a page store source's unshare bound", () => {
     expect(cadenceSmallest(new Error("x"))).toBeNull();
   });
 
-  it("says in its details the bound, the last pass's age, and a bound the budget cannot meet", () => {
+  it("says in its details the bound, the last pass's age, the pages left and a bound it cannot hold", () => {
     const held = { bound_s: 7200, last_pass_at: "", pass_age_s: 720, pages: 50_000, smallest_bound_s: 2700, missed: 0 };
     expect(unshareLine({ sync: { unshare: held } })).toEqual({ text: "2 h · last id pass 12 min ago", warn: "" });
+    expect(unshareLine({ sync: { unshare: { ...held, deferred: 1_200 } } })?.text).toBe(
+      "2 h · last id pass 12 min ago · 1,200 pages left to a later pass",
+    );
     expect(unshareLine({ sync: { unshare: { ...held, pass_age_s: null, smallest_bound_s: 10_680 } } })).toEqual({
       text: "2 h · no id pass yet",
-      warn: "The unshare bound 2 h is below what the rate budget meets for 50,000 pages (2 h 58 min).",
+      warn: "The unshare bound 2 h is below the smallest this source holds for 50,000 pages (2 h 58 min).",
     });
     expect(unshareLine({ sync: { unshare: null } })).toBeNull();
     expect(unshareLine({ sync: null })).toBeNull();

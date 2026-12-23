@@ -1126,7 +1126,7 @@ async def _retire(
     ordered = sorted(candidates, key=lambda f: (candidates[f] == "lookup", f))
     lookups = _Lookups(inst, states, result, candidates)
     removed, deferred = result.removed, result.deferred
-    whole = await sync.retire_absent(
+    whole, _ = await sync.retire_absent(
         src,
         {copy["file_id"]: copy["source_uri"] for copy in listed},
         lookups.gone,

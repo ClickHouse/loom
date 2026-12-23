@@ -12225,7 +12225,7 @@ export interface KnowledgeSourceKindOptions {
   audience_attested?: boolean | null;
   /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
   private_repositories_attested?: boolean | null;
-  /** notion only: the longest, in seconds, a page unshared from the integration is still served. An id pass runs every half of it, listing the integration's page ids */
+  /** notion only: the longest, in seconds, a page unshared from the integration is still served. An id pass runs every half of it, in the source's sync turns, listin */
   unshare_bound_s?: number | null;
 }
 
@@ -12970,7 +12970,7 @@ export interface KnowledgeSourceSync {
   repositories?: KnowledgeSourceRepositoryState[];
   /** notion with a workspace item only: where its reading of the workspace stands, the generation, its phase and counters. Null for other sources and before the firs */
   traversal?: KnowledgeSourceTraversal | null;
-  /** notion holding its own token only: its id pass against its unshare bound, when the last one ended, the pages it stores and the smallest bound the rate budget me */
+  /** notion holding its own token only: its id pass against its unshare bound, when the last one ended, the pages it stores, the smallest bound it holds for them and */
   unshare?: KnowledgeSourceUnshare | null;
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
@@ -13058,6 +13058,7 @@ export interface KnowledgeSourceUnshare {
   pass_age_s?: number | null;
   pages?: number;
   smallest_bound_s?: number;
+  deferred?: number;
   missed?: number;
 }
 

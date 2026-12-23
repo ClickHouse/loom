@@ -344,6 +344,7 @@ DOCUMENT_MAPS = frozenset(
         "pictures_checked",
         "child_pages",
         "data_sources",
+        "unshare_seen",
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",

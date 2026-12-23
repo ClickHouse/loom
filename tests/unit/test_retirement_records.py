@@ -459,7 +459,7 @@ def test_retire_absent_answers_false_when_it_left_a_document_undecided(
     turn = source_sync.TurnResult(copies=[{"source_uri": u, "file_id": f} for u, f in files])
     # The pass bound leaves room for the first document alone.
     bounded = run(left=1 if end == "pass_bound" else 100)
-    whole = asyncio.run(source_sync.retire_absent(_source(), LISTED, gone, bounded, turn))
+    whole, _ = asyncio.run(source_sync.retire_absent(_source(), LISTED, gone, bounded, turn))
     assert whole is False
     assert deletes.deleted == ([GONE] if end == "pass_bound" else [])
 

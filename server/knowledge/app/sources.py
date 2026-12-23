@@ -1188,7 +1188,8 @@ def _shown_sync(
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
         sync.next_due_at = ""
-    if details and src.kind == "notion" and kinds.takes_options(src.kind, src.credential_mode):
+    # A source this build does not serve shows no count of the copies it holds.
+    if details and src.kind == "notion" and domain.served(src):
         bound = kinds.option(src, notion_kind.UNSHARE_BOUND.key)
         if (unshare := notion_kind.unshare_shown(detail, bound, now)) is not None:
             sync.unshare = KnowledgeSourceUnshare(**unshare)
@@ -2400,6 +2401,11 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
+    if notion_kind.UNSHARE_BOUND.key in options:
+        # A new source stores no page yet.
+        _require_unshare_held(
+            options[notion_kind.UNSHARE_BOUND.key], 0, notion_client.DOCUMENTED.rps
+        )
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
@@ -3338,24 +3344,28 @@ async def _require_options_taken(
     src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
 ) -> None:
     """Refuse kind options an update `sent` until every process runs the build that reads
-    them, and a page store source's unshare bound its rate budget cannot meet."""
+    them, and a page store source's unshare bound it cannot hold for the pages it stores
+    at its rate."""
     # The items a change writes are gated in `_update_plan`, after it builds them.
     await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
-        await _require_unshare_met(src, options[notion_kind.UNSHARE_BOUND.key])
+        _require_unshare_held(
+            options[notion_kind.UNSHARE_BOUND.key],
+            await store.count_documents(src.org, *domain.home(src)),
+            source_draw.default_rps(src, notion_client.DOCUMENTED),
+        )
 
 
-async def _require_unshare_met(src: KnowledgeSource, bound_s: int) -> None:
-    """Refuse a page store source's unshare bound its rate budget cannot meet: one id pass
-    over the pages it stores fits in a quarter of its calls, every half bound
-    (`kinds.notion.unshare_min_bound`)."""
-    pages = await store.count_documents(src.org, *domain.home(src))
-    rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
+def _require_unshare_held(bound_s: int, pages: int, rps: float) -> None:
+    """Refuse a page store source's unshare bound below the smallest it holds over `pages`
+    stored pages at `rps` requests a second (`kinds.notion.unshare_min_bound`): an id pass
+    runs every half bound, only in a sync turn, within a quarter of the rate."""
     if bound_s < (smallest := notion_kind.unshare_min_bound(pages, rps)):
         raise source_draw.cadence_refusal(
             smallest,
-            f"unshare_bound_s: an id pass over this source's {pages:,} pages takes "
-            f"{smallest // 2:,} s of its rate budget",
+            "unshare_bound_s: an id pass runs in this source's sync turns, "
+            f"{settings.knowledge_source_sync_interval_seconds:,} s apart at the least, and "
+            f"lists its {pages:,} pages within a quarter of its rate budget",
         )
 
 

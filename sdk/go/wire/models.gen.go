@@ -13805,6 +13805,7 @@ type KnowledgeSourceUnshare struct {
 	PassAgeS       Optional[int64] `json:"pass_age_s,omitempty"`
 	Pages          *int64          `json:"pages,omitempty"`
 	SmallestBoundS *int64          `json:"smallest_bound_s,omitempty"`
+	Deferred       *int64          `json:"deferred,omitempty"`
 	Missed         *int64          `json:"missed,omitempty"`
 }
 

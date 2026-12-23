@@ -115,11 +115,11 @@ interface Props {
   onShowWaiting?: () => void;
 }
 
-/** A definite refusal: the server answered that it wrote nothing. A lost answer, a timeout,
- *  a conflict or a server error leaves the outcome unknown. */
 /** The hours field's top: the bound's, 7 days. */
 const UNSHARE_BOUND_MAX_HOURS = UNSHARE_BOUND_MAX_S / 3600;
 
+/** A definite refusal: the server answered that it wrote nothing. A lost answer, a timeout,
+ *  a conflict or a server error leaves the outcome unknown. */
 function refused(e: unknown): boolean {
   return e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 409;
 }
