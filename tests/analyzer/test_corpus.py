@@ -313,6 +313,14 @@ def test_drive_defects_are_moved_symbols_not_stub_rows() -> None:
     assert corpus.is_drive_defect(AttributeError("module 'server.x' has no attribute 'f'"))
     assert corpus.is_drive_defect(TypeError("f() got an unexpected keyword argument 'y'"))
     assert corpus.is_drive_defect(TypeError("f() missing 1 required keyword-only argument: 'ch'"))
+    assert corpus.is_drive_defect(TypeError("f() takes 2 positional arguments but 3 were given"))
+    # the form Python gives when the function also takes keyword-only arguments
+    assert corpus.is_drive_defect(
+        TypeError(
+            "f() takes 2 positional arguments but 3 positional arguments "
+            "(and 1 keyword-only argument) were given"
+        )
+    )
     assert corpus.is_drive_defect(ImportError("cannot import name 'g'"))
     # a stub row answers 0 for a column it was not scripted with
     assert not corpus.is_drive_defect(TypeError("'int' object is not iterable"))

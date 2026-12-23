@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from tests.analyzer.cases._common import ORG, rows_by_substring
-from tests.analyzer.corpus import Case, RecordingCH
+from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
 STEP_MODULES = (
     "server.erasure.store.steps_memory",
@@ -54,6 +54,17 @@ _ROWS = rows_by_substring(
         # "count()", which its read also holds.
         "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
         "is_done = 0": [],
+        # One released hold in the scope, so the scrub's delete of its older versions renders.
+        "AND state = 'released' AND toStartOfSecond(placed_at)": [
+            {
+                "namespace": "n",
+                "hold_no": 1,
+                "placed_at": datetime(2026, 1, 1),
+                "released_at": datetime(2026, 1, 1),
+                "erased_at": None,
+                "version": 1,
+            }
+        ],
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
         ],
@@ -125,7 +136,14 @@ _ROWS = rows_by_substring(
 )
 
 
+# The keyword arguments a step takes beside its scope, as the saga passes them: the legal
+# holds scrub is bounded by the second the erasure was recorded.
+_STEP_KEYWORDS: dict[str, Any] = {"placed_before": datetime(2026, 1, 1)}
+
+
 def _steps(module: str, suffix: str) -> list[Any]:
+    """The module's steps for the scope. A step that takes no ClickHouse client runs no
+    statement of its own (the compiler-tier parts it deletes are in the document bucket)."""
     mod = importlib.import_module(module)
     return [
         f
@@ -134,6 +152,7 @@ def _steps(module: str, suffix: str) -> list[Any]:
         and name.endswith(suffix)
         and name.split("_")[0]
         in ("tombstone", "delete", "supersede", "scrub", "retire", "drop", "prune")
+        and "ch" in inspect.signature(f).parameters
     ]
 
 
@@ -143,6 +162,7 @@ async def _run_steps(
     from server.erasure.store import mutations as erasure_mutations
 
     saga = "erasure-corpus" if c["saga"] else ""
+    defect: BaseException | None = None
     with erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
             params = inspect.signature(fn).parameters
@@ -151,11 +171,17 @@ async def _run_steps(
             # takes them after its scope. A step whose scope is the namespaces (the label
             # settings) takes the scope there.
             spelled = (["alice"],) if {"user_id", "spellings"} <= params.keys() else ()
-            claimed = (["n", "n2"],) if "namespaces" in list(params)[2:] else ()
+            claimed = (["n", "n2"],) if "namespaces" in list(params)[1 + len(scope) :] else ()
+            keywords = {k: v for k, v in _STEP_KEYWORDS.items() if k in params}
             try:
-                await fn(ORG, *scope, *spelled, *claimed, ch=ch)
-            except Exception:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
-                continue
+                await fn(ORG, *scope, *spelled, *claimed, ch=ch, **keywords)
+            except Exception as exc:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
+                # A step called with arguments it no longer takes is the case's defect,
+                # raised once the other steps have rendered.
+                if is_drive_defect(exc):
+                    defect = defect or exc
+    if defect is not None:
+        raise defect
 
 
 async def _by_namespace(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
