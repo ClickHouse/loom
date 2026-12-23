@@ -246,8 +246,9 @@ def stored_vectors(
 ) -> tuple[str, dict[str, Any]]:
     """The vector leg's statement for the versions `held` alone, each a key with its
     content hash: the distance of each whose text still has its stored vector. A key's
-    identity is stable across versions, so it narrows the read in `PREWHERE`; the hash
-    is tested after `FINAL`, as the leg tests it."""
+    identity and the model are columns of the table's order, stable across versions, so
+    they narrow the read in `PREWHERE`; the hash is tested after `FINAL`, as the leg
+    tests it."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -264,11 +265,10 @@ def stored_vectors(
                cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance
         FROM loom.memory_embeddings AS e FINAL
         PREWHERE e.org = {org:String} AND e.namespace = {ns:String}
-             AND e.scope = {scope:String}
+             AND e.scope = {scope:String} AND e.embedding_model = {model:String}
              AND (e.agent, e.user_id, e.session_id, e.memory_key)
                  IN {keys:Array(Tuple(String, String, String, String))}
-        WHERE e.embedding_model = {model:String} AND e.embedding_dim > 0
-          AND e.content_sha256 != ''
+        WHERE e.embedding_dim > 0 AND e.content_sha256 != ''
           AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256)
               IN {held:Array(Tuple(String, String, String, String, String))}
         LIMIT {leg_limit:UInt32}

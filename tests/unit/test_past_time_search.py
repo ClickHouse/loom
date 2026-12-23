@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -499,7 +500,7 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
     assert [v for _keys, part in bound for v in part] == versions
 
     pairs = [(f"{i:04d}-" + "k" * 300, i) for i in range(500)]
-    assert not ch_params.fits(pairs)
+    assert len(ch_params.format_bind_value(pairs).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
     await store.shared_stored_distances("o", "n", "m", [0.1], pairs, ch=ch)
     shared = [(s.params["keys"], s.params["pairs"]) for s in ch.calls]
@@ -509,14 +510,15 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
     assert [pair for _keys, part in shared for pair in part] == pairs
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_since() -> None:
     """On clickhouse-local against `loom.memory_embeddings`: of the shared copies asked for
     at their versions, the read answers each whose search row is still at that version. A
-    copy written again since, a private row of the same key, another model and a copy not
-    asked for answer nothing."""
+    copy written again since, a private row under the shared identity, another model and a
+    copy not asked for answer nothing."""
 
     def put(key: str, version: int, scope: str = "shared", model: str = "m") -> str:
-        agent = store.SHARED_IDENTITY[0] if scope == "shared" else "a"
+        agent = store.SHARED_IDENTITY[0]
         return (
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
             " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
@@ -542,6 +544,43 @@ def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_sinc
     assert [(r["memory_key"], round(float(r["value_distance"]), 2)) for r in rows] == [
         ("same", 0.0)
     ]
+
+
+def _embeddings(agent: str, user: str, key: str, scope: str, rows: int) -> str:
+    """`rows` rows of `loom.memory_embeddings` at version 300, from `numbers(rows)`: the
+    SQL expressions `user` and `key` may read the row's `number`."""
+    return (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+        " embedding_model, embedding_dim, version, valid_at, created_at,"
+        " last_reinforced_at, content_sha256)"
+        f" SELECT 'o', 'n', '{agent}', {user}, '-', {key}, 'semantic', '{scope}', 'text',"
+        " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+        f" 'm', 3072, 300, toDateTime(0), toDateTime(0), toDateTime(0), 'sha' FROM numbers({rows})"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_stored_vectors_reads_pass_by_the_granules_of_other_users(tmp_path: Path) -> None:
+    """On clickhouse-local: 2,000 shared copies and the private rows of 8,000 users, one
+    each. The users' rows sort into granules whose identity varies, which a read that
+    leaves the identity open cannot pass by its key test. The shared read fixes the
+    shared identity, scope and model, and the private read each key's identity, so each
+    reads under 3,000 rows. Fails when the shared read narrows by org, namespace and scope
+    alone, as the shared vector leg does: that reads over 9,000 rows here."""
+    shared = store.SHARED_IDENTITY[0]
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        *clickhouse_local.EMBEDDINGS,
+        _embeddings(shared, "'-'", "concat('s', toString(number))", "shared", 2000),
+        _embeddings("b", "concat('u', toString(number))", "'k'", "private", 8000),
+    )
+    pairs = [(f"s{i}", 300) for i in (17, 900, 1900)]
+    sql, params = store.shared_stored_vectors("o", "n", "m", [0.1] * 3072, pairs)
+    assert ch.rows_read(sql, params) < 3000
+    held = [(("b", f"u{i}", "-", "k"), "sha") for i in (17, 4000, 7900)]
+    sql, params = store.stored_vectors("o", "n", "m", [0.1] * 3072, held)
+    assert ch.rows_read(sql, params) < 3000
 
 
 def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
