@@ -453,9 +453,10 @@ What a client gets with and without a plugin is in
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
-  that namespace as if it had been named. `loom_search` under the header also reads
-  the repository's documents and `decision` memories from its trunk code namespace,
-  when the caller may read it, and runs the tracker duplicate check for a
+  that namespace as if it had been named; a code read takes it only when it is a
+  repository the caller may be told of (the next item). `loom_search` under the header
+  also reads the repository's documents and `decision` memories from its trunk code
+  namespace, when the caller may read it, and runs the tracker duplicate check for a
   defect-shaped query. A `memory.set` with no `repo:` tag takes the `repo:<id>` of the
   repository configured for the scope's namespace, when the scope's org is the write's
   org and the caller may read that repository; with such a scope, a write into another
@@ -486,8 +487,10 @@ What a client gets with and without a plugin is in
   told of (`did_you_mean`; a restricted or closed one only where the claim names it),
   except that a code read answers it without an error
   ([code reads that find nothing](#code-reads-that-find-nothing)).
-  Where none is near, the checkout's code scope comes first among them when it is one
-  the caller may be told of. A restricted namespace the caller cannot read counts as
+  A code read is offered only names near its own or, where none is, the checkout's
+  code scope alone; another tool's list is filled up to three with other names, that
+  code scope first. The code scope is offered only when it is one the caller may be
+  told of. A restricted namespace the caller cannot read counts as
   no name unless its directory row is active and either it is a repository whose rule
   resolves to approval or the caller holds a grant or a request there, so a grant
   holder on one with no active directory row is told of no name. A closed namespace
@@ -1154,11 +1157,11 @@ An agent that reads an error tries again or drops the tool, so over MCP a code r
 answers these cases with `isError: false`, `abstain: true` and a `source_note` that says
 what to do. HTTP and the SDKs keep their status codes.
 
-| `abstain_code`      | When                                                                                                                                                                  | Also in the answer                                                             |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `repo_not_indexed`  | the call names no namespace, and the connection's checkout is no repository the caller may be told of; or it names a namespace that does not exist, with none near it |                                                                                |
-| `unknown_namespace` | the call names a namespace that does not exist, with others near it                                                                                                   | `did_you_mean`, at most three code namespaces                                  |
-| `symbol_not_found`  | no definition has the name or id sent to `loom_code_callers`, `loom_code_impact`, `code.callees`, `code.examples`, `code.symbol_history` or `code.diagram`            | `candidates`, up to five names near the one sent, and the op's own list, empty |
+| `abstain_code`      | When                                                                                                                                                                      | Also in the answer                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `repo_not_indexed`  | the call names no namespace, and the connection's checkout is no repository the caller may be told of; or it names a namespace that does not exist, with no name to offer |                                                                                |
+| `unknown_namespace` | the call names a namespace that does not exist, with others near it, or from a checkout whose code scope the caller may be told of                                        | `did_you_mean`, at most three code namespaces                                  |
+| `symbol_not_found`  | no definition has the name or id sent to `loom_code_callers`, `loom_code_impact`, `code.callees`, `code.examples`, `code.symbol_history` or `code.diagram`                | `candidates`, up to five names near the one sent, and the op's own list, empty |
 
 An answer about another repository than the connection's checkout starts with a
 `source_note` that names the repository. A code namespace the caller is told of but may

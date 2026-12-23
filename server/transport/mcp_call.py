@@ -670,7 +670,7 @@ async def _handled_within_budget(
             ):
                 result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
         except SymbolNotFoundError as e:
-            result = await code_answers.symbol_not_found(op.name, e)
+            result = gates.echoed(op, await code_answers.symbol_not_found(op.name, e))
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
             return failed(await gates.handler_refusal(op, e, auth), request_work.ms_since(began))
         _with_argument_clamps(result)

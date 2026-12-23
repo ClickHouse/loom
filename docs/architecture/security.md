@@ -1441,7 +1441,9 @@ exist:
   ran, and a branch spelling reads for it only where another repository could take the
   name. So while the gate's check or one of these reads fails, a name or branch spelling
   that another configured repository could take, readable or not, is refused and counted
-  as the server's, instead of answered as it would be without the hidden namespace.
+  as the server's, instead of answered as it would be without the hidden namespace. A code
+  read that names no namespace keeps the answer of a checkout Loom does not index, and is
+  counted as the server's.
 - A refusal suggests a restricted namespace only to a token whose claim names it, a
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a

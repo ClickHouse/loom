@@ -763,7 +763,7 @@ async def handled(
         await _row_admitted(op, auth, target, transport=transport)
         raise
     await _row_admitted(op, auth, target, transport=transport)
-    return _echoed(op, _with_per_item_entry(result))
+    return echoed(op, _with_per_item_entry(result))
 
 
 def _with_per_item_entry(result: Any) -> Any:
@@ -776,7 +776,7 @@ def _with_per_item_entry(result: Any) -> Any:
     return result.model_copy(update={"applied": [*held, entry]})
 
 
-def _echoed(op: Operation, result: Any) -> Any:
+def echoed(op: Operation, result: Any) -> Any:
     """`result` with `audience` set to the spelling the request sent (`Audience.echo`) for
     a content op, so a client tells an answer kept to its audience from one of a build
     that read none, and its coverage's `delegation` set to what the audience phase found

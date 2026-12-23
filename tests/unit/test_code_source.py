@@ -7,12 +7,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.app import source
 from server.code.app.repo_scope import namespace_repo_tag
 from server.code.app.source import CodeSource
 from server.code.domain.index import repos
 from server.code.domain.scope import set_code_scope
+from server.core import request_work
 from server.identity.app import registration
 from server.memory.domain.request_repo import set_request_repo
 from server.settings import settings
@@ -148,6 +150,24 @@ def test_a_restricted_repository_the_token_reads_is_told_of(
     monkeypatch.setattr(source, "reads_for_wording", reads)
     assert _resolve(scope=SECRET) == CodeSource(SECRET, "scope", "acme/secret")
     reads.assert_awaited_once()
+
+
+@pytest.mark.parametrize("reads", [False, True])
+def test_a_failed_read_hides_a_repository_as_the_servers_unless_the_gate_admits(
+    monkeypatch: pytest.MonkeyPatch, reads: bool
+) -> None:
+    monkeypatch.setattr(registration, "namespace_row", AsyncMock(side_effect=OSError("down")))
+    monkeypatch.setattr(source, "reads_for_wording", AsyncMock(return_value=reads))
+
+    async def run() -> tuple[CodeSource, bool]:
+        request_work.begin()
+        set_code_scope(f"{ORG}/{SECRET}")
+        caller = principal("viewer", namespaces=("personal",))
+        return await source.resolve_code_source(ORG, "", caller), answered_unverified()
+
+    shown = CodeSource(SECRET, "scope", "acme/secret")
+    hidden = CodeSource("", "none", unindexed=True)
+    assert asyncio.run(run()) == ((shown, False) if reads else (hidden, True))
 
 
 def test_a_standard_repository_is_resolved_with_no_read(monkeypatch: pytest.MonkeyPatch) -> None:

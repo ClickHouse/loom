@@ -228,7 +228,8 @@ def test_a_hidden_restricted_repository_answers_as_a_missing_name(
     HIDING_RULES[rule](world)
     hidden = _screen(HIDDEN, _member(), tool)
     assert hidden == _absent(world, HIDDEN, _member(), tool)
-    assert HIDDEN not in _unknown(hidden)["did_you_mean"], "a suggestion names the hidden one"
+    said = _unknown(hidden).get("did_you_mean", [])
+    assert HIDDEN not in said, "a suggestion names the hidden one"
     assert hidden is not None and hidden["result"]["isError"] is (tool == WRITE_TOOL)
 
 
@@ -238,7 +239,8 @@ def test_an_org_wide_token_is_told_of_no_hidden_repository(world: _World, tool: 
     restricted name apart for it. The screen adds nothing: the answer is the unknown
     name's, and it suggests no restricted namespace, since a `*` claim names none."""
     world.rows[HIDDEN] = _row("open")
-    assert _unknown(_screen(HIDDEN, _org_wide(), tool))["did_you_mean"] == [SHOWN]
+    said = _unknown(_screen(HIDDEN, _org_wide(), tool)).get("did_you_mean", [])
+    assert said == ([SHOWN] if tool == WRITE_TOOL else [])
 
 
 @pytest.mark.parametrize(
@@ -261,7 +263,7 @@ def test_a_near_name_of_a_hidden_repository_answers_as_a_missing_name(
     hidden = _screen(name, _member())
     assert hidden == _absent(world, name, _member(), READ_TOOL)
     body = _unknown(hidden)
-    assert body["did_you_mean"] == [SHOWN]
+    assert body["abstain_code"] == "repo_not_indexed"
     assert f"`{HIDDEN}`" not in body["source_note"]
 
 
@@ -276,18 +278,20 @@ def test_a_code_scope_header_naming_a_hidden_repository_answers_as_a_missing_nam
     scope = f"{ORG}/{HIDDEN}"
     hidden = _screen(name, _member(), code_scope=scope)
     assert hidden == _absent(world, name, _member(), READ_TOOL, code_scope=scope)
-    assert _body(hidden)["did_you_mean"] == [SHOWN]
+    assert _unknown(hidden)["abstain_code"] == "repo_not_indexed"
 
 
+@pytest.mark.parametrize("tool", [READ_TOOL, WRITE_TOOL])
 def test_a_code_scope_header_naming_a_repository_the_caller_is_told_of_leads_the_fallback(
-    world: _World,
+    world: _World, tool: str
 ) -> None:
     """Where no name is near the one given, the checkout's own repository is the first
-    suggestion, ahead of the configured ones listed before it."""
+    suggestion, ahead of the configured ones listed before it, and a read's only one."""
     for ns in ("code-aa", "code-bb", "code-zeta"):
         world.entries[ns] = _entry(ns, f"acme/{ns}")
-    body = _body(_screen("xyz-qqq", _member(), code_scope=f"{ORG}/code-zeta"))
-    assert body["did_you_mean"][0] == "code-zeta"
+    near = _unknown(_screen("xyz-qqq", _member(), tool, code_scope=f"{ORG}/code-zeta"))
+    others = [SHOWN, "code-aa"] if tool == WRITE_TOOL else []
+    assert near["did_you_mean"] == ["code-zeta", *others]
 
 
 def test_a_near_name_resolves_past_a_hidden_repository_to_one_the_caller_reads(

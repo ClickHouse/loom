@@ -16,6 +16,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import server.code.app.symbol as symbol_ops
+from server.auth.bot_flags import BotFlags
+from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import mint_token, verify_token
 from server.code.app.common import resolve_code_identity
 from server.code.app.repo_scope import namespace_repo_tag
@@ -23,6 +25,7 @@ from server.code.app.symbol import examples, graph, impact
 from server.code.domain.index import repos
 from server.code.domain.scope import set_code_scope
 from server.code.store.index import CodeRepo
+from server.identity.app import registration
 from server.memory.domain.request_repo import set_request_client, set_request_repo
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
@@ -77,8 +80,9 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture(autouse=True)
 def needles(monkeypatch: pytest.MonkeyPatch, ledger: list[str]) -> list[str]:
-    """No symbol resolves, `code.search` finds one place, and the needles the near-name
-    read is asked for are returned."""
+    """No symbol resolves, a near-name read finds one overloaded name and another,
+    `code.search` finds one place, and the needles the near-name read is asked for are
+    returned."""
     seen: list[str] = []
 
     async def unresolved(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
@@ -87,7 +91,7 @@ def needles(monkeypatch: pytest.MonkeyPatch, ledger: list[str]) -> list[str]:
     async def fuzzy(_repo: Any, _org: str, _ns: str, needle: str, **_k: Any) -> list[Any]:
         seen.append(needle)
         row = {"path": "a.py", "tier": "scip", "start_line": 1, "end_line": 2}
-        return [{**row, "qualified_name": name} for name in ("A::parse", "A::parse", "parse2")]
+        return [{**row, "qualified_name": name} for name in (*["A::parse"] * 6, "parse2")]
 
     async def found(input: Any) -> Any:
         resolve_code_identity(input.org, input.namespace)  # refuses a call that names none
@@ -121,10 +125,13 @@ def _mcp(
     scope: str = "",
     tag: str = "",
     client: str = "",
+    flags: BotFlags | None = None,
 ) -> dict[str, Any]:
     """The tool result of one call through the screen and the pipeline, for a caller whose
-    token names `reads` on a connection that sends the headers."""
+    token names `reads`, a bot's with `flags`, on a connection that sends the headers."""
     auth = verify_token(_token(*reads))
+    if flags is not None:
+        auth = dataclasses.replace(auth, is_service_account=True, bot_flags=flags)
     params = {"name": OPERATIONS_BY_NAME[op].mcp_tool_name, "arguments": {**arguments}}
 
     async def run() -> dict[str, Any]:
@@ -172,6 +179,40 @@ def test_a_hidden_repository_is_answered_as_one_that_is_not_configured(
     configure_repositories(monkeypatch, *ENTRIES[:-1])
     assert hidden == _mcp("code.search", SEARCH, **sent)
     assert _body(hidden)["abstain_code"] == "repo_not_indexed"
+
+
+def test_a_repository_hidden_by_a_failed_read_is_answered_alike_and_counts_as_the_servers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows: list[tuple[str, bool]] = []
+
+    def emit(_op: str, *_a: Any, error_code: str = "", **_k: Any) -> None:
+        rows.append((error_code, answered_unverified()))
+
+    async def down(*_a: Any, **_k: Any) -> None:
+        raise OSError("down")
+
+    monkeypatch.setattr(mcp_call, "_emit_mcp_event", emit)
+    hidden = _mcp("code.search", SEARCH, tag=namespace_repo_tag(ORG, SECRET))
+    monkeypatch.setattr(registration, "namespace_row", down)
+    assert _mcp("code.search", SEARCH, tag=namespace_repo_tag(ORG, SECRET)) == hidden
+    assert rows == [("UNKNOWN_NAMESPACE", False), ("UNKNOWN_NAMESPACE", True)]
+
+
+def test_a_grants_only_bot_is_refused_alike_from_any_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate refuses whatever it names, so its answer tells no configured repository."""
+    monkeypatch.setattr(code_answers, "resolve_code_source", None)  # nothing is read for it
+    bot = BotFlags(grants_only=True)
+    tags = [namespace_repo_tag(ORG, APP), namespace_repo_tag(ORG, SECRET), UNKNOWN_TAG]
+    by_tag = [_mcp("code.search", SEARCH, tag=tag, flags=bot) for tag in tags]
+    assert by_tag[0]["isError"] is True and by_tag == by_tag[:1] * 3
+    by_scope = [
+        json.dumps(_mcp("code.search", SEARCH, scope=ns, flags=bot)).replace(ns, "<ns>")
+        for ns in (APP, SECRET, "code-gone")
+    ]
+    assert '"code": "AUTH_INSUFFICIENT"' in by_scope[0] and by_scope == by_scope[:1] * 3
 
 
 def test_a_plugin_connection_that_sends_no_tag_is_not_told_its_checkout_is_unindexed() -> None:
@@ -289,13 +330,23 @@ def test_a_typo_beside_an_indexed_checkout_never_says_to_use_grep() -> None:
     assert "grep" not in json.dumps(result)
 
 
-def test_a_name_with_none_near_it_is_a_repository_no_index_holds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    configure_repositories(monkeypatch)
-    body = _body(_mcp("code.search", {**SEARCH, "namespace": "org/app"}))
-    assert body["source_note"] == NOT_INDEXED.replace("repository.", "repository (`org/app`).", 1)
-    assert body["abstain_code"] == "repo_not_indexed"
+@pytest.mark.parametrize("name", ["org/payments", "payments", "code-payments"])
+@pytest.mark.parametrize("scope", ["", SECRET])
+def test_a_name_with_none_near_it_is_a_repository_no_index_holds(name: str, scope: str) -> None:
+    """Never another repository to search, whatever is configured."""
+    body = _body(_mcp("code.search", {**SEARCH, "namespace": name}, scope=scope))
+    assert body == {
+        "source_note": NOT_INDEXED.replace("repository.", f"repository (`{name}`).", 1),
+        "abstain": True,
+        "abstain_code": "repo_not_indexed",
+    }
+
+
+def test_a_name_with_none_near_it_from_an_indexed_checkout_is_offered_that_one() -> None:
+    result = _mcp("code.search", {**SEARCH, "namespace": "org/payments"}, scope=MAIN)
+    body = _body(result)
+    assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [MAIN]
+    assert "grep" not in json.dumps(result)
 
 
 @pytest.mark.parametrize("op", ["code.refresh", "tracker.duplicate_check"])
@@ -344,6 +395,25 @@ def test_an_unknown_id_is_answered_with_no_read(op: str, needles: list[str]) -> 
     body = _body(_mcp(op, {"symbol_id": SYMBOL_ID, "namespace": APP}))
     assert body["source_note"] == f"No definition with id `{SYMBOL_ID}` is indexed."
     assert not body.get("candidates") and needles == []
+
+
+@pytest.mark.parametrize("op", GRAPH_OPS)
+def test_an_unknown_id_sent_with_a_name_is_what_was_not_found(op: str) -> None:
+    """The id wins over the name, which may be indexed; the names near it are offered."""
+    asked = {"symbol_id": SYMBOL_ID, "name": "parse", "namespace": APP}
+    body = _body(_mcp(op, asked))
+    assert body["source_note"] == f"No definition with id `{SYMBOL_ID}` is indexed."
+    assert body["candidates"] == ["A::parse", "parse2"]
+
+
+@pytest.mark.parametrize("op", GRAPH_OPS)
+def test_an_unknown_name_echoes_the_audience_it_is_answered_for(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    configure_repositories(monkeypatch, _entry(APP, org_readable=True))  # everyone reads it
+    asked = {"name": "parse", "namespace": APP}
+    assert "audience" not in _body(_mcp(op, asked))
+    assert _body(_mcp(op, {**asked, "audience": "everyone"}))["audience"] == "everyone"
 
 
 def test_a_failed_near_name_read_leaves_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:

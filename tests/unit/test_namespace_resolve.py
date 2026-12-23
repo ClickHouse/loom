@@ -58,6 +58,22 @@ def test_suggestions_prefer_substrings_then_close_names() -> None:
     assert nr.suggest("clickhous", readable)[:2] == ["code-clickhouse", "qa-clickhouse"]
 
 
+@pytest.mark.parametrize(
+    ("name", "near"),
+    [
+        ("code-ap", ["code-app", "code-app-2b4afb6cd0a7"]),
+        ("acme/appp", ["code-app", "code-app-2b4afb6cd0a7"]),
+        ("code-app-c559a8421ac4", ["code-app", "code-app-2b4afb6cd0a7"]),  # another commit
+        ("code-payments", []),  # the prefix alone is no likeness
+        ("acme/payments", []),
+    ],
+)
+def test_suggestions_that_fill_no_list_are_near_names_alone(name: str, near: list[str]) -> None:
+    readable = ["code-main", "code-app", "code-app-2b4afb6cd0a7"]
+    assert nr.suggest(name, readable, fill=False) == near
+    assert set(nr.suggest(name, readable)) == set(readable)
+
+
 def test_the_unknown_result_never_carries_the_claim_text() -> None:
     body = nr.unknown_result("clickhouse", ["code-clickhouse"])["structuredContent"]
     assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == ["code-clickhouse"]

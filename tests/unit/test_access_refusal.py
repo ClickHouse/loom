@@ -465,8 +465,8 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
     assert mcp_auth.DASHBOARD_REQUEST in memory["error"]
     code = (await _screened("loom_code_grep", "code-nope", auth))["structuredContent"]
     if code_registry == "registry read":
-        assert code["abstain_code"] == "unknown_namespace"
-        assert code["did_you_mean"] == ["code-loom"]
+        assert code["abstain_code"] == "repo_not_indexed"
+        assert "`code-nope`" in code["source_note"]
     else:
         assert code == ar.refusal(auth, "clickhouse", "code-nope", noted=False)
         assert "dashboard's Repositories page" in code["error"]

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
+from server.auth import bot_flags
 from server.auth.authz import may_act_in_org
 from server.code.app.source import CodeSource, resolve_code_source
 from server.code.app.symbol.not_found import SymbolNotFoundError, near_names
@@ -75,12 +76,15 @@ async def bind_source(
     """The source of a code read whose caller named `named` ("" for none), with the
     namespace it reads left in `arguments` for the gate. The code scope has filled that
     argument by now, whether or not the caller is told of the repository it names. None
-    where the call goes on as it is: another kind of call, an org the caller may not act
-    in, whose names no answer confirms, and a registry that is not read yet."""
+    where the call goes on as it is: another kind of call, one the gate refuses whatever
+    it names (an org the caller may not act in, a grants-only bot), so that no answer
+    confirms a name, and a registry that is not read yet."""
     if not reads_a_repository(op, arguments):
         return None
     org = gates.org_for_op(op.name, arguments.get("org"), auth)
-    if not org or registry_unread() or (auth is not None and not may_act_in_org(auth, org)):
+    if not org or registry_unread():
+        return None
+    if auth is not None and (not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)):
         return None
     source = await resolve_code_source(org, named, auth)
     if source.basis == "scope":
@@ -142,11 +146,12 @@ def _answer(body: dict[str, Any]) -> dict[str, Any]:
 
 async def symbol_not_found(op_name: str, missing: SymbolNotFoundError) -> dict[str, Any]:
     """The answer of a graph op whose symbol no index holds: its list empty, and the names
-    near the one asked for. A symbol id is near no other, so none is read for it."""
+    near the one sent. A symbol id wins over a name sent with it, so the note is about the
+    id, the one looked up; an id is near no other, so without a name none is read."""
     note = (
-        NO_DEFINITION_NAMED.format(name=missing.name, detail=missing.detail)
-        if missing.name
-        else NO_DEFINITION_WITH_ID.format(symbol_id=missing.symbol_id, detail=missing.detail)
+        NO_DEFINITION_WITH_ID.format(symbol_id=missing.symbol_id, detail=missing.detail)
+        if missing.symbol_id
+        else NO_DEFINITION_NAMED.format(name=missing.name, detail=missing.detail)
     )
     return {
         "source_note": note,

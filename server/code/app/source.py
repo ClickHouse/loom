@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from server.auth.authz import reads_for_wording
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.repo_scope import namespace_repo_tag, repo_names
 from server.code.app.repos import repo_slug
 from server.code.domain.index.repos import (
@@ -74,12 +75,18 @@ async def resolve_code_source(org: str, namespace: str, auth: AuthInfo | None) -
 async def _shown(auth: AuthInfo | None, org: str, namespace: str) -> bool:
     """Whether the caller is told that `namespace` is a repository of `org`: it is
     configured, and the listings do not keep it from the caller, or the gate lets the
-    caller read it. A standard namespace is decided with no read."""
+    caller read it. A standard namespace is decided with no read. One kept from the caller
+    because a read failed gives the answer of any other, and the request is the server's."""
     if repo_for_namespace(org, namespace) is None:
         return False
-    if auth is None or not (await kept_from(auth, org, namespace))[0]:
+    if auth is None:
         return True
-    return await reads_for_wording(auth, org, namespace)
+    kept, unread = await kept_from(auth, org, namespace)
+    if not kept or await reads_for_wording(auth, org, namespace):
+        return True
+    if unread:
+        note_answered_unverified()
+    return False
 
 
 async def _checkout_repo(auth: AuthInfo | None, org: str, checkout: str) -> tuple[str, str]:

@@ -8,6 +8,7 @@ from server.core.errors import NotFoundError
 from server.observability import degradations
 
 NEAR_NAMES = 5
+_NEAR_ROWS = 25  # overloads share a name, so more rows are read than names are answered
 
 
 class SymbolNotFoundError(NotFoundError):
@@ -33,8 +34,8 @@ async def near_names(org: str, namespace: str, name: str) -> list[str]:
     if not (name := name.strip()):
         return []
     try:
-        near = await near_misses(CodeRepo(), org, namespace, name, fallback=name, limit=NEAR_NAMES)
+        near = await near_misses(CodeRepo(), org, namespace, name, fallback=name, limit=_NEAR_ROWS)
     except Exception as e:  # noqa: BLE001 — a failed suggestion must not fail the answer
         degradations.partial("code_index", "near_names_unread", e)
         return []
-    return list(dict.fromkeys(row["qualified_name"] for row in near))
+    return list(dict.fromkeys(row["qualified_name"] for row in near))[:NEAR_NAMES]

@@ -15,7 +15,7 @@ from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
-from server.code.domain.scope import set_code_scope
+from server.code.domain.scope import current_code_scope, set_code_scope
 from server.core.errors import (
     ORG_REFUSED,
     LoomServerError,
@@ -274,8 +274,15 @@ async def _plane_namespace(
         if registry_unread():
             return None, False  # a code name not listed yet is no unknown name: refuse as before
         named = functools.partial(authz.names_namespace, auth)
-        names = nr.suggestable(org, named, trackers=not code_read)
-        near = nr.suggest(ns, [s for s in names if s not in unchecked and s not in kept])
+        names = [
+            s
+            for s in nr.suggestable(org, named, trackers=not code_read)
+            if s not in unchecked and s not in kept
+        ]
+        # A code read of a repository no index holds must not be sent to another one: it
+        # is offered the names near its own, else the scope the connection works in.
+        near = nr.suggest(ns, names, fill=not code_read)
+        near = near or [s for s in names[:1] if (org, s) == current_code_scope()]
         answer = unknown_namespace if code_read else nr.unknown_result
         return answer(ns, near), unverified
 

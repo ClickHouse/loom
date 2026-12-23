@@ -16,8 +16,8 @@ elsewhere, so:
   indexed one resolves the same way, when the caller reads exactly one such
   namespace (`revision_matches`).
 - Any other unknown name gets "no namespace 'X'" and the nearest namespaces
-  the caller can read, never the claim text; a code read gets them in a plain answer
-  (`code_answers.unknown_namespace`).
+  the caller can read, never the claim text; a code read gets those near it, if any, in
+  a plain answer (`code_answers.unknown_namespace`).
 - The claim text stays for a real refusal on a namespace that exists, except a
   restricted or closed one the listings and the join keep from the caller
   (`namespace_membership.kept_from`): it is answered as a name that does not exist, and
@@ -243,16 +243,26 @@ def revision_matches(name: str, known: Iterable[str]) -> list[str]:
     return out
 
 
-def suggest(name: str, readable: list[str], *, limit: int = 3) -> list[str]:
+def _stem(name: str) -> str:
+    """`name` without what says nothing of the repository it means: the prefix every code
+    namespace has, and the commit hash one may end in."""
+    n = _norm(name)
+    at_commit = _REVISION.match(n)
+    return (at_commit[1] if at_commit else n).removeprefix("code-")
+
+
+def suggest(name: str, readable: list[str], *, limit: int = 3, fill: bool = True) -> list[str]:
     """The readable namespaces nearest `name`: a substring match first, then
-    difflib's close matches, then the first readable ones (the checkout's
-    code scope leads `readable`)."""
+    difflib's close matches of what sets the names apart (`_stem`), then, to `fill` the
+    list, the first readable ones (the checkout's code scope leads `readable`)."""
     n = _norm(name)
     sub = [ns for ns in readable if n and n in _norm(ns)]
-    close = difflib.get_close_matches(n, [_norm(r) for r in readable], n=limit, cutoff=0.5)
-    by_norm = {_norm(r): r for r in readable}
-    out = list(dict.fromkeys([*sub, *[by_norm[c] for c in close if c in by_norm], *readable]))
-    return out[:limit]
+    stems: dict[str, list[str]] = {}
+    for ns in readable:
+        stems.setdefault(_stem(ns), []).append(ns)
+    near = difflib.get_close_matches(_stem(name), stems, n=limit, cutoff=0.5)
+    close = [ns for stem in near for ns in stems[stem]]
+    return list(dict.fromkeys([*sub, *close, *(readable if fill else ())]))[:limit]
 
 
 def suggestable(org: str, names: Callable[[str, str], bool], *, trackers: bool = True) -> list[str]:
