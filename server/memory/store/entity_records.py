@@ -26,8 +26,10 @@ from server.memory.domain.entity_kinds import (
     EntityRecord,
     RecordInput,
     RecordRef,
+    address_of,
     record_key,
 )
+from server.memory.domain.person_identity import Holder
 
 TABLE: Final = "loom.entity_records"
 # Every column a write sets, in schema order.
@@ -128,6 +130,20 @@ _BY_STORE_IDS: Final = (
     "AND key IN {keys:Array(String)} AND origin = {origin:String} "
     f"AND {LIVE_WINDOW} LIMIT {{limit:UInt32}}"
 )
+# The served records of person kinds that hold one of the person keys, a row per held key
+# and at most `pool` of each: `(namespace, kind)` is a sort-key prefix and
+# `idx_person_keys` skips the granules that hold none of the keys.
+_PERSON_HOLDERS: Final = (
+    "SELECT pk, namespace, kind, key, origin, first_seen, person_keys "
+    f"FROM {TABLE} FINAL "
+    "ARRAY JOIN arrayIntersect(person_keys, {keys:Array(String)}) AS pk "
+    "WHERE org = {org:String} AND (namespace, kind) IN {pairs:Array(Tuple(String, String))} "
+    "AND hasAny(person_keys, {keys:Array(String)}) "
+    f"AND {LIVE_WINDOW} LIMIT {{pool:UInt32}} BY pk LIMIT {{limit:UInt32}}"
+)
+# not a setting: the rows one person holders statement serves; a statement that reaches
+# it leaves its keys' holders unknown
+PERSON_HOLDERS_READ_MAX: Final = 5_000
 NAME_QUERIES_MAX: Final = 200  # not a setting: the names one blocking read scores
 HOLDER_KEYS_MAX: Final = 1_000  # not a setting: the match keys one holders read binds
 # The point reads of a person erasure's records by key, newest version each.
@@ -355,6 +371,48 @@ async def store_id_records(
                 for store_id in wanted.get((str(r["kind"]), str(r["key"])), ()):
                     found.setdefault(store_id, set()).update(r["person_keys"])
     return {store_id: tuple(sorted(keys)) for store_id, keys in found.items()}
+
+
+async def person_holders(
+    org: str,
+    pairs: Sequence[tuple[str, str]],
+    keys: Sequence[str],
+    *,
+    history_days: int,
+    pool: int,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, list[Holder]], set[str]]:
+    """Person key -> the served records of the `(namespace, kind)` pairs that hold it, at
+    most `pool` of each; a key no record holds is absent. Also the keys whose holders may
+    be more than were served: every key of a statement that reached
+    PERSON_HOLDERS_READ_MAX rows. One statement per chunk of keys."""
+    if not pairs or not keys:
+        return {}, set()
+    client = ch or _default_client()
+    params = {"org": org, "pairs": sorted(set(pairs)), "history_days": history_days, "pool": pool}
+    found: dict[str, list[Holder]] = {}
+    cut: set[str] = set()
+    for part in ch_params.chunks(sorted(set(keys))):
+        capped = pool * len(part) > PERSON_HOLDERS_READ_MAX
+        limit = PERSON_HOLDERS_READ_MAX if capped else pool * len(part)
+        rows = await client.query_all(
+            _PERSON_HOLDERS, params={**params, "keys": part, "limit": limit}
+        )
+        if capped and len(rows) >= limit:
+            cut.update(part)
+        for r in rows:
+            kind, key = str(r["kind"]), str(r["key"])
+            found.setdefault(str(r["pk"]), []).append(
+                Holder(
+                    address=address_of(kind, key),
+                    namespace=str(r["namespace"]),
+                    kind=kind,
+                    origin=str(r["origin"]),
+                    first_seen=to_naive_utc(r["first_seen"]),
+                    person_keys=tuple(r["person_keys"]),
+                )
+            )
+    return found, cut
 
 
 async def by_match_keys(

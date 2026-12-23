@@ -5,7 +5,8 @@ prints for them (docs/architecture/discussion-contract.md).
 
 A document's map is read by the key of the row the read answers, so a page always
 describes the text served beside it; a cited text's map by the revision the text was
-read as. Participant emails go to the namespace's admins only.
+read as. Participant emails go to the namespace's admins only; each participant that holds
+person keys is served the person address the reader's reach gives it.
 
 A recording source's link is served only while its source's `recording_links` switch is
 on (`links_allowed`): a read checks the switch, so turning it off takes the links out of
@@ -19,12 +20,14 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
 from server.auth.authz import Role
 from server.core import cursor_envelope
 from server.core.ch import own_write_reads
+from server.core.error_summary import error_summary
 from server.knowledge.api.models_citations import CitationAnswer
 from server.knowledge.api.models_discussion import (
     DiscussionDocument,
@@ -42,7 +45,9 @@ from server.knowledge.domain.source_controls import ControlsUnreadable, decode_c
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import discussion_turns, source_controls
 from server.knowledge.store import sources as sources_store
+from server.memory.app import person_identity
 from server.memory.domain.context_layout import escape_data, label_part
+from server.memory.domain.person_identity import IDENTITIES_MAX, PersonIdentity
 from server.memory.domain.served_label import TURN_SPEAKERS_SHOWN
 from server.observability import degradations
 from server.settings import settings
@@ -179,7 +184,7 @@ async def document_discussion(
     page of its turns from index `start` (`turns_start`) and where each turn a program
     wrote sits (`_machine_spans`), on the page or not. None for a document that is no
     meeting or chat; `section` with no turns for one whose revision has no map (`tm`
-    None)."""
+    None). A failed person lookup does not raise (`_persons`)."""
     kind = kind_of(row)
     if not kind:
         return None
@@ -195,19 +200,22 @@ async def document_discussion(
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
     admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
+    link, persons = await asyncio.gather(_row_link(org, row, tm), _persons(org, tm))
     answer = DiscussionDocument(
         kind=kind,
         title=row.title,
         topic=tm.topic,
         item_time=tm.item_time,
-        recording_link=await _row_link(org, row, tm) or None,
+        recording_link=link or None,
         recording_files=tm.recording_files,
         time_precision=tm.time_precision,
         confidence_available=tm.confidence_available,
         low_confidence_spans=_spans_in(tm, page[0].char_start, page[-1].char_end) if page else [],
         participants=[
-            DiscussionParticipant(name=p.name, email=(p.email or None) if admin else None)
-            for p in tm.participants
+            DiscussionParticipant(
+                name=p.name, email=(p.email or None) if admin else None, person=person
+            )
+            for p, person in zip(tm.participants, persons, strict=True)
         ],
         turns=[wire_turn(t) for t in page],
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
@@ -218,6 +226,26 @@ async def document_discussion(
             (t.char_start, t.char_end) for t in tm.turns if tm.author_of(t)[1] is True
         )
     return answer
+
+
+async def _persons(org: str, tm: discussion.TurnMap) -> list[str | None]:
+    """Each participant's person address for the reader (`person_identity.addresses`),
+    None for one that holds no key; only keyed participants are looked up, in chunks of
+    IDENTITIES_MAX. A failed lookup serves every person null and notes `person_unread`:
+    the field is optional, and the discussion it rides on is served without it."""
+    out: list[str | None] = [None] * len(tm.participants)
+    keyed = [i for i, p in enumerate(tm.participants) if p.person_keys]
+    try:
+        for chunk in batched(keyed, IDENTITIES_MAX):
+            found = await person_identity.addresses(
+                org, [PersonIdentity(tm.participants[i].person_keys) for i in chunk]
+            )
+            for i, address in zip(chunk, found, strict=True):
+                out[i] = address
+    except Exception as e:  # noqa: BLE001 — a person lookup must not fail a discussion read
+        degradations.partial("knowledge.get", "person_unread", error_summary(e))
+        return [None] * len(tm.participants)
+    return out
 
 
 def transcribed_by_out(by: media.TranscribedBy | None) -> TranscribedByOut | None:

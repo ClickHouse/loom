@@ -86,6 +86,13 @@ class DiscussionParticipant(BaseModel):
         description="The participant's email; served to namespace admins only, null for anyone "
         "else and when the store gives none.",
     )
+    person: str | None = Field(
+        default=None,
+        description="Your person address for this participant (entity:<kind>/<key>): the oldest "
+        "person record you can read that holds one of the participant's verified identifiers, the "
+        "same across chat, meetings, trackers and mail; null when you can read none, and another "
+        "reader may get another address.",
+    )
 
 
 class TranscribedByOut(BaseModel):

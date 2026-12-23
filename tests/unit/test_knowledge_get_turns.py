@@ -1,9 +1,12 @@
 """`knowledge.get` serves a meeting's or chat's `discussion`, and with `include_turns` a
-page of 200 turns at a time; it refuses turns it cannot place in the text it serves."""
+page of 200 turns at a time; it refuses turns it cannot place in the text it serves. Each
+participant that holds person keys is served its person address, and a failed lookup
+serves none and keeps the discussion."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -32,9 +35,12 @@ from server.knowledge.app import (
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
+from server.memory.domain.person_identity import IDENTITIES_MAX
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit.person_records import Rec, install
+from tests.unit.principals import acting_as, principal
 
 WHEN = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
 
@@ -313,3 +319,113 @@ def test_a_failed_map_read_leaves_discussion_out_of_a_get_without_turns(
     # A get that asked for the turns is not answered as a meeting without any.
     with pytest.raises(RuntimeError):
         _get(include_turns=True)
+
+
+ADA = Participant("Ada Lima", "ada@example.com", "U01", person_keys=("k-ada",))
+BEN = Participant("Ben", "", "")
+CY = Participant("Cy", "", "U03", person_keys=("k-cy", "k-cy2"))
+
+
+def _people(stored: dict[str, Any], *participants: Participant) -> None:
+    key = ("team", "zoom://m/1", 2)
+    stored["maps"][key] = dataclasses.replace(stored["maps"][key], participants=participants)
+
+
+@pytest.fixture
+def looked_up(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The person lookup the discussion read makes: each call's identities, and the
+    address each key set answers."""
+    state: dict[str, Any] = {"calls": [], "answers": {}, "fail": None}
+
+    async def addresses(org: str, identities: Any) -> list[str | None]:
+        state["calls"].append([i.keys for i in identities])
+        if state["fail"] is not None:
+            raise state["fail"]
+        return [state["answers"].get(i.keys) for i in identities]
+
+    monkeypatch.setattr(discussion_hits.person_identity, "addresses", addresses)
+    return state
+
+
+def test_a_participant_holding_keys_is_served_its_person_address(
+    stored: dict[str, Any], looked_up: dict[str, Any]
+) -> None:
+    _people(stored, ADA, BEN, CY)
+    looked_up["answers"] = {("k-ada",): "entity:person/u01"}
+    d = _discussion(_row())
+    assert [(p.name, p.person) for p in d.participants] == [
+        ("Ada Lima", "entity:person/u01"),
+        ("Ben", None),
+        ("Cy", None),
+    ]
+    assert looked_up["calls"] == [[("k-ada",), ("k-cy", "k-cy2")]]
+    # the email stays the namespace admins' alone
+    assert [p.email for p in d.participants] == ["ada@example.com", None, None]
+    stored["admin"] = False
+    assert [p.email for p in _discussion(_row()).participants] == [None, None, None]
+
+
+def test_a_map_with_no_keys_makes_no_lookup(
+    stored: dict[str, Any], looked_up: dict[str, Any]
+) -> None:
+    d = _discussion(_row())
+    assert [p.person for p in d.participants] == [None, None]
+    assert looked_up["calls"] == []
+
+
+def test_a_failed_lookup_serves_every_person_null_and_keeps_the_discussion(
+    stored: dict[str, Any], looked_up: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _people(stored, ADA, CY)
+    looked_up["answers"] = {("k-ada",): "entity:person/u01"}
+    looked_up["fail"] = RuntimeError("ClickHouse is unavailable")
+    _plain_get(monkeypatch, _row())
+    degradations.begin()
+    with_turns = _get(include_turns=True)
+    assert [t.turn_id for t in with_turns.discussion.turns][:2] == [1, 2]
+    assert [p.person for p in with_turns.discussion.participants] == [None, None]
+    without = _get()
+    assert without.discussion is not None and without.discussion.participants[0].name == "Ada Lima"
+    assert [p.person for p in without.discussion.participants] == [None, None]
+    assert any(n.startswith("knowledge.get: person_unread") for n in degradations.current())
+    assert not any("discussion_unread" in n for n in degradations.current())
+
+
+def test_keyed_participants_are_looked_up_in_chunks_of_one_call(
+    stored: dict[str, Any], looked_up: dict[str, Any]
+) -> None:
+    keyed = [Participant(f"P{i}", "", f"U{i}", person_keys=(f"k-{i}",)) for i in range(600)]
+    plain = [Participant(f"Q{i}", "", "") for i in range(400)]
+    _people(
+        stored, *[p for pair in zip(keyed[:400], plain, strict=True) for p in pair], *keyed[400:]
+    )
+    looked_up["answers"] = {p.person_keys: f"entity:person/u{i}" for i, p in enumerate(keyed)}
+    d = _discussion(_row(), include_turns=False)
+    assert [len(c) for c in looked_up["calls"]] == [IDENTITIES_MAX, 600 - IDENTITIES_MAX]
+    served = {p.name: p.person for p in d.participants}
+    assert served["P599"] == "entity:person/u599" and served["P0"] == "entity:person/u0"
+    assert all(served[f"Q{i}"] is None for i in range(400))
+
+
+def test_three_stamped_participants_cost_at_most_four_statements(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    people = install(monkeypatch)
+    people.kinds = [("people", "person")]
+    people.reach = {"people": True}
+    keys = ("k-ada",)
+    people.records += [
+        Rec("people", "u01", "stream:chat", 0, keys),
+        Rec("people", "m01", "stream:meetings", 1, keys),
+        Rec("people", "t01", "stream:tracker", 2, (*keys, "k-ada-old")),
+    ]
+    _people(
+        stored,
+        dataclasses.replace(ADA, person_keys=keys),
+        dataclasses.replace(CY, person_keys=keys),
+        Participant("Ana", "", "T01", person_keys=("k-ada-old",)),
+    )
+    with acting_as(principal("viewer", namespaces=("team", "people"))):
+        d = _discussion(_row(), include_turns=False)
+    assert [p.person for p in d.participants] == ["entity:person/u01"] * 3
+    assert len(people.ch.calls) <= 4

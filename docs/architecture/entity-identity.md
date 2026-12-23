@@ -315,6 +315,42 @@ only from its own email; keys linked through an upstream id go only on a partici
 preview finds by that id, else no erasure path would find it and its turns would outlive
 the person's erasure.
 
+### One person address per reader
+
+An identity is turned into a person address when it is read, never when it is written, so
+an address never names a record its reader cannot read and never goes stale when a record
+retires (`server/memory/app/person_identity.py`, `addresses`):
+
+1. The candidates are the served records of the org's person kinds (`EntitySpec.person`),
+   in the namespaces the reader may read (viewer, under the request's audience), that hold
+   one of the identity's keys, and one hop on: the records holding a key those records
+   hold. Only that one hop is taken, so a chain of shared addresses never joins two
+   people. A namespace whose grant cannot be verified is not read and is noted
+   (`identity: entity_reach_unverified`).
+2. Within one namespace and kind, several holders of one key count only when they are one
+   identity (`verified_join`: distinct origins, at most 8, no `different` decision
+   between two of them), so a reused address resolves nobody through that key.
+3. The kept end of a `same` decision between two candidates stands for its other end.
+4. The address is the candidate first seen earliest, then by address. `first_seen`
+   survives refreshes and takeovers, so the address holds while that record lives.
+5. No candidate serves no address and the quoted name stands; more than 64 candidates,
+   or a key more than 64 readable records hold, is a shared identity and serves none
+   (`loom.person.address` counts each outcome).
+
+Keys are compared as stored, so the read needs neither the entity hash key nor the
+directory. While its keys fit one statement, one lookup makes at most three: the holders of
+the keys, the holders of the keys one hop on, and the decisions between them (one per
+person kind). Two readers may get two addresses for one participant: each gets the oldest
+record it can read. `keys_of_address` goes the other way, from a served address to the keys
+a filter by it matches: the keys of the readable records at the address and of the records
+that count as their holders.
+
+An identity holds its own email's keys or its linked record's, which are hashed and cannot
+be expanded through the directory. Two emails of one person meet only where a person
+record holds both, such as an identity stream's record of a user with two verified emails.
+Once a person's records are erased, no record holds their keys and no address is served
+for them, whatever an item still stores.
+
 ## Resolving a mention
 
 `server/memory/app/entity_read.py` is the read API other planes call. A link to an entity address

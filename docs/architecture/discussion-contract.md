@@ -395,8 +395,16 @@ read as a meeting that has none. A read without it is served without `discussion
 failed marks read is served without marks, and `degraded` names `discussion_unread`.
 
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
-role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=True)`,
-`loom docs cat --turns` and the Documents page's turn list read the same op.
+role); anyone else reads `null`. Each participant that holds person keys carries `person`,
+the person address its reader gets for it: the oldest person record that reader can read
+among those holding the participant's keys, or one key those records hold, `null` when
+there is none ([one person address per reader](entity-identity.md#one-person-address-per-reader)).
+Only keyed participants are looked up, at most 500 a call, so a map written before
+identities were stamped makes no lookup. A failed lookup serves every `person` as `null`
+and `degraded` names `person_unread`, as a failed drafts read names `drafts_unread`: the
+discussion, its turns and the other participant fields are served either way. The Python
+SDK's `knowledge.get(include_turns=True)`, `loom docs cat --turns` and the Documents
+page's turn list read the same op.
 
 ## Hits
 

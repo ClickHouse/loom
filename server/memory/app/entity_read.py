@@ -167,7 +167,7 @@ class RecordView:
     joined: tuple[str, ...]
 
 
-async def _readable(org: str, namespaces: Iterable[str]) -> list[str]:
+async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
     """The namespaces among `namespaces` the caller may read, by name; none when no
     caller is bound while sign-in is on. One whose grant could not be verified is left
     out and noted, naming no namespace."""
@@ -180,7 +180,7 @@ async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]
     """kind -> the readable namespaces that hold the kind."""
     kinds = sorted(set(kinds))
     held = await asyncio.gather(*(kind_namespaces(org, k) for k in kinds))
-    readable = set(await _readable(org, {ns for names in held for ns in names}))
+    readable = set(await readable_namespaces(org, {ns for names in held for ns in names}))
     return {k: [ns for ns in names if ns in readable] for k, names in zip(kinds, held, strict=True)}
 
 
@@ -689,7 +689,7 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
     if ref is None:
         return None
     held = [ns for ns in await kind_namespaces(org, ref.kind) if namespace in (None, ns)]
-    readable = {ref.kind: await _readable(org, held)}
+    readable = {ref.kind: await readable_namespaces(org, held)}
     found = (await _records(org, readable, _keys([ref]))).get((ref.kind, ref.key))
     if not found:
         return None

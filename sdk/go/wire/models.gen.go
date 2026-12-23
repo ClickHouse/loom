@@ -8532,8 +8532,9 @@ type DiscussionHit struct {
 
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant struct {
-	Name  string           `json:"name"`
-	Email Optional[string] `json:"email,omitempty"`
+	Name   string           `json:"name"`
+	Email  Optional[string] `json:"email,omitempty"`
+	Person Optional[string] `json:"person,omitempty"`
 }
 
 // DocSetCut is a model used by Loom operations.

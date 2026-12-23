@@ -11,33 +11,54 @@ item's next write stamps it again.
 
 `identify_principal` gives an account the keys of its verified spellings and verified
 aliases: the one place an alias applies, since no participant stores a key from it.
+
+`addresses` serves each identity one person address, chosen at read among the person
+records the caller can read, so an address never names a record outside the caller's
+reach; `keys_of_address` turns a served address back into the keys a filter by it
+matches.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Final
 
 from server.auth import aliases, machines
 from server.core import keyed_hash
 from server.core.error_summary import error_summary
-from server.identity.app.namespace_ontology import load_entity_kinds
-from server.memory.app import entity_key
+from server.identity.app.namespace_ontology import load_entity_kinds, person_kinds
+from server.memory.app import entity_key, entity_read
+from server.memory.domain.entity_kinds import (
+    ENTITY_PAIRS_MIGRATION,
+    parse_address,
+    verified_join,
+)
 from server.memory.domain.person_identity import (
+    HOLDERS_MAX,
     IDENTITIES_MAX,
     PERSON_IDENTITY_MIGRATION,
+    PERSON_KEYS_MAX,
+    Holder,
     IdentityScope,
     ParticipantRef,
     PersonIdentity,
+    anchor,
     email_keys,
     identity_keys,
 )
-from server.memory.store import entity_records
-from server.observability.metrics import record_person_identified
+from server.memory.store import entity_pairs, entity_records
+from server.observability.metrics import record_person_address, record_person_identified
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# not a setting: the keys an identity reaches through its holders, its own first; bounds
+# the one hop
+HOP_KEYS_MAX: Final = 2 * PERSON_KEYS_MAX
 
 
 async def identities_open() -> bool:
@@ -170,4 +191,178 @@ async def identify_principal(
     return PersonIdentity(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
 
 
-__all__ = ["identify", "identify_principal", "identities_open"]
+async def addresses(org: str, identities: Sequence[PersonIdentity]) -> list[str | None]:
+    """Each identity's person address for the caller, in order (`anchor`): the record
+    first seen earliest among the served person records it may read (viewer, under the
+    request's audience) that hold one of the identity's keys, or one key those records
+    hold (one hop, never two). Holders of one key in one namespace and kind count only
+    when they are one identity (`verified_join`), so a reused key resolves nobody, and the
+    kept end of a `same` decision outranks its other end. None for an identity with no
+    key, with no readable holder (the quoted name stands) or with more than HOLDERS_MAX
+    (shared). One holders statement per chunk of keys, one more per chunk of the keys one
+    hop on and one decision statement per person kind; raises on a failed read.
+    ValueError past IDENTITIES_MAX identities: callers batch."""
+    if len(identities) > IDENTITIES_MAX:
+        raise ValueError(
+            f"addresses takes at most {IDENTITIES_MAX} identities, not {len(identities)}"
+        )
+    out: list[str | None] = [None] * len(identities)
+    keyed = [i for i, identity in enumerate(identities) if identity.keys]
+    if not keyed:
+        return out
+    pairs = await _person_pairs(org)
+    held = await _Held.holding(org, pairs, {k for i in keyed for k in identities[i].keys})
+    await held.extend(org, [identities[i].keys for i in keyed])
+    await held.decide(org)
+    outcomes: Counter[str] = Counter()
+    for i in keyed:
+        out[i], outcome = held.address(identities[i].keys)
+        outcomes[outcome] += 1
+    for outcome, n in outcomes.items():
+        record_person_address(outcome=outcome, n=n)
+    return out
+
+
+async def keys_of_address(org: str, address: str) -> PersonIdentity | None:
+    """What a filter by the person address `address` matches for the caller: the keys of
+    the served records at the address in the person-kind namespaces it may read, then the
+    keys of the records that count as holders of those (one hop, as `addresses` reads
+    them), at most HOP_KEYS_MAX, sorted. None for an address of no person kind or with no
+    readable record; a record that holds no key gives no keys."""
+    ref = parse_address(address)
+    if ref is None:
+        return None
+    pairs = await _person_pairs(org)
+    nss = [ns for ns, kind in pairs if kind == ref.kind]
+    if not nss:
+        return None
+    records = await entity_records.by_keys(
+        org, nss, ref.kind, [ref.key], history_days=settings.knowledge_entity_catalog_history_days
+    )
+    if not records:
+        return None
+    own = sorted({k for r in records for k in r.person_keys})
+    held = await _Held.holding(org, pairs, own)
+    await held.decide(org)
+    return PersonIdentity(tuple(sorted(held.hop(own))))
+
+
+async def _person_pairs(org: str) -> list[tuple[str, str]]:
+    """(namespace, kind) of each person kind of the org in a namespace the caller may
+    read; a namespace whose grant cannot be verified is left out and noted
+    (`identity: entity_reach_unverified`)."""
+    kinds = await person_kinds(org)
+    if not kinds:
+        return []
+    readable = set(await entity_read.readable_namespaces(org, {ns for ns, _ in kinds}))
+    return [(ns, kind) for ns, kind in kinds if ns in readable]
+
+
+@dataclass
+class _Held:
+    """The served person records an address read found, by the key they hold, and the
+    decisions in force between them."""
+
+    pairs: Sequence[tuple[str, str]]
+    asked: set[str] = field(default_factory=set)
+    by_key: dict[str, list[Holder]] = field(default_factory=dict)
+    # keys whose holders were not all read: more than HOLDERS_MAX hold one
+    cut: set[str] = field(default_factory=set)
+    # (namespace, kind) -> the ends of each `different` in force there
+    differents: dict[tuple[str, str], set[tuple[str, str]]] = field(default_factory=dict)
+    # (namespace, other end) -> the kept end of each `same` in force there
+    kept: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    @classmethod
+    async def holding(
+        cls, org: str, pairs: Sequence[tuple[str, str]], keys: Collection[str]
+    ) -> _Held:
+        held = cls(pairs)
+        await held._read(org, keys)
+        return held
+
+    async def _read(self, org: str, keys: Collection[str]) -> None:
+        self.asked |= set(keys)
+        if not self.pairs or not keys:
+            return
+        by_key, cut = await entity_records.person_holders(
+            org,
+            self.pairs,
+            sorted(keys),
+            history_days=settings.knowledge_entity_catalog_history_days,
+            pool=HOLDERS_MAX + 1,
+        )
+        self.by_key |= by_key
+        self.cut |= cut | {k for k, found in by_key.items() if len(found) > HOLDERS_MAX}
+
+    async def extend(self, org: str, keys: Sequence[Sequence[str]]) -> None:
+        """Read the holders of the keys one hop on from each of `keys` (those its own keys'
+        holders hold) that were not asked yet. Run before `decide`, so the hop also takes
+        a holder a `different` drops, which `address` then leaves out."""
+        more = {k for own in keys if not self.cut.intersection(own) for k in self.hop(own)}
+        await self._read(org, more - self.asked)
+
+    async def decide(self, org: str) -> None:
+        """Read the decisions in force between the holders read: one statement per person
+        kind, none before every replica can hold a decision."""
+        ends: dict[str, tuple[set[str], set[str]]] = {}
+        for found in self.by_key.values():
+            for h in found:
+                nss, addresses = ends.setdefault(h.kind, (set(), set()))
+                nss.add(h.namespace)
+                addresses.add(h.address)
+        if not ends or not await machines.fleet_at_cached(ENTITY_PAIRS_MIGRATION):
+            return
+        read = await asyncio.gather(
+            *(
+                entity_pairs.decisions_among(org, sorted(nss), kind, sorted(addresses))
+                for kind, (nss, addresses) in ends.items()
+            )
+        )
+        for d in (d for rows in read for d in rows if d.pair_kind == "record_record"):
+            if d.state == "different":
+                self.differents.setdefault((d.namespace, d.kind), set()).add(d.ends)
+            elif d.state == "same" and d.keep in d.ends:
+                other = d.right if d.keep == d.left else d.left
+                self.kept[(d.namespace, other)] = d.keep
+
+    def counted(self, key: str) -> list[Holder]:
+        """The holders of `key` that count: in each namespace and kind, a lone holder, or
+        holders that are one identity. None of a key whose holders were not all read."""
+        if key in self.cut:
+            return []
+        groups: dict[tuple[str, str], list[Holder]] = defaultdict(list)
+        for h in self.by_key.get(key, ()):
+            groups[(h.namespace, h.kind)].append(h)
+        return [
+            h
+            for spot, found in groups.items()
+            if len(found) == 1 or verified_join(found, self.differents.get(spot, ()))
+            for h in found
+        ]
+
+    def hop(self, keys: Sequence[str]) -> list[str]:
+        """`keys`, then those their counted holders hold, each once, at most HOP_KEYS_MAX."""
+        reached = sorted({k for key in keys for h in self.counted(key) for k in h.person_keys})
+        return list(dict.fromkeys([*keys, *reached]))[:HOP_KEYS_MAX]
+
+    def address(self, keys: Sequence[str]) -> tuple[str | None, str]:
+        """The address of the identity holding `keys`, and its outcome: `resolved`,
+        `unresolved` with no counted holder, or `shared` past HOLDERS_MAX holders or with
+        a key whose holders were not all read."""
+        hopped = self.hop(keys)
+        if self.cut.intersection(hopped):
+            return None, "shared"
+        candidates = {(h.namespace, h.address): h for k in hopped for h in self.counted(k)}
+        if len(candidates) > HOLDERS_MAX:
+            return None, "shared"
+        kept = {
+            other: keep
+            for (ns, other), keep in self.kept.items()
+            if (ns, other) in candidates and (ns, keep) in candidates
+        }
+        chosen = anchor(list(candidates.values()), kept)
+        return (chosen.address, "resolved") if chosen is not None else (None, "unresolved")
+
+
+__all__ = ["addresses", "identify", "identify_principal", "identities_open", "keys_of_address"]

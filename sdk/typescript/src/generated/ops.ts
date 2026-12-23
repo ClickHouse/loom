@@ -10362,6 +10362,8 @@ export interface DiscussionParticipant {
   name: string;
   /** The participant's email; served to namespace admins only, null for anyone else and when the store gives none. */
   email?: string | null;
+  /** Your person address for this participant (entity:<kind>/<key>): the oldest person record you can read that holds one of the participant's verified identifiers,  */
+  person?: string | null;
 }
 
 export interface KnowledgeFacetExplain {

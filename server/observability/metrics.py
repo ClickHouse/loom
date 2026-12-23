@@ -131,6 +131,7 @@ _change_requests_written: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
+_person_address: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -1036,7 +1037,7 @@ def _init_hidden_text_instruments(meter: Any) -> None:
 
 def _init_discussion_instruments(meter: Any) -> None:
     """The instruments of meeting and chat documents."""
-    global _turn_map_writes, _person_identified
+    global _turn_map_writes, _person_identified, _person_address
     _turn_map_writes = meter.create_counter(
         name="loom.knowledge.turn_map.writes",
         description="Turn maps written beside a stored meeting or chat document, by outcome: "
@@ -1050,6 +1051,13 @@ def _init_discussion_instruments(meter: Any) -> None:
         "replica runs an older build, or the replica heartbeats cannot be read) or "
         "unavailable (the entity key or the record read failed, beside email when the "
         "participant's own email gave a key)",
+        unit="1",
+    )
+    _person_address = meter.create_counter(
+        name="loom.person.address",
+        description="Person addresses served for identities, by outcome: resolved, unresolved "
+        "(no readable person record holds the identity's keys) or shared (more readable "
+        "records than one person has, so no address)",
         unit="1",
     )
 
@@ -3589,6 +3597,18 @@ def record_person_identified(*, basis: str, n: int = 1) -> None:
         return
     try:
         _person_identified.add(n, attributes={"basis": str(basis)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_person_address(*, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.person.address`; `outcome` is resolved, unresolved or shared.
+    Never raises."""
+    if _person_address is None:
+        return
+    try:
+        _person_address.add(n, attributes={"outcome": str(outcome)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

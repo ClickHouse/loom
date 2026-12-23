@@ -1,0 +1,170 @@
+"""The person holders read, over clickhouse-local: a person key finds the served records of
+the asked (namespace, kind) pairs that hold it, at most `pool` of each key; another
+kind's, another namespace's, another org's and a record retired past the window are no
+holders; a statement that reaches its row bound marks its keys cut; and the read
+narrows by the sort key and the person-keys index."""
+
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.datetimes import naive_utc_now_ms
+from server.memory.domain import entity_kinds as ek
+from server.memory.domain.entity_kinds import EntitySpec
+from server.memory.store import entity_records as store
+from tests.unit import item_link_rows as rows
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+ORG = "acme"
+PAIR = ("people", "person")
+SPEC = EntitySpec(key_pattern="[a-z0-9]{2,20}", names=["name"], person=True)
+
+
+def _row(
+    key: str,
+    person_keys: list[str],
+    *,
+    ns: str = "people",
+    kind: str = "person",
+    org: str = ORG,
+    days: int = 0,
+    retired_days: int | None = None,
+) -> dict[str, Any]:
+    now = naive_utc_now_ms()
+    r = ek.record_input(org, kind, SPEC, key=key, names=["Ada"])
+    row = store.record_row(
+        org,
+        ns,
+        kind,
+        f"stream:{key}",
+        r,
+        actor="process:entity-import",
+        source_class="external",
+        first_seen=now - timedelta(days=days),
+        now=now,
+        version=1,
+        digest="d",
+    )
+    row["person_keys"] = person_keys
+    if retired_days is not None:
+        row["state"] = "retired"
+        row["retired_at"] = now - timedelta(days=retired_days)
+    return row
+
+
+async def _held(ch: KeptCH, keys: list[str], *, pool: int = 10) -> Any:
+    found, cut = await store.person_holders(
+        ORG,
+        [PAIR, ("people-hr", "person")],
+        keys,
+        history_days=30,
+        pool=pool,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    return {k: sorted((h.address, h.origin) for h in hs) for k, hs in found.items()}, cut
+
+
+async def _stored(tmp_path: Path) -> KeptCH:
+    ch = rows.kept(tmp_path, ddl("entity_records"))
+    await rows.insert(
+        ch,
+        "loom.entity_records",
+        [
+            _row("ada", ["k-1"], days=3),
+            _row("bea", ["k-1", "k-2"]),
+            _row("cy", ["k-2"], ns="people-hr"),
+            _row("dee", ["k-2"], retired_days=90),
+            _row("eve", ["k-2"], retired_days=3),
+            _row("fay", ["k-1"], kind="team"),
+            _row("gus", ["k-1"], ns="ops"),
+            _row("hal", ["k-1"], org="other"),
+        ],
+    )
+    return ch
+
+
+async def test_a_key_finds_the_served_holders_of_the_asked_kinds(tmp_path: Path) -> None:
+    ch = await _stored(tmp_path)
+    found, cut = await _held(ch, ["k-1", "k-2", "k-none"])
+    assert found == {
+        "k-1": [("entity:person/ada", "stream:ada"), ("entity:person/bea", "stream:bea")],
+        "k-2": [
+            ("entity:person/bea", "stream:bea"),
+            ("entity:person/cy", "stream:cy"),
+            ("entity:person/eve", "stream:eve"),
+        ],
+    }
+    assert cut == set()
+    by_key, _ = await store.person_holders(
+        ORG,
+        [PAIR],
+        ["k-1"],
+        history_days=30,
+        pool=10,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    (ada,) = [h for h in by_key["k-1"] if h.address == "entity:person/ada"]
+    assert (ada.namespace, ada.kind, ada.person_keys) == ("people", "person", ("k-1",))
+    assert ada.first_seen < naive_utc_now_ms() - timedelta(days=2)
+
+
+async def test_each_key_serves_at_most_its_pool(tmp_path: Path) -> None:
+    ch = await _stored(tmp_path)
+    found, cut = await _held(ch, ["k-1", "k-2"], pool=1)
+    assert [len(found["k-1"]), len(found["k-2"])] == [1, 1] and cut == set()
+
+
+async def test_a_statement_at_its_row_bound_cuts_its_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = await _stored(tmp_path)
+    monkeypatch.setattr(store, "PERSON_HOLDERS_READ_MAX", 3)
+    _, cut = await _held(ch, ["k-1", "k-2"], pool=5)
+    assert cut == {"k-1", "k-2"}
+    monkeypatch.setattr(store, "PERSON_HOLDERS_READ_MAX", 10)
+    _, cut = await _held(ch, ["k-1", "k-2"], pool=5)
+    assert cut == set()
+
+
+async def test_no_pair_or_no_key_reads_nothing(tmp_path: Path) -> None:
+    ch = await _stored(tmp_path)
+    assert await store.person_holders(ORG, [], ["k-1"], history_days=30, pool=5, ch=ch) == (  # type: ignore[arg-type]
+        {},
+        set(),
+    )
+    assert await store.person_holders(ORG, [PAIR], [], history_days=30, pool=5, ch=ch) == (  # type: ignore[arg-type]
+        {},
+        set(),
+    )
+
+
+async def test_the_read_narrows_by_the_sort_key_and_the_person_keys_index(
+    tmp_path: Path,
+) -> None:
+    ch = await _stored(tmp_path)
+    params = {
+        "org": ORG,
+        "pairs": [PAIR],
+        "keys": ["k-1"],
+        "history_days": 30,
+        "pool": 65,
+        "limit": 65,
+    }
+    plan = "\n".join(
+        r["explain"]
+        for r in await ch.query_all(f"EXPLAIN indexes = 1 {store._PERSON_HOLDERS}", params)
+    )
+    primary = plan.split("PrimaryKey", 1)[1].split("Condition:", 1)[0]
+    assert re.findall(r"^[\s│]+(\w+)$", primary.split("Keys:", 1)[1], re.M) == [
+        "org",
+        "namespace",
+        "kind",
+    ]
+    assert "Name: idx_person_keys" in plan
