@@ -1035,17 +1035,18 @@ async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[st
     if not docs:
         return {}
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
-    return await _removal_residue(org, ns, _erasure_records(records, docs), len(docs))
+    by_uri = _erasure_records(records, docs)
+    return await _removal_residue(org, ns, by_uri, len(docs) - len(by_uri))
 
 
 async def _removal_residue(
-    org: str, ns: str, by_uri: Mapping[str, Removal], wanted: int
+    org: str, ns: str, by_uri: Mapping[str, Removal], missing: int
 ) -> dict[str, int]:
-    """What the privacy records `by_uri` left of the `wanted` addresses: `loom.documents`
-    counts each address with no record, and each table the rows of the doc_id a record
-    names still stored (`versions:<table>`)."""
+    """What the privacy records `by_uri` left: `missing` addresses counted in
+    `loom.documents`, and in each table the rows of the doc_id a record names still
+    stored (`versions:<table>`)."""
     out: dict[str, int] = {}
-    if missing := wanted - len(by_uri):
+    if missing:
         out["loom.documents"] = missing
     if by_uri:
         removed_at = {u: r.changed_at for u, r in by_uri.items() if r.changed_at is not None}
@@ -1082,20 +1083,27 @@ async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Doc
 
 
 async def erase_derived(
-    org: str, ns: str, uris: Sequence[str], *, erasure_id: str, held: HeldSet
-) -> PurgeResult:
-    """Every version and copy of each document of `uris` (at most
-    `document_purge.MAX_ADDRESSES`): a privacy removal record (cause `erasure`) that
+    org: str, ns: str, revisions: Mapping[str, int], *, erasure_id: str, held: HeldSet
+) -> tuple[PurgeResult, list[str]]:
+    """Every version and copy of each document of `revisions` (address -> the revision
+    its erasure judged, at most `document_purge.MAX_ADDRESSES` addresses) whose head is
+    still that revision, or is gone: a privacy removal record (cause `erasure`) that
     takes the head out of every read, then the whole purge (`purge_deleted`). A document
     a hold covers gets a `deferred` record and stays, in `left`; the caller records a
-    wait for it rather than naming it here."""
+    wait for it rather than naming it here. Also answers the addresses whose head a
+    write has moved past the judged revision, left untouched: the erasure never judged
+    that text."""
+    if not revisions:
+        return PurgeResult(done=[], left=[], statements=0), []
+    facts = await document_state.head_facts(org, ns, sorted(revisions))
+    revised = sorted(u for u, f in facts.items() if f.revision != revisions[u])
+    uris = sorted(set(revisions) - set(revised))
     if not uris:
-        return PurgeResult(done=[], left=[], statements=0)
-    facts = await document_state.head_facts(org, ns, list(uris))
+        return PurgeResult(done=[], left=[], statements=0), revised
     removed = await document_removals.privacy_remove(
         org,
         ns,
-        list(uris),
+        uris,
         cause="erasure",
         source=None,
         pass_id=erasure_id,
@@ -1106,7 +1114,7 @@ async def erase_derived(
     docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
     res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
     res.left = sorted({*res.left, *removed.deferred})
-    return res
+    return res, revised
 
 
 async def derived_residue(
@@ -1114,18 +1122,23 @@ async def derived_residue(
 ) -> dict[str, int]:
     """What the erasure `erasure_id` left of each erased derived document of `uris`, as
     `deleted_residue` counts it, for the doc_id the newest privacy record that erasure
-    wrote names: the head its removal took, which a writer may have revised since the
-    erasure judged it. An address with no such record counts in `loom.documents`."""
+    wrote names (the head its removal took, which a writer may have revised since the
+    erasure judged it), else the newest of any pass's (another removal took the document
+    first, so this one found nothing to record). An address with no privacy record
+    counts in `loom.documents` while a head is stored there."""
     wanted = sorted(set(uris))
     if not wanted:
         return {}
     records = await document_removals.removed_records_of(org, ns, wanted)
-    by_uri = {
-        u: r
-        for u in wanted
-        if (r := privacy_removal([x for x in records.get(u, ()) if x.pass_id == erasure_id], None))
-    }
-    return await _removal_residue(org, ns, by_uri, len(wanted))
+    by_uri: dict[str, Removal] = {}
+    for u in wanted:
+        found = records.get(u, ())
+        own = [r for r in found if r.pass_id == erasure_id]
+        if (r := privacy_removal(own, None) or privacy_removal(found, None)) is not None:
+            by_uri[u] = r
+    unrecorded = [u for u in wanted if u not in by_uri]
+    stored = await document_state.head_facts(org, ns, unrecorded) if unrecorded else {}
+    return await _removal_residue(org, ns, by_uri, len(stored))
 
 
 def revision_plan_of(

@@ -12997,19 +12997,20 @@ in ClickHouse as before.
      confirmed at once. N-1 reads the new record rows as no decision of its own, and a
      preview N-1 took holds none, so its erasure on N erases none. N-1 has no gate: a
      confirmation of an N preview sent to an N-1 replica during the rollout is accepted,
-     and its saga runs without the step, so its receipt answers no derived field and its
-     census passes with the derived rows left. An N replica that resumes such a saga
-     before it ends runs the step from the record `speaker.suppress` copied; else a new
-     erasure of the person on N erases them. The new answer and status fields are
-     additions an N-1 client ignores. After a rollback, N-1 resumes such a saga without
-     the step, as it resumes any saga, and the derived rows the step had not yet erased
-     stay: a new erasure of the person on N erases them. N-1's release leg
-     has no runner for the held derived documents' wait rows (scope types
-     `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting, and N-1's
-     `erasure.status` and `erasure.list` count them in the erasure's `held_skipped` and
-     `waiting_on_holds` until N serves the read: N leaves them out of both
-     (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks the
-     gate.
+     and its saga runs without the step, so its receipt answers no derived field on
+     either build (N answers them only for a saga whose `steps_completed` holds
+     `speaker.derived`) and its census passes with the derived rows left. An N replica
+     that resumes such a saga before it ends runs the step from the record
+     `speaker.suppress` copied; else a new erasure of the person on N erases them. The
+     new answer and status fields are additions an N-1 client ignores. After a rollback,
+     N-1 resumes such a saga without the step, as it resumes any saga, and the derived
+     rows the step had not yet erased stay: a new erasure of the person on N erases them.
+     N-1's release leg has no runner for the held derived documents' wait rows (scope
+     types `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting, and
+     N-1's `erasure.status` and `erasure.list` count them in the erasure's
+     `held_skipped` and `waiting_on_holds` until N serves the read: N leaves them out of
+     both (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks
+     the gate.
 
 ## What checks them
 

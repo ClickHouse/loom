@@ -241,4 +241,4 @@ async def test_the_census_counts_a_page_of_erased_keys_at_once(d: DerivedWorld) 
     await speaker_derived.step(run)
     d.calls.clear()
     assert await speaker_derived.residue(run) == {}
-    assert [c for c in d.calls if c.startswith("memory_left")] == ["memory_left:3"]
+    assert [c for c in d.calls if c.startswith("erased_left")] == ["erased_left:3"]

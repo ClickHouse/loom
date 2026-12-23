@@ -9,14 +9,14 @@ blocks found is listed once, the person's own listed document is never a derived
 whatever page or block lists it, a decision is left to the decision step, and a row whose
 text holds a high shape is listed without it. A memory is judged on its value as
 `memory.set` stores it, its JSON decoded, and a row its writer deleted on every version
-it still stores.
+it still stores, its text never shown.
 
 A defect these fail on: a row judged against every item of the page rather than its own
 sources, an unreadable shadow row listed, a decision listed twice, the person's own item
 listed as derived (from a later page or another block), a row counted once per block that
 found it, a row with no basis listed, a credential shown in a preview, a quote with a
-character JSON escapes missed in a stored value, or a deleted row skipped while its
-versions still quote the person."""
+character JSON escapes missed in a stored value, a deleted row skipped while its
+versions still quote the person, or its deleted text shown in the preview."""
 
 from __future__ import annotations
 
@@ -137,16 +137,18 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
             if (ns, u) in f.pages
         }
 
-    async def document_revisions(
-        org: str, ns: str, uri: str, head: int, **kw: Any
-    ) -> AsyncIterator[list[derived_rows.Version]]:
-        texts = f.pages[(ns, uri)][: head - 1]
-        yield [derived_rows.Version(r, "", ("Notes", t)) for r, t in enumerate(texts, 1)]
+    async def revisions_below(
+        org: str, ns: str, below: dict[str, int], **kw: Any
+    ) -> AsyncIterator[list[tuple[str, derived_rows.Version]]]:
+        for u in sorted(below):
+            texts = f.pages[(ns, u)][: below[u] - 1]
+            yield [(u, derived_rows.Version(r, ("Notes", t))) for r, t in enumerate(texts, 1)]
 
-    async def memory_versions(
-        org: str, key: Any, **kw: Any
-    ) -> AsyncIterator[list[derived_rows.MemoryVersion]]:
-        yield f.versions.get(key, [])
+    async def stored_versions(
+        org: str, keys: set[Any], **kw: Any
+    ) -> AsyncIterator[list[tuple[Any, derived_rows.MemoryVersion]]]:
+        for k in sorted(keys):
+            yield [(k, v) for v in f.versions.get(k, [])]
 
     async def memory_edges(org: str, uris: Sequence[str], **kw: Any) -> list[Any]:
         return [e for e in f.edges if e.item_uri in set(uris)]
@@ -161,8 +163,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     monkeypatch.setattr(derived_rows, "documents_from", documents_from)
     monkeypatch.setattr(derived_rows, "memory_edges", memory_edges)
     monkeypatch.setattr(derived_rows, "memory_heads", memory_heads)
-    monkeypatch.setattr(derived_rows, "memory_versions", memory_versions)
-    monkeypatch.setattr(derived_rows, "document_revisions", document_revisions)
+    monkeypatch.setattr(derived_rows, "stored_versions", stored_versions)
+    monkeypatch.setattr(derived_rows, "revisions_below", revisions_below)
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
     monkeypatch.setattr(speaker_derived.label_scope, "scope", scope)
     monkeypatch.setattr(speaker_derived.auth_context, "current_auth", lambda: f.caller)
@@ -386,13 +388,17 @@ async def test_a_credential_stated_as_a_json_pair_is_listed_without_its_text(
 
 async def test_a_deleted_row_is_judged_on_every_version_it_still_stores(fake: Fake) -> None:
     # Their writers deleted them; their stored versions still quote the person.
-    fake.memo("notes/ship", "", PLANNING, gone=True, earlier=[f"Decided: {SAID}"])
-    fake.page("wiki://acme/notes", "Summary", PLANNING, earlier=[f"Summary: {SAID}"], deleted=True)
+    fake.memo("notes/ship", "Decided: tidy", PLANNING, gone=True, earlier=[f"Decided: {SAID}"])
+    fake.page(
+        "wiki://acme/notes", "Summary: tidy", PLANNING, earlier=[f"Summary: {SAID}"], deleted=True
+    )
     rows = await _finish(fake)
     assert sorted((r.kind, r.key, r.basis) for r in rows.listed) == [
         ("document", "wiki://acme/notes", "quotes"),
         ("memory", "notes/ship", "quotes"),
     ]
+    # Their text is judged, never shown: a deleted row's summary is withheld.
+    assert [r.summary for r in rows.listed] == ["", ""]
     # One quoting in no version is recorded kept and not listed.
     fake.heads, fake.links = [], []
     fake.memo("notes/other", "", PLANNING, gone=True, earlier=["Decided: tidy the backlog"])

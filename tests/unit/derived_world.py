@@ -1,8 +1,9 @@
 """The derived rows of a person erasure in memory, over `speaker_world`: documents built
 from the person's items with their stored revisions, memory and shadow rows with their
-versions (each value stored as `memory.set` stores it, its JSON), the preview record's
-derived rows and runs, and every erase, scrub and wait a step makes.
-`DerivedWorld.install` puts it in place of the stores `speaker_derived` reads and writes.
+versions (each value stored as `memory.set` stores it, its JSON, a tombstone carrying the
+value it deleted), the preview record's derived rows and runs, and every erase, scrub and
+wait a step makes. `DerivedWorld.install` puts it in place of the stores
+`speaker_derived` reads and writes.
 """
 
 from __future__ import annotations
@@ -47,16 +48,29 @@ class Page:
 
 @dataclass
 class Memo:
-    """A derived memory row: its versions, oldest first, the newest its head. A value is
-    any JSON value `memory.set` takes."""
+    """A derived memory row: its versions, oldest first, the newest its head, and which
+    of them are tombstones. A value is any JSON value `memory.set` takes."""
 
     key: MemoryKey
     values: list[Any]
     redacted: set[int] = field(default_factory=set)
-    tombstoned: bool = False
+    tombs: set[int] = field(default_factory=set)
+
+    @property
+    def tombstoned(self) -> bool:
+        return len(self.values) - 1 in self.tombs
+
+    @tombstoned.setter
+    def tombstoned(self, deleted: bool) -> None:
+        """The head made a tombstone (its writer deleted it), or a live row again."""
+        (self.tombs.add if deleted else self.tombs.discard)(len(self.values) - 1)
 
     def version(self, i: int) -> int:
         return (i + 1) * 100
+
+    def write(self, value: Any) -> None:
+        """A writer's `memory.set`: a new live head."""
+        self.values.append(value)
 
 
 @dataclass
@@ -147,17 +161,18 @@ class DerivedWorld:
         async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
             return {u: doc_row(d.pages[(ns, u)]) for u in uris if (ns, u) in d.pages}
 
-        async def document_revisions(
-            org: str, ns: str, uri: str, head_revision: int, *, limit: int = 2, **kw: Any
-        ) -> AsyncIterator[list[derived_rows.Version]]:
-            p = d.pages[(ns, uri)]
-            below = [
-                derived_rows.Version(r, "", ("Notes", t))
-                for r, t in sorted(p.revisions.items())
-                if r < head_revision
+        async def revisions_below(
+            org: str, ns: str, below: dict[str, int], *, limit: int = 2, **kw: Any
+        ) -> AsyncIterator[list[tuple[str, derived_rows.Version]]]:
+            found = [
+                (u, derived_rows.Version(r, ("Notes", t)))
+                for u in sorted(below)
+                for r, t in sorted(d.pages[(ns, u)].revisions.items())
+                if r < below[u]
             ]
-            for i in range(0, len(below), limit):  # pages of two: a read past the first
-                yield below[i : i + limit]
+            while found := [(u, v) for u, v in found if u in below]:
+                yield found[:limit]  # pages of two: a read past the first
+                found = found[limit:]
 
         async def revision_plan(
             org: str, ns: str, revisions: Mapping[str, Sequence[int]]
@@ -191,11 +206,17 @@ class DerivedWorld:
             )
             return {"loom.documents": n} if n else {}
 
-        async def erase_derived(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
+        async def erase_derived(
+            org: str, ns: str, revisions: Mapping[str, int], **kw: Any
+        ) -> tuple[PurgeResult, list[str]]:
+            revised = sorted(
+                u for u, r in revisions.items() if (ns, u) in d.pages and d.pages[(ns, u)].head != r
+            )
+            uris = sorted(set(revisions) - set(revised))
             d.calls.append("erase_document:" + ",".join(uris))
             for u in uris:
                 d.pages.pop((ns, u), None)
-            return PurgeResult(done=list(uris), left=[], statements=1)
+            return PurgeResult(done=uris, left=[], statements=1), revised
 
         async def derived_residue(
             org: str, ns: str, uris: Sequence[str], *, erasure_id: str
@@ -224,45 +245,74 @@ class DerivedWorld:
                 )
             return out
 
+        def stored(m: Memo, i: int) -> derived_rows.MemoryVersion:
+            return derived_rows.MemoryVersion(
+                f"id-{m.key[4]}",
+                m.version(i),
+                json.dumps(m.values[i]),
+                i in m.redacted,
+                i in m.tombs,
+            )
+
         async def memory_versions(
             org: str, key: MemoryKey, *, limit: int = 2, **kw: Any
         ) -> AsyncIterator[list[derived_rows.MemoryVersion]]:
             m = d.memos.get(key)
             if m is None:
                 return
-            out = [
-                derived_rows.MemoryVersion(
-                    f"id-{key[4]}", m.version(i), json.dumps(v), i in m.redacted, False
-                )
-                for i, v in enumerate(m.values)
-            ]
-            if m.tombstoned:
-                out[-1] = derived_rows.MemoryVersion(
-                    out[-1].memory_id, out[-1].version, out[-1].value, out[-1].redacted, True
-                )
+            out = [stored(m, i) for i in range(len(m.values))]
             for i in range(0, len(out), limit):  # pages of two: a read past the first
                 yield out[i : i + limit]
+
+        async def stored_versions(
+            org: str, keys: set[MemoryKey], *, limit: int = 2, **kw: Any
+        ) -> AsyncIterator[list[tuple[MemoryKey, derived_rows.MemoryVersion]]]:
+            found = [
+                (k, stored(d.memos[k], i))
+                for k in sorted(keys)
+                if k in d.memos
+                for i in range(len(d.memos[k].values))
+                if i not in d.memos[k].redacted
+            ]
+            while found := [(k, v) for k, v in found if k in keys]:
+                d.calls.append(f"stored_versions:{len({k for k, _v in found[:limit]})}")
+                yield found[:limit]  # pages of two: a read past the first
+                found = found[limit:]
+
+        async def version_above(
+            org: str, key: MemoryKey, version: int, **kw: Any
+        ) -> derived_rows.MemoryVersion | None:
+            m = d.memos.get(key)
+            above = [i for i in range(len(m.values)) if m.version(i) > version] if m else []
+            return stored(m, above[0]) if m and above else None
 
         def unredacted(m: Memo) -> set[int]:
             return {m.version(i) for i in range(len(m.values)) if i not in m.redacted}
 
-        async def memory_left(org: str, keys: Sequence[MemoryKey], **kw: Any) -> int:
-            d.calls.append(f"memory_left:{len(keys)}")
-            return sum(len(unredacted(d.memos[k])) for k in set(keys) if k in d.memos)
+        async def erased_left(org: str, ends: Sequence[tuple[MemoryKey, int]], **kw: Any) -> int:
+            d.calls.append(f"erased_left:{len(ends)}")
+            left = 0
+            for k, end in set(ends):
+                if (m := d.memos.get(k)) is not None:
+                    left += sum(1 for v in unredacted(m) if v <= end)
+                    left += int(end // 100 - 1 not in m.tombs)
+            return left
 
         async def versions_left(
             org: str, versions: Sequence[tuple[MemoryKey, str, int]], **kw: Any
         ) -> int:
             return sum(1 for k, _m, v in versions if k in d.memos and v in unredacted(d.memos[k]))
 
-        async def tombstone(org: str, key: MemoryKey, *, trace: str) -> bool:
+        async def tombstone(org: str, key: MemoryKey, *, at: int, trace: str) -> int | None:
             d.calls.append(f"tombstone:{key[4]}")
-            m = d.memos[key]
+            m = d.memos.get(key)
+            if m is None or m.version(len(m.values) - 1) != at:
+                return None
             if m.tombstoned:
-                return False
-            m.values.append(m.values[-1])
+                return at
+            m.values.append(m.values[-1])  # a tombstone carries the value it deletes
             m.tombstoned = True
-            return True
+            return m.version(len(m.values) - 1)
 
         async def redact(
             org: str, versions: Sequence[tuple[str, int]], *, reason: str, redacted_by: str
@@ -309,6 +359,22 @@ class DerivedWorld:
         ) -> list[dict[str, Any]]:
             return [r for r in d.wait_rows if r["erasure_id"] in erasure_ids]
 
+        async def preview_holds(
+            org: str,
+            preview_id: str,
+            kind: str,
+            namespaces: Sequence[str],
+            values_of: Sequence[str],
+            **kw: Any,
+        ) -> bool:
+            d.calls.append("preview_holds")
+            return any(
+                (the_id, k) == (preview_id, kind)
+                and n in namespaces
+                and value(raw).get("kind") in values_of
+                for (the_id, k, n, _key), raw in d.world.item_store.items()
+            )
+
         async def admin_namespaces(org: str, namespaces: Sequence[str]) -> set[str]:
             return {ns for ns in namespaces if ns != "restricted"}
 
@@ -320,11 +386,14 @@ class DerivedWorld:
         monkeypatch.setattr(speaker_documents, "revision_residue", revision_residue)
         monkeypatch.setattr(speaker_documents, "erase_derived", erase_derived)
         monkeypatch.setattr(speaker_documents, "derived_residue", derived_residue)
-        monkeypatch.setattr(derived_rows, "document_revisions", document_revisions)
+        monkeypatch.setattr(derived_rows, "revisions_below", revisions_below)
         monkeypatch.setattr(derived_rows, "memory_heads_at", memory_heads_at)
         monkeypatch.setattr(derived_rows, "memory_versions", memory_versions)
-        monkeypatch.setattr(derived_rows, "memory_left", memory_left)
+        monkeypatch.setattr(derived_rows, "stored_versions", stored_versions)
+        monkeypatch.setattr(derived_rows, "version_above", version_above)
+        monkeypatch.setattr(derived_rows, "erased_left", erased_left)
         monkeypatch.setattr(derived_rows, "versions_left", versions_left)
+        monkeypatch.setattr(speaker_items, "preview_holds", preview_holds)
         monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
         monkeypatch.setattr(derived_erasure, "redact", redact)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)

@@ -29,8 +29,10 @@ WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discove
 
 # The scope types of a person erasure's derived documents a hold kept: one it erases
 # whole at the release, and one it keeps whose quoting revisions the release deletes.
-# Their rows wait apart from the person's own documents: no hold field names or counts
-# them, and they keep no erasure or removal request waiting.
+# Their rows wait apart from the person's own documents: no hold field of an erasure's
+# receipt names or counts them, and they keep no erasure or removal request waiting. A
+# hold's own view lists them among the erasures waiting on it, since its release runs
+# them.
 DERIVED_SCOPES: Final = ("speaker_derived", "speaker_derived_scrub")
 _NOT_DERIVED: Final = "scope_type NOT IN {derived:Array(String)}"
 
@@ -209,20 +211,20 @@ async def derived_waits(
     org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The rows of these person erasures' derived documents a hold kept, any state: their
-    erasure, namespace, address, scope type and state."""
+    erasure, namespace, address, scope type, state and decision keys."""
     if not erasure_ids:
         return []
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
-            "SELECT toString(erasure_id) AS erasure_id, namespace, source_uri, scope_type, "
-            f"state FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "SELECT erasure_id, namespace, source_uri, scope_type, state, decision_keys "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
             "AND erasure_id IN {ids:Array(UUID)} AND scope_type IN {derived:Array(String)} "
             "ORDER BY erasure_id, namespace, source_uri",
             {"org": org, "ids": sorted(set(erasure_ids)), "derived": list(DERIVED_SCOPES)},
             "ids",
         )
-    return [dict(r) for r in rows]
+    return _texts([dict(r) for r in rows])
 
 
 async def waiting_rows_held_otherwise(

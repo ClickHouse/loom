@@ -5,14 +5,15 @@ the provenance they record (`derived_rows`), never by their text or a run's read
 **Preview.** Each page of a namespace block hands its listed items to the block's
 `PreviewFinder`, which finds the rows built from them and judges each one's current text
 against the person's words in those of its sources the page read (`basis_of`): a memory's
-stored JSON decoded, and every stored version of a row its writer deleted. Once every
-block has ended, `finish_blocks` drops the person's own listed documents and the decisions
-wherever found, merges a row several blocks found, and writes every row found to the
-preview record (`preview_derived`) with the items it records as its sources, whatever its
-state: `listed`, `past_cap`, `hidden` (in the erasure's reach, where the caller may not
-read it: a namespace it does not administer, or a shadow row whose label it cannot read),
-`outside` the erasure's reach, or `kept` (it quotes and names nobody now). The extractor's
-decisions are their own kind and never a derived row here.
+stored JSON decoded, and every stored version of a row its writer deleted, whose text is
+judged and never shown. Once every block has ended, `finish_blocks` drops the person's
+own listed documents and the decisions wherever found, merges a row several blocks
+found, and writes every row found to the preview record (`preview_derived`) with the
+items it records as its sources, whatever its state: `listed`, `past_cap`, `hidden` (in
+the erasure's reach, where the caller may not read it: a namespace it does not
+administer, or a shadow row whose label it cannot read), `outside` the erasure's reach,
+or `kept` (it quotes and names nobody now). The extractor's decisions are their own kind
+and never a derived row here.
 
 **Confirmation** (`speaker.derived`, after `speaker.decisions`). Each recorded row is
 judged against the person's words in those of its sources the confirmation erases, as the
@@ -21,8 +22,10 @@ left-out one. A row is erased with every version while its current text quotes t
 names them with `include_naming_decisions`, and a row its writer deleted while any stored
 version does; a kept row's earlier versions that meet the same test are scrubbed. Each
 decision is recorded (`derived` items) before any write, and the writes are applied from
-the record, so a resume or a replay repeats them. A row outside the erasure's reach is
-counted and left. A held document is left for its hold: a wait row (`speaker_derived`, or
+the record, so a resume or a replay repeats them. An erase names the head it was judged
+on and acts only on that head and the versions below it: a row a write superseded since
+is judged again. A row outside the erasure's reach is counted and left. A held document
+is left for its hold: a wait row (`speaker_derived` with the judged revision, or
 `speaker_derived_scrub` with the revisions to delete) that the release leg runs here.
 """
 
@@ -66,10 +69,17 @@ SUMMARY_CHARS: Final = 200  # not a setting: wire contract of a listed row's sum
 # it, so no shape that reaches into the summary is cut through
 HIGH_SCAN_CHARS: Final = 4_096
 BATCH: Final = 200  # not a setting: recorded rows one judgement or apply takes
+# not a setting: judgements of a row in one run while writes keep superseding the head
+# judged; a later run takes it up again
+REJUDGE_TRIES: Final = 3
 ITEM: Final = "derived"  # the saga's item kind of each judged row
-WAIT_ERASE: Final = "speaker_derived"
-WAIT_SCRUB: Final = "speaker_derived_scrub"
-REVISION_KEY: Final = "revision:"  # a scrub wait's revisions, in its `decision_keys`
+WAIT_ERASE, WAIT_SCRUB = waits_store.DERIVED_SCOPES
+# A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
+# revisions a scrub deletes.
+REVISION_KEY: Final = "revision:"
+# On a done erase wait row: its document was revised during the hold, so the release
+# deleted only the revisions up to the one judged and the receipt counts it nowhere.
+KEPT_KEY: Final = "kept"
 
 Source = tuple[str, str]  # (item namespace, address) of one of the person's listed items
 
@@ -80,42 +90,20 @@ def _path(sources: Collection[Source]) -> str:
     return f"derived_from {first}" if first else "derived_from"
 
 
-def _summary(texts: Sequence[str], *, high: bool = False) -> str:
-    """The start of a row's first text with words, or nothing for a row labelled high or
-    a text holding a high shape (`sensitivity.reads_high`, the rule for copied text): a
-    preview is no audited read of the row."""
+def _summary(texts: Sequence[str], *, withheld: bool = False) -> str:
+    """The start of a row's first text with words, or nothing for a row whose text the
+    preview withholds (labelled high, or deleted by its writer: its stored versions are
+    judged, never shown) or a text holding a high shape (`sensitivity.reads_high`, the
+    rule for copied text): a preview is no audited read of the row."""
+    if withheld:
+        return ""
     text = next((t for t in texts if t.strip()), "")
-    return "" if high or reads_high(text[:HIGH_SCAN_CHARS]) else text[:SUMMARY_CHARS]
+    return "" if reads_high(text[:HIGH_SCAN_CHARS]) else text[:SUMMARY_CHARS]
 
 
-async def _memory_texts(org: str, head: MemoryHead) -> tuple[list[str], str]:
-    """What a derived memory is judged by, its stored JSON decoded (`graph_holders.as_text`:
-    a string as written, a structure's string leaves): its head's value, or, for a head
-    its writer deleted or redacted, every version still holding its text, newest first,
-    since the delete left them. With the stored JSON of the first, which a summary is cut
-    from."""
-    if head.gone:
-        raws = [
-            v.value
-            async for page in derived_rows.memory_versions(org, head.key)
-            for v in page
-            if not v.redacted
-        ][::-1]
-    else:
-        raws = [head.value]
-    return [graph_holders.as_text(r) for r in raws], next(iter(raws), "")
-
-
-async def _revision_texts(org: str, ns: str, uri: str, below: int) -> list[str]:
-    """The title and text of every stored revision of a document below `below`: what a
-    derived document its writer deleted is judged by besides its head, since the delete
-    left them restorable."""
-    return [
-        t
-        async for page in derived_rows.document_revisions(org, ns, uri, below)
-        for v in page
-        for t in v.texts
-    ]
+def _runs_of(sources: Iterable[Source], hashes: Mapping[Source, frozenset[str]]) -> frozenset[str]:
+    """The keyed runs of the person's words in `sources`."""
+    return frozenset().union(*(hashes.get(s, frozenset()) for s in sources))
 
 
 async def _heads_now(org: str, heads: Iterable[MemoryHead]) -> list[MemoryHead]:
@@ -206,6 +194,13 @@ class PreviewFinder:
         await self._documents(uris, hashes)
         await self._memories(uris, hashes)
 
+    def _judge(self, row: _Found, texts: Sequence[str], runs: frozenset[str]) -> bool:
+        """`row`'s basis widened by `texts`; whether it quotes the person now."""
+        basis = sm.basis_of(self.org, texts, runs, self.needles)
+        row.quoting |= basis == "quotes"
+        row.naming |= basis == "names"
+        return row.quoting
+
     async def _documents(self, uris: list[str], hashes: Mapping[Source, frozenset[str]]) -> None:
         by_doc: dict[tuple[str, str], set[Source]] = defaultdict(set)
         for link in await derived_rows.documents_from(
@@ -216,25 +211,32 @@ class PreviewFinder:
         for ns, uri in by_doc:
             by_ns[ns].append(uri)
         for ns, page in sorted(by_ns.items()):
-            for uri, row in (await docs.derived_heads(self.org, ns, page)).items():
-                texts = [row.title, row.content]
-                if row.superseded_at is not None:
-                    texts += await _revision_texts(self.org, ns, uri, row.revision)
-                self._take(
-                    _Found(
-                        kind="document",
-                        namespace=ns,
-                        address=uri,
-                        memory_id="",
-                        identity=None,
-                        label_set_id=int(row.label_set_id or 0),
-                        summary=_summary(texts),
+            rows: dict[str, tuple[_Found, frozenset[str]]] = {}
+            deleted: dict[str, int] = {}  # address -> its head revision, read below it
+            for uri, head in (await docs.derived_heads(self.org, ns, page)).items():
+                row = _Found(
+                    kind="document",
+                    namespace=ns,
+                    address=uri,
+                    memory_id="",
+                    identity=None,
+                    label_set_id=int(head.label_set_id or 0),
+                    summary=_summary(
+                        [head.title, head.content], withheld=head.superseded_at is not None
                     ),
-                    derived_rows.document_key(ns, uri),
-                    texts,
-                    by_doc[(ns, uri)],
-                    hashes,
+                    sources=set(by_doc[(ns, uri)]),
                 )
+                runs = _runs_of(row.sources, hashes)
+                rows[uri] = row, runs
+                quoting = self._judge(row, [head.title, head.content], runs)
+                if head.superseded_at is not None and not quoting:
+                    deleted[uri] = head.revision
+            async for found in derived_rows.revisions_below(self.org, ns, deleted):
+                for uri, v in found:
+                    if self._judge(rows[uri][0], v.texts, rows[uri][1]):
+                        deleted.pop(uri, None)
+            for uri, (row, _runs) in rows.items():
+                self._take(derived_rows.document_key(ns, uri), row)
 
     async def _memories(self, uris: list[str], hashes: Mapping[Source, frozenset[str]]) -> None:
         edges = await derived_rows.memory_edges(self.org, uris)
@@ -242,39 +244,39 @@ class PreviewFinder:
         for e in edges:
             sources[(e.namespace, e.memory_key)].add((self.namespace, e.item_uri))
         heads = await _heads_now(self.org, await derived_rows.memory_heads(self.org, edges))
+        rows: dict[MemoryKey, tuple[_Found, frozenset[str]]] = {}
+        gone: set[MemoryKey] = set()  # judged on every stored version
         for h in heads:
-            kind: DerivedKind = "shadow" if is_shadow(h.namespace) else "memory"
-            texts, raw = await _memory_texts(self.org, h)
-            # A credential's `"key": value` pair reads high in the stored JSON alone.
-            high = h.sensitivity == "high" or reads_high(raw[:HIGH_SCAN_CHARS])
-            self._take(
-                _Found(
-                    kind=kind,
-                    namespace=h.namespace,
-                    address=h.memory_key,
-                    memory_id=h.memory_id,
-                    identity=h.key,
-                    label_set_id=h.label_set_id,
-                    summary=_summary(texts, high=high),
+            text = graph_holders.as_text(h.value)
+            row = _Found(
+                kind="shadow" if is_shadow(h.namespace) else "memory",
+                namespace=h.namespace,
+                address=h.memory_key,
+                memory_id=h.memory_id,
+                identity=h.key,
+                label_set_id=h.label_set_id,
+                # A credential's `"key": value` pair reads high in the stored JSON alone.
+                summary=_summary(
+                    [text],
+                    withheld=h.gone
+                    or h.sensitivity == "high"
+                    or reads_high(h.value[:HIGH_SCAN_CHARS]),
                 ),
-                derived_rows.memory_key_text(kind, h.key),
-                texts,
-                sources[(target_of(h.namespace), h.memory_key)],
-                hashes,
+                sources=set(sources[(target_of(h.namespace), h.memory_key)]),
             )
+            rows[h.key] = row, _runs_of(row.sources, hashes)
+            if h.gone:
+                gone.add(h.key)
+            else:
+                self._judge(row, [text], rows[h.key][1])
+        async for found in derived_rows.stored_versions(self.org, gone):
+            for key, v in found:
+                if self._judge(rows[key][0], [graph_holders.as_text(v.value)], rows[key][1]):
+                    gone.discard(key)
+        for key, (row, _runs) in rows.items():
+            self._take(derived_rows.memory_key_text(row.kind, key), row)
 
-    def _take(
-        self,
-        row: _Found,
-        key: str,
-        texts: Sequence[str],
-        sources: Collection[Source],
-        hashes: Mapping[Source, frozenset[str]],
-    ) -> None:
-        runs = frozenset().union(*(hashes.get(s, frozenset()) for s in sources))
-        basis = sm.basis_of(self.org, texts, runs, self.needles)
-        row.quoting, row.naming = basis == "quotes", basis == "names"
-        row.sources = set(sources)
+    def _take(self, key: str, row: _Found) -> None:
         found = self.found.get(key)
         if found is None:
             self.found[key] = row
@@ -284,8 +286,8 @@ class PreviewFinder:
 
 class _Labels:
     """Whether the caller reads every namespace of a shadow row's label: its label set
-    is one the request may read in the target's shadow, read once a target. No caller
-    hides nothing."""
+    is one the request may read in the target's shadow, read once a target. With no
+    caller, every label is readable."""
 
     def __init__(self, org: str) -> None:
         self.org = org
@@ -387,20 +389,11 @@ async def finish_blocks(
 
 async def holds_derived(org: str, preview_id: str, namespaces: Sequence[str]) -> bool:
     """Whether the preview record holds a derived row other than a decision, in any state,
-    in any of `namespaces`: a page of its derived rows at a time, stopping at the first.
-    A kept or outside row counts too: the step scrubs a kept row's earlier versions and
-    counts an outside one."""
-    for ns in namespaces:
-        after: str | None = None
-        while rows := await speaker_items.preview_page(
-            org, preview_id, speaker_items.PREVIEW_DERIVED, ns, after, speaker_items.WRITE_PAGE
-        ):
-            if any(_value(value).get("kind") in sm.DERIVED_KINDS for *_r, value in rows):
-                return True
-            if len(rows) < speaker_items.WRITE_PAGE:
-                break
-            after = rows[-1][2]
-    return False
+    in any of `namespaces`: one statement. A kept or outside row counts too: the step
+    scrubs a kept row's earlier versions and counts an outside one."""
+    return await speaker_items.preview_holds(
+        org, preview_id, speaker_items.PREVIEW_DERIVED, namespaces, sm.DERIVED_KINDS
+    )
 
 
 def _value(raw: str) -> dict[str, Any]:
@@ -563,100 +556,164 @@ def _test(run: saga.SpeakerRun) -> Test:
 async def _judged(
     run: saga.SpeakerRun, ns: str, rows: Sequence[_Pending], sources: _Sources, test: Test
 ) -> list[Item]:
-    """The decision on each row of one stored namespace, as items: `erase`, `scrub` (with
-    what goes), `keep`, `outside`, `gone` (no row stored) or `decision`. One of the
-    person's own listed documents is kept: the rewrite takes their words from it. A row
-    its writer deleted is judged on every stored version: erased whole when one meets the
-    test, as the delete left them restorable, else kept."""
+    """The decision on each row of one stored namespace, as items: `erase` (with the head
+    it was judged on and its sources, so a row a write supersedes is judged again),
+    `scrub` (with what goes), `keep`, `outside`, `gone` (no row stored) or `decision`. A
+    row its writer deleted is judged on every stored version: erased whole when one meets
+    the test, as the delete left them restorable, else kept. The stored versions and
+    revisions the page's rows are judged on are read together."""
     reach = _in_reach(run, ns)
-    documents = {p.key: derived_rows.parse_key(p.key)[1][1] for p in rows if p.kind == "document"}
-    heads = await docs.derived_heads(run.org, ns, sorted(set(documents.values())))
-    own = (
-        set(await run.values(speaker_items.PREVIEW_DOC, ns, sorted(set(documents.values()))))
-        if ns in run.scope.namespaces and documents
-        else set()
-    )
-    keys = {p.key: cast(MemoryKey, derived_rows.parse_key(p.key)[1]) for p in rows}
-    keys = {k: v for k, v in keys.items() if k not in documents}
-    decisions = set(await run.values("decision", ns, [key_text(k) for k in keys.values()]))
-    mheads = {
-        h.key: h
-        for h in await _heads_now(
-            run.org, (await derived_rows.memory_heads_at(run.org, list(keys.values()))).values()
-        )
+    # None when the request erases none of the row's sources: the row is kept.
+    runs = {p.key: sources.of(e) if (e := sources.erased(p.sources)) else None for p in rows}
+    judge = _Judge(run, ns, reach, test, runs)
+    values = {
+        **await judge.documents([p for p in rows if p.kind == "document"]),
+        **await judge.memories([p for p in rows if p.kind != "document"]),
     }
-    out: list[Item] = []
-    for p in rows:
-        value: dict[str, Any] = {"kind": p.kind}
-        erased = sources.erased(p.sources)
-        hashes = sources.of(erased)
-        if p.kind == "document":
-            uri = documents[p.key]
-            value["uri"] = uri
+    return [(ITEM, ns, p.key, dumps(values[p.key])) for p in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class _Judge:
+    """The judgement of one page's rows of one stored namespace: whether the erasure
+    reaches it, the test, and the runs each row (by record key) is judged against."""
+
+    run: saga.SpeakerRun
+    ns: str
+    reach: bool
+    test: Test
+    runs: Mapping[str, frozenset[str] | None]
+
+    def erase(self, p: _Pending, **head: int) -> dict[str, Any]:
+        """A row in reach erased, with the head it was judged on and its sources, against
+        which a write since is judged again; else `outside` the reach."""
+        if not self.reach:
+            return {"action": "outside"}
+        return {"action": "erase", **head, "sources": sorted(p.sources)}
+
+    def quotes(self, p: _Pending, texts: Sequence[str]) -> bool:
+        return self.test(texts, self.runs[p.key] or frozenset())
+
+    async def documents(self, rows: Sequence[_Pending]) -> dict[str, dict[str, Any]]:
+        """Each document's decision, by record key. One of the person's own listed
+        documents is kept: the rewrite takes their words from it. A deleted one is judged
+        on its revisions too, and a kept one in reach loses those that meet the test."""
+        run, ns = self.run, self.ns
+        uris = {p.key: derived_rows.parse_key(p.key)[1][1] for p in rows}
+        wanted = sorted(set(uris.values()))
+        heads = await docs.derived_heads(run.org, ns, wanted)
+        own = (
+            set(await run.values(speaker_items.PREVIEW_DOC, ns, wanted))
+            if ns in run.scope.namespaces and wanted
+            else set()
+        )
+        out: dict[str, dict[str, Any]] = {}
+        below: dict[str, _Pending] = {}  # judged on the revisions below its head
+        for p in rows:
+            uri = uris[p.key]
             head = heads.get(uri)
+            value = out[p.key] = {"kind": "document", "uri": uri}
             if head is None:
                 value["action"] = "gone"
-            elif not erased or uri in own:
+            elif self.runs[p.key] is None or uri in own:
                 value["action"] = "keep"
+            elif self.quotes(p, [head.title, head.content]):
+                value |= self.erase(p, revision=head.revision)
+            elif head.superseded_at is not None or self.reach:
+                below[uri] = p
             else:
-                deleted = head.superseded_at is not None
-                texts = [head.title, head.content]
-                if deleted:
-                    texts += await _revision_texts(run.org, ns, uri, head.revision)
-                if test(texts, hashes):
-                    value["action"] = "erase" if reach else "outside"
-                elif reach and not deleted:
-                    value |= await _scrub_document(run, ns, uri, head.revision, hashes, test)
-                else:
-                    value["action"] = "keep"
-        else:
+                value["action"] = "keep"
+        deleted = {u for u in below if heads[u].superseded_at is not None}
+        pending = {u: heads[u].revision for u in below}
+        named: dict[str, list[int]] = defaultdict(list)
+        async for page in derived_rows.revisions_below(run.org, ns, pending):
+            for uri, v in page:
+                if uri in pending and self.quotes(below[uri], v.texts):
+                    named[uri].append(v.revision)
+                    if uri in deleted:  # one quoting revision decides it
+                        del pending[uri]
+        kept = {u: rs for u, rs in named.items() if u not in deleted}
+        plan = await docs.revision_plan(run.org, ns, kept) if kept else None
+        revisions, versions, parses = map(
+            _by_uri, (plan.pairs, plan.vpairs, plan.ppairs) if plan is not None else ((), (), ())
+        )
+        for uri, p in below.items():
+            value = out[p.key]
+            if uri in deleted:
+                value |= (
+                    self.erase(p, revision=heads[uri].revision)
+                    if named.get(uri)
+                    else {"action": "keep"}
+                )
+            elif uri in revisions:
+                value |= {
+                    "action": "scrub",
+                    "revisions": revisions[uri],
+                    "versions": versions.get(uri, []),
+                    "parses": parses.get(uri, []),
+                }
+            else:
+                value["action"] = "keep"
+        return out
+
+    async def memories(self, rows: Sequence[_Pending]) -> dict[str, dict[str, Any]]:
+        """Each memory's or shadow row's decision, by record key, judged on its value
+        decoded. A decision `speaker.decisions` purges is left to it. A deleted one is
+        judged on every stored version, and a kept one in reach loses the versions below
+        its head that meet the test."""
+        run, ns = self.run, self.ns
+        keys = {p.key: cast(MemoryKey, derived_rows.parse_key(p.key)[1]) for p in rows}
+        decisions = set(await run.values("decision", ns, [key_text(k) for k in keys.values()]))
+        heads = {
+            h.key: h
+            for h in await _heads_now(
+                run.org, (await derived_rows.memory_heads_at(run.org, list(keys.values()))).values()
+            )
+        }
+        out: dict[str, dict[str, Any]] = {}
+        below: dict[MemoryKey, _Pending] = {}  # judged on its stored versions
+        for p in rows:
             key = keys[p.key]
-            mhead = mheads.get(key)
+            head = heads.get(key)
+            value = out[p.key] = {"kind": p.kind}
             if key_text(key) in decisions:
                 value["action"] = "decision"
-            elif mhead is None:
+            elif head is None:
                 value["action"] = "gone"
-            elif not erased:
+            elif self.runs[p.key] is None:
                 value["action"] = "keep"
-            elif test((await _memory_texts(run.org, mhead))[0], hashes):
-                value["action"] = "erase" if reach else "outside"
-            elif reach and not mhead.gone:
-                named = [
-                    [v.memory_id, v.version]
-                    async for page in derived_rows.memory_versions(run.org, key)
-                    for v in page
-                    if v.version < mhead.version
-                    and not v.redacted
-                    and test((graph_holders.as_text(v.value),), hashes)
-                ]
-                value |= {"action": "scrub" if named else "keep", "versions": named}
+            elif not head.gone and self.quotes(p, [graph_holders.as_text(head.value)]):
+                value |= self.erase(p, head=head.version)
+            elif head.gone or self.reach:
+                below[key] = p
             else:
                 value["action"] = "keep"
-        out.append((ITEM, ns, p.key, dumps(value)))
+        gone = {k for k in below if heads[k].gone}
+        pending = set(below)
+        named: dict[MemoryKey, list[list[Any]]] = defaultdict(list)
+        async for page in derived_rows.stored_versions(run.org, pending):
+            for key, v in page:
+                if key not in pending or (key not in gone and v.version >= heads[key].version):
+                    continue
+                if self.quotes(below[key], [graph_holders.as_text(v.value)]):
+                    named[key].append([v.memory_id, v.version])
+                    if key in gone:  # one quoting version decides it
+                        pending.discard(key)
+        for key, p in below.items():
+            if key in gone:
+                out[p.key] |= (
+                    self.erase(p, head=heads[key].version) if named[key] else {"action": "keep"}
+                )
+            else:
+                out[p.key] |= {"action": "scrub" if named[key] else "keep", "versions": named[key]}
+        return out
+
+
+def _by_uri(pairs: Iterable[tuple[str, int]]) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = defaultdict(list)
+    for uri, n in pairs:
+        out[uri].append(int(n))
     return out
-
-
-async def _scrub_document(
-    run: saga.SpeakerRun, ns: str, uri: str, head: int, hashes: frozenset[str], test: Test
-) -> dict[str, Any]:
-    """A kept document's scrub: its revisions below the head that meet the test, and the
-    versions their rows carry, read before any delete, so the census counts what the
-    purge leaves."""
-    named = [
-        v.revision
-        async for page in derived_rows.document_revisions(run.org, ns, uri, head)
-        for v in page
-        if test(v.texts, hashes)
-    ]
-    if not named:
-        return {"action": "keep"}
-    plan = await docs.revision_plan(run.org, ns, {uri: named})
-    return {
-        "action": "scrub" if plan.pairs else "keep",
-        "revisions": [r for _u, r in plan.pairs],
-        "versions": [v for _u, v in plan.vpairs],
-        "parses": [v for _u, v in plan.ppairs],
-    }
 
 
 async def _apply(run: saga.SpeakerRun) -> set[str]:
@@ -669,13 +726,54 @@ async def _apply(run: saga.SpeakerRun) -> set[str]:
         for _k, ns, key, value in rows:
             by_ns[ns].append((key, _value(value)))
         for ns, items in sorted(by_ns.items()):
-            touched |= await _apply_namespace(run, ns, items)
+            touched |= await _apply_judged(run, ns, items)
     return touched
+
+
+async def _apply_judged(
+    run: saga.SpeakerRun, ns: str, items: Sequence[tuple[str, dict[str, Any]]]
+) -> set[str]:
+    """`items` applied; each erased row a write superseded since its judgement judged
+    again against the same sources and its new decision applied, REJUDGE_TRIES times at
+    most in a run: a row still being rewritten waits for a later run."""
+    touched: set[str] = set()
+    for _ in range(REJUDGE_TRIES):
+        changed, moved = await _apply_namespace(run, ns, items)
+        touched |= changed
+        if not moved:
+            return touched
+        items = await _rejudge(run, ns, moved)
+    raise saga.SpeakerPurgeIncomplete(
+        f"{len(items)} derived rows were written again each time they were judged"
+    )
+
+
+async def _rejudge(
+    run: saga.SpeakerRun, ns: str, moved: Sequence[tuple[str, dict[str, Any]]]
+) -> list[tuple[str, dict[str, Any]]]:
+    """The rows of `moved` judged again as stored now, against the sources their erase
+    named, and the new decisions recorded before any write."""
+    pending = [
+        _Pending(
+            cast(DerivedKind, v["kind"]),
+            ns,
+            key,
+            {(str(n), str(u)) for n, u in v.get("sources") or ()},
+        )
+        for key, v in moved
+    ]
+    sources = _Sources(run)
+    await sources.load(s for p in pending for s in p.sources)
+    items = await _judged(run, ns, pending, sources, _test(run))
+    await run.record(items)
+    return [(key, _value(value)) for _k, _ns, key, value in items]
 
 
 async def _apply_namespace(
     run: saga.SpeakerRun, ns: str, items: Sequence[tuple[str, dict[str, Any]]]
-) -> set[str]:
+) -> tuple[set[str], list[tuple[str, dict[str, Any]]]]:
+    """`items` of one stored namespace applied. Answers the namespaces whose memories it
+    changed, and the erased rows whose judged head a write superseded, left untouched."""
     reason = f"person erasure {run.erasure_id}"
     touched: set[str] = set()
     erase_docs = [
@@ -684,22 +782,14 @@ async def _apply_namespace(
     scrub_docs = [
         (k, v) for k, v in items if v.get("kind") == "document" and v.get("action") == "scrub"
     ]
-    if erase_docs or scrub_docs:
-        await _apply_documents(run, ns, erase_docs, scrub_docs)
+    moved = await _apply_documents(run, ns, erase_docs, scrub_docs)
     for key, v in items:
         if v.get("kind") == "document" or v.get("action") not in ("erase", "scrub"):
             continue
-        mkey = cast(MemoryKey, derived_rows.parse_key(key)[1])
         if v["action"] == "erase":
-            await derived_erasure.tombstone(run.org, mkey, trace=reason)
-            # Oldest first, so a version's redaction scrubs its later copies with it.
-            async for page in derived_rows.memory_versions(run.org, mkey):
-                await derived_erasure.redact(
-                    run.org,
-                    [(x.memory_id, x.version) for x in page if not x.redacted],
-                    reason=reason,
-                    redacted_by=SPEAKER_ERASURE_ACTOR,
-                )
+            if not await _erase_memory(run, ns, key, v, reason):
+                moved.append((key, v))
+                continue
         else:
             await derived_erasure.redact(
                 run.org,
@@ -708,7 +798,46 @@ async def _apply_namespace(
                 redacted_by=SPEAKER_ERASURE_ACTOR,
             )
         touched.add(target_of(ns))
-    return touched
+    return touched, moved
+
+
+async def _erase_memory(
+    run: saga.SpeakerRun, ns: str, key: str, v: dict[str, Any], reason: str
+) -> bool:
+    """One erased memory: the version that ends the head it was judged on, recorded
+    (`through`) once written, then every version up to it redacted, oldest first, so a
+    version's redaction scrubs its later copies with it. A version above it is a later
+    write the erasure never judged. False, nothing written, when a write superseded the
+    judged head."""
+    mkey = cast(MemoryKey, derived_rows.parse_key(key)[1])
+    through = await _end_head(run.org, mkey, int(v["head"]), reason)
+    if through is None:
+        return False
+    if v.get("through") != through:
+        v["through"] = through
+        await run.record([(ITEM, ns, key, dumps(v))])
+    async for page in derived_rows.memory_versions(run.org, mkey):
+        await derived_erasure.redact(
+            run.org,
+            [(x.memory_id, x.version) for x in page if x.version <= through and not x.redacted],
+            reason=reason,
+            redacted_by=SPEAKER_ERASURE_ACTOR,
+        )
+        if page[-1].version > through:
+            break
+    return True
+
+
+async def _end_head(org: str, key: MemoryKey, head: int, reason: str) -> int | None:
+    """The version that ends the judged head `head` of the memory at `key`: a tombstone
+    written exactly over it while it is the live head, the head itself once deleted, or
+    the tombstone right above it (an earlier run's, or its writer's delete, which
+    carries its text forward). None while a later write superseded it."""
+    ended = await derived_erasure.tombstone(org, key, at=head, trace=reason)
+    if ended is not None:
+        return ended
+    above = await derived_rows.version_above(org, key, head)
+    return above.version if above is not None and above.tombstoned else None
 
 
 async def _apply_documents(
@@ -716,11 +845,14 @@ async def _apply_documents(
     ns: str,
     erase: Sequence[tuple[str, dict[str, Any]]],
     scrub: Sequence[tuple[str, dict[str, Any]]],
-) -> None:
+) -> list[tuple[str, dict[str, Any]]]:
     """The namespace's erased and scrubbed documents. One a hold covers now gets a wait
     row, then its item is rewritten `held`, so a later run leaves it to the release leg;
-    one already `held` is left. The rest are erased whole or lose their named
-    revisions."""
+    one already `held` is left. The rest are erased whole while their head is the one
+    judged, or lose their named revisions. Answers the erased ones whose head a write
+    moved past the judged revision, left untouched."""
+    if not (erase or scrub):
+        return []
     held = await legal_holds.held_set(run.org, ns)
     todo = [(k, v) for k, v in (*erase, *scrub) if not v.get("held")]
     uris = sorted({str(v.get("uri") or "") for _k, v in todo} - {""})
@@ -728,20 +860,34 @@ async def _apply_documents(
     if uris and not held.empty():
         found = await legal_holds.held_documents(run.org, ns, uris, held=held)
         on_hold = {u: ids for u, ids in found.items() if ids}
+    moved: list[tuple[str, dict[str, Any]]] = []
     for scope_type, group in ((WAIT_ERASE, erase), (WAIT_SCRUB, scrub)):
         now_held = [(k, v) for k, v in group if not v.get("held") and str(v["uri"]) in on_hold]
         await _wait(run, ns, scope_type, now_held, on_hold)
-        await run.record([(ITEM, ns, k, dumps({**v, "held": True, "rev": 1})) for k, v in now_held])
-        free = [v for _k, v in group if not v.get("held") and str(v["uri"]) not in on_hold]
+        await run.record([(ITEM, ns, k, dumps({**v, "held": True})) for k, v in now_held])
+        free = [(k, v) for k, v in group if not v.get("held") and str(v["uri"]) not in on_hold]
         if scope_type == WAIT_ERASE:
-            await _erase_documents(run, ns, [str(v["uri"]) for v in free], held)
+            revised = await _erase_documents(
+                run, ns, {str(v["uri"]): int(v["revision"]) for _k, v in free}, held
+            )
+            moved += [(k, v) for k, v in free if str(v["uri"]) in revised]
         else:
             await _purge_revisions(
                 run.org,
                 ns,
-                {str(v["uri"]): [int(r) for r in v.get("revisions") or ()] for v in free},
+                {str(v["uri"]): [int(r) for r in v.get("revisions") or ()] for _k, v in free},
                 erasure_id=run.erasure_id,
             )
+    return moved
+
+
+def _wait_revisions(v: Mapping[str, Any]) -> list[int]:
+    """The revisions a document's wait row names: those a kept one's release deletes, or
+    the head an erase was judged on, which its release erases only while it is the
+    head."""
+    if v.get("action") == "scrub":
+        return [int(r) for r in v.get("revisions") or ()]
+    return [int(v["revision"])]
 
 
 async def _wait(
@@ -751,8 +897,8 @@ async def _wait(
     group: Sequence[tuple[str, dict[str, Any]]],
     on_hold: Mapping[str, tuple[int, ...]],
 ) -> None:
-    """The wait rows of `group`'s documents, each with the holds covering it now and, for
-    a scrub, the revisions its release deletes; a row already done stays done."""
+    """The wait rows of `group`'s documents, each with the holds covering it now and the
+    revisions its release reads (`_wait_revisions`); a row already done stays done."""
     if not group:
         return
     uris = [str(v["uri"]) for _k, v in group]
@@ -763,26 +909,28 @@ async def _wait(
         scope_type,
         {u: on_hold[u] for u in uris},
         reference=run.reference,
-        decision_keys=(
-            {
-                str(v["uri"]): [f"{REVISION_KEY}{int(r)}" for r in v.get("revisions") or ()]
-                for _k, v in group
-            }
-            if scope_type == WAIT_SCRUB
-            else None
-        ),
+        decision_keys={
+            str(v["uri"]): [f"{REVISION_KEY}{r}" for r in _wait_revisions(v)] for _k, v in group
+        },
     )
 
 
 async def _erase_documents(
-    run: saga.SpeakerRun, ns: str, uris: Sequence[str], held: HeldSet
-) -> None:
-    for page in saga._pages(sorted(uris)):
-        res = await docs.erase_derived(run.org, ns, page, erasure_id=run.erasure_id, held=held)
+    run: saga.SpeakerRun, ns: str, revisions: Mapping[str, int], held: HeldSet
+) -> set[str]:
+    """The documents of `revisions` (address -> the revision judged) erased whole while
+    that is their head; answers those a write revised since, left untouched."""
+    revised: set[str] = set()
+    for page in saga._pages(sorted(revisions)):
+        res, moved = await docs.erase_derived(
+            run.org, ns, {u: revisions[u] for u in page}, erasure_id=run.erasure_id, held=held
+        )
         if res.left:
             raise saga.SpeakerPurgeIncomplete(
                 f"{len(res.left)} derived documents wait for a purge to finish"
             )
+        revised.update(moved)
+    return revised
 
 
 async def _purge_revisions(
@@ -827,17 +975,18 @@ async def _counts(run: saga.SpeakerRun) -> dict[str, int]:
 
 async def residue(run: saga.SpeakerRun) -> dict[str, int]:
     """What the recorded decisions left, per census key `derived:<table>`, a page of the
-    record at a time: an erased memory's versions still holding text and its head not
-    tombstoned, a scrubbed one's named versions, an erased document's rows (`deleted_residue`
-    of the removal the erasure wrote) and a scrubbed one's named revisions; under the
-    Postgres authority, an erased or scrubbed memory's rows there too
-    (`derived:pg:<table>`). Held documents are skipped: their hold keeps them until its
-    release."""
+    record at a time: an erased memory's versions up to the one that ended its judged
+    head still holding text, and the key while that one is no tombstone (a later write is
+    not the erasure's), a scrubbed one's named versions, an erased document's rows
+    (`derived_residue`, by the removal that took it) and a scrubbed one's named
+    revisions; under the Postgres authority, an erased or scrubbed memory's rows there
+    too (`derived:pg:<table>`). Held documents are skipped: their hold keeps them until
+    its release."""
     out: dict[str, int] = defaultdict(int)
     async for rows in run.recorded(ITEM, None, limit=BATCH):
         erased_docs: dict[str, list[str]] = defaultdict(list)
         scrubbed_docs: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-        erased: list[MemoryKey] = []
+        ends: list[tuple[MemoryKey, int]] = []
         scrubbed: list[tuple[MemoryKey, str, int]] = []
         for _k, ns, key, value in rows:
             v = _value(value)
@@ -853,14 +1002,13 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
                 continue
             mkey = cast(MemoryKey, derived_rows.parse_key(key)[1])
             if action == "erase":
-                erased.append(mkey)
+                # Not ended yet: the judged head itself, which must not be live.
+                ends.append((mkey, int(v.get("through") or v.get("head") or 0)))
             else:
                 scrubbed += [(mkey, str(m), int(n)) for m, n in v.get("versions") or ()]
-        left = await derived_rows.memory_left(run.org, erased)
-        left += await derived_rows.versions_left(run.org, scrubbed)
-        heads = await derived_rows.memory_heads_at(run.org, erased)
-        out["derived:loom.memory"] += left + sum(1 for h in heads.values() if not h.tombstoned)
-        for table, n in (await derived_erasure.authority_left(run.org, erased, scrubbed)).items():
+        left = await derived_rows.erased_left(run.org, ends)
+        out["derived:loom.memory"] += left + await derived_rows.versions_left(run.org, scrubbed)
+        for table, n in (await derived_erasure.authority_left(run.org, ends, scrubbed)).items():
             out[f"derived:pg:{table}"] += n
         for ns, uris in sorted(erased_docs.items()):
             found = await docs.derived_residue(run.org, ns, uris, erasure_id=run.erasure_id)
@@ -881,6 +1029,15 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
 # ============================================================
 # The receipt
 # ============================================================
+
+
+STEP: Final = "speaker.derived"
+
+
+def ran(steps_completed: Collection[str]) -> bool:
+    """Whether a person saga ran `speaker.derived`: one a build before the step ran, or
+    one that has not reached it yet, answers no derived field."""
+    return STEP in steps_completed
 
 
 @dataclass(frozen=True, slots=True)
@@ -909,8 +1066,8 @@ async def status_fields(
     held document erased at its hold's release and the held documents still waiting,
     both only in namespaces the caller administers (`hold_waits.admin_namespaces`); a held
     document the caller cannot read is neither named nor counted, before or after its
-    release, and a kept one the release scrubs is neither. A done wait row outlives the
-    receipt (`DONE_KEPT_DAYS`)."""
+    release, and neither is a kept one the release scrubs or one revised during its hold
+    (`KEPT_KEY`). A done wait row outlives the receipt (`DONE_KEPT_DAYS`)."""
     out = {eid: DerivedFields.of(c, []) for eid, c in counts.items()}
     rows = [
         r
@@ -925,10 +1082,10 @@ async def status_fields(
         if readable is None or ns not in readable:
             continue
         fields = out[str(r["erasure_id"])]
-        if r["state"] == hold_waits.DONE:
-            fields.erased["document"] += 1
-        else:
+        if r["state"] != hold_waits.DONE:
             fields.held.append((ns, uri))
+        elif KEPT_KEY not in (r.get("decision_keys") or ()):
+            fields.erased["document"] += 1
     return out
 
 
@@ -945,6 +1102,18 @@ async def _held_now(org: str, namespace: str, uris: Sequence[str]) -> tuple[Held
     return held, {u for u, ids in found.items() if ids}
 
 
+def _named_revisions(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[int]]:
+    """address -> the revisions each wait row of `rows` names (`REVISION_KEY`)."""
+    return {
+        str(r["source_uri"]): [
+            int(str(k).removeprefix(REVISION_KEY))
+            for k in r.get("decision_keys") or ()
+            if str(k).startswith(REVISION_KEY)
+        ]
+        for r in rows
+    }
+
+
 async def release_erase(
     org: str,
     namespace: str,
@@ -954,14 +1123,36 @@ async def release_erase(
     rows: Sequence[Mapping[str, Any]],
 ) -> None:
     """A released hold's derived documents the erasure erases: each one no hold covers
-    now erased whole. ReleaseLeft for those still held or left by the purge. Decision
-    statements: a short read erases a document a hold still keeps."""
+    now erased whole while its head is the revision its wait row names, the one judged.
+    One a writer revised during the hold loses only the revisions up to that one, since
+    the release cannot judge the newer text, and its row is marked `KEPT_KEY`, so the
+    receipt counts it nowhere. ReleaseLeft for those still held or left by the purge.
+    Decision statements: a short read erases a document a hold still keeps."""
+    judged = {u: max(rs, default=-1) for u, rs in _named_revisions(rows).items()}
     with decision_reads():
         held, left = await _held_now(org, namespace, docs_)
-        free = [u for u in docs_ if u not in left]
-        for page in saga._pages(sorted(free)):
-            res = await docs.erase_derived(org, namespace, page, erasure_id=erasure_id, held=held)
+        free = sorted(u for u in docs_ if u not in left)
+        revised: list[str] = []
+        for page in saga._pages(free):
+            res, moved = await docs.erase_derived(
+                org,
+                namespace,
+                {u: judged.get(u, -1) for u in page},
+                erasure_id=erasure_id,
+                held=held,
+            )
             left |= set(res.left)
+            revised += moved
+        if revised:
+            for r in rows:
+                if r["source_uri"] in revised:
+                    await hold_waits.note_decision_keys(cast(dict[str, Any], r), [KEPT_KEY])
+            through: dict[str, list[int]] = defaultdict(list)
+            below = {u: judged.get(u, -1) + 1 for u in revised}
+            async for page_ in derived_rows.revisions_below(org, namespace, below):
+                for uri, v in page_:
+                    through[uri].append(v.revision)
+            await _purge_revisions(org, namespace, through, erasure_id=erasure_id)
     if free:
         hold_waits.note_index_due(namespace)
     if left:
@@ -979,14 +1170,7 @@ async def release_scrub(
     """A released hold's derived documents the erasure keeps: the revisions its wait row
     names deleted from each one no hold covers now. ReleaseLeft for those still held.
     Decision statements, as `release_erase`."""
-    revisions = {
-        str(r["source_uri"]): [
-            int(k.removeprefix(REVISION_KEY))
-            for k in r.get("decision_keys") or ()
-            if str(k).startswith(REVISION_KEY)
-        ]
-        for r in rows
-    }
+    revisions = _named_revisions(rows)
     with decision_reads():
         _held, left = await _held_now(org, namespace, docs_)
         purged = await _purge_revisions(
@@ -1007,7 +1191,9 @@ hold_waits.RELEASE_RUNNERS[WAIT_SCRUB] = hold_waits.ReleaseRunner(run=release_sc
 
 __all__ = [
     "ITEM",
+    "KEPT_KEY",
     "LISTED_MAX",
+    "STEP",
     "WAIT_ERASE",
     "WAIT_SCRUB",
     "BlockRows",
@@ -1015,6 +1201,7 @@ __all__ = [
     "PreviewFinder",
     "finish_blocks",
     "holds_derived",
+    "ran",
     "release_erase",
     "release_scrub",
     "residue",

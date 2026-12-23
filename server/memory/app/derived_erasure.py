@@ -2,12 +2,13 @@
 (docs/architecture/speaker-erasure.md, "Derived rows"): any writer's row, a shadow row
 included, whose `derived_from` edge points at one of the person's items.
 
-An erased row loses its live head to a tombstone, through the funnel every delete takes
-(its vectors, chunks and summaries retired with it), then every version of its key,
-the tombstone included, is redacted in place (`curation.redact_version`, ungated: the
-erasure was authorized when it was confirmed). A kept row keeps its head; only the
-earlier versions the erasure names are redacted. The extractor's decisions never come
-here: `decision_purge` purges them.
+An erased row loses the head it was judged on to a tombstone written exactly over it,
+through the funnel every delete takes (its vectors, chunks and summaries retired with
+it), then every version of its key up to that tombstone is redacted in place
+(`curation.redact_version`, ungated: the erasure was authorized when it was confirmed).
+A write since the judgement is not the erasure's: the caller judges it again. A kept row
+keeps its head; only the earlier versions the erasure names are redacted. The
+extractor's decisions never come here: `decision_purge` purges them.
 
 An erased key costs one history lookup per version and one redaction per distinct text:
 a redaction also scrubs the later versions that copy its text, whose lookup then finds
@@ -72,15 +73,17 @@ async def authority_heads(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
 
 
 async def authority_left(
-    org: str, keys: Sequence[MemoryKey], versions: Sequence[tuple[MemoryKey, str, int]] = ()
+    org: str,
+    ends: Sequence[tuple[MemoryKey, int]],
+    versions: Sequence[tuple[MemoryKey, str, int]] = (),
 ) -> dict[str, int]:
-    """What the erase of `keys` and the scrub of `versions` ((key, memory_id, version))
-    left on the Postgres authority, by table (`pg_memory.text_left`); nothing under
-    ClickHouse's."""
-    if not pg.enabled() or not (keys or versions):
+    """What the erase of each key of `ends` (with the version that ended its judged head)
+    and the scrub of `versions` ((key, memory_id, version)) left on the Postgres
+    authority, by table (`pg_memory.text_left`); nothing under ClickHouse's."""
+    if not pg.enabled() or not (ends or versions):
         return {}
     return await pg_memory.text_left(
-        [(org, *k) for k in keys], [((org, *k), m, v) for k, m, v in versions]
+        [((org, *k), e) for k, e in ends], [((org, *k), m, v) for k, m, v in versions]
     )
 
 
@@ -89,9 +92,12 @@ def _identity(org: str, key: MemoryKey) -> Identity:
     return Identity(org=org, namespace=ns, agent=agent, user_id=user_id, session_id=session_id)
 
 
-async def tombstone(org: str, key: MemoryKey, *, trace: str) -> bool:
-    """The live head at `key` tombstoned, exact over the head read, with what was derived
-    from it retired and the `memory.tombstoned` event; False when no live head is left."""
+async def tombstone(org: str, key: MemoryKey, *, at: int, trace: str) -> int | None:
+    """The head at `key` ended while it is version `at`: tombstoned exactly over the head
+    read, with what was derived from it retired and the `memory.tombstoned` event, or
+    left as it is when already deleted. Answers the version that ends it (the
+    tombstone's, or `at`), None when the head read is not version `at`: a later write or
+    tombstone, or no row."""
     head = await memory_repo.get_by_key(
         _identity(org, key),
         key[4],
@@ -100,8 +106,10 @@ async def tombstone(org: str, key: MemoryKey, *, trace: str) -> bool:
         include_tombstoned=True,
         scope=WHOLE_NAMESPACE,
     )
-    if head is None or head.tombstoned_at is not None:
-        return False
+    if head is None or head.version != at:
+        return None
+    if head.tombstoned_at is not None:
+        return at
     version = version_over(head)
     await handlers._write_tombstone_row(
         head, version=version, trace=trace, refuse_value=False, exact=True
@@ -110,7 +118,7 @@ async def tombstone(org: str, key: MemoryKey, *, trace: str) -> bool:
         await handlers._retire_derived(head, version=version, op=_OP)
     finally:
         await webhooks.announce([("memory.tombstoned", memory_change(head, version))])
-    return True
+    return version
 
 
 async def redact(

@@ -483,19 +483,19 @@ claim is held answers `in_progress` and writes nothing.
 The residue census (`speaker_saga.speaker_residue`) counts per key, held documents left
 out:
 
-| Key                                                | Counts                                                                                                                                                                                                                                                           | Reopens                  |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `loom.discussion_turns`                            | The person's turns and participants still in a head, and head turns whose hash a recorded removal holds (a removed turn back under another label).                                                                                                               | `speaker.rewrite`        |
-| `loom.documents`                                   | A title still due its neutral form, a deleted document found since that holds the person, and a recorded deleted document with no privacy removal record.                                                                                                        | `speaker.rewrite`        |
-| `versions:<table>`                                 | Rows below a rewritten head, and rows of a removed deleted document.                                                                                                                                                                                             | `speaker.purge_versions` |
-| `loom.decision_sources`                            | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.                                                                                                 | `speaker.decisions`      |
-| `decisions:<table>`                                | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`.                                                                                           | `speaker.decisions`      |
-| `decisions:pg:<table>`                             | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                                 | `speaker.decisions`      |
-| `notes:loom.knowledge_source_rules`                | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                                  | `speaker.rewrite`        |
-| `loom.read_receipts`, `loom.read_receipts_private` | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                                | `speaker.receipts`       |
-| `derived:<table>`                                  | Rows of the recorded derived rows: an erased memory's versions holding text or a live head, a scrubbed memory's named versions, the rows of the head an erased document's removal named, and a scrubbed document's named revisions. Held documents are left out. | `speaker.derived`        |
-| `derived:pg:<table>`                               | Under the Postgres authority, the same of the memories in `memory_current` and `memory_journal`.                                                                                                                                                                 | `speaker.derived`        |
-| `events:<table>`                                   | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts.                                                                                     | `speaker.receipts`       |
+| Key                                                | Counts                                                                                                                                                                                                                                                                                                                                                            | Reopens                  |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `loom.discussion_turns`                            | The person's turns and participants still in a head, and head turns whose hash a recorded removal holds (a removed turn back under another label).                                                                                                                                                                                                                | `speaker.rewrite`        |
+| `loom.documents`                                   | A title still due its neutral form, a deleted document found since that holds the person, and a recorded deleted document with no privacy removal record.                                                                                                                                                                                                         | `speaker.rewrite`        |
+| `versions:<table>`                                 | Rows below a rewritten head, and rows of a removed deleted document.                                                                                                                                                                                                                                                                                              | `speaker.purge_versions` |
+| `loom.decision_sources`                            | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.                                                                                                                                                                                                  | `speaker.decisions`      |
+| `decisions:<table>`                                | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`.                                                                                                                                                                                            | `speaker.decisions`      |
+| `decisions:pg:<table>`                             | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                                                                                                                                                                                                                  | `speaker.decisions`      |
+| `notes:loom.knowledge_source_rules`                | `document` exclusion rule notes the retitle would still change.                                                                                                                                                                                                                                                                                                   | `speaker.rewrite`        |
+| `loom.read_receipts`, `loom.read_receipts_private` | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.                                                                                                                                                                                                 | `speaker.receipts`       |
+| `derived:<table>`                                  | Rows of the recorded derived rows: an erased memory's versions up to the one that ended its judged head that hold text, and that head while it is still live (a later write is not counted), a scrubbed memory's named versions, the rows of the head an erased document's removal named, and a scrubbed document's named revisions. Held documents are left out. | `speaker.derived`        |
+| `derived:pg:<table>`                               | Under the Postgres authority, the same of the memories in `memory_current` and `memory_journal`.                                                                                                                                                                                                                                                                  | `speaker.derived`        |
+| `events:<table>`                                   | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts.                                                                                                                                                                                      | `speaker.receipts`       |
 
 A census that finds residue reopens the step that owns its key and drops that step's
 `pg_steps` mark, as for the Postgres-only steps.
@@ -559,10 +559,11 @@ the caller reads every namespace of its label (`derived_rows`, at most 500 of ea
 The rest within the reach are counted in `derived_more`, which sets `truncated`; those
 outside it are counted in `derived_outside_scope`. Each row carries its kind, basis, path
 (`derived_from` and the first item it names) and the start of its text, left empty for a
-memory labelled `high` or a text holding a high shape (`sensitivity.reads_high`, the rule
-for copied text).
-Every preview answer and every receipt carries `derived_line`, the same words for every
-person (`scope_sentences.DERIVED_LINE`).
+memory labelled `high`, a text holding a high shape (`sensitivity.reads_high`, the rule
+for copied text), or a row its writer deleted: its stored versions are judged, never
+shown.
+Every preview answer, and every receipt of a saga that ran `speaker.derived`, carries
+`derived_line`, the same words for every person (`scope_sentences.DERIVED_LINE`).
 
 `speaker.derived` runs after `speaker.decisions`. It judges each recorded row again as
 the store holds it now, a page of the record at a time, against the runs the preview
@@ -570,8 +571,9 @@ recorded for each of its sources the request erases and the runs of the person's
 that source holds now, so a source removed since the preview still counts and one the
 request leaves out adds none, and reads those sources once for the record's page. One of
 the person's own listed documents is kept: the rewrite takes their words from it. Every
-earlier version or revision of a kept row is read, a page at a time. It records its
-decision on each row before any write, then applies the record:
+earlier version or revision of a kept row is read, a page at a time, the page's rows in
+one statement, and a deleted row's no further than its first that meets the test. It
+records its decision on each row before any write, then applies the record:
 
 | Decision           | Does                                                                                                                                                                                                                                                                                                                                                |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -580,6 +582,16 @@ decision on each row before any write, then applies the record:
 | `keep`             | A row whose sources the request all leaves out, one of the person's own listed documents, or a row that quotes and names the person in no version judged.                                                                                                                                                                                           |
 | `outside`          | A row that would be erased outside the erasure's reach, the decisions' reach: counted in `derived_outside_scope` and left.                                                                                                                                                                                                                          |
 | `decision`, `gone` | A decision `speaker.decisions` purges, or a row of which nothing is stored.                                                                                                                                                                                                                                                                         |
+
+An `erase` names the head it was judged on, a memory's version or a document's revision,
+and the write acts on that head and what lies below it, never on a later write. A memory
+is tombstoned exactly over that version while it is the live head; a deleted one, or one
+with a tombstone right above it (an earlier run's, or its writer's delete, which carries
+the judged text), is not tombstoned again. The version that ended the head is recorded,
+and every version up to it is redacted. A document is removed only while its head is
+still that revision. A row a write superseded since is judged again as stored now,
+against the same sources, and the new decision is recorded before any write; one still
+being rewritten after three judgements in a run waits for the next run.
 
 A memory's `derived_from` edges stay: they hold the two addresses, not the person's words.
 An erased memory costs one history lookup per version and one redaction per distinct text
@@ -590,7 +602,11 @@ derivative scrubs, run one after another, so an erasure of many derived memories
 outlast one run of the saga. A run stopped at its budget is resumed from the record,
 which it applies again: a key already erased costs a head read and a read of its
 versions. The census counts what a page of the record left in a few statements, however
-many keys it holds.
+many keys it holds: an erased memory's versions up to the one that ended its judged head
+that hold text, and that head while it is still live, so a write after the erasure is
+not counted; and an erased document's rows by the privacy record this erasure wrote,
+else by another removal's that took the document first, an address with neither counted
+while a head is stored there.
 A held document is recorded `held` and left with a wait row of its own scope type
 ([legal holds and release](#legal-holds-and-release)). `erasure.status` answers the rows
 erased and scrubbed by kind (`derived_erased`, `derived_scrubbed`) and
@@ -786,15 +802,21 @@ namespace erasure removed it with the namespace's documents), the runner rewrite
 nothing and still purges the keys its rows name, which may lie in other namespaces of the
 entry's reach.
 
-A derived document under a hold waits on a row of its own scope type: `speaker_derived`
-when the erasure erases it, `speaker_derived_scrub` with the revisions to delete in
-`decision_keys` (`revision:<n>`) when it keeps it. At the release the runners
-(`speaker_derived.release_erase`, `.release_scrub`) erase the document whole or purge
-those revisions. These rows count in no `held_skipped` or `waiting_on_holds` figure. The
-receipt counts a released document in `derived_erased` and lists one still waiting in
-`held_derived`, both only in namespaces the caller administers, and never names or
-counts a kept one. Every receipt carries `held_sentence`, the same words for every
-person.
+A derived document under a hold waits on a row of its own scope type, its revisions in
+`decision_keys` (`revision:<n>`): `speaker_derived` with the revision judged when the
+erasure erases it, `speaker_derived_scrub` with the revisions to delete when it keeps
+it. At the release the runners (`speaker_derived.release_erase`, `.release_scrub`) erase
+the document whole while its head is still the judged revision, or purge those
+revisions. One a writer revised during the hold loses only the revisions up to the
+judged one, since the release cannot judge the newer text, and its row is marked `kept`.
+These rows count in no `held_skipped` or `waiting_on_holds` figure of the receipt; the
+hold's own view lists them among the erasures waiting on it, and its release's dry run
+counts them, since the release runs them. The receipt counts a released document in
+`derived_erased` and lists one still waiting in `held_derived`, both only in namespaces
+the caller administers, and never names or counts a kept one or one marked `kept`. Every
+receipt of a saga that ran `speaker.derived` carries `held_sentence`, the same words for
+every person; one that has not run it (a saga an earlier build ran, or one that has not
+reached the step) answers no derived field.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:

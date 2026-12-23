@@ -391,7 +391,8 @@ class ErasureStatusOutput(BaseModel):
     deleted_documents_purged: int | None = None
     # A `speaker` erasure's documents, memories and shadow rows built from the person's
     # items that it erased with every version, by kind; a held document counts once its
-    # hold is released, in a namespace you administer. None for other scopes.
+    # hold is released, in a namespace you administer. None for other scopes, and until
+    # the erasure has judged its derived rows (these six fields alike).
     derived_erased: dict[str, int] | None = None
     # A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the
     # person's words, by kind. None for other scopes.

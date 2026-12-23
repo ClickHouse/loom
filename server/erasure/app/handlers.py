@@ -201,7 +201,10 @@ async def require_derived_rollout(input: ErasureRequestInput) -> None:
     scrubbed too), is accepted only once every live replica runs the step that judges
     them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga without
     `speaker.derived` and pass its census with the rows left. Until then a retryable 503
-    `rollout_incomplete`, nothing erased; the preview is served meanwhile."""
+    `rollout_incomplete`, nothing erased; the preview is served meanwhile. The record is
+    read only while the fleet is behind."""
+    if await machines.fleet_at(ch.get_client(), PERSON_DERIVED_MIGRATION):
+        return
     scope = parse_speaker_scope(input.scope_value)
     if scope.preview_id and await speaker_derived.holds_derived(
         input.org, scope.preview_id, scope.namespaces
@@ -903,7 +906,8 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     if str(row["scope_type"]) == "speaker":
         counts = _detail_counts(str(row.get("detail") or ""))
         _set_speaker_counts(out, counts)
-        await _set_derived_fields(out, str(row["org"]), counts)
+        if speaker_derived.ran(row.get("steps_completed") or ()):
+            await _set_derived_fields(out, str(row["org"]), counts)
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1064,7 +1068,7 @@ async def _set_derived_fields(
     out: ErasureStatusOutput, org: str, counts: Mapping[str, int]
 ) -> None:
     """A person receipt's derived rows, the held documents read for the caller, and its
-    fixed lines."""
+    fixed lines: only once its saga ran `speaker.derived`."""
     out.held_sentence = HELD_SENTENCE
     out.derived_line = DERIVED_LINE
     found = await _derived_fields("erasure.status", org, {out.erasure_id: counts})
@@ -1331,10 +1335,20 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         for row_out, r in zip(out.rows, rows, strict=True)
         if row_out.scope_type == "speaker"
     }
-    derived = await _derived_fields("erasure.list", input.org, counts)
+    # Derived counts only for a saga that ran its derived step.
+    derived = await _derived_fields(
+        "erasure.list",
+        input.org,
+        {
+            row_out.erasure_id: counts[row_out.erasure_id]
+            for row_out, r in zip(out.rows, rows, strict=True)
+            if row_out.erasure_id in counts and speaker_derived.ran(r.get("steps_completed") or ())
+        },
+    )
     for row_out in out.rows:
         if row_out.erasure_id in counts:
             _set_speaker_counts(row_out, counts[row_out.erasure_id])
+        if row_out.erasure_id in derived:
             _set_derived_counts(row_out, derived[row_out.erasure_id])
         if (f := fields.get(row_out.erasure_id)) is not None:
             _set_hold_fields(row_out, f)

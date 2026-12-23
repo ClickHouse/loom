@@ -3257,10 +3257,11 @@ def _holds_text(row: str) -> str:
     )
 
 
-# The journal revisions of exact keys, and of exact (key, memory_id, version) revisions.
-_JOURNAL_KEYS = (
-    "FROM loom.memory_journal j JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], "
-    "$5::text[], $6::text[]) AS k(org, namespace, agent, user_id, session_id, memory_key) "
+# The current heads and the journal revisions of exact keys, each at or below its bound,
+# and the journal revisions of exact (key, memory_id, version) revisions.
+_BOUND_KEYS = (
+    "JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+    "$7::bigint[]) AS k(org, namespace, agent, user_id, session_id, memory_key, bound) "
     "USING (org, namespace, agent, user_id, session_id, memory_key)"
 )
 _JOURNAL_REVISIONS = (
@@ -3272,26 +3273,31 @@ _JOURNAL_REVISIONS = (
 
 
 async def text_left(
-    keys: Sequence[IdentityKey], versions: Sequence[tuple[IdentityKey, str, int]] = ()
+    ends: Sequence[tuple[IdentityKey, int]], versions: Sequence[tuple[IdentityKey, str, int]] = ()
 ) -> dict[str, int]:
-    """What a redaction left on the authority, by table: of each key of `keys` (erased
-    whole), its head in `memory_current` while it is not deleted or holds its text, and
-    each `memory_journal` revision of it holding its text; of `versions` ((key, memory_id,
-    version) a scrub named), each of those revisions holding its text: one statement a
-    table, however many keys. A table with none is absent."""
-    keys = [k for k in keys if not pg.unstorable_key(k)]
+    """What a redaction left on the authority, by table: of each key of `ends` (erased
+    whole, with the version that ended its judged head), its head in `memory_current`
+    while that is at or below the version and not deleted or holding its text, and each
+    `memory_journal` revision of it at or below the version holding its text (a later
+    write is not the erasure's); of `versions` ((key, memory_id, version) a scrub named),
+    each of those revisions holding its text: one statement a table, however many keys.
+    A table with none is absent."""
+    ends = [e for e in ends if not pg.unstorable_key(e[0])]
     versions = [v for v in versions if not pg.unstorable_key(v[0])]
     holds = _holds_text(_PAYLOAD_ROW)
     counts: dict[str, int] = defaultdict(int)
-    if keys:
-        args = _key_arrays(keys)
+    if ends:
+        args = [*_key_arrays([k for k, _e in ends]), [int(e) for _k, e in ends]]
         counts["memory_current"] += await pg.fetchval(
-            f"SELECT count(*) {_EXACT_KEYS} "
-            f"WHERE c.row->>'tombstoned_at' IS NULL OR {_holds_text('c.row')}",
+            f"SELECT count(*) FROM loom.memory_current c {_BOUND_KEYS} "
+            f"WHERE c.version <= k.bound "
+            f"AND (c.row->>'tombstoned_at' IS NULL OR {_holds_text('c.row')})",
             *args,
         )
         counts["memory_journal"] += await pg.fetchval(
-            f"SELECT count(*) {_JOURNAL_KEYS} WHERE {holds}", *args
+            f"SELECT count(*) FROM loom.memory_journal j {_BOUND_KEYS} "
+            f"WHERE j.version <= k.bound AND {holds}",
+            *args,
         )
     if versions:
         counts["memory_journal"] += await pg.fetchval(
