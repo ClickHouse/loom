@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from itertools import islice
 
 from server.core import cut_deadline
 from server.core.background import create_deferred_task
@@ -28,6 +29,7 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.domain.fact_scope import private_to
+from server.memory.domain.search_types import RowKey, hit_row_key
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -70,15 +72,24 @@ async def _read(ctx: SearchContext, reach: asyncio.Task[_Reach]) -> taken_up.Nam
         return await taken_up.namespace_hits(nested, to.home)
 
 
-def counted(hits: Iterable[_MemorySearchHit], namespace: str) -> tuple[str, ...]:
-    """The namespace of each private note among the ranked `hits` of a search addressed to
-    `namespace` that is in another one (`MemorySearchOutput._counted_notes`). No head was read
-    for a hit past the page: the tags its leg read say whether it is a note."""
-    return tuple(
-        h.namespace
+def notes_among(hits: Iterable[_MemorySearchHit], namespace: str) -> set[RowKey]:
+    """The rows of the private notes among the ranked `hits` of a search addressed to
+    `namespace` that are in another one. A hit is marked (`private`) once its head is read:
+    until then the tags its leg read say whether it is a note."""
+    return {
+        hit_row_key(h)
         for h in hits
         if h.namespace not in ("", namespace) and (h.private or private_to(h._row_tags or ()))
-    )
+    }
+
+
+def counted(ctx: SearchContext, page: Sequence[_MemorySearchHit]) -> tuple[str, ...]:
+    """The namespace of each private note `candidates_total` counts, which is the pool's
+    count or the length of a longer `page` (`MemorySearchOutput._counted_notes`): the pool's
+    notes, and as many of those only the retry found as the page has rows past that count."""
+    later = notes_among(page, ctx.input.namespace) - ctx.candidate_notes
+    past = max(0, len(page) - ctx.candidates_total)
+    return tuple(key.namespace for key in (*ctx.candidate_notes, *islice(later, past)))
 
 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:

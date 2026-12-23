@@ -766,7 +766,7 @@ async def _finish_search_output(
     # The count is free and always on; the handle costs one small insert and is made only when
     # asked for and only when there is a tail to serve.
     _output.candidates_total = max(int(ctx.candidates_total), len(final_hits))
-    _output._counted_notes = private.counted([*final_hits, *ctx.page_tail], input.namespace)
+    _output._counted_notes = private.counted(ctx, final_hits)
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
     if getattr(input, "_merged_into_parent", False):

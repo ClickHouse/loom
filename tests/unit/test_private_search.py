@@ -151,21 +151,68 @@ async def test_a_search_that_serves_none_asks_for_none(world: Any, asked: dict[s
     assert world.asked == "" and "private_results" not in out.model_dump()
 
 
-@pytest.mark.parametrize("cut", [False, True])
-async def test_the_teams_count_leaves_out_the_notes_a_page_does_not_hold(
-    world: Any, monkeypatch: pytest.MonkeyPatch, cut: bool
-) -> None:
-    """An `all_mine` search ranks its caller's notes after the rule: neither its own ledger
-    row nor that of a later page, of its ranked tail or of a reply cut from it, counts one."""
+@pytest.fixture
+def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """What an `all_mine` search from the team over it and its caller's home asks with."""
 
     async def mine(org: str, subject: str | None = None) -> list[str]:
         return [TEAM, HOME]
 
-    store = PageStore()
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
+    monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    return {"private": False, "namespace_scope": "all_mine"}
+
+
+async def test_the_teams_count_leaves_out_a_note_the_floor_took_off_the_page(
+    world: Any, all_mine: dict[str, Any]
+) -> None:
+    world.hits_by_ns[TEAM] = [_hit(f"rule-{i}", 0.7) for i in range(3)]
+    world.hits_by_ns[HOME] = [_hit("note", 0.5, agent="helper")]
+    out = await _search(**all_mine, top_k=10, min_similarity=0.6, floor_mode="drop")
+    assert len(out.results) == 3 and out.candidates_total == 4
+    assert handler._without_notes(out, TEAM).candidates_total == 3
+
+
+@pytest.mark.parametrize(
+    ("rules", "first_pass", "total"),
+    [
+        pytest.param(2, 0.5, 3, id="ranked past the page, then on it"),
+        pytest.param(2, None, 2, id="in no count"),
+        pytest.param(1, None, 2, id="on a page longer than the pool"),
+    ],
+)
+async def test_a_note_a_retry_found_leaves_the_teams_count_as_it_was(
+    world: Any,
+    all_mine: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    rules: int,
+    first_pass: float | None,
+    total: int,
+) -> None:
+    """The retry's rows join the page, not the pool the count is of: a note is taken off
+    the count once where the first pass ranked it too, and not at all where none counts it."""
+    world.hits_by_ns[TEAM] = [_hit(f"rule-{i}", 0.6 - i / 100) for i in range(rules)]
+    world.hits_by_ns[HOME] = [_hit("note", first_pass, agent="helper")] if first_pass else []
+
+    async def judge(query: str, excerpts: list[str]) -> tuple[bool, str]:
+        world.hits_by_ns[HOME] = [_hit("note", 0.8, agent="helper")]
+        return False, "the rule in other words"
+
+    monkeypatch.setattr("server.memory.app.search_llm.judge_results_iteratively", judge)
+    out = await _search(**all_mine, top_k=2, recipe="quality")
+    assert "note" in [h.memory_key for h in out.results] and out.candidates_total == total
+    assert handler._without_notes(out, TEAM).candidates_total == rules
+
+
+@pytest.mark.parametrize("cut", [False, True])
+async def test_the_teams_count_leaves_out_the_notes_a_page_does_not_hold(
+    all_mine: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """An `all_mine` search ranks its caller's notes after the rule: neither its own ledger
+    row nor that of a later page, of its ranked tail or of a reply cut from it, counts one."""
+    store = PageStore()
     patch_handler_name(monkeypatch, "get_client", lambda: store)
     monkeypatch.setattr(search_pages, "get_client", lambda: store)
-    monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
     asked = MemorySearchInput(
         org="o",
         namespace=TEAM,
