@@ -1,10 +1,10 @@
 """Legal holds: the reads every deleting path asks, the five `knowledge.legal_hold.*` ops,
 and the admin-only hold fields of document and source reads.
 
-A read of the holds goes past every cache (`sequential_reads()`): a hold placed a moment
-ago on another replica counts. One that fails, or a row this build cannot parse, means
-every document of the namespace is held (`HoldsUnreadable`). Every write of a namespace's
-holds runs under its lease and builds the whole row from the row it read.
+A read of the holds reads at sequential consistency (`sequential_reads()`): a hold placed
+a moment ago on another replica counts. One that fails, or a row this build cannot parse,
+means every document of the namespace is held (`HoldsUnreadable`). Every write of a
+namespace's holds runs under its lease and builds the whole row from the row it read.
 docs/architecture/legal-holds.md has the design."""
 
 from __future__ import annotations
