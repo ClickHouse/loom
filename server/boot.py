@@ -2180,7 +2180,7 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
                 "embedder check before enrolling: the saved model configuration is sealed "
                 "under a sealing root this process does not hold (%s); the check after "
                 "enrolling decides",
-                sealing.configuration_refusal() or str(e),
+                sealing.configuration_refusal() or e,
             )
             return
         if setup is not None:
