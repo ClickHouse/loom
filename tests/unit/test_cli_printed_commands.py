@@ -92,6 +92,7 @@ _NO_OPTIONS = {
     "install_hooks._opencode_plugin": _FILE,
     "install_hooks._remove": _SENTENCE,
     "knowledge._record": _LABEL,
+    "knowledge_source.<module>": _HELP,
     "knowledge_source._register_exclude": _HELP,
     "login.<module>": _HELP,
     "up._claude_mcp_add_line": _OTHER_PROGRAM,
