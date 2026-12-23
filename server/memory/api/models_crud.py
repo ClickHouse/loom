@@ -877,8 +877,8 @@ class MemoryUnpinOutput(BaseModel):
 class MemoryDeleteOutput(BaseModel):
     """Soft-deleted via tombstone (new row with `tombstoned_at = now()`).
 
-    The 14-day grace period during which the tombstone can be reversed is
-    enforced by retention TTL, not by application code.
+    The delete records a permanent refusal of the removed value, so memory.restore
+    does not reverse this tombstone and a later write of the value is refused.
     """
 
     # True when a live row was found and a tombstone version written over it.
@@ -1060,8 +1060,8 @@ class MemoryClearInput(BaseModel):
 
 class MemoryClearOutput(BaseModel):
     """Tombstone (not hard-delete) across loom.memory + loom.memory_embeddings.
-    Same 14-day grace window as memory.delete; cleared keys revive by re-writing
-    the same key within the window."""
+    Cleared values get the permanent refusal a memory.delete records: memory.restore
+    brings none back, and a later write of one is refused."""
 
     # UTC time the clear ran.
     cleared_at: datetime

@@ -2,11 +2,12 @@ import { cleanup, render, renderHook, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeEntry, MemoryListEntry } from "../../api";
+import { ApiError } from "../../lib/errors";
 import { DeletedMemoryFooter, PRIVACY_LINE, RETIRED_LINE, useDocumentsOfDecisions } from "./DeletedMemoryFooter";
 
 // The line and actions under a deleted memory: a decision deleted for good for privacy
 // offers nothing; one retired with a document that can still bring it back offers that
-// document's restore first.
+// document's restore first; a row whose text a delete refused offers no restore.
 
 const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
@@ -16,6 +17,11 @@ const api = vi.hoisted(() => ({
 vi.mock("../../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api")>()), ...api }));
 const confirm = vi.hoisted(() => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/ConfirmDialog", () => confirm);
+const toasts = vi.hoisted(() => ({ toast: vi.fn(), toastError: vi.fn() }));
+vi.mock("../../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/Toast")>()),
+  ...toasts,
+}));
 
 const PLACE = { org: "acme", namespace: "eng", agent: "loom-ui" };
 
@@ -109,6 +115,56 @@ describe("a deleted decision's footer", () => {
     await userEvent.click(screen.getByRole("button", { name: "Restore…" }));
     expect(confirm.confirmAction).toHaveBeenCalledWith(expect.objectContaining({ title: "Restore this decision?" }));
     await waitFor(() => expect(api.restoreMemory).toHaveBeenCalled());
+  });
+
+  // Fails when a deleted row promises a restore whatever removed it: a list entry does not
+  // say whether memory.delete or memory.clear, which refuse the text, wrote its tombstone.
+  it("says the days left to restore only with what stops a restore", () => {
+    footer(memory({ memory_key: "notes/a", source_trace: "" }), null);
+    expect(screen.getByText(/days? left to restore, unless a delete refused its text$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
+  });
+
+  // Fails when a row whose trace says its delete refused the text offers a Restore.
+  it("offers no Restore for a row whose delete refused its text", () => {
+    footer(memory({ memory_key: "notes/a", source_trace: "memory.delete_version:3" }), null);
+    expect(screen.getByText(/its text is refused, so it cannot be restored$/)).toBeInTheDocument();
+    expect(screen.queryByText(/left to restore/)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  // Fails when a restore the server refused for a deleted text ends in "Restore failed", or
+  // leaves the Restore that cannot work on the row.
+  it("says a delete refused the text when the server refuses the restore, and offers it no more", async () => {
+    api.restoreMemory.mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "The value is refused by a previous deletion",
+        detail: { code: "VALIDATION_FAILED", reason: "forgotten" },
+      }),
+    );
+    const onRestored = footer(memory({ memory_key: "notes/a", source_trace: "" }), null);
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() =>
+      expect(toasts.toast).toHaveBeenCalledWith(
+        "notes/a was not restored: a delete refused its text in this namespace.",
+        "error",
+      ),
+    );
+    expect(toasts.toastError).not.toHaveBeenCalled();
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(screen.getByText(/its text is refused, so it cannot be restored$/)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("reports any other failed restore and keeps Restore", async () => {
+    const down = new Error("network down");
+    api.restoreMemory.mockRejectedValueOnce(down);
+    footer(memory({ memory_key: "notes/a", source_trace: "" }), null);
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(toasts.toastError).toHaveBeenCalledWith("Restore failed", down));
+    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
   });
 
   it("reads the deleted documents while the last one read can still bring decisions back", async () => {

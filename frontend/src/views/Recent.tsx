@@ -46,6 +46,7 @@ import { ScopeBadge } from "../components/ScopeBadge";
 import { NamespaceGuideButton } from "../components/NamespaceGuideButton";
 import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
+import { NONE_DELETED } from "../lib/deletedMemories";
 import { DeletedMemoryFooter, useDocumentsOfDecisions } from "./recent/DeletedMemoryFooter";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { isMemoryNamespace } from "../lib/namespace";
@@ -1451,7 +1452,7 @@ function MemoryList({
                 kind="empty"
                 icon="trash"
                 title="No recently deleted memories"
-                description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
+                description={NONE_DELETED}
                 action={{ label: "Show live memories", onClick: () => setStatus("live") }}
               />
             )}

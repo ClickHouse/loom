@@ -333,10 +333,18 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(vi.mocked(api.setMemory).mock.calls[1][0]).toEqual(row);
   });
 
+  // Fails when the confirm promises a restore: memory.delete refuses the text it removes.
   it("deletes the row it shows, and says so when nothing was deleted", async () => {
     await open("writer");
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.deleteMemory).toHaveBeenCalledWith(row, "coffee_pref"));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Delete coffee_pref?",
+        message:
+          "Its text is refused in this namespace from then on: it cannot be restored or saved again. To correct a wrong value, edit it instead.",
+      }),
+    );
     cleanup();
 
     vi.mocked(api.deleteMemory).mockResolvedValueOnce({ tombstoned: false, version: 0 });

@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { confirmAction } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { Profile } from "./Profile";
@@ -185,5 +186,13 @@ describe("Profile sections list", () => {
     expect(toolbar()).toHaveTextContent("3 selected");
     await user.click(within(toolbar()).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.deleteProfileSection).toHaveBeenCalledTimes(3));
+    // Fails when the confirm promises a restore: memory.delete refuses the text it removes.
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Delete 3 profile sections?",
+        message:
+          "Their text is refused in this namespace from then on: they cannot be restored or saved again. To correct a wrong value, edit it instead.",
+      }),
+    );
   });
 });

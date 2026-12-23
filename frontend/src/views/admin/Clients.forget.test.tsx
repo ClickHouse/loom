@@ -106,6 +106,10 @@ describe("Clients: forget an agent's memories", () => {
     await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
     const dialog = await screen.findByRole("dialog", { name: "Forget memories" });
     expect(await within(dialog).findByText("12 memories rest on rows this retires.")).toBeInTheDocument();
+    // Fails when the dialog promises a restore: memory.clear refuses the text it removes.
+    expect(dialog).toHaveTextContent(
+      "Locked memories stay. Deleted memories cannot be restored or saved again: their text is refused in this namespace from then on.",
+    );
   });
 
   it("holds the dialog open while the clear runs", async () => {

@@ -4,7 +4,8 @@ an unconfirmed one as a lead and name where the person confirms it: the decision
 the default window need not hold it. `namespace.register_ontology` names the vocabulary
 fields an entry takes, `facts.traverse` says what a closure walks and what it does not,
 `namespace.confirm_ontology` says what a confirmation records, and
-`namespace.try_ontology` what it shows."""
+`namespace.try_ontology` what it shows. `memory.delete` says its value stays refused, and
+`memory.restore` that it reverses no delete."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pytest
 from server.transport import mcp_tools
 from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
+    ATOMIC_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
     TOOL_DESCRIPTIONS,
     UNCONFIRMED_LEADS,
@@ -103,3 +105,19 @@ def test_confirm_ontology_says_it_records_the_commits_read() -> None:
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
         "commits you read (admin)."
     )
+
+
+def test_no_text_says_a_delete_can_be_undone() -> None:
+    # Fails when a text an agent reads before it deletes promises a restore: memory.delete
+    # and memory.clear refuse the value they remove (docs/architecture/memory-consent.md).
+    for text in (TOOL_DESCRIPTIONS["memory.delete"], ATOMIC_TOOL_DESCRIPTIONS["memory.delete"]):
+        assert "its value stays refused" in text
+        assert "14-day" not in text and "recover" not in text and "undo exists" not in text
+    assert TOOL_DESCRIPTIONS["memory.delete"].startswith(
+        "WHAT: Tombstone a memory by key (no undo: its value stays refused)."
+    )
+    restore = TOOL_DESCRIPTIONS["memory.restore"]
+    assert (
+        "A value that memory.delete or memory.clear removed stays refused and is not restored."
+    ) in restore
+    assert "Undo a delete" not in restore

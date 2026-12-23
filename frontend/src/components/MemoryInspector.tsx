@@ -194,6 +194,7 @@ import {
   SUPERSEDED_ABOUT,
 } from "../lib/upstream";
 import { useRestingOn } from "../lib/useRestingOn";
+import { deleteRefuses, EDIT_INSTEAD } from "../lib/deletedMemories";
 import { linkEdge } from "../api/upstream";
 import {
   repointFirst,
@@ -1611,9 +1612,7 @@ export function MemoryInspector({
     if (
       !(await confirmAction({
         title: `Delete ${memoryKey}?`,
-        message: `The row gets tombstoned but stays restorable for 14 days from Recently deleted.${
-          resting ? ` ${deleteAdds(resting.n)}` : ""
-        }`,
+        message: `${deleteRefuses()} ${EDIT_INSTEAD}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       }))

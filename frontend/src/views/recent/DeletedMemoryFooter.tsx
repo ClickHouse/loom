@@ -1,7 +1,8 @@
 // The line and actions under a deleted memory in Memories → Recently deleted. A decision
 // the cascade deleted for good (its document was removed for privacy) offers nothing; one
 // it retired with its document offers that document's restore, which brings the decision
-// back with it, before a restore of the decision alone.
+// back with it, before a restore of the decision alone. A row whose text a delete refused
+// offers nothing either: its trace says so, or the restore the server refused.
 import { Button } from "@clickhouse/click-ui/Button";
 import { useEffect, useState } from "react";
 import { listKnowledge, type KnowledgeEntry, type MemoryListEntry, restoreKnowledge, restoreMemory } from "../../api";
@@ -17,6 +18,13 @@ import {
   purgedText,
   restoreToast,
 } from "../../lib/deletedDocuments";
+import {
+  deleteRefusedText,
+  REFUSED_LINE,
+  restoreRefused,
+  restoreRefusedText,
+  UNLESS_REFUSED,
+} from "../../lib/deletedMemories";
 import { restoreText, utcDate } from "../../lib/format";
 
 type Place = { org: string; namespace: string; agent: string };
@@ -95,15 +103,28 @@ export function DeletedMemoryFooter({
 }) {
   const kind = cascadeKind(entry.source_trace);
   const doc = kind === "retired" && entry.memory_id ? (docs?.get(entry.memory_id) ?? null) : null;
+  // A list entry does not say whether memory.delete or memory.clear removed it, so a
+  // restore the server refused is what tells for a row whose trace does not.
+  const [refusedNow, setRefusedNow] = useState(false);
+  const refused = refusedNow || deleteRefusedText(entry.source_trace);
 
   const restoreDecision = async (confirmFirst: boolean) => {
     if (confirmFirst && !(await confirmAction(DECISION_ONLY_CONFIRM))) return;
-    // The place carries only (org, namespace, agent): user_id and session_id ride beside
-    // the key.
-    const r = await restoreMemory({ ...place, agent: entry.agent || "-" }, entry.memory_key, {
-      user_id: entry.user_id || "-",
-      session_id: entry.session_id || "-",
-    });
+    let r: Awaited<ReturnType<typeof restoreMemory>>;
+    try {
+      // The place carries only (org, namespace, agent): user_id and session_id ride beside
+      // the key.
+      r = await restoreMemory({ ...place, agent: entry.agent || "-" }, entry.memory_key, {
+        user_id: entry.user_id || "-",
+        session_id: entry.session_id || "-",
+      });
+    } catch (e) {
+      if (restoreRefused(e)) {
+        setRefusedNow(true);
+        toast(restoreRefusedText(entry.memory_key), "error");
+      } else toastError("Restore failed", e);
+      return;
+    }
     if (r.restored) {
       toast(`Restored ${entry.memory_key}`, "ok");
       onRestored();
@@ -141,6 +162,13 @@ export function DeletedMemoryFooter({
       </div>
     );
   }
+  if (refused) {
+    return (
+      <div className="mt-1 py-1 text-xs text-text-muted">
+        Deleted <ListTime time={entry.tombstoned_at} quiet /> · {REFUSED_LINE}
+      </div>
+    );
+  }
   const line = doc
     ? `Retired because its source document ${labelOf(doc)} was deleted. Restoring the document${
         doc.decisions_restorable_until ? ` by ${utcDate(doc.decisions_restorable_until)}` : ""
@@ -154,6 +182,7 @@ export function DeletedMemoryFooter({
         {line ?? (
           <>
             Deleted <ListTime time={entry.tombstoned_at} quiet /> · {restoreText(entry.tombstoned_at)}
+            {UNLESS_REFUSED}
           </>
         )}
       </span>

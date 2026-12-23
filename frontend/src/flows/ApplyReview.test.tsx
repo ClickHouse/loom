@@ -187,7 +187,12 @@ describe("ApplyReview", () => {
   it("previews the selected rows, one call a writer", async () => {
     open();
     expect(screen.getByRole("dialog", { name: "Delete 4 memories" })).toBeInTheDocument();
-    expect(screen.getByText("Deleted memories can be restored for 14 days from Recently deleted.")).toBeVisible();
+    // Fails when the review promises a restore: a delete refuses the text it removes.
+    expect(
+      screen.getByText(
+        "Deleted memories cannot be restored or saved again: their text is refused in this namespace from then on. To correct a wrong value, edit it instead.",
+      ),
+    ).toBeVisible();
     await preview();
     const stated = { org: "acme", namespace: "team", action: "delete", reason: "stale notes", dry_run: true };
     expect(sent()).toEqual([
@@ -635,7 +640,7 @@ describe("ApplyReview, a label, a lock or a lowered confidence", () => {
     const offered = within(screen.getByRole("radiogroup", { name: "Change" })).getAllByRole("radio");
     expect(offered.map((radio) => radio.getAttribute("aria-label"))).toEqual(["Label", "Lock", "Lower confidence"]);
     expect(choice("Change", "Label")).toBeChecked();
-    expect(screen.queryByText(/^Deleted memories can be restored/)).toBeNull();
+    expect(screen.queryByText(/^Deleted memories cannot be restored/)).toBeNull();
     expect(screen.queryByLabelText("Expire in")).toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
 

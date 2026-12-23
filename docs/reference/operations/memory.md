@@ -969,7 +969,7 @@ The namespace's shared definitions and whether each is governed.
 
 ## `memory.delete`
 
-WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
+WHAT: Tombstone a memory by key (no undo: its value stays refused).
 
 `POST /v1/memory.delete` · MCP `loom_memory_delete` · role `writer` · idempotent · audited · stable
 

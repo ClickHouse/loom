@@ -413,7 +413,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "entry to those fields."
     ),
     "memory.delete": (
-        "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is "
+        "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is "
         "found across every agent and session in the namespace; "
         "`found: false` = no live row — `tombstoned: false` is never success.\n"
         "WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.\n"
@@ -2710,7 +2710,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "task.get": "One task by `task_id`: its state, lease, poster, result and history.",
     "memory.restore": (
-        "Undo a delete (within 14 days) or an automatic retirement; `if_superseded_by` "
+        "Bring back a memory that an automatic tombstone or `withdraw_version` removed "
+        "(within 14 days), or one retired automatically. A value that memory.delete or "
+        "memory.clear removed stays refused and is not restored. `if_superseded_by` "
         "restores only a row still retired behind that memory."
     ),
     "memory.search_trace_log": (
@@ -2989,7 +2991,7 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Natural-language recall — that is loom_search / memory.ask."
     ),
     "memory.delete": (
-        "WHAT: DELETE a memory by memory_key (tombstone; undo exists).\n"
+        "WHAT: DELETE a memory by memory_key; its value stays refused.\n"
         "WHEN: A fact is wrong and has no correct replacement. If a replacement "
         "exists, follow the revision policy: UPDATE with memory.set under "
         "the same key instead."
