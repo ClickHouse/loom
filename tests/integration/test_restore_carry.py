@@ -359,6 +359,10 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
     added = await o.call("blacklist.add", pattern)
     assert added["swept"] == 1, added
+    # The erasure completes past the backup's end and the clocks' skew after it, so no
+    # table the backup copied holds what its scope wrote since.
+    past_skew = ended.replace(microsecond=0) + timedelta(seconds=CLOCK_MARGIN_S + 1.1)
+    await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
     erased = {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"}
     erasure = await o.call("erasure.request", erased)
     assert erasure["status"] == "completed", erasure
