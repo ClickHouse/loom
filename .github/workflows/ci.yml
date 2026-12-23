@@ -2429,6 +2429,8 @@ jobs:
       LOOM_AUTH_REQUIRED: "true"
       LOOM_JWT_SECRET: ci-only-jwt-secret
       LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
+      # The caller the acting-for and ceiling cases send as, as the integration jobs trust it.
+      LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777

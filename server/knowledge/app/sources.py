@@ -141,6 +141,7 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_gates,
+    source_items_view,
     source_notices,
     source_probes,
     source_publication,
@@ -1479,6 +1480,18 @@ async def _reads_as_shown(
     return {label: list(named) for label, named in src.reads_as.items()}
 
 
+async def _channel_admin(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
+    """Whether the caller reads `src`'s channels as an administrator of its namespace, who
+    is shown a channel no copy admits it to by name and state (`source_items_view`): a
+    mirrored source's, whose state its mirror keeps, as the listing state is shown
+    (`_admin_reads`); one every reader of the namespace reads, whose state the namespace
+    keeps, on the admin grant alone, sign-in off included, as the update that confirms a
+    waiting channel and the work list that names it ask."""
+    if src.access == domain.NAMESPACE_ACCESS:
+        return await viewer.admin(src)
+    return await _admin_reads(src, viewer)
+
+
 async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewer) -> str:
     """`owner_subject` as list and inspect answer it: to a caller shown the source's
     details, and a connected source's to an administrator of its namespace, who is shown
@@ -1527,16 +1540,6 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
         raise accounts.unavailable()
 
 
-def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> str:
-    """A source's listing state, from the plan the request prepared: `unknown` when the
-    plan was not read, failed or bound no mirror; `fresh` when it holds a current listing
-    for the source; else `stale`, one code for any cause, since a plan that dropped the
-    source admits nobody to its copies."""
-    if not plan.marked or plan.unread or plan.failed:
-        return "unknown"
-    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
-
-
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
@@ -1566,6 +1569,16 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
     )
+    # What the caller is shown of the chat sources' channels, read once for the page: the
+    # catalogue's count rows of the namespace and of its mirror (a clocks and a rows
+    # statement each), and for a mirrored source a mirror plan and its evidence read again.
+    seen = await source_items_view.read(
+        input.org,
+        input.namespace,
+        found,
+        admin=lambda s: _channel_admin(s, viewer),
+        op="knowledge.source.list",
+    )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     for s in found:
@@ -1579,7 +1592,7 @@ async def handle_knowledge_source_list(
         excluded = _exclusions(s, lists.get(s.name))
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
-            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name))
+            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name), seen)
             | await tracker_sources.listed(s, states.get(s.name))
             if details
             else {}
@@ -1837,10 +1850,18 @@ async def handle_knowledge_source_inspect(
         excluded = _exclusions(src, lists.get(src.name))
         read = details or domain.is_worker_source(src)  # whether `states` was read above
         views = await _governance(src.org, src.namespace, [src], states if read else None)
+        seen = await source_items_view.read(
+            src.org,
+            src.namespace,
+            [src] if details else [],
+            admin=lambda s: _channel_admin(s, viewer),
+            plan=plan,
+            op="knowledge.source.inspect",
+        )
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
             await slack_sources.listed(
-                src, states.get(src.name), {}, views.get(src.name), whole=True
+                src, states.get(src.name), {}, views.get(src.name), seen, whole=True
             )
             | await tracker_sources.listed(src, states.get(src.name))
             if details
@@ -1938,7 +1959,7 @@ async def handle_knowledge_source_inspect(
                 source_publication.retain(title.proof)
             if src.credential_mode == "connected" and owned:
                 # After the titles: a plan that failed while they were read is not `fresh`.
-                output.permission_evidence = _permission_evidence(plan, src)
+                output.permission_evidence = source_access.listing_state(plan, src)
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
             held = await legal_holds.fill_sources(src.org, src.namespace, [output])
@@ -1969,7 +1990,7 @@ async def handle_knowledge_source_inspect(
         ):
             # A source no person owns: its state says whether the collection's copies are
             # current, which its administrators read. After the titles, as an owner's.
-            output.permission_evidence = _permission_evidence(plan, src)
+            output.permission_evidence = source_access.listing_state(plan, src)
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
@@ -3389,12 +3410,17 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
 
 async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
-    shared source, whose details are the namespace's (`_source_access`), and only the
-    repository of a connected, crawl or worker source, whose details are its owner's,
-    operator's or worker's."""
-    if src.credential_mode == "shared" and not domain.is_worker_source(src):
-        return _registration_answer(src, await recording_links_in_force(src))
-    return {"repo": src.repo}
+    shared source, whose details are the namespace's (`_source_access`), a chat source's
+    channel items as list and inspect show them to the admin who sent it
+    (`source_items_view.update_view`); and only the repository of a connected, crawl or
+    worker source, whose details are its owner's, operator's or worker's."""
+    if src.credential_mode != "shared" or domain.is_worker_source(src):
+        return {"repo": src.repo}
+    answer = _registration_answer(src, await recording_links_in_force(src))
+    if src.kind == domain.CHAT_KIND:
+        view = await source_items_view.update_view(src, source_items_view.item_channels(src.items))
+        answer["items"] = source_items_view.apply_items(src.items, view)
+    return answer
 
 
 async def recording_links_in_force(src: KnowledgeSource) -> bool:

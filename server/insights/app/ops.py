@@ -902,6 +902,7 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
+    from server.settings import settings
 
     snap = capability_snapshot()
     routes = extractors.hidden_text_routes() or ()
@@ -939,6 +940,7 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
         write_labels=await namespace_labels.capability(),
+        audit_reads_required=settings.audit_reads_required,
     )
 
 

@@ -11941,6 +11941,9 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  documents?: number | null;
+  listing_state?: string;
+  acl_state?: string;
 }
 
 export interface KnowledgeSourceRepository {
@@ -21737,6 +21740,7 @@ export interface OpsCapabilitiesOutput {
   audience?: "pending" | "enforced";
   assistant_audience?: "unsupported" | "enforced";
   write_labels?: "pending" | "enforced";
+  audit_reads_required?: "off" | "bots" | "all" | null;
 }
 
 export interface OpsHealthInput {
