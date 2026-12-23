@@ -16019,7 +16019,7 @@ in ClickHouse as before.
      stored, so a rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks
      N's side; the mixed-version gate does not check this rule.
 
-700. **A native source's pause** (`364_source_pause_gate.sql`, no statement;
+701. **A native source's pause** (`364_source_pause_gate.sql`, no statement;
      `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for
      a native source from a namespace admin and keeps it as `paused: true` in the row's
      `options_json`, beside the crawl selectors for a crawl source. While it holds, N
