@@ -47,7 +47,7 @@ def install_lock(*, dry_run: bool) -> Iterator[None]:
         descriptor = _open_lock(path)
     except BlockingIOError as exc:
         raise InstallLockError(
-            f"another loom install or uninstall is running ({path}); retry after it finishes"
+            f"another installer operation is running ({path}); retry after it finishes"
         ) from exc
     except OSError as exc:
         raise InstallLockError(f"could not acquire installer lock {path} ({exc})") from exc

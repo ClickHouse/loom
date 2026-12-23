@@ -134,7 +134,7 @@ def _run(operation: str, client: str, expected: int = 0) -> None:
         out, err = _finish(process)
         assert f"RESULT={expected}" in out, out + err
         if expected:
-            assert "another loom install or uninstall is running" in err
+            assert "another installer operation is running" in err
     finally:
         _stop(process)
 
@@ -236,7 +236,7 @@ def test_contention_precedes_receipt_reads_and_mutations_across_profiles(
             args = _install_args(*(["--remove"] if operation == "alias" else []))
             args.client = [client]
             assert install._cmd_install(args) == 1
-        assert "another loom install or uninstall is running" in capsys.readouterr().err
+        assert "another installer operation is running" in capsys.readouterr().err
         assert _snapshot(home) == before
         _finish(process, release=True)
     finally:
@@ -306,7 +306,7 @@ def test_persistent_lock_is_private_and_shared_only_by_its_receipt_location(
         assert path.parent == receipt_path().parent
         assert path.stat().st_mode & 0o777 == 0o600
         assert path.parent.stat().st_mode & 0o777 == 0o700
-        with pytest.raises(InstallLockError, match="another loom install or uninstall"):
+        with pytest.raises(InstallLockError, match="another installer operation"):
             with install_lock(dry_run=False):
                 pytest.fail("second opener acquired the same lock")
         other = home / "other-home"
