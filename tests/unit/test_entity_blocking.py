@@ -4,12 +4,15 @@ candidates by key."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import random
+import string
 
 import pytest
 
 from server.memory.app.entity_resolution import _MIN_FUZZY_SCORE, entity_similarity
 from server.memory.domain.entity_blocking import (
+    MAX_CLEN,
     matched,
     name_keys,
     prefix_range,
@@ -20,6 +23,10 @@ from server.memory.domain.graph_quality import canonical_entity_text, identifier
 from server.memory.store import entity_identity as entity_store
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.insert_encoding import encode_insert
+
+# A map name longer than any write allows: base64, whose `/` make it a file identifier.
+_BLOB = base64.b64encode(random.Random(7).randbytes(52_500)).decode()
 
 
 def _found(new: str, stored: str) -> bool:
@@ -120,6 +127,19 @@ def test_every_one_edit_pair_the_fuzzy_gate_passes_shares_a_key() -> None:
 )
 def test_a_new_name_finds_another_spelling_of_itself(new: str, stored: str) -> None:
     assert _found(canonical_entity_text(new), canonical_entity_text(stored))
+
+
+def test_a_name_longer_than_the_length_column_is_filed_under_no_key() -> None:
+    assert len(_BLOB) > MAX_CLEN and identifier_kind(_BLOB) == "file"
+    assert name_keys(_BLOB) == []
+    assert entity_store.key_rows("acme", "home", [_BLOB]) == []
+
+
+def test_the_key_rows_of_a_name_at_the_top_of_the_length_column_encode() -> None:
+    top = "".join(random.Random(7).choices(string.ascii_lowercase + string.digits, k=MAX_CLEN))
+    rows = entity_store.key_rows("acme", "home", [top])
+    encode_insert(entity_store.KEYS, rows)
+    assert {r["clen"] for r in rows} == {MAX_CLEN}
 
 
 def test_a_cut_file_name_reads_the_longer_files_by_range() -> None:

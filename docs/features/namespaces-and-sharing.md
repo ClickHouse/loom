@@ -2180,12 +2180,14 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
   such as `block` for `blocks`, is drafted, since an entry of another name leaves the
   relation as it is. An entry of the seed's name, which Settings → Structure stores on a
   retire, a restore or an edit, blocks each form as any registered name does. Extraction
-  compares the form triples store a fact's verb in with each accepted name, taken as
-  written and stemmed, and an `ontology_warnings` entry names that form: an accepted draft
-  `manag_by` or `found_by`, or a registered `founded_by`, draws no entry for `managed by`
-  or `founded by`, while an accepted `find_by` still draws one for `founded by`. A name
-  whose stored form stems again also accepts that second stem: an accepted `found_by`
-  draws no entry for `found by` (located), which triples store as `find_by`.
+  compares the form triples store a fact's verb in with each accepted name and alias,
+  read as a stated verb and stemmed once, as a cardinality and a transitive mark read it,
+  and an `ontology_warnings` entry names that form: an accepted draft `manag_by`, or a
+  registered `founded_by`, draws no entry for `managed by` or `founded by`. A draft whose
+  stored form stems again covers that second stem: an accepted `found_by` covers the
+  `find_by` triples, so it draws no entry for `found by` (located), which triples store as
+  `find_by`, and still draws one for `founded by`, whose triples it counted. The draft's
+  limits say so, and the verb as stated (`founded_by`) added as an alias covers them.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads

@@ -28046,6 +28046,20 @@ type VectorIndexSkip struct {
 	Reason    string `json:"reason"`
 }
 
+// VectorIvfStatus is a model used by Loom operations.
+type VectorIvfStatus struct {
+	Generation          *int64            `json:"generation,omitempty"`
+	Clusters            Optional[int64]   `json:"clusters,omitempty"`
+	ClustersCappedBy    *string           `json:"clusters_capped_by,omitempty"`
+	Probes              *int64            `json:"probes,omitempty"`
+	CodesMultiplier     *int64            `json:"codes_multiplier,omitempty"`
+	FreshRows           *int64            `json:"fresh_rows,omitempty"`
+	CheckedRecall       Optional[float64] `json:"checked_recall,omitempty"`
+	CheckedRecallStrict Optional[float64] `json:"checked_recall_strict,omitempty"`
+	Phase               *string           `json:"phase,omitempty"`
+	Detail              *string           `json:"detail,omitempty"`
+}
+
 // VectorLeg is a model used by Loom operations.
 type VectorLeg struct {
 	Namespace string           `json:"namespace"`
@@ -28107,6 +28121,7 @@ type VectorSearchSetOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
 	Changed         *bool                           `json:"changed,omitempty"`
 }
 
@@ -28149,6 +28164,7 @@ type VectorSearchStatusOutput struct {
 	Eligible        bool                            `json:"eligible"`
 	Refusal         *string                         `json:"refusal,omitempty"`
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Ivf             Optional[VectorIvfStatus]       `json:"ivf,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

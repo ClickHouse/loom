@@ -115,7 +115,8 @@ class _ResolvedGrant(BaseModel):
     asked: str
     # The person's live grant row on the namespace that covers the spelling, named as
     # grants.list names the person; None when no live row there that the gate reads covers
-    # it (a row stored under an address only a verified alias ties admits nobody).
+    # it (a row stored under an address beyond ASCII that only a verified alias ties admits
+    # nobody).
     subject: str | None = None
     # The person's highest active role there, or the role a pending request asks for.
     role: GrantRoleStr | None = None

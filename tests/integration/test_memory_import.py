@@ -184,7 +184,11 @@ async def test_an_items_end_is_stored_as_memory_set_stores_it(
     }
     ns = _ns()
     async with Agent(org=ORG, namespace=ns, agent=AGENT, base_url=control_plane_url) as a:
+        # Each import's answer is checked before the waits below, so a refusal fails on its
+        # reason, not on a timeout.
         out = await a.client.memory.import_(body)
+        assert _outcomes(out) == [("written", ""), ("written", "")], out
+        assert out["valid_to_written"] == 1
         await a.call(
             "memory.set",
             memory_key="canteen_hours",
@@ -193,9 +197,11 @@ async def test_an_items_end_is_stored_as_memory_set_stores_it(
         )
         got = await a.call("memory.get", memory_key=_key(ended))
         same = await a.client.memory.import_(body)
+        assert _outcomes(same) == [("skipped", "unchanged")] * 2 and same["valid_to_written"] == 0
         other = await a.client.memory.import_(
             {"entries": [{"value": ended, "valid_to": "2025-03-01T00:00:00Z"}]}
         )
+        assert _outcomes(other) == [("skipped", "valid_to_kept")], other
         query = {"query": "Porto", "top_k": 10, "auto_touch": False}
 
         async def served() -> set[str] | None:
@@ -216,15 +222,11 @@ async def test_an_items_end_is_stored_as_memory_set_stores_it(
         return rows if {_key(ended), _key(open_), "canteen_hours"} <= rows.keys() else None
 
     ends = await eventually(stored_ends, description="the three rows to be published")
-    assert _outcomes(out) == [("written", ""), ("written", "")], out
-    assert out["valid_to_written"] == 1
     assert got["found"] is True and str(got["valid_to"]).startswith("2024-03-01T00:00:00")
     assert ends[_key(ended)] == ends["canteen_hours"]
     assert ends[_key(ended)].replace(tzinfo=None) == datetime(2024, 3, 1)
     assert ends[_key(open_)] is None
     assert _key(ended) not in found
-    assert _outcomes(same) == [("skipped", "unchanged")] * 2 and same["valid_to_written"] == 0
-    assert _outcomes(other) == [("skipped", "valid_to_kept")], other
 
 
 @pytest.mark.asyncio

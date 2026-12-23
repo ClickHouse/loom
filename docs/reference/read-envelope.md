@@ -27,8 +27,8 @@ An `applied` entry:
 
 | Field       | Meaning                                                                                                               |
 | ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| `field`     | The input field.                                                                                                      |
-| `requested` | The value the request sent.                                                                                           |
+| `field`     | The input field, or the read parameter derived from the request, that was limited, such as `probes`.                  |
+| `requested` | The value the request sent, or the value derived for the read parameter.                                              |
 | `served`    | The value the read used.                                                                                              |
 | `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`. |
 | `reason`    | Why it was served differently, as a code, such as `no_query`.                                                         |

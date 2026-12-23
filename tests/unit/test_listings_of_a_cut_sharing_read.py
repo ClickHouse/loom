@@ -203,7 +203,7 @@ def accessible(monkeypatch: pytest.MonkeyPatch) -> None:
     """`resolve_my_namespaces` for a token whose claim names `team`: its grants hold none,
     no branch follows, no label hides a collection, and the gate admits every name."""
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, gate: Any) -> list[str]:
         return [subject]
 
     async def no_grants(org: str, subjects: list[str]) -> set[str]:
