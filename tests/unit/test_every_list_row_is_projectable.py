@@ -37,9 +37,9 @@ def _row(**over):
     return knowledge._KnowledgeListEntry(**base)
 
 
-def test_the_rows_share_one_projected_base() -> None:
-    assert issubclass(knowledge._KnowledgeListEntry, read_projection.ProjectedRow)
-    assert issubclass(memory_crud._MemoryListEntry, read_projection.ProjectedRow)
+def test_a_memory_get_answer_extends_the_projected_base() -> None:
+    # The list rows' base is held by PROJECTED (`test_every_list_is_projectable.py`); this
+    # answer is one row, not a list.
     assert issubclass(memory_crud.MemoryGetOutput, read_projection.ProjectedRow)
 
 

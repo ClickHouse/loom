@@ -89,8 +89,38 @@ class VectorClassDefault(BaseModel):
     exact_tables: list[str] = Field(default_factory=list, max_length=32)
 
 
+class VectorIvfStatus(BaseModel):
+    """The clusters of a namespace whose method is `ivf`, read through its coded copy."""
+
+    # The serving centroid generation; 0 while the copy is read as one cluster.
+    generation: int = 0
+    # The serving generation's clusters; null at generation 0.
+    clusters: int | None = None
+    # Why there are fewer clusters than rows / vector_ivf_target_cluster_rows: 'router'
+    # (the router's cap of 32,768), 'sample_memory' (the training sample's memory) or ''.
+    clusters_capped_by: str = ""
+    # Clusters a search probes besides the fresh tier, and the codes it rescores as a
+    # multiple of its candidates: the larger of the setting and the build's recall check.
+    probes: int = 0
+    codes_multiplier: int = 0
+    # Rows in the fresh tier, which every search reads, when the generation was served.
+    fresh_rows: int = 0
+    # recall@10 of the clusters against the exact scan of the copy, counting ties and
+    # strictly by key, from the check of the serving generation or of a build under way
+    # or failed; null before one, and while a ready build serves no generation.
+    checked_recall: float | None = None
+    checked_recall_strict: float | None = None
+    # clustering, verifying, ready, failed, queued, or '' before the build begins.
+    phase: str = ""
+    # One sentence on why the copy is read as one cluster, why the build failed or what
+    # it waits for; '' otherwise.
+    detail: str = ""
+
+
 class VectorSearchStatusOutput(BaseModel):
-    # What was chosen; 'brute_force' for a namespace that never set it.
+    # What knowledge.vector_search_set chose; 'brute_force' for a namespace that never
+    # set it, and for one whose method row says 'ivf', which that op does not write: its
+    # `ivf` block holds that method's state.
     method: Method
     # 'off': no index. 'ready': the index a search reads is built. 'failed': the build
     # failed. 'building': the index is not built yet, or is of another model or width.
@@ -147,6 +177,8 @@ class VectorSearchStatusOutput(BaseModel):
     # Every vector class with its default method, in the order documents, memory, code,
     # conversations, entities, tracker, other. Deployment-wide: no namespace's data.
     class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
+    # For a namespace whose method row says `ivf`: its clusters; null otherwise.
+    ivf: VectorIvfStatus | None = None
 
 
 class VectorSearchSetOutput(VectorSearchStatusOutput):

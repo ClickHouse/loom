@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.label_scope import LabelScope
 from tests.integration._resources import minted_identity
 from tests.integration.test_past_time_get import (
     AGENT,
@@ -801,7 +802,13 @@ async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
             if "FROM loom.memory_embeddings AS e FINAL" in sql
         )
         sql, params = store.vector_leg(
-            _as_of(), q.org, q.namespace, q.embedding_model, q.query_vec, 60
+            _as_of(),
+            q.org,
+            q.namespace,
+            q.embedding_model,
+            q.query_vec,
+            60,
+            label=LabelScope(targets=(q.namespace,)),
         )
         then = (sql + await store.codes_settings(60, ch), params)
     finally:

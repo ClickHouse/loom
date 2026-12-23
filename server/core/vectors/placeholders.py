@@ -39,6 +39,9 @@ PLACEHOLDER_COLUMNS: dict[str, tuple[str, ...]] = {
     "loom.session_summaries": ("summary_embedding",),
     "loom.conversation_embeddings": ("embedding",),
     "loom.chunks": ("embedding",),
+    # A write copies only chunk rows that carry a vector; the rule keeps it that way
+    # on the coded column.
+    "loom.chunk_ivf": ("embedding",),
     "loom.entity_summaries": ("summary_embedding",),
     # code_answers writes a stub row with an empty question_embedding
     # (code_repo defaults), and an importer fills categories from a foreign

@@ -10,11 +10,13 @@ Postgres head (`server.core.pg_grants`): each function branches on
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
 from server.core import ch_params, governance_journal, grant_cache, pg, pg_grants, pg_mirrors
+from server.core.ch import decision_reads
 from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import (
@@ -27,7 +29,7 @@ from server.core.grant_sql import (
 from server.core.pg_registry import folded_or_wide
 from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT, has_aliases
 from server.core.repo_base import _CHClient, _default_client
-from server.identity.domain.grants import GrantPerson, GrantState, PendingGrant
+from server.identity.domain.grants import GrantCover, GrantPerson, GrantState, PendingGrant
 
 TABLE = "loom.namespace_grants"
 
@@ -282,7 +284,9 @@ async def list_active(
 
 
 # Fold live spellings before the keyset and limit. Active rows set access;
-# pending rows contribute requests without raising the active role.
+# pending rows contribute requests without raising the active role. A row the gate reads
+# (`gate`, `_PERSON_OF`) names the person and sets the role and status; a person none of
+# whose rows the gate reads is listed by those rows (`counts`).
 _PEOPLE_PAGE = """
 SELECT head.1 AS subject,
        if(active_rows > 0, active_role, head.7) AS role,
@@ -294,47 +298,34 @@ SELECT head.1 AS subject,
                                       arrayReverseSort(spellings))) AS also
 FROM (
     SELECT argMax(tuple(subject, status, pending_role, pending_since, granted_at, granted_by, role),
-                  tuple(granted_at, subject)) AS head,
-           countIf({live}) AS active_rows,
-           argMaxIf(role, {rank}, {live}) AS active_role,
+                  tuple(gate, granted_at, subject)) AS head,
+           countIf(counts AND {live}) AS active_rows,
+           argMaxIf(role, {rank}, counts AND {live}) AS active_role,
            argMaxIf(tuple(asked, asked_at), tuple({rank_asked}, granted_at, subject),
-                    asked IS NOT NULL) AS request,
+                    counts AND asked IS NOT NULL) AS request,
            groupArray(tuple(granted_at, subject)) AS spellings
     FROM (
-        SELECT g.subject AS subject, g.role AS role, g.status AS status,
-               g.revoked_at AS revoked_at,
-               g.pending_role AS pending_role, g.pending_since AS pending_since,
-               g.granted_at AS granted_at, g.granted_by AS granted_by,
-               -- What the row asks for: a pending row's role, or an active row's elevation.
-               if(g.status = 'pending', g.role, g.pending_role) AS asked,
-               if(g.status = 'pending', ifNull(g.pending_since, g.granted_at),
-                  g.pending_since) AS asked_at,
-               if({has_aliases}, ifNull(nullIf(t.person, ''), lowerUTF8(g.subject)),
-                  lowerUTF8(g.subject)) AS person
+        SELECT *, gate OR NOT max(gate) OVER (PARTITION BY person) AS counts
         FROM (
-            SELECT subject, role, status, revoked_at, pending_role, pending_since, granted_at,
-                   granted_by
-            FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL
-        ) AS g
-        LEFT JOIN (
-            SELECT spelling, min(handle) AS person
+            SELECT g.subject AS subject, g.role AS role, g.status AS status,
+                   g.revoked_at AS revoked_at,
+                   g.pending_role AS pending_role, g.pending_since AS pending_since,
+                   g.granted_at AS granted_at, g.granted_by AS granted_by,
+                   -- What the row asks for: a pending row's role, or an active row's elevation.
+                   if(g.status = 'pending', g.role, g.pending_role) AS asked,
+                   if(g.status = 'pending', ifNull(g.pending_since, g.granted_at),
+                      g.pending_since) AS asked_at,
+                   if({has_aliases}, ifNull(nullIf(t.person, ''), lowerUTF8(g.subject)),
+                      lowerUTF8(g.subject)) AS person,
+                   NOT ({has_aliases} AND t.stranded = 1) AS gate
             FROM (
-                SELECT lowerUTF8(owner_email) AS handle,
-                       arrayJoin([handle, lowerUTF8(contact_email)]) AS spelling
-                FROM loom.namespaces FINAL
-                WHERE org = {org:String} AND ifNull(active, true) = true AND contact_email != ''
-                  -- A row under `public` is the public principal's, never an account's.
-                  AND lowerUTF8(owner_email) != '{public}' AND {verified}
-            )
-            -- Only spellings that ever held a grant here (a superset of the live ones
-            -- needs no FINAL): the map then grows with the namespace, not the org.
-            WHERE spelling IN (
-                SELECT lowerUTF8(subject) FROM loom.namespace_grants
-                WHERE org = {org:String} AND namespace = {ns:String}
-            )
-            GROUP BY spelling
-        ) AS t ON t.spelling = lowerUTF8(g.subject)
+                SELECT subject, role, status, revoked_at, pending_role, pending_since,
+                       granted_at, granted_by
+                FROM loom.namespace_grants FINAL
+                WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL
+            ) AS g
+            LEFT JOIN ({person_of}) AS t ON t.spelling = lowerUTF8(g.subject)
+        )
     )
     GROUP BY person
     HAVING {first:Bool} OR (head.5, head.1) < (toDateTime({at:String}, 'UTC'), {sub:String})
@@ -343,13 +334,100 @@ FROM (
 )
 ORDER BY granted_at DESC, subject DESC
 """
+# The person each spelling `{spellings}` admits folds into: the lower-cased login handle of
+# the org's active account whose handle or verified email it is, else of the person who
+# holds it as a verified alias that ties them (`{held}`, a table of `address` and `holder`
+# that `held_table` binds), the least such handle when several are. An account comes first,
+# as in `aliases.verified_ties`. A spelling it leaves out is its own person. `stranded` is 1
+# when a verified alias alone ties the spelling and the spelling holds a letter beyond
+# ASCII: the gate's grant map holds a person's verified aliases but no such address
+# (`server.core.grant_cache.GrantMap`), so it admits nobody by a row stored under that
+# spelling (`gate`). `shared` is 1 when two persons hold the spelling, of the accounts when
+# one does. `grants.list`, its member count and `grants.resolve` fold by this one map.
+_PERSON_OF = """
+            SELECT spelling, min(via_alias) AS alias_only,
+                   alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,
+                   if(alias_only = 0, minIf(handle, via_alias = 0), min(handle)) AS person,
+                   if(alias_only = 0, uniqExactIf(handle, via_alias = 0), uniqExact(handle)) > 1
+                       AS shared
+            FROM (
+                SELECT lowerUTF8(owner_email) AS handle,
+                       arrayJoin([handle, lowerUTF8(contact_email)]) AS spelling,
+                       0 AS via_alias
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND ifNull(active, true) = true AND contact_email != ''
+                  -- A row under `public` is the public principal's, never an account's.
+                  AND lowerUTF8(owner_email) != '{public}' AND {verified}
+                UNION ALL
+                SELECT lowerUTF8(holder), lowerUTF8(address), 1 FROM ({held})
+            )
+            WHERE {spellings}
+            GROUP BY spelling
+        """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{public}", PUBLIC)
+# Only spellings that ever held a grant on the namespace (a superset of the live ones needs
+# no FINAL): the map then grows with the namespace, not the org.
+_GRANTED_HERE = """spelling IN (
+                SELECT lowerUTF8(subject) FROM loom.namespace_grants
+                WHERE org = {org:String} AND namespace = {ns:String}
+            )"""
 _PEOPLE_PAGE = (
-    _PEOPLE_PAGE.replace("{live}", LIVE_GRANT)
+    _PEOPLE_PAGE.replace("{person_of}", _PERSON_OF.replace("{spellings}", _GRANTED_HERE))
+    .replace("{live}", LIVE_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{rank_asked}", grant_rank_sql("asked"))
     .replace("{has_aliases}", has_aliases_sql("g.subject"))
-    .replace("{verified}", VERIFIED_EMAIL_SQL)
-    .replace("{public}", PUBLIC)
+)
+
+# `grants.resolve`'s read: the spellings asked (`{asked}`, a table of one column `asked`
+# that `ch_params.bound_rows` binds) beside the namespace's live grant rows, each folded
+# onto its person by `_PERSON_OF` as `_PEOPLE_PAGE` folds a row; for each person both name,
+# the spellings asked and the person's row as the gate reads it: only a stored row the gate
+# reads (`counts`) covers a spelling and sets the answer. A spelling two persons hold names
+# neither, so it covers nothing.
+_COVERING = """
+SELECT asks, head.1 AS subject,
+       if(active_rows > 0, active_role, head.5) AS role,
+       if(active_rows > 0, 'active', head.2) AS status,
+       head.3 AS granted_at, head.4 AS granted_by
+FROM (
+    SELECT groupArrayIf(spelling, asking) AS asks,
+           argMaxIf(tuple(spelling, status, granted_at, granted_by, role),
+                    tuple(granted_at, spelling), counts) AS head,
+           countIf(counts AND {live}) AS active_rows,
+           argMaxIf(role, {rank}, counts AND {live}) AS active_role
+    FROM (
+        SELECT g.spelling AS spelling, g.asking AS asking, g.role AS role,
+               g.status AS status, g.revoked_at AS revoked_at,
+               g.granted_at AS granted_at, g.granted_by AS granted_by,
+               if({has_aliases}, ifNull(nullIf(t.person, ''), lowerUTF8(g.spelling)),
+                  lowerUTF8(g.spelling)) AS person,
+               NOT g.asking AND NOT ({has_aliases} AND t.stranded = 1) AS counts
+        FROM (
+            SELECT subject AS spelling, false AS asking, role, status, revoked_at,
+                   granted_at, granted_by
+            FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL
+            UNION ALL
+            SELECT asked, true, '', '', NULL, toDateTime(0), '' FROM ({asked})
+        ) AS g
+        LEFT JOIN ({person_of}) AS t ON t.spelling = lowerUTF8(g.spelling)
+        WHERE NOT (g.asking AND {has_aliases} AND t.shared = 1)
+    )
+    GROUP BY person
+    HAVING countIf(asking) > 0 AND countIf(counts) > 0
+)
+"""
+_COVERING = (
+    _COVERING.replace(
+        "{person_of}",
+        _PERSON_OF.replace(
+            "{spellings}",
+            f"({_GRANTED_HERE} OR spelling IN (SELECT lowerUTF8(asked) FROM ({{asked}})))",
+        ),
+    )
+    .replace("{live}", LIVE_GRANT)
+    .replace("{rank}", GRANT_RANK_SQL)
+    .replace("{has_aliases}", has_aliases_sql("g.spelling"))
 )
 
 
@@ -379,50 +457,116 @@ async def active_on(
     )
 
 
+def held_table(params: dict[str, Any], held: Mapping[str, str]) -> str:
+    """`held`, each address a verified alias that ties its person mapped to the person's
+    login handle (`server.auth.aliases.alias_holders`), as the table `_PERSON_OF` reads,
+    bound in `params`."""
+    return ch_params.bound_rows(
+        params, "held", ("address", "holder"), ("String", "String"), sorted(held.items())
+    )
+
+
 async def people_page(
     org: str,
     namespace: str,
     *,
     after: tuple[datetime, str] | None,
     limit: int,
+    held: Mapping[str, str],
     ch: _CHClient | None = None,
 ) -> list[GrantPerson]:
     """At most `limit` people below `after`, ordered by their newest grant.
 
-    Fold all live spellings before the keyset so no page splits a person.
+    Fold all live spellings before the keyset so no page splits a person: a spelling an
+    account ties, or an address of `held` (`held_table`), folds into its person. The rows
+    the gate reads name the person and set the role and status; a row stored under an
+    address beyond ASCII that only a verified alias ties, which the gate reads for nobody,
+    is listed in `also`, and a person with no other row is listed by it.
     """
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
     if pg.enabled():
-        subjects, persons = await _persons(org, [namespace])
+        subjects, folds = await _persons(org, [namespace], held)
         rows = await pg.fetch_rows(
-            _pg_people("WHERE $5 OR (granted_at, subject) < ($6, $7)")
-            + " ORDER BY granted_at DESC, subject DESC LIMIT $8",
+            _pg_people("WHERE $6 OR (granted_at, subject) < ($7, $8)")
+            + " ORDER BY granted_at DESC, subject DESC LIMIT $9",
             org,
             [namespace],
             subjects,
-            persons,
+            *folds,
             after is None,
             pg_grants.utc(at),
             sub,
             int(limit),
         )
         return [GrantPerson.from_row(_with_also(r)) for r in rows]
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "first": after is None,
+        # UTC text, read back with toDateTime(…, 'UTC'): the driver binds a datetime
+        # in its own zone, and DateTime has no sub-second part.
+        "at": to_naive_utc(at).strftime("%Y-%m-%d %H:%M:%S"),
+        "sub": sub,
+        "lim": int(limit),
+    }
+    sql = _PEOPLE_PAGE.replace("{held}", held_table(params, held))
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        rows = await ch.query_all(
-            _PEOPLE_PAGE,
-            params={
-                "org": org,
-                "ns": namespace,
-                "first": after is None,
-                # UTC text, read back with toDateTime(…, 'UTC'): the driver binds a datetime
-                # in its own zone, and DateTime has no sub-second part.
-                "at": to_naive_utc(at).strftime("%Y-%m-%d %H:%M:%S"),
-                "sub": sub,
-                "lim": int(limit),
-            },
-        )
+        rows = await ch.query_all(sql, params=params)
     return [GrantPerson.from_row(r) for r in rows]
+
+
+async def covering(
+    org: str,
+    namespace: str,
+    spellings: Sequence[str],
+    *,
+    held: Mapping[str, str],
+    ch: _CHClient | None = None,
+) -> dict[str, GrantCover]:
+    """Each of `spellings` that a live grant row on (org, namespace) the gate reads covers,
+    mapped to the person's grant there as those rows set it. A spelling folds onto a person
+    as a grant row's subject does in `people_page`: by the account whose handle or verified
+    email it is, or the person holding it as an address of `held`, else itself in any case.
+    A row stored under an address only a verified alias ties covers no one, as the gate's
+    grant map reads no alias; a spelling two persons hold, and one no such row covers, are
+    left out. One decision statement under ClickHouse-only, read past a grant another
+    replica just wrote, as the caller's next grant write follows the answer; raises when
+    the grants or the directory cannot be read."""
+    if not spellings:
+        return {}
+    if pg.enabled():
+        return await _pg_covering(org, namespace, spellings, held)
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    asked = ch_params.bound_rows(
+        params, "asked", ("asked",), ("String",), [(s,) for s in spellings]
+    )
+    sql = _COVERING.replace("{asked}", asked).replace("{held}", held_table(params, held))
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), decision_reads(), ch_sequential_reads():
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    return {str(s): GrantCover.from_row(r) for r in rows for s in r["asks"]}
+
+
+async def _pg_covering(
+    org: str, namespace: str, spellings: Sequence[str], held: Mapping[str, str]
+) -> dict[str, GrantCover]:
+    """`covering` on the Postgres heads, folded by `_pg_people`, a person answered only by
+    the rows the gate reads (`gate_reads`). A spelling Postgres cannot store names no row
+    there."""
+    asked = [s for s in spellings if not pg.unstorable(s)]
+    subjects = await _granted_subjects(org, [namespace])
+    ties = await _person_of(org, [*subjects, *asked], held)
+    wanted = {s: _person(s, ties) for s in asked if not _tie(s, ties).shared}
+    rows = await pg.fetch_rows(
+        _pg_people("WHERE gate_reads AND person = ANY($6::text[])"),
+        org,
+        [namespace],
+        subjects,
+        *_folds(subjects, ties),
+        sorted(set(wanted.values())),
+    )
+    by_person = {str(r["person"]): GrantCover.from_row(r) for r in rows}
+    return {s: by_person[p] for s, p in wanted.items() if p in by_person}
 
 
 # `_PEOPLE_PAGE`'s map of spellings to persons, on the registry's and the links' heads: the
@@ -437,36 +581,97 @@ WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_
 """
 
 
-async def _persons(org: str, namespaces: list[str]) -> tuple[list[str], list[str]]:
-    """Every subject ever granted on `namespaces` and the person each folds into, as
-    `_PEOPLE_PAGE`'s map folds it: its account's handle, or the subject lowered."""
+@dataclass(frozen=True, slots=True)
+class _Tie:
+    """Whom a spelling folds onto, as `_PERSON_OF` answers it: `person`, the least handle
+    tying it; `stranded`, whether a verified alias alone ties it at an address beyond
+    ASCII, which the gate's grant map does not hold, so the gate reads no row stored under
+    it; `shared`, whether two persons hold it."""
+
+    person: str
+    stranded: bool = False
+    shared: bool = False
+
+
+async def _persons(
+    org: str, namespaces: list[str], held: Mapping[str, str]
+) -> tuple[list[str], tuple[list[str], list[bool]]]:
+    """Every subject ever granted on `namespaces`, and `_folds` of them: the person each
+    folds into, as `_PEOPLE_PAGE`'s map folds it (its account's or its alias holder's
+    handle, or the subject lowered), and whether the gate reads no row under it
+    (`_Tie.stranded`)."""
+    subjects = await _granted_subjects(org, namespaces)
+    return subjects, _folds(subjects, await _person_of(org, subjects, held))
+
+
+def _folds(subjects: list[str], ties: dict[str, _Tie]) -> tuple[list[str], list[bool]]:
+    """`_pg_people`'s `$4` and `$5` for the subjects `$3`: each one's person, and whether the
+    gate reads no row under it (`_Tie.stranded`)."""
+    return [_person(s, ties) for s in subjects], [_tie(s, ties).stranded for s in subjects]
+
+
+async def _granted_subjects(org: str, namespaces: list[str]) -> list[str]:
+    """Every subject ever granted on `namespaces`, on the grants head."""
     found = await pg.fetch_rows(
         "SELECT DISTINCT subject FROM loom.namespace_grants"
         " WHERE org = $1 AND namespace = ANY($2::text[])",
         org,
         namespaces,
     )
-    subjects = [str(r["subject"]) for r in found]
-    spellings = {s.lower() for s in subjects if has_aliases(s)}
-    person_of: dict[str, str] = {}
-    if spellings:
+    return [str(r["subject"]) for r in found]
+
+
+async def _person_of(
+    org: str, spellings: Sequence[str], held: Mapping[str, str]
+) -> dict[str, _Tie]:
+    """Whom each of `spellings` an account ties, or `held` names, folds onto, by the
+    spelling lowered, as `_PERSON_OF` folds it: the least lower-cased handle of the accounts
+    `_PG_PERSON_ROWS` reads for it, else of the alias holder `held` maps it to, whether only
+    `held` ties it at an address beyond ASCII (`_Tie.stranded`), and whether two persons
+    do."""
+    lowered = {s.lower() for s in spellings if has_aliases(s)}
+    accounts: dict[str, set[str]] = {}
+    holders: dict[str, set[str]] = {}
+    if lowered:
         # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
         # lowered here: the SQL fold matches ASCII letters alone (`folded_or_wide`).
-        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(spellings)):
+        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(lowered)):
             handle = str(r["owner_email"]).lower()
-            for spelling in {handle, str(r["contact_email"]).lower()} & spellings:
-                person_of[spelling] = min(handle, person_of.get(spelling, handle))
-    persons = [
-        (person_of.get(s.lower()) or s.lower()) if has_aliases(s) else s.lower() for s in subjects
-    ]
-    return subjects, persons
+            for spelling in {handle, str(r["contact_email"]).lower()} & lowered:
+                accounts.setdefault(spelling, set()).add(handle)
+    for address, holder in held.items():
+        if (spelling := address.lower()) in lowered:
+            holders.setdefault(spelling, set()).add(holder.lower())
+    ties: dict[str, _Tie] = {}
+    for spelling in accounts.keys() | holders.keys():
+        # An account comes first: an alias holder names the person only where none does.
+        handles = accounts.get(spelling) or holders[spelling]
+        stranded = spelling not in accounts and not spelling.isascii()
+        ties[spelling] = _Tie(min(handles), stranded, len(handles) > 1)
+    return ties
+
+
+def _tie(spelling: str, ties: dict[str, _Tie]) -> _Tie:
+    """Whom `spelling` folds onto: its entry of `ties`, or itself lowered."""
+    lowered = spelling.lower()
+    return (ties.get(lowered) or _Tie(lowered)) if has_aliases(spelling) else _Tie(lowered)
+
+
+def _person(spelling: str, ties: dict[str, _Tie]) -> str:
+    """The person `spelling` folds into: the handle of its account or of the person holding
+    it as a verified alias, or the spelling lowered."""
+    return _tie(spelling, ties).person
 
 
 def _pg_people(having: str) -> str:
     """`_PEOPLE_PAGE`'s fold on the Postgres head, `having` filtering the folded people:
-    the live rows of `$2`'s namespaces in `$1`, each subject folded into the person `$3`
-    and `$4` pair it with."""
-    head = "ORDER BY granted_at DESC, subject DESC"
+    the live rows of `$2`'s namespaces in `$1`, each subject of `$3` folded into the person
+    `$4` pairs it with, which each folded row names (`person`); `$5` marks a subject whose
+    rows the gate does not read (`_Tie.stranded`). The rows the gate reads name the person
+    and set the role and status, the others too for a person with none of those
+    (`counts`); `gate_reads` says whether the person has one."""
+    head = "ORDER BY gate DESC, granted_at DESC, subject DESC"
+    newest = "ORDER BY granted_at DESC, subject DESC"
     asked = f"ORDER BY {pg_grants.rank_sql('asked')} DESC, granted_at DESC, subject DESC"
     return f"""
 WITH g AS (
@@ -475,28 +680,34 @@ WITH g AS (
            CASE WHEN g.status = 'pending' THEN g.role ELSE g.pending_role END AS asked,
            CASE WHEN g.status = 'pending' THEN coalesce(g.pending_since, g.granted_at)
                 ELSE g.pending_since END AS asked_at,
-           coalesce(t.person, lower(g.subject)) AS person
+           coalesce(t.person, lower(g.subject)) AS person,
+           NOT coalesce(t.stranded, false) AS gate
     FROM loom.namespace_grants AS g
-    LEFT JOIN unnest($3::text[], $4::text[]) AS t(subject, person) ON t.subject = g.subject
+    LEFT JOIN unnest($3::text[], $4::text[], $5::boolean[]) AS t(subject, person, stranded)
+        ON t.subject = g.subject
     WHERE g.org = $1 AND g.namespace = ANY($2::text[]) AND g.revoked_at IS NULL
+), c AS (
+    SELECT *, gate OR NOT bool_or(gate) OVER (PARTITION BY person) AS counts FROM g
 ), folded AS (
-    SELECT (array_agg(subject {head}))[1] AS subject,
+    SELECT person, (array_agg(subject {head}))[1] AS subject,
            (array_agg(role {head}))[1] AS head_role,
            (array_agg(status {head}))[1] AS head_status,
            (array_agg(pending_role {head}))[1] AS head_pending_role,
            (array_agg(pending_since {head}))[1] AS head_pending_since,
-           max(granted_at) AS granted_at,
+           (array_agg(granted_at {head}))[1] AS granted_at,
            (array_agg(granted_by {head}))[1] AS granted_by,
-           count(*) FILTER (WHERE live) AS active_rows,
-           (array_agg(role ORDER BY {pg_grants.RANK} DESC) FILTER (WHERE live))[1]
+           bool_or(gate) AS gate_reads,
+           count(*) FILTER (WHERE live AND counts) AS active_rows,
+           (array_agg(role ORDER BY {pg_grants.RANK} DESC) FILTER (WHERE live AND counts))[1]
                AS active_role,
-           (array_agg(asked {asked}) FILTER (WHERE asked IS NOT NULL))[1] AS asked,
-           (array_agg(asked_at {asked}) FILTER (WHERE asked IS NOT NULL))[1] AS asked_at,
-           array_agg(subject {head}) AS spellings
-    FROM g
+           (array_agg(asked {asked}) FILTER (WHERE asked IS NOT NULL AND counts))[1] AS asked,
+           (array_agg(asked_at {asked}) FILTER (WHERE asked IS NOT NULL AND counts))[1]
+               AS asked_at,
+           array_agg(subject {newest}) AS spellings
+    FROM c
     GROUP BY person
 )
-SELECT subject, granted_at, granted_by, spellings,
+SELECT person, subject, granted_at, granted_by, spellings, gate_reads,
        CASE WHEN active_rows > 0 THEN active_role ELSE head_role END AS role,
        CASE WHEN active_rows > 0 THEN 'active' ELSE head_status END AS status,
        CASE WHEN active_rows > 0 THEN asked ELSE head_pending_role END AS pending_role,
@@ -538,15 +749,16 @@ _LINEAGE_PEOPLE = _PEOPLE_PAGE.replace(
 
 
 async def member_count(
-    org: str, lineage: list[str], *, ch: _CHClient | None = None
+    org: str, lineage: list[str], *, held: Mapping[str, str], ch: _CHClient | None = None
 ) -> tuple[int, int]:
     """Returns `(people, shared)`. `people` is the people holding an active grant on any
     namespace of `lineage` (a namespace and, for a collection, its ancestors), folded as
-    `people_page` folds them; `shared` is the active grants to everyone, a group or an
-    agent, whose members are not listed. A pending request alone is not counted."""
+    `people_page` folds them with `held`; `shared` is the active grants to everyone, a
+    group or an agent, whose members are not listed. A pending request alone is not
+    counted."""
     ch = ch or _default_client()
     if pg.enabled():
-        subjects, persons = await _persons(org, lineage)
+        subjects, folds = await _persons(org, lineage, held)
         found = await pg.fetch_rows(
             f"SELECT count(*) FILTER (WHERE status = 'active' AND NOT ({_PG_NOT_A_PERSON}))"
             f" AS people, count(*) FILTER (WHERE status = 'active' AND ({_PG_SHARED_WIDER}))"
@@ -554,23 +766,25 @@ async def member_count(
             org,
             lineage,
             subjects,
-            persons,
+            *folds,
         )
         return (int(found[0]["people"]), int(found[0]["shared"])) if found else (0, 0)
+    # The whole folded set: no keyset (`first`), no limit.
+    params: dict[str, Any] = {
+        "org": org,
+        "lineage": lineage,
+        "first": True,
+        "at": "1970-01-01 00:00:00",
+        "sub": "",
+        "lim": 2**32 - 1,
+    }
+    folded = _LINEAGE_PEOPLE.replace("{held}", held_table(params, held))
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await ch.query_one(
             f"SELECT countIf(status = 'active' AND NOT ({_NOT_A_PERSON})) AS people, "
             f"countIf(status = 'active' AND ({_SHARED_WIDER})) AS shared "
-            f"FROM ({_LINEAGE_PEOPLE})",
-            # The whole folded set: no keyset (`first`), no limit.
-            params={
-                "org": org,
-                "lineage": lineage,
-                "first": True,
-                "at": "1970-01-01 00:00:00",
-                "sub": "",
-                "lim": 2**32 - 1,
-            },
+            f"FROM ({folded})",
+            params=params,
         )
     return (int(row["people"]), int(row["shared"])) if row else (0, 0)
 

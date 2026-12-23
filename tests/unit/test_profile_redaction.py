@@ -198,7 +198,7 @@ async def test_redact_scrubs_more_profile_versions_than_one_parameter_holds(monk
     async def head(*_a: Any, **_k: Any) -> _NewestHead:
         return _NewestHead()
 
-    monkeypatch.setattr("server.memory.store.get_by_key", head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", head)
 
     out = await curation.handle_memory_redact(
         MemoryRedactInput(org="o", memory_id=_SECRET, version=1, reason="pii")
@@ -236,7 +236,7 @@ async def test_a_locked_profile_refuses_the_redact_before_any_scrub(monkeypatch,
         raise AssertionError("nothing is scrubbed under a lock")
 
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", versions)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "redact_versions", no_scrub)
     with pytest.raises(HTTPException) as e:
         await curation._profiles_built_from("o", HistoryTarget(**_TARGET_KW), _SECRET)
@@ -296,7 +296,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
         return ""
 
     monkeypatch.setattr(authz, "row_in_scope", in_scope)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
     return ch
 
@@ -499,7 +499,7 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
     from server.memory.api.models_profile import ProfileRenderInput
     from server.memory.app import curation
     from server.memory.app.profile import handle_profile_render
-    from server.memory.app.profile_search import PROFILE_FETCH_SQL
+    from server.memory.app.profile_search import profile_fetch_sql
     from server.memory.store import redaction
     from server.memory.store.history import HistoryTarget
 
@@ -525,15 +525,17 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
         return ""
 
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
 
     render_input = ProfileRenderInput(
         org="o", namespace="n", agent="a", user_id="u1", read_scope="own_user"
     )
     search_params = {"org": "o", "keys": [("n", "-", "u1", "-", "structured_profile")]}
+    fetch_sql = profile_fetch_sql()
     # Before the redact, both reads serve the section.
     assert (await handle_profile_render(render_input)).labels == ["structured_profile"]
-    assert len(await ch.query_all(PROFILE_FETCH_SQL, search_params)) == 1
+    assert len(await ch.query_all(fetch_sql, search_params)) == 1
 
     target = HistoryTarget(**_TARGET_KW)
     profiles = await curation._profiles_built_from("o", target, _SECRET)
@@ -551,7 +553,7 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
     rendered = await handle_profile_render(render_input)
     assert rendered.labels == [] and rendered.section_count == 0
     assert "REDACTED" not in rendered.rendered
-    assert await ch.query_all(PROFILE_FETCH_SQL, search_params) == []
+    assert await ch.query_all(fetch_sql, search_params) == []
 
 
 def _version(

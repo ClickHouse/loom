@@ -300,7 +300,10 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 The 409 of a row graded `high` carries an empty `current_sha256`, whichever op took the
 precondition: read the row by key (`memory.get` or `memory.get_by_id`, an audited read)
 and retry with the hash that read returns; an empty `if_match_sha256` checks nothing, so
-never resend the empty hash.
+never resend the empty hash. A key whose live row the caller may not read
+([labels](../../architecture/labels.md)) meets no precondition, `absent` included: its 409
+says so and carries an empty `current_sha256`, and no retry with a hash lands, so store the
+value under another key.
 
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
 precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
@@ -345,7 +348,7 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 | `memory.update_by_id` | One row by `(org, memory_id)`. The namespace is resolved and checked before the read; a refusal answers `updated=false`, not 403.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `memory.delete`       | Writes a tombstone, looking past the caller's agent and session for the key. When the caller's user holds no live row it answers `found=false` with `next` saying why, and a delete that names no user gets, in `next`, the user_id a live row of the key is held under. `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content.                                                                                                                                                                                                                                             |
 | `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. The new row is not checked for duplicates or conflicts against the fact it renames. The `depends_on` and `derived_from` edges out of the old key are copied to the new key with their write times, declaration times and authors, and leave the old key with its last live row; an edge into the new key itself is neither copied nor listed in `edges_carried`, since a key never links to itself; edges into the old key stay and are followed to the new row, so a move without a `value` neither raises nor settles an upstream note (`edges_carried`, `old_edges_kept`); a write that merges into a row the store already held moves no edge. See [optimize a namespace](../../guides/optimize-namespace.md). |
-| `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock. A user erasure of the holder keeps the lock, with `<erased>` as its `locked_by` ([erasure](retention-and-erasure.md#the-saga)).                                                                                                                                                                                                                                                                                                                                                                        |
 | `memory.apply`        | A `target` (keys, a filter, a search or previewed `rows`; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default; a write takes `rows` alone. Each row goes through the single-row path; refusals come back as `refused` rows. Idempotent. Refuses `agent="*"`, and an unknown key inside `target` or an action block with a 422 ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 Each row of a `memory.apply` answer says whether it is `pinned`, `verified` (its
@@ -519,14 +522,15 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=sprint-cac
 
 `memory.import` writes up to 200 facts another memory system already distilled. Each
 entry is the fact's text plus, optionally, `tags`, `valid_at` (when the source first knew
-it), `source_trace` (its id or path there), `category` and `sensitivity`. The write is a
-`memory.bulk_set` underneath, so each entry meets the same checks: identity dedup, the
-lock and pin guards, the blacklist, the sensitivity rule, inline embedding and the
-conflict verdict. Every entry gets the conflict check, whatever
-`LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` caps a `memory.bulk_set` at. In a namespace on
-`newest_wins` that verdict can retire a live memory the imported item updates, as any write
-there does; such an entry answers `written` (`refines`). The value-update linker of the
-extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
+it), `valid_to` (when it stops being true), `source_trace` (its id or path there),
+`category` and `sensitivity`. The write is a `memory.bulk_set` underneath, so each entry
+meets the same checks: identity dedup, the lock and pin guards, the blacklist, the
+sensitivity rule, inline embedding and the conflict verdict. Every entry gets the conflict
+check, whatever `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` caps a `memory.bulk_set` at. In a
+namespace on `newest_wins` that verdict can retire a live memory the imported item
+updates, as any write there does; such an entry answers `written` (`refines`). The
+value-update linker of the extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs
+for an import.
 
 - **The key comes from the text:** `import:` and the first 24 hex characters of the SHA-256
   of the text as given, so the same text always lands on the same key. The key is a digest
@@ -534,11 +538,22 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
   import a secret as an item.
 - **Re-runs write nothing new:** an entry whose key holds its text comes back `skipped`
   (`unchanged`) in any session the token may read (an `own_session` token reads only its
-  own, see below), and the stored row keeps the tags, `valid_at`, `source_trace` and
-  sensitivity it was written with; an entry naming another `sensitivity` answers `skipped`
-  (`sensitivity_kept`), and `memory.set` changes the stored level. The import reinforces
-  nothing, unlike a restatement through `memory.set` or `memory.bulk_set`, so re-runs never
-  raise a memory's reinforcement; a fact already held under another key comes back `held`.
+  own, see below), and the stored row keeps the tags, `valid_at`, `valid_to`,
+  `source_trace` and sensitivity it was written with. An entry naming another
+  `sensitivity` answers `skipped` (`sensitivity_kept`), one naming another `valid_to`
+  `skipped` (`valid_to_kept`), and `memory.set` changes the stored level or end. The import
+  reinforces nothing, unlike a restatement through `memory.set` or `memory.bulk_set`, so
+  re-runs never raise a memory's reinforcement; a fact already held under another key comes
+  back `held`.
+- **An item that ends:** `valid_to` is stored as `memory.set` stores it, so a search and
+  the context served to a session drop the item past that time
+  ([validity time](#validity-time-valid_at-and-valid_to)). Its key still holds the text,
+  so a re-run after that time answers `skipped` and does not bring the item back. Both
+  times fall between 1970 and 2106, a time with no zone is UTC, and `valid_to` must be
+  after `valid_at` to the second, as the columns hold them; otherwise the request is a 422
+  naming the field. `valid_to_written` counts the entries written with a `valid_to`. A
+  server a release behind writes them with no end and answers no `valid_to_written`, which
+  is how the SDKs raise their not-applied error.
 - **An item edited in the source** has new text and so a new key: the import adds it and
   leaves the old fact as it is (the conflict check may flag the pair), so delete or revise
   the old one yourself.
@@ -597,7 +612,7 @@ not plainly written, a `reason`:
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                           |
 | `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                   |
-| `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                      |
+| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                     |
 | `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
 
 An entry refused as `checks_required` carries `content_sha256`: its key is one a
@@ -609,9 +624,11 @@ the same entries. The import says `refused`, never `held`, for a suite's refusal
 means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
-keep only the newer: the later `valid_at` (an undated entry counts as said at the time of
-the import), then the later in the request. The other still answers `written`, and its row
-is stored `superseded`.
+keep only the newer: the later `valid_at`, then the later in the request. An entry with no
+`valid_at` whose `valid_to` has passed counts as said a second before that end, so the
+fact that replaced it stays; any other entry with no `valid_at` counts as said at the
+time of the import. The other still answers `written`, and its row is stored
+`superseded`.
 
 An entry with the same text as an earlier one must be identical to it (otherwise the
 request is a 422 naming both indexes), and answers as that entry did, except after a
@@ -622,6 +639,11 @@ with more than 200 entries is refused with 422, and each call draws from its own
 [rate-limit class](../../reference/http-api.md#rate-limits), `memory.import`. The op is
 listed on no MCP toolset: an MCP client calls `loom_memory_import` by name. Fields:
 [operations reference](../../reference/operations/memory.md#memoryimport).
+
+To check that an imported item is searchable, read its `key` with `memory.get` and
+`include_embedding_models=true`: `embedding_models` lists the embedding models holding a
+vector of its text, and vector search reads only the configured model's
+([re-embedding](../../operations/maintenance.md#re-embed-and-re-extract)).
 
 ## Proposals
 
@@ -1106,7 +1128,9 @@ definition row, which the keep flags and only an edit replaces; `replaces_total`
 them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
 Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
 waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
-read scope is left out of both.
+read scope is left out of both. A row the caller may not read for a lapsed label removal
+([labels](../../architecture/labels.md)) is counted and never named, since a keep replaces
+or flags it all the same.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
@@ -1829,8 +1853,10 @@ before acting on an event.
 in development), and with no user name or password in it. The host must resolve to
 public addresses: loopback, private, link-local (cloud metadata) and multicast targets
 are refused at registration and at every delivery, unless
-`LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` names the host. Each delivery connects to the address
-it checked and follows no redirect.
+`LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` names the host. While `outbound_hosts_mode` is
+`enforce`, a host the outbound host allowlist does not list is refused first, with
+`reason` `egress_refused`. Each delivery connects to the address it checked and follows
+no redirect.
 
 **Delivery.** The write leaves one row per event and webhook in
 `loom.memory_webhook_outbox` and makes no network call; the `memory_webhook_deliver`

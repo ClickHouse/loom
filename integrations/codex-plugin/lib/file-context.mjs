@@ -576,9 +576,9 @@ export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoId
   };
 }
 
-/** The header that files a `memory.for_file` read's receipts under the
- *  session's run (the ledger's run label, never a read filter); {} without a
- *  session or a run. */
+/** The header that files what a hook's read serves (`memory.for_file`, and a
+ *  recall's `context.pack`) under the session's run (the ledger's run label,
+ *  never a read filter); {} without a session or a run. */
 export function runLabelHeaders(sessionId, runIdOf = sessionRunId) {
   if (!String(sessionId || "").trim()) return {};
   const runId = runIdOf(sessionId);

@@ -41,10 +41,12 @@ _NARROW = "a filter, fewer datasets, a join on a key that does not repeat"
 
 async def _live_versions(input: KnowledgeQueryInput, uris: list[str]) -> dict[str, int]:
     """Each source's live document version. A copy of an assigned source nobody
-    verified within the bound is not read: its datasets answer as those of a source
-    with no live document."""
+    verified within the bound is not read, nor a document the label condition leaves
+    out: their datasets answer as those of a source with no live document."""
     served = await copy_freshness.served(input.org, input.namespace, uris)
-    return await documents_repo.live_versions(input.org, input.namespace, served)
+    versions = await documents_repo.live_versions(input.org, input.namespace, served)
+    hidden = await documents_repo.label_hidden(input.org, input.namespace, list(versions))
+    return {uri: version for uri, version in versions.items() if uri not in hidden}
 
 
 async def _catalogs(

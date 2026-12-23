@@ -108,6 +108,7 @@ def _row(key: str, **over: Any) -> _Row:
         version=7,
         source_resource_id=f"knowledge:ns/doc.md#{SECTION}",
         status="active",
+        entities=[],
     )
     base.update(over)
     base.setdefault("memory_id", f"id-{key}-{base['agent']}")
@@ -229,6 +230,8 @@ class _World:
             ]
         }
         self.recorded: list[Any] = []
+        # key -> the entities its last record wrote
+        self.entities: dict[str, list[str]] = {}
         self.updates: list[Any] = []
         self.refuse_record: Any = None
         # Every document ever ingested in the namespace; the first is the one extracted.
@@ -504,12 +507,13 @@ class _World:
         async def floor(org, ns, memory_type):
             return 0.85, 0.15
 
-        async def decision_record(inp, *, provenance):
+        async def decision_record(inp, *, provenance, entities):
             # The extractor's decision answers no question, whatever transport runs it.
             assert provenance == DecisionProvenance()
             if world.refuse_record:
                 raise world.refuse_record
             world.recorded.append(inp)
+            world.entities[svc.decision_key(inp.category, inp.scenario)] = entities
             if world.keep_written:
                 key = svc.decision_key(inp.category, inp.scenario)
                 world.rows = [r for r in world.rows if r.memory_key != key]
@@ -694,6 +698,64 @@ def test_a_quote_is_stored_as_the_documents_own_words() -> None:
     assert grounded.evidence == ["We spill into sorted runs like ORDER BY."]
 
 
+def test_the_entities_a_row_keeps_are_quoted_canonical_and_capped() -> None:
+    """Fails when a name split across two quotes, a name in no quote, a name a quote holds
+    only inside a longer word (Latin, accented or Cyrillic), or a name past
+    MAX_ROW_ENTITIES is kept, or when a name in unspaced text is dropped."""
+    from server.memory.domain.graph_quality import MAX_ROW_ENTITIES
+
+    cand = _cand(
+        evidence=["Ben: We ship the export on Friday"],
+        reasons=[{"text": "the demo", "evidence": ["Ana Ruiz: The demo is on Monday."]}],
+        rejected=[],
+        entities=["Ben", "friday", "Ana Ruiz", "Friday Ana", "Carol", "Mon", 3, ""],
+    )
+    assert cand.entities == ["Ben", "friday", "Ana Ruiz", "Friday Ana", "Carol", "Mon"]
+    assert cand.named_entities() == ["ben", "friday", "ana ruiz"]
+    many = [f"n{i}" for i in range(MAX_ROW_ENTITIES + 2)]
+    wide = _cand(evidence=[" ".join(many)], reasons=[], rejected=[], entities=many)
+    assert wide.named_entities() == many[:MAX_ROW_ENTITIES]
+    cjk = _cand(
+        evidence=["我们决定使用日志表存储事件"], reasons=[], rejected=[], entities=["日志表"]
+    )
+    assert cjk.named_entities() == ["日志表"]
+    spaced = _cand(
+        evidence=["Zoë: Москва ships the export"],
+        reasons=[],
+        rejected=[],
+        entities=["zo", "мос", "Zoë", "Москва"],
+    )
+    assert spaced.named_entities() == ["zoë", "москва"]
+
+
+def test_a_quote_that_reads_high_grounds_no_entity() -> None:
+    """Fails when a name only a quote holding a credential writes reaches the row (the
+    row's sensitivity check reads no quote), or when a name a clean quote also writes is
+    dropped."""
+    token = "ghp_" + "Ab1" * 12
+    cand = _cand(
+        evidence=["Ben: We ship the export on Friday"],
+        reasons=[{"text": "the runner", "evidence": [f"Carol: the runner token is {token}"]}],
+        rejected=[],
+        entities=["Ben", token, "Carol"],
+    )
+    assert cand.named_entities() == ["ben"]
+
+
+@pytest.mark.parametrize("detail", ["carol@corp.example", "415 555 0100", "DE89370400440532013000"])
+def test_a_quote_with_contact_details_grounds_no_entity(detail: str) -> None:
+    """Fails when a name only a quote holding an email address, a phone number or an IBAN
+    writes reaches the row, whose sensitivity label reads the statement and the record
+    alone, or when a name a clean quote also writes is dropped."""
+    cand = _cand(
+        evidence=["Ben: We ship the export on Friday"],
+        reasons=[{"text": "the contact", "evidence": [f"Carol: reach me at {detail} today"]}],
+        rejected=[],
+        entities=["Ben", detail, "Carol"],
+    )
+    assert cand.named_entities() == ["ben"]
+
+
 def test_a_leading_verb_is_left_out_of_the_outcome() -> None:
     assert _cand(outcome="Decided to spill into sorted runs").outcome == "spill into sorted runs"
     assert _cand(outcome="Proposed: spill").outcome == "spill"
@@ -817,6 +879,37 @@ async def test_a_new_decision_is_written_with_the_extractor_identity_and_its_sou
     assert rec.unresolved == ["#4821 (pr)", "max_bytes_before_external_group_by (setting)"]
     assert report.image_only == ["Spilling > Architecture"]
     assert "At most 3 items whose evidence starts in one section" in world.prompts[0][0]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_is_written_with_the_names_its_quotes_write(monkeypatch) -> None:
+    """Fails when a name the read gave reaches the row though no quote writes it (only the
+    document does, or a quote holds it inside a longer word), or when a quoted one does not
+    reach it in canonical form."""
+    names = ["ORDER BY", "ExternalDistinctTransform", "disk", "random read", "Order by"]
+    world = _World(monkeypatch, [_candidate(entities=names)])
+    await _run()
+    assert world.entities == {_key(_candidate()): ["order by", "disk"]}
+
+
+@pytest.mark.asyncio
+async def test_a_re_record_whose_read_names_none_drops_only_the_names_no_longer_quoted(
+    monkeypatch,
+) -> None:
+    """Fails when the run records its own row again (its files changed) from a read that
+    names no entity, and the row keeps a name only the stored edge's earlier quote wrote
+    (memory.set carries a head's names over the same text), or loses one the new quotes
+    still write or one no text writes."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    names = ["ana ruiz", "order by", "clickhouse"]
+    world.record(_key(c), _same_fields(c), files=[], entities=names)
+    (row,) = world.rows
+    earlier = lineage.Quote("Ana Ruiz: we spill like ORDER BY", None, "", None, None, None, "")
+    world.edges = [_edge(row, quotes=(earlier,))]
+    report = await _run()
+    assert [r.action for r in report.records] == ["revised"]
+    assert world.entities == {_key(c): ["order by", "clickhouse"]}
 
 
 @pytest.mark.asyncio
@@ -2555,10 +2648,10 @@ async def test_a_hold_on_a_later_write_keeps_what_was_written_and_retires_nothin
     world = _two(monkeypatch)
     record = decision.handle_decision_record
 
-    async def held_second(inp, *, provenance):
+    async def held_second(inp, *, provenance, entities):
         if world.recorded:
             raise ModelCallsDisabled("off")
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, entities=entities)
 
     monkeypatch.setattr(decision, "handle_decision_record", held_second)
     report = await _run()
@@ -2585,8 +2678,8 @@ async def test_a_decision_whose_publication_is_pending_is_written_audited_and_th
     world.edges = []
     record = decision.handle_decision_record
 
-    async def pending_first(inp, *, provenance):
-        await record(inp, provenance=provenance)
+    async def pending_first(inp, *, provenance, entities):
+        await record(inp, provenance=provenance, entities=entities)
         if len(world.recorded) == 1:
             raise PublicationPending(memory_key=_key(first), record_id="rec-1")
 
@@ -2614,10 +2707,10 @@ async def test_a_cancelled_run_finishes_its_current_write_and_shutdown_drains_it
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance):
+    async def slow(inp, *, provenance, entities):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, entities=entities)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run())
@@ -2647,10 +2740,10 @@ async def test_a_run_s_writes_are_its_own_and_finish_writes_waits_for_those_only
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance):
+    async def slow(inp, *, provenance, entities):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, entities=entities)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run(writes=mine))

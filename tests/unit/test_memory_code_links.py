@@ -560,6 +560,65 @@ async def test_a_failed_judgement_stays_due_behind_the_rest(world, monkeypatch) 
 
 
 @pytest.mark.asyncio
+async def test_a_judgement_refused_under_none_stays_due_with_no_backoff(world, monkeypatch) -> None:
+    """LOOM_LLM_PROVIDER=none applied mid-pass refuses a judgement's client: no failure,
+    the link stays due with no backoff stamp, as a held call's. Fails when the refusal is
+    counted as a failed judgement."""
+    from server.core.errors import LLMDisabledError
+
+    async def judge(claim, link, texts, head, budget, *, writer=""):
+        budget.judgements -= 1
+        if link["qualified_name"] == "a.f0":
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return None
+
+    monkeypatch.setattr(code_link_policy, "_judge", judge)
+    then = _checked_long_ago(monkeypatch)
+    world.rows["a"] = _row("a")
+    world.states["a"] = ["changed", "changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    result = await _apply()
+    assert result.errors == []
+    rows = {r["qualified_name"]: r for r in world.cleared}
+    assert (rows["a.f0"]["policy_due"], rows["a.f0"]["checked_at"]) == (1, then)
+    assert (rows["a.f1"]["policy_due"], rows["a.f1"]["checked_at"]) == (0, then)
+
+
+@pytest.mark.asyncio
+async def test_the_links_after_none_applies_mid_pass_are_neither_read_nor_judged(
+    world, monkeypatch
+) -> None:
+    """Once LOOM_LLM_PROVIDER=none applies at one judgement, the memory's later changed
+    links are not read or judged, and spend no judgement of the budget: they stay due,
+    with no stamp. Fails without the loop's check, which reads and judges the next link,
+    or with the check after the read."""
+    from server.core.errors import LLMDisabledError
+    from server.settings import settings
+
+    judged: list[str] = []
+    read: list[str] = []
+
+    async def texts(files, claim, link, head):
+        read.append(link["qualified_name"])
+        return code_link_policy._Texts("old", "new", Definition("a.py", "a.f", "f"))
+
+    async def judge(claim, link, texts, head, budget, *, writer=""):
+        judged.append(link["qualified_name"])
+        budget.judgements -= 1
+        monkeypatch.setattr(settings, "llm_provider", "none")
+        raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+
+    monkeypatch.setattr(code_link_policy, "_judge", judge)
+    monkeypatch.setattr(code_link_policy, "_texts", texts)
+    _checked_long_ago(monkeypatch)
+    world.rows["a"] = _row("a")
+    world.states["a"] = ["changed", "changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    result = await _apply()
+    assert (result.errors, read, judged, world.cleared) == ([], ["a.f0"], ["a.f0"], [])
+
+
+@pytest.mark.asyncio
 async def test_a_malformed_verdict_stays_due_and_an_unsure_one_does_not(world, monkeypatch) -> None:
     from server.llm import client as llm_client
 

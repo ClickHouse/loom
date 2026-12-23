@@ -130,7 +130,7 @@ def _asked(
     return {key: original for key, original in sources.items() if original in query.namespaces}
 
 
-def _statement(
+async def _statement(
     plan: ReadPlan,
     query: HybridSearchQuery,
     leg: store.Leg,
@@ -156,7 +156,7 @@ def _statement(
         namespaces=mirrors,
         literal_leg=leg == "literal",
     )
-    where, params = _common_where(leg_query)
+    where, params = await _common_where(leg_query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(
         source_tags=sorted({"source-id:" + sid for _ns, sid in sources}),
@@ -225,7 +225,9 @@ async def _first_admitted(
 
     # Open and consume in this coroutine: acquiring all streams first can deadlock when
     # selected legs exceed the available stream slots.
-    statement = _statement(plan, query, leg, sources, after=after, written_after=written_after)
+    statement = await _statement(
+        plan, query, leg, sources, after=after, written_after=written_after
+    )
     async with store.candidates(*statement) as stream:
         batch = []
         async for row in stream:
@@ -253,7 +255,7 @@ async def _count_stale(
     access list admits the reader (`ReadPlan.count_stale`). The statement ends at
     `limit` rows, so a source that stopped syncing costs one bounded read however many
     copies it holds, and its copies never crowd the stream of the sources served."""
-    sql, params = _statement(plan, query, leg, stale, after=after, limit=limit)
+    sql, params = await _statement(plan, query, leg, stale, after=after, limit=limit)
     async with store.candidates(sql, params) as stream:
         rows = [row async for row in stream]
     for start in range(0, len(rows), 64):

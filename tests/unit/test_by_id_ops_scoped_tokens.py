@@ -988,7 +988,7 @@ def redact_targets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return _row(_OWN, identity.namespace)  # version 7 == the target → refused_head
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
-    monkeypatch.setattr(memory_repo, "get_by_key", _head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
     assert _memory_curation is not None
     return reached
 

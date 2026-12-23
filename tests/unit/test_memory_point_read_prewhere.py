@@ -59,8 +59,9 @@ async def test_get_by_key_puts_the_sort_key_in_prewhere_and_the_rest_in_where() 
     await memory_repo.get_by_key(ident, "k", ch=ch, include_expired=False, scope=WHOLE_NAMESPACE)
     sql = ch.sqls[0]
     pre, where = _split(sql)
-    for col in ("org", "namespace", "memory_key", "agent", "user_id", "session_id"):
+    for col in ("org", "memory_key", "agent", "user_id", "session_id"):
         assert f"{col} = {{" in pre, (col, pre)
+    assert "namespace IN {lk_n:Array(String)}" in pre and "(namespace = {ls_t0:String})" in where
     for non_key in ("tombstoned_at", "expires_at"):
         assert non_key not in pre, pre
         assert non_key in where, where
@@ -110,7 +111,9 @@ async def test_get_by_id_second_phase_prewheres_only_the_key_columns_it_found() 
     phase1, phase2 = ch.sqls
     assert "FINAL" not in phase1 and "memory_id = {mid:UUID}" in phase1
     pre, where = _split(phase2)
-    assert "org = {" in pre and "namespace = {" in pre and "memory_key = {" in pre
+    assert "org = {" in pre and "namespace IN {" in pre and "memory_key = {" in pre
+    # The label condition is no key column: it is tested after FINAL picks the head.
+    assert "namespace = {" not in pre and "(namespace = {ls_t0:String})" in where
     for non_key in ("created_at", "memory_id", "tombstoned_at"):
         assert non_key not in pre, pre
         assert non_key in where, where

@@ -275,6 +275,10 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     assert _rows(ch_client, "loom.chunks", org, ns, held) > 0
     assert _versions_left(ch_client, org, ns, held) > 0
     assert _rows(ch_client, "loom.documents", org, ns, free) == 0
+    # The coded copy of each of the held document's chunk vectors stays with its chunk.
+    copied = _rows(ch_client, "loom.chunk_ivf", org, ns, held)
+    assert copied == _rows(ch_client, "loom.chunks", org, ns, held)
+    assert _rows(ch_client, "loom.chunk_ivf", org, ns, free) == 0
     assert _left(out["census"]) == {}
     got = api.ok("knowledge.legal_hold.get", hold_id="H-1")
     (waiting,) = got["hold"]["waiting_erasures"]
@@ -305,7 +309,7 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
         assert row["placed_by"] == row["updated_by"] == row["released_by"] == ""
         assert row["released_at"] is not None and row["erased_at"] is not None
     assert await _leg(org, ns) == 1
-    for table in ("loom.documents", "loom.chunks"):
+    for table in ("loom.documents", "loom.chunks", "loom.chunk_ivf"):
         assert _rows(ch_client, table, org, ns, held) == 0, table
     assert ch_client.query(
         "SELECT count() FROM loom.chunk_terms WHERE org = {o:String} AND namespace = {n:String}",

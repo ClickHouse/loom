@@ -15,6 +15,7 @@ import pytest
 
 from server.core.naming import not_reserved_sql
 from server.core.paths import MIGRATIONS_DIR
+from server.core.schema import mode_views
 from server.core.schema.journal import sorted_migrations
 from server.insights.domain import sql_surface as surface
 from tests.unit.ch_fake import RecordingCH, Statement, server_error
@@ -48,7 +49,8 @@ def test_each_view_reads_through_its_definer(view: str) -> None:
 _SCOPE_CTE = re.compile(
     r"WITH \(SELECT groupUniqArray.*?arrayJoin\(restricted_rows\) AS r\)\)\s*SELECT", re.S
 )
-# Ends with the mirror term: no view shows a mirror's rows, whatever the grant.
+# Ends with the reserved-name term: no view shows a mirror's, a code store's or a derived
+# shadow's rows, whatever the grant.
 _ADMIT = re.compile(
     r"\(\(org, namespace\) IN \(SELECT org, namespace FROM scope\).*?restricted\)"
     + re.escape(f" AND {not_reserved_sql()}"),
@@ -78,6 +80,21 @@ def test_the_runs_view_scopes_and_excludes_as_every_view() -> None:
     admit = _ADMIT.search(runs)
     assert admit and runs[admit.end() :] == ""
     assert f"FROM loom.agent_runs FINAL WHERE {admit.group(0)}" in runs
+
+
+@pytest.mark.parametrize("view", sorted(mode_views.MODE_VIEWS))
+def test_each_postgres_mode_variant_scopes_and_excludes_as_every_view(view: str) -> None:
+    """Under the Postgres authority the runner puts this text in place of the migrations'
+    view: each of its reads admits exactly what every view admits."""
+    flat = " ".join(mode_views.MODE_VIEWS[view].select.split())
+    memories = " ".join(_views()["sql_v1_memories"].split())
+    cte, scope = _SCOPE_CTE.search(flat), _SCOPE_CTE.search(memories)
+    admit = _ADMIT.search(memories)
+    assert cte and scope and admit
+    assert cte.group(0) == scope.group(0)
+    # Every table read is scoped: each FROM but the two sources'.
+    reads = flat.count("FROM loom.") - 2
+    assert [m.group(0) for m in _ADMIT.finditer(flat)] == [admit.group(0)] * reads
 
 
 def test_the_runs_view_selects_no_text_of_a_run() -> None:

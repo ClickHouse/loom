@@ -512,11 +512,15 @@ which the bot redeems once: `await agent.delegation.redeem(code, person=person)`
 Pass `person` as the address the person signs in with. When an org admin gave the bot a
 group consent ([group consent](tokens-and-grants.md#group-consent-by-an-org-admin)),
 `token_for` serves a member of the group with no approval: with no refresh grant for the
-person, it exchanges a person assertion signed by the bot's key, and keeps no grant. The
-same `DelegationRequired` comes back for anyone the group consent does not cover, a member
-who opted out included; their approval then gives a consent of their own, which
-`token_for` uses first from then on. A login handle that is no address is never exchanged
-this way.
+person and no `audience` asked, it exchanges a person assertion signed by the bot's key,
+and keeps no grant. The same `DelegationRequired` comes back for anyone the group consent
+does not cover, a member who opted out included, and for a person whose own consent binds
+audiences; their approval then gives a consent of their own, which `token_for` uses first
+from then on. Once they revoke a consent bound to audiences, the group path still raises
+`DelegationRequired` for them until about 21 minutes after its approval. A group consent
+binds no audience, so `token_for(person, audience=...)` never exchanges a person
+assertion: with no grant it raises `DelegationRequired` with a link that asks for that
+audience. A login handle that is no address is never exchanged this way.
 
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
 process's memory, and the SDK logs a warning: a restart, or another replica, asks every
@@ -560,6 +564,24 @@ published revision, was edited or is no longer served.
 A runtime that loads Loom's context is offered the skill there. Pull it only for a runtime
 that does not:
 [use one route per client](../features/skills.md#pull-a-skill-to-a-folder).
+
+### What the bot reads on a `context` connection
+
+On `?toolset=context`, as over HTTP, a search with no `namespaces` reads the namespaces
+the bot's roles name, up to the
+[fan-out limits](../features/unified-search.md#which-namespaces-it-reads) its coverage
+reports. A bot registered `--acting-for strict` that acts for a person, or
+that holds a person's delegation token, reads only the namespaces both its roles and the
+person's live grants reach; a search names and counts nothing of the others. With
+`namespaces`, the search reads those alone, and counts a name it cannot read in
+`namespaces_unread_count` as it counts a name that does not exist. The catalogue's
+[usage order](../features/unified-search.md#catalogue-cards) counts the cards the bot read
+for one person only on the bot's searches for that person.
+
+The connection runs no write and no `assistant.ask` for any token, so a synced document
+that tells the bot to delete a memory or revoke a grant gets the read-only refusal
+(`UNKNOWN_OP`, naming `?toolset=core+context`) and nothing changes
+([the `context` toolset](../reference/mcp.md#the-context-toolset)).
 
 ## 4. Decide what the bot writes
 

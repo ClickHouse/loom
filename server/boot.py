@@ -1652,12 +1652,14 @@ async def reopen_sealed_snapshots() -> None:
 
 async def start_token_state() -> list[asyncio.Task[None]]:
     """Every process that verifies tokens loads the revocation snapshot, the
-    signing keyring and the grant watermark at boot and re-reads them on their cadence.
-    An issuer's keys are fetched at their first use (`server.auth.issuer_keys`)."""
-    from server.auth import keyring, revocation
+    signing keyring and the grant watermark at boot and re-reads them on their cadence,
+    and installs the loader of its reads' label scope. An issuer's keys are fetched at
+    their first use (`server.auth.issuer_keys`)."""
+    from server.auth import keyring, namespace_labels, revocation
     from server.core import grant_cache, pg, pg_listen
     from server.core.ch import query_tag
 
+    namespace_labels.install()
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):
@@ -1694,6 +1696,19 @@ async def adopt_runtime_overrides() -> None:
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
     tenant_slots.adopt(snapshot)
+
+
+def start_health_snapshots() -> list[asyncio.Task[None]]:
+    """The snapshots every serving process keeps for `/v1/health`: the extractor's
+    hidden-text capabilities (none with no extractor configured), and the security
+    canary's newest round, read each minute for Health and the canary's gauges."""
+    from server.insights.app import security_canary
+    from server.knowledge.app.extractors import capabilities_refresh_loop
+
+    return [
+        asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"),
+        security_canary.start_refresh_loop(),
+    ]
 
 
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:
@@ -1951,7 +1966,14 @@ def register_readiness_checks(ch: Any) -> None:
     from server.assistant.app import service as assistant_service
     from server.auth import keyring, revocation, sealing
     from server.code.app.index import audience_config, mirrors, repo_registry, sandbox
-    from server.core import deployment_config, grant_cache, model_work_gate, pg_profile, readiness
+    from server.core import (
+        deployment_config,
+        grant_cache,
+        label_scope,
+        model_work_gate,
+        pg_profile,
+        readiness,
+    )
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
 
@@ -1985,6 +2007,7 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
     readiness.register("sealing_root", sealing.readiness_check, startup=True)
+    readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
@@ -2003,6 +2026,16 @@ def register_readiness_checks(ch: Any) -> None:
     # replica at once, and an LB with no ready backend would cut off the
     # /v1/admin/models routes that finish it (the middleware keeps them open).
     readiness.register("model_work_gate", model_work_gate.readiness_check, required=False)
+    # Reported, not required: through a journal store outage every change is still served
+    # and waits in the outbox, so no replica leaves rotation for it.
+    from server.workers import governance_journal_health
+
+    readiness.register(
+        "governance_journal",
+        governance_journal_health.readiness_check,
+        required=False,
+        ttl_s=15.0,
+    )
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)

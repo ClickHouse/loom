@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -37,7 +37,7 @@ from server.knowledge.store import lexical, source_candidates
 from server.observability import degradations
 
 if TYPE_CHECKING:
-    from server.knowledge.app.vector_index_read import Plan
+    from server.knowledge.app.vector_index_read import ClusteredPage, Plan
 
 
 class _CHClient(Protocol):
@@ -344,11 +344,13 @@ async def hybrid_search(
 ) -> list[ChunkHit]:
     """The vector leg: the top-K chunks by cosine distance ascending, under the
     request's filters. The namespaces whose vector index the request may read
-    (`vector_index_read.plan`) are ranked through it, and every other namespace by the
-    scan of `loom.chunks`, the two at once; their lists merge by distance, which both
-    compute exactly from the same stored values. An index read that fails or cannot
-    fill its page is answered by the scan of its namespaces. What ranked the leg is
-    recorded for the request (`vector_index_read.record`), unless `record` is False.
+    (`vector_index_read.plan`) are ranked through it, those read through their
+    clusters through those, and every other namespace by the scan of `loom.chunks`,
+    all at once; their lists merge by distance, which each computes exactly from the
+    same stored values. An index or clustered read that fails or cannot fill its page
+    is answered by the scan of its namespaces, and so is a namespace whose coded copy
+    the clustered read found emptied. What ranked the leg is recorded for the request
+    (`vector_index_read.record`), unless `record` is False.
 
     The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside,
     in a read of their own that serves none of their rows (`_cut_nearest`), and those
@@ -387,13 +389,15 @@ async def _vector_page(q: HybridSearchQuery, ch: _CHClient, record: bool) -> lis
     from server.knowledge.app import vector_index_read
 
     plan = await vector_index_read.plan(q, ch)
-    if not plan.indexed:
+    if not plan.indexed and not plan.ivf:
         if record:
             vector_index_read.record(plan, q.namespaces)
         return await _scan(q, ch)
-    hits, plan = await _merged(q, ch, plan, vector_index_read.page, _scan)
+    hits, plan, clamped = await _merged(
+        q, ch, plan, vector_index_read.page, _scan, vector_index_read.ivf_page
+    )
     if record:
-        vector_index_read.record(plan, q.namespaces)
+        vector_index_read.record(plan, q.namespaces, clamped)
     return hits
 
 
@@ -403,27 +407,50 @@ async def _merged(
     plan: Plan,
     through: Callable[..., Awaitable[list[ChunkHit] | None]],
     scan: Callable[[HybridSearchQuery, _CHClient], Awaitable[list[ChunkHit]]],
-) -> tuple[list[ChunkHit], Plan]:
+    clustered: Callable[..., Awaitable[ClusteredPage]] | None = None,
+) -> tuple[list[ChunkHit], Plan, dict[str, tuple[int, int]]]:
     """The `q.top_k` chunks of `q.namespaces` nearest the query: those of the namespaces
-    `plan` reads through their index ranked by `through` (`vector_index_read.page`), the
-    others by `scan`, the two at once, merged by distance. An index read that fails or
-    cannot fill its page is answered by `scan` of its namespaces, and the plan returned
-    says so (`Plan.failed`)."""
-    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
-    found, scanned = await asyncio.gather(
-        through(q, plan.indexed, ch, rows=plan.rows),
+    `plan` reads through their index ranked by `through` (`vector_index_read.page`),
+    those it reads through their clusters by `clustered` (`vector_index_read.ivf_page`),
+    the others by `scan`, all at once, merged by distance; without `clustered`, `scan`
+    ranks the clustered namespaces too. An index or clustered read that fails or cannot
+    fill its page is answered by `scan` of its namespaces, and so is a namespace whose
+    coded copy the clustered read found emptied; the plan returned says so
+    (`Plan.failed`, `Plan.ivf_failed`, `Plan.ivf_emptied`), beside the probes asked for
+    and read of each namespace whose clustered read was clamped."""
+    if clustered is None:
+        plan = plan._replace(ivf=())
+    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed and ns not in plan.ivf)
+    found, read, scanned = await asyncio.gather(
+        through(q, plan.indexed, ch, rows=plan.rows) if plan.indexed else _no_hits(),
+        clustered(q, plan.ivf, ch) if clustered is not None else _no_page(),
         scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
     )
+    # The namespaces the index and clustered reads left to the scan, scanned together.
+    late = read.emptied
+    plan = plan.ivf_emptied(read.emptied)
     if found is None:
-        found = await scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
+        late += plan.indexed
         plan = plan.failed()
-    hits = [*found, *scanned]
+    if read.hits is None:
+        late += plan.ivf
+        plan = plan.ivf_failed()
+    hits = [*(found or ()), *(read.hits or ()), *scanned]
+    if late:
+        hits += await scan(dataclasses.replace(q, namespaces=late), ch)
     hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
-    return hits[: q.top_k], plan
+    return hits[: q.top_k], plan, read.clamped
 
 
 async def _no_hits() -> list[ChunkHit]:
     return []
+
+
+async def _no_page() -> ClusteredPage:
+    # Imported here: the index read's module reads this one's query, hit and filters.
+    from server.knowledge.app import vector_index_read
+
+    return vector_index_read.ClusteredPage([], {})
 
 
 def _cut_slots(q: HybridSearchQuery) -> int:
@@ -440,9 +467,10 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     query, under the request's scope and filters whatever the state of their copies
     (`cut_where`), each its key and distance alone (`cut_hit`). They are ranked as the
     namespaces of the page are: through the vector index of each the request may read
-    (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`). The
-    read runs under a query tag of its own, is recorded nowhere and keeps its notes: no
-    row of the answer comes from it. Its statements stop when its task is cancelled
+    (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`), a
+    namespace the page reads through its clusters among them. The read runs under a
+    query tag of its own, is recorded nowhere and keeps its notes: no row of the answer
+    comes from it. Its statements stop when its task is cancelled
     (`stops_when_cut`)."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
@@ -454,14 +482,14 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         if not plan.indexed:
             return await _cut_scan(cut, ch)
         through = functools.partial(vector_index_read.page, keys_only=True)
-        hits, _plan = await _merged(cut, ch, plan, through, _cut_scan)
+        hits, _plan, _clamped = await _merged(cut, ch, plan, through, _cut_scan)
         return hits
 
 
 async def _cut_scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     """The scan of `_cut_nearest`: the `q.top_k` chunks of `q.namespaces` nearest the
     query under `cut_where`."""
-    where, params = cut_where(q)
+    where, params = await cut_where(q)
     sql = f"""
         SELECT
             namespace,
@@ -479,11 +507,11 @@ async def _cut_scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     return [cut_hit(r, float(r["distance"])) for r in rows]
 
 
-def cut_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+async def cut_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     """The scope of every statement of `_cut_nearest` over `q.namespaces`, those the
     request's audience cut: the request's scope and filters, whatever the state of their
     copies, since each row is counted and none served. No copy stamp is read for it."""
-    return _common_where(q)
+    return await _common_where(q)
 
 
 def cut_hit(row: dict[str, Any], distance: float) -> ChunkHit:
@@ -667,24 +695,13 @@ async def _held_where(
     also takes in the namespaces the request's audience cut (`q.audience_withheld`),
     whose every row the term leaves out, so a statement serves none of them and a counted
     one counts them in its own head."""
-    where, params = _common_where(q, other_models=other_models)
+    cut = () if other_models else q.audience_withheld
+    scoped = dataclasses.replace(q, namespaces=(*q.namespaces, *cut)) if cut else q
+    where, params = await _common_where(scoped, other_models=other_models)
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    if other_models:
+    if not cut:
         return where, params, held
-    return where, *_taking_in_cut(q, params, held)
-
-
-def _taking_in_cut(
-    q: HybridSearchQuery, params: dict[str, Any], held: copy_freshness.Withheld
-) -> tuple[dict[str, Any], copy_freshness.Withheld]:
-    """The `params` of the scope of `q` taking in the namespaces its audience cut
-    (`q.audience_withheld`), and `held` leaving out every row of theirs; both as they are
-    when it cut none."""
-    if not q.audience_withheld:
-        return params, held
-    # Bound under the name the scope and its retirements read.
-    widened = params | {"nss": [*q.namespaces, *q.audience_withheld]}
-    return widened, dataclasses.replace(held, audience=frozenset(q.audience_withheld))
+    return where, params, dataclasses.replace(held, audience=frozenset(cut))
 
 
 def _leaving_out(
@@ -696,9 +713,13 @@ def _leaving_out(
     return [*where, term] if term else where
 
 
-def _common_where(
+async def _common_where(
     q: HybridSearchQuery, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
+    """The scope every leg reads the request's namespaces' chunks in: the namespace
+    condition the label scope builds for them (`label_scope.where`), the model, the live
+    rows, and the request's filters. `nss` stays bound for the statements beside the
+    chunks (retirements, postings), which carry no label column."""
     params: dict[str, Any] = {
         "org": q.org,
         "nss": list(q.namespaces),
@@ -721,7 +742,7 @@ def _common_where(
         }
     where = [
         "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
+        await label_scope.where(params, org=q.org, targets=q.namespaces),
         f"embedding_model {'!=' if other_models else '='} {{model:String}}",
         "embedding_dim > 0",
         live,

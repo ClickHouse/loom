@@ -552,7 +552,8 @@ def test_consolidations_prints_one_line_a_run(
 ) -> None:
     """A run's reason is printed whenever it has one, a written run's included; the nil
     id of a run that wrote no summary is not printed; a list as long as the limit sent
-    says it may be cut."""
+    says it may be cut. The call sends `*` for the agent, so the session's own agent name
+    does not keep the list to that agent's runs."""
     wire = _wired(monkeypatch, tmp_path, _Server(consolidations=_runs()))
     code, out, err = _run(capsys, "consolidations")
     assert (code, err) == (0, "")
@@ -561,11 +562,12 @@ def test_consolidations_prints_one_line_a_run(
     assert (code, out.split("\n")[-2]) == (0, "4 runs")
     code, out, _ = _run(capsys, "consolidations", "--limit", "4")
     assert (code, out.split("\n")[-2]) == (0, f"the newest 4 runs{CUT}")
-    assert wire.calls == [(RUNS_OP, {**SCOPE, **SESSION, "limit": limit}) for limit in (50, 100, 4)]
+    listing = {**SCOPE, **SESSION, "agent": "*"}
+    assert wire.calls == [(RUNS_OP, {**listing, "limit": limit}) for limit in (50, 100, 4)]
     wire.replies[RUNS_OP] = _runs(1)
     code, out, _ = _run(capsys, "consolidations")
     assert (code, out.split("\n")) == (0, [RUN_LINES[0], "1 run", ""])
-    # The command takes no field token: its op has no other field the handler reads.
+    # The whole namespace's list: a filter is `loom call consolidations.list`'s.
     with pytest.raises(SystemExit) as ei:
         _run(capsys, "consolidations", "limit=5")
     assert ei.value.code == 2

@@ -23,6 +23,7 @@ from server.memory.app import copy_rule_standing
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.schema_ddl import column_names
 
 ORG = "acme"
 HIDDEN, OPEN = "payroll", "team"
@@ -254,6 +255,8 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
     assert await namespace_labels.hidden_names(ORG) == []
     await namespace_labels.put_settings(ORG, HIDDEN, set_by="root", default_label=["hr", "hr"])
     row = ch.inserted("namespace_label_settings")[0]
+    # A whole row: every column but `set_at`, which the DDL fills with the write's time.
+    assert set(row) == set(column_names("namespace_label_settings")) - {"set_at"}
     assert row["default_label"] == ["hr"] and row["set_by"] == "root"
     assert row["declassify_role"] == "admin" and row["version"] > 0
     assert [r["kind"] for r in ch.inserted("acl_versions")] == [namespace_labels.KIND]
@@ -273,6 +276,8 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
     quorum = _quorum_inserts(ch, monkeypatch)
     await namespace_labels.bump_incarnation(ORG, [OPEN, HIDDEN], 1_700_000_000_000_000_000)
     rows = ch.inserted("namespace_incarnations")
+    # Whole rows: every column but `erased_at`, which the DDL fills with the write's time.
+    assert all(set(r) == set(column_names("namespace_incarnations")) - {"erased_at"} for r in rows)
     assert [r["namespace"] for r in rows] == [OPEN, HIDDEN]
     assert all(r["incarnation"] == r["version"] == 1_700_000_000_000_000_000 for r in rows)
     # One quorum insert of the rows; no cached value holds them, so no watermark moves.
@@ -281,6 +286,9 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_this_build_labels_no_write() -> None:
+    # The change that flips this writes `label_sets` and `label_removals`, whose verified
+    # clear re-inserts their keys: it reclassifies both in test_rmt_write_paths.WRITE_PATHS,
+    # where `insert_once` holds only while no build writes a label.
     assert await namespace_labels.capability() == "pending"
 
 
@@ -504,7 +512,7 @@ async def test_an_all_mine_fanout_leaves_the_namespace_out_with_auth_off(
     from server.auth import fanout
     from server.core import pg
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, gate: Any) -> list[str]:
         return [subject]
 
     async def granted(org: str, subjects: list[str]) -> set[str]:

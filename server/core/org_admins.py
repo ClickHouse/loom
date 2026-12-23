@@ -26,7 +26,6 @@ from typing import Any
 
 from server.core import governance_journal, leases, pg
 from server.core.ch import get_client, sequential_reads
-from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.settings import settings
@@ -40,13 +39,20 @@ _CLAIM = (
     "owner_claim_version, claimed_at, now() AS now FROM loom.orgs "
     "WHERE org = $1 AND state = 'active'"
 )
+# The conflict arm writes only over a revoked row, so the statement returns a row exactly
+# when it made the subject a live org admin: a live row is left as it is.
 _GRANT = (
-    "INSERT INTO loom.org_admins (org, subject, granted_at) VALUES ($1, $2, now()) "
-    "ON CONFLICT (org, subject) DO UPDATE SET granted_at = now(), revoked_at = NULL"
+    "INSERT INTO loom.org_admins AS held (org, subject, granted_at) VALUES ($1, $2, now()) "
+    "ON CONFLICT (org, subject) DO UPDATE SET granted_at = now(), revoked_at = NULL "
+    "WHERE held.revoked_at IS NOT NULL RETURNING true"
 )
+# The update revokes only a live row, so `revoked` says whether this statement revoked it;
+# `held` reads the row beside it, live or revoked, and is false for a subject with none.
 _REVOKE = (
-    "UPDATE loom.org_admins SET revoked_at = coalesce(revoked_at, now()) "
-    "WHERE org = $1 AND subject = $2 RETURNING revoked_at"
+    "WITH done AS (UPDATE loom.org_admins SET revoked_at = now() "
+    "WHERE org = $1 AND subject = $2 AND revoked_at IS NULL RETURNING 1) "
+    "SELECT EXISTS (SELECT 1 FROM done) AS revoked, EXISTS (SELECT 1 FROM "
+    "loom.org_admins WHERE org = $1 AND subject = $2) AS held"
 )
 _LIVE = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_admins "
@@ -162,29 +168,34 @@ async def claimable(org: str) -> Claimable | None:
     )
 
 
-async def grant(org: str, subject: str) -> None:
-    """Make `subject` an org admin of `org`, again if it was revoked. With no router,
-    LeaseRefused when the org's lease was not taken: nothing was written."""
+async def grant(org: str, subject: str) -> bool:
+    """Make `subject` an org admin of `org`, again if it was revoked. Whether this call
+    made it one: False for a subject that held a live row, which is left as it is. With no
+    router, LeaseRefused when the org's lease was not taken: nothing was written."""
     granted = {"org": org, "subject": subject, "revoked_at": None}
-    await governance_journal.governed_write(TABLE, [granted], lambda: _grant(org, subject))
+    return await governance_journal.governed_write(
+        TABLE, [granted], lambda: _grant(org, subject), wrote=bool
+    )
 
 
-async def _grant(org: str, subject: str) -> None:
+async def _grant(org: str, subject: str) -> bool:
     if not local():
-        await pg.execute_in_transaction(_GRANT, org, subject)
-        return
+        return await pg.fetchval_in_transaction(_GRANT, org, subject) is not None
     async with _admin_lease(org):
         row = await _admin_row(org, subject)
+        if row is not None and row["revoked_at"] is None:
+            return False
         now = datetime.now(UTC).replace(tzinfo=None)
         await _insert_admin(org, subject, now, None, _next_version(row))
+        return True
 
 
-async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime | None:
-    """Revoke `subject`'s org admin row of `org`. When it was revoked (now, or by an earlier
-    call), or None when the subject never held one. `keep_one`: refuse (`last_admin`) when
-    its live row is the org's last one. With no router, LeaseRefused when the org's lease
-    was not taken. Journalled once the refusal no longer applies, so a refused revocation
-    leaves no record."""
+async def revoke(org: str, subject: str, *, keep_one: bool = False) -> bool | None:
+    """Revoke `subject`'s org admin row of `org`. True when this call revoked it, False
+    when an earlier call had, which writes nothing, and None when the subject never held
+    one. `keep_one`: refuse (`last_admin`) when its live row is the org's last one. With no
+    router, LeaseRefused when the org's lease was not taken. Journalled once the refusal no
+    longer applies, so a refused revocation leaves no record."""
     if not local():
         async with pg.transaction() as conn:
             if keep_one:
@@ -192,35 +203,32 @@ async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime 
                 if {str(r["subject"]) for r in held} == {subject}:
                     raise last_admin(org, subject)
             # Both on `conn`: the governance record and the revocation commit together.
-            revoked_at: datetime | None = await governance_journal.governed_write(
+            done: Any = await governance_journal.governed_write(
                 TABLE,
                 [{"org": org, "subject": subject}],
-                lambda: conn.fetchval(_REVOKE, org, subject),
+                lambda: conn.fetchrow(_REVOKE, org, subject),
                 sets={"revoked_at": datetime.now(UTC).replace(tzinfo=None)},
                 pg_conn=conn,
             )
-            return revoked_at
+            return bool(done["revoked"]) if done["held"] else None
     async with _admin_lease(org):
         row = await _admin_row(org, subject)
         if row is None:
             return None
-        earlier: datetime | None = as_aware_utc(row["revoked_at"])
-        if earlier is not None:
-            return earlier
+        if row["revoked_at"] is not None:
+            return False
         if keep_one and await _ch_admins(org) == {subject}:
             raise last_admin(org, subject)
-        now = datetime.now(UTC)
+        now = datetime.now(UTC).replace(tzinfo=None)
         stored = {"org": org, "subject": subject, **row}
-        revoked = {**stored, "revoked_at": now.replace(tzinfo=None), "version": _next_version(row)}
+        revoked = {**stored, "revoked_at": now, "version": _next_version(row)}
         await governance_journal.governed_write(
             TABLE,
             [revoked],
-            lambda: _insert_admin(
-                org, subject, row["granted_at"], revoked["revoked_at"], revoked["version"]
-            ),
+            lambda: _insert_admin(org, subject, row["granted_at"], now, revoked["version"]),
             stored=[stored],
         )
-        return now
+        return True
 
 
 @asynccontextmanager

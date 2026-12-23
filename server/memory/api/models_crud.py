@@ -127,6 +127,10 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # True also answers `shared`. Unlisted on MCP: the dashboard's drawer reads it to offer
     # Stop sharing only for a key the namespace shares.
     include_shared: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # True also answers `embedding_models`, from one keyed read of the row's vectors.
+    # Unlisted on MCP: an operator checks with it that an import or a re-embed left the row
+    # searchable under the current model.
+    include_embedding_models: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Not on the wire. An in-process read-modify-write (procedure.evolve,
     # record_run, revise) sets this so the point lookup reads with sequential
     # consistency and never sees a previous version as current.
@@ -209,6 +213,8 @@ class MemoryGetOutput(
             data.pop("use_guidance", None)
         if self.shared is None:
             data.pop("shared", None)
+        if self.embedding_models is None:
+            data.pop("embedding_models", None)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -431,6 +437,12 @@ class MemoryGetOutput(
     # (memory.promote's, from whichever agent's row), which memory.demote removes. Left out
     # otherwise.
     shared: bool | None = None
+    # With include_embedding_models: the embedding models holding a vector of this row's
+    # text, sorted; a search that serves the row ranks it by its query model's vector. A
+    # vector stored with this `content_sha256`, or with no hash, counts. Empty for a row
+    # waiting for its vector, one never embedded (`high`, or a type that is not embedded),
+    # and one whose vectors are of another text. Left out otherwise.
+    embedding_models: list[str] | None = None
 
 
 # A (subject, relation, object) fact a point write names: at most MAX_TRIPLES_PER_ROW a
@@ -578,7 +590,8 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Classifier wins iff non-empty and inside tag_registry; else caller's value. Fail-open.
     classify: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Require the live row's SHA-256, or 'absent' for no unexpired row under this
-    # exact identity (concrete agent required); mismatch is 409, empty skips checking.
+    # exact identity (concrete agent required); mismatch, or a live row the caller may not
+    # read, is 409, empty skips checking.
     if_match_sha256: str = ""
     # Server-enforced char cap on the stringified value (422 on exceed). Persists
     # on the row so a later set without char_limit reuses the stored cap. NULL = no cap.
@@ -913,7 +926,8 @@ class MemoryClearInput(BaseModel):
     """Bulk-tombstone memories in one scope.
 
     At least one of `user_id` or `agent` must name a concrete value other than `'-'`;
-    anything wider is refused at the handler (use erasure.request_namespace).
+    anything wider is refused at the handler (use `erasure.request` with
+    `scope_type: namespace`).
     `confirm_subject` must equal one of those concrete values — guards against UI-dropdown
     accidents.
     """

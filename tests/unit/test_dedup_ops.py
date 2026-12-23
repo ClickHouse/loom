@@ -38,7 +38,7 @@ async def test_memory_dedup_list_enriches_with_canonical(
             ]
         ]
 
-    async def fake_canonical(org, mid, *, ch=None):
+    async def fake_canonical(org, namespace, mid, *, ch=None):
         return CanonicalRef.from_row(
             {
                 "memory_id": "canon-uuid-1",
@@ -804,7 +804,10 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
     await handle_knowledge_dedup_list(plain)
     unfiltered = [call.sql for call in ch.calls]
     assert len(unfiltered) == 2
-    assert all(set(call.params) == {"org", "ns", "lim"} for call in ch.calls)
+    assert [set(call.params) for call in ch.calls] == [
+        {"org", "lim", "ls_t0"},
+        {"org", "ns", "lim", "ls_t0"},
+    ]
 
     withhold("acme", "finance")
     ch.calls.clear()

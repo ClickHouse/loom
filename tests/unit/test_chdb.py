@@ -1043,10 +1043,11 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
     engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Loom Lite runs the walk of the entity extractor over loom.memory with the engine's
-    client: every unentitied key of three orgs is queued once, a slice at a time; a walk
-    resumed from a stored count finds its key again; and the slice range prunes the
-    primary index there too, on loom.memory_embeddings as well, whose sort key puts scope
-    and model before the memory key."""
+    client: every unentitied key of three orgs that still holds its value is queued once,
+    a slice at a time, and a superseded one never; a walk resumed from a stored count finds
+    its key again; and the slice range prunes the primary index there too, on
+    loom.memory_embeddings as well, whose sort key puts scope and model before the memory
+    key."""
     from server.memory import store as memory_repo
     from server.memory.domain.repair_walk import KeySlice
     from server.memory.store import entities, key_slices
@@ -1058,7 +1059,8 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
     await client.execute(
         "CREATE TABLE loom.memory (org String, namespace String, agent String, "
         "user_id String, session_id String, memory_key String, memory_type String, "
-        "entities Array(String), sensitivity String, version UInt64, created_at DateTime, "
+        "entities Array(String), sensitivity String, status String DEFAULT 'active', "
+        "version UInt64, created_at DateTime, "
         "tombstoned_at Nullable(DateTime64(3)), redacted_at Nullable(DateTime64(3))) "
         "ENGINE = ReplacingMergeTree(version) "
         "ORDER BY (org, namespace, agent, user_id, session_id, memory_key) "
@@ -1071,6 +1073,13 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
             "'n', 'a', '-', '-', leftPad(toString(number), 4, '0'), "
             "if(number % 10 = 0, 'semantic', 'episodic'), [], 1, now() - INTERVAL 1 DAY "
             "FROM numbers(600)"
+        )
+        # Unentitied but retired: the walk passes it and queues nothing for it.
+        await client.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, entities, status, version, created_at) VALUES "
+            "('o0', 'n', 'a', '-', '-', '0600', 'semantic', [], 'superseded', 1, "
+            "now() - INTERVAL 1 DAY)"
         )
 
         async def next_org(after: str, **kw: Any) -> str | None:
@@ -1107,7 +1116,8 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
             assert steps < 50
         expected = [(f"o{n % 3}", f"{n:04}") for n in range(0, 600, 10)]
         assert sorted(queued) == sorted(expected)
-        assert steps == 3 * 3 + 1  # 200 rows an org: slices of 70, 70 and 60; then the end
+        # 200 rows an org, 201 in o0: slices of 70, 70 and the rest; then the end
+        assert steps == 3 * 3 + 1
         # o1 holds the keys of n % 3 == 1: its 70th is 1 + 3 * 69
         assert await key_slices.agent_key_at("o1", "n", "a", 70, ch=client) == (
             "n",

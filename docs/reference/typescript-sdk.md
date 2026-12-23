@@ -463,16 +463,36 @@ A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*
 client sends a `MachineLogin`) gets a token that reads as one person from a `Delegation`:
 `agent.delegation`, or `new Delegation(agentOrClient, { store, returnUrl })`.
 
-- `tokenFor({ person, clientState, refused })` resolves a `DelegatedToken` (`accessToken`,
-  `expiresAt` in epoch milliseconds, `consentExpiresAt`, and `renewalLink` within the
-  renewal notice). It hands out the cached token while it has 30 s left, and exchanges the
-  person's refresh grant with a fresh proof of the bot's key (`MachineLogin.clientAssertion()`)
-  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
-  one whose consent was revoked or ended, it rejects with `DelegationRequired` (an
-  `AuthError`) whose `consentLink` the bot shows that person alone. One call per person
-  runs at a time, so concurrent turns share one exchange.
-- `redeem({ code, person })` turns the `code` the approval sent the return URL into the
-  person's grant.
+- `tokenFor({ person, audience, clientState, refused })` resolves a `DelegatedToken`
+  (`accessToken`, `expiresAt` in epoch milliseconds, `consentExpiresAt`, `renewalLink`
+  within the renewal notice, and `audPrincipal`, the audience the token is bound to). It
+  hands out the cached token for the person and `audience` while it has 30 s left, and
+  exchanges the person's refresh grant with a fresh proof of the bot's key
+  (`MachineLogin.clientAssertion()`) otherwise, or when `refused` is the token a call just
+  answered 401 for. With no grant, or one whose consent was revoked or ended, and no
+  `audience` asked, it exchanges a person assertion (`MachineLogin.personAssertion()`) for
+  a `person` that is an address, which an org admin's group consent answers for a member of
+  the group. Otherwise, or when no group consent covers the person, it rejects with
+  `DelegationRequired` (an `AuthError`) whose `consentLink` the bot shows that person
+  alone. The link asks again for the audiences of the person's own consent: after a
+  refused grant, with `audience` asked or a `person` that is no address, those the lapsed
+  consent bound, if any; after a refused person assertion, those their live consent binds,
+  if any. Otherwise it asks for `audience`, if one was asked. When those audiences make the
+  link longer than a sign-in carries, the server sends none: after a refused grant the link
+  then asks for `audience` alone, or `consentLink` is empty when none was asked; after a
+  refused person assertion `consentLink` is empty. `audience` binds the token to one of the
+  audiences the consent names, needed when it names several; a group consent binds none.
+  One call per person runs at a time, so concurrent turns share one exchange.
+- `consentLink({ person, audiences, clientState })` resolves a consent link for `person`;
+  `audiences` (`group:<id>`, `everyone`, `public`) binds every token of the consent to one
+  of them
+  ([a consent bound to audiences](../guides/tokens-and-grants.md#a-consent-bound-to-audiences)).
+- `redeem({ code, person, audience })` turns the `code` the approval sent the return URL
+  into the person's grant.
+
+A server a release behind signs no audience and binds no token: `consentLink` with
+`audiences`, and `tokenFor` or `redeem` whose token is not bound to the `audience` asked,
+reject with `NotAppliedError` and cache no token.
 
 `returnUrl` defaults to `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect
 URIs. Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key, each

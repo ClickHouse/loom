@@ -391,6 +391,10 @@ process.
   draft comes in an answer with `found: False`
   ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
   shows one of the three was not applied raises `NotAppliedError`.
+- **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `limit`,
+  `cursor`): the answer's `graph` holds the document's links
+  ([reading an item's links](../features/knowledge.md#reading-an-items-links)). An answer
+  that names `links` in `ignored_args` raises `NotAppliedError`.
 
 ### Answering for an audience
 
@@ -687,16 +691,36 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
 A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*`) gets a
 token that reads as one person from `agent.delegation`, a `DelegationClient`:
 
-- `await agent.delegation.token_for(person, *, client_state="", refused="")` answers a
-  `DelegatedToken` (`access_token`, `expires_at` in Unix seconds, `consent_expires_at`, and
-  `renewal_link` within the renewal notice). It hands out the cached token while it has
-  30 s left, and exchanges the person's refresh grant with a fresh proof of the bot's key
-  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
-  one whose consent was revoked or ended, it raises `DelegationRequired` (an
-  `AuthInvalid`) whose `consent_link` the bot shows that person alone. `client_state` rides
+- `await agent.delegation.token_for(person, *, audience=None, client_state="", refused="")`
+  answers a `DelegatedToken` (`access_token`, `expires_at` in Unix seconds,
+  `consent_expires_at`, `renewal_link` within the renewal notice, and `aud_principal`, the
+  audience the token is bound to). It hands out the cached token for the person and
+  `audience` while it has 30 s left, and exchanges the person's refresh grant with a fresh
+  proof of the bot's key otherwise, or when `refused` is the token a call just answered 401
+  for. With no grant, or one whose consent was revoked or ended, and no `audience` asked,
+  it exchanges a person assertion for a `person` that is an address, which an org admin's
+  group consent answers for a member of the group. Otherwise, or when no group consent
+  covers the person, it raises `DelegationRequired` (an `AuthInvalid`) whose
+  `consent_link` the bot shows that person alone. The link asks again for the audiences of
+  the person's own consent: after a refused grant, with `audience` asked or a `person`
+  that is no address, those the lapsed consent bound, if any; after a refused person
+  assertion, those their live consent binds, if any. Otherwise it asks for `audience`, if
+  one was asked. When those audiences make the link longer than a sign-in carries, the
+  server sends none: after a refused grant the link then asks for `audience` alone, or
+  `consent_link` is empty when none was asked; after a refused person assertion
+  `consent_link` is empty. `audience` binds the token to one of the audiences the consent
+  names, needed when it names several; a group consent binds none. `client_state` rides
   through the approval to the return URL.
-- `await agent.delegation.redeem(code, person=person)` turns the `code` the approval sent
-  the return URL into the person's grant.
+- `await agent.delegation.consent_link(person, *, audiences=(), client_state="")` answers a
+  consent link for `person`; `audiences` (`group:<id>`, `everyone`, `public`) binds every
+  token of the consent to one of them
+  ([a consent bound to audiences](../guides/tokens-and-grants.md#a-consent-bound-to-audiences)).
+- `await agent.delegation.redeem(code, person=person, audience=None)` turns the `code` the
+  approval sent the return URL into the person's grant.
+
+A server a release behind signs no audience and binds no token: `consent_link` with
+`audiences`, and `token_for` or `redeem` whose token is not bound to the `audience` asked,
+raise `NotAppliedError` and cache no token.
 
 The return URL is `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect URIs;
 `token_for` raises `ValueError` without one, and `AuthInvalid` for an agent with no bot key.
@@ -992,8 +1016,8 @@ wait is in `.detail["retry_after_s"]` and the `Retry-After` header, which the tr
 retries of an idempotent op honour.
 
 Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land in
-`PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`)
-are not fixed by resending; match on `.code`.
+`PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`,
+`LLM_DISABLED`) are not fixed by resending; match on `.code`.
 
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,

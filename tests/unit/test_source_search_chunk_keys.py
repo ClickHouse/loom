@@ -27,6 +27,7 @@ async def test_key_probe_scopes_exact_live_model_keys_and_never_fetches_text(
     assert call.params == {
         "org": "acme",
         "nss": [KEY[0]],
+        "ls_t0": KEY[0],
         "model": "fake-model",
         "keys": [KEY],
         "limit": 2,

@@ -12,10 +12,14 @@ import json
 import pytest
 
 import server.memory.app.pipeline as mp
+from server.core.label_scope import LabelScope
 from server.memory.app import pipeline_state as pipeline_state
 from server.memory.app.extraction_queue import rebuild_input
 from server.memory.domain import recall_echoes as echoes
 from server.memory.domain.observation_tags import is_self_referential
+
+# The plain label scope of the namespace the inputs name.
+_LABEL = LabelScope(targets=("ns",))
 
 
 def test_plugin_installed_loom_tools_are_self_referential() -> None:
@@ -40,7 +44,7 @@ def test_digest_descent_never_serves_a_raw_observation() -> None:
         run_id = ""
         tags = None
 
-    where = _digest_descent_where(_In(), {})
+    where = _digest_descent_where(_In(), {}, _LABEL)
     assert "NOT startsWith(memory_key, 'obs:')" in where
 
 

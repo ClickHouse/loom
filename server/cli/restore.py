@@ -1,7 +1,8 @@
 """`loom reconcile`: after a restore of ClickHouse or of the Postgres authority, run again
 in the restored store what the other records past the restore point, so nothing erased
 or redacted after it comes back (docs/operations/backup-and-recovery.md). It then asks
-every document vector index to be built again, and searches scan until each is ready.
+every document vector index to be built again, and searches scan until each is ready. An
+applied run ends with a `restore.reconciled` record in the governance outbox.
 
 Run it with every server and worker stopped: nothing it does waits for one, and a live
 delivery worker would publish what it holds back before the erasures it predates. It
@@ -31,6 +32,7 @@ import json
 import shlex
 import sys
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -183,6 +185,9 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     steps: list[StepTime] = []
 
     async def _go(ch: Any) -> int:
+        refused = await verify_journal(point)
+        if refused is not None:
+            return refused
         return await reconcile(
             args.restored, point, apply=not args.dry_run, live=args.allow_live, ch=ch, steps=steps
         )
@@ -210,16 +215,38 @@ def _bulk_deadline(args: argparse.Namespace) -> contextlib.AbstractContextManage
     return statement_timeout(STATEMENT_TIMEOUT_S)
 
 
-def margin() -> timedelta:
-    """How far before the point a write may have drawn its time and still committed or
-    landed after it: the longest lease a sender holds (a publication lane's or a writer's
-    that sends rows of its own, both `pg_publish_lease_seconds`, or the delivery worker's)
-    plus the bound on an insert sent under it."""
+async def verify_journal(point: datetime) -> int | None:
+    """Verify the governance journal before any step, when the deployment has one: its key
+    history whole, then its records from the last one appended an hour before the point
+    less `pg.write_margin()` through the head, so every record a reconcile may apply lies in the
+    verified range. The exit code when it does not verify (4) or cannot be read (2), else
+    None."""
+    from server.core import governance_journal_store as journal_store
     from server.core import pg
-    from server.settings import settings
+    from server.core.errors import BackendUnavailableError
 
-    lease = max(settings.pg_publish_lease_seconds, settings.pg_delivery_lease_seconds)
-    return timedelta(seconds=lease + pg.insert_bound_s())
+    st = journal_store.open_store(read_only=True)
+    if st is None:
+        return None
+    try:
+        first = await journal_store.anchor_seq(st, point - pg.write_margin())
+        result = await journal_store.verify_range(st, first=first)
+    except BackendUnavailableError as e:
+        print(
+            f"loom reconcile: the governance journal ({st.shown}) could not be read: "
+            f"{journal_store.reason(e)}; nothing was applied",
+            file=sys.stderr,
+        )
+        return 2
+    if not result.ok:
+        print(f"governance journal {result.at}: {result.reason}", file=sys.stderr)
+        print(
+            "loom reconcile: the governance journal does not verify; nothing was applied",
+            file=sys.stderr,
+        )
+        return 4
+    print(f"governance journal verified from record {result.first} to {result.last}")
+    return None
 
 
 async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> str:
@@ -347,48 +374,80 @@ async def reconcile(
     if why:
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
+    store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
     try:
-        if restored == "postgres" and not await _originals(ch, apply=apply, steps=steps):
+        if store == "postgres" and not await _originals_kept(ch, apply=apply, steps=steps):
             return 2
-        if apply and restored == "postgres":
+        if apply:
+            return await _applied(store, point, live=live, ch=ch, steps=steps)
+        if store == "postgres":
+            await _relink_originals(ch, apply=False, steps=steps)
+        return await _reconcile(store, point, live=live, ch=ch, steps=steps)
+    finally:
+        _print_times(steps)
+
+
+async def _applied(
+    store: Restored, point: datetime, *, live: bool, ch: Any, steps: list[StepTime]
+) -> int:
+    """The applied run past its refusals, then its `restore.reconciled` record, written
+    however the run ended: after a step that failed, stopped the run or raised too, with
+    `completed` false, since the steps before it may have changed a store."""
+    tally = _Tally()
+    code = 1
+    try:
+        if store == "postgres":
+            await _relink_originals(ch, apply=True, steps=steps)
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
             await _copy_source_registry(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
-        return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
+        code = await _reconcile(store, point, live=live, ch=ch, steps=steps, tally=tally)
     finally:
-        _print_times(steps)
+        mark = await _restore_mark(store, point, tally, completed=code == 0)
+    return max(code, mark)
 
 
-async def _originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
-    """The document originals the restore would lose to the bucket walk: a refusal while
-    the catalog's first-boot copy has not passed and the bucket holds an original no
-    ClickHouse row holds, else the catalog rows relinked to their moved objects; a dry
-    run counts both. False when the reconcile refuses. With no bucket, nothing."""
+async def _originals_kept(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """Whether the bucket walk would keep every document original, checked before the run
+    changes anything: False, the reconcile refused, while the catalog's first-boot copy
+    has not passed and the bucket holds an original no ClickHouse row holds; a dry run
+    counts those. With no bucket, True."""
     from server.knowledge.app import originals_restore
     from server.settings import settings
 
     if not settings.document_s3_bucket:
         return True
-    with _timed(steps, "originals") as step:
-        unnamed = await originals_restore.unnamed_in_bucket(ch)
-        if unnamed and apply:
-            print(
-                f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
-                "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
-                f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
-                "no catalog row for them and the sweep would delete them. Restore Postgres "
-                "from a backup taken after the first boot under this release",
-                file=sys.stderr,
-            )
-            return False
-        step.rows = await originals_restore.relink(apply=apply, ch=ch)
+    with _timed(steps, "originals_check") as step:
+        step.rows = unnamed = await originals_restore.unnamed_in_bucket(ch)
+    if unnamed and apply:
+        print(
+            f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
+            "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
+            f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
+            "no catalog row for them and the sweep would delete them. Restore Postgres "
+            "from a backup taken after the first boot under this release",
+            file=sys.stderr,
+        )
+        return False
     if not apply:
         print(f"  objects in the bucket of originals no ClickHouse row holds: {unnamed}")
+    return True
+
+
+async def _relink_originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> None:
+    """The catalog rows relinked to their moved originals, or with no `apply` counted
+    (`originals_restore.relink`). With no bucket, nothing."""
+    from server.knowledge.app import originals_restore
+    from server.settings import settings
+
+    if not settings.document_s3_bucket:
+        return
+    with _timed(steps, "originals") as step:
+        step.rows = await originals_restore.relink(apply=apply, ch=ch)
     verb = "relinked" if apply else "to relink"
     print(f"  catalog rows {verb} to their moved originals: {step.rows}")
-    return True
 
 
 async def _forget_leases(steps: list[StepTime]) -> None:
@@ -468,23 +527,36 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
 
 
 async def _reconcile(
-    restored: str, point: datetime, *, apply: bool, live: bool, ch: Any, steps: list[StepTime]
+    store: Restored,
+    point: datetime,
+    *,
+    live: bool,
+    ch: Any,
+    steps: list[StepTime],
+    tally: _Tally | None = None,
 ) -> int:
+    """The run past the steps of one store: a dry run with no `tally`, else the applied
+    run, which counts into `tally` for its record (`_applied`)."""
+    from server.core import pg
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
-    store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
-    # Revisions and redactions from `margin()` before the point: one could draw its time
+    # Revisions and redactions from `pg.write_margin()` before the point: one could draw its time
     # before the point and commit after it, and running either again changes nothing
     # else. Erasures from the point alone: every step of one ran before its completion,
     # so one completed before the point is in the restored store, and running it again
     # would delete what the user wrote after it.
-    after = point - margin()
+    after = point - pg.write_margin()
     erasures, still_open, redactions = await _listed(store, point, after, steps)
     if store == "clickhouse":
         await _print_republication(after)
-    if not apply:
+    if tally is None:
         return await _dry_run(ch, store, after, live=live, steps=steps)
+    tally.listed = {
+        "erasures": len(erasures),
+        "open_erasures": len(still_open),
+        "redactions": len(redactions),
+    }
     from server.code.app.index import repo_registry
 
     await _code_repos_mirror(ch, steps)
@@ -523,8 +595,9 @@ async def _reconcile(
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
     if not await _legal_holds(ch, store, apply=True, steps=steps):
         return 1
-    unfinished = await _erasures(ch, store, point, erasures, still_open, steps)
-    failed = unfinished + await _index_reset(steps)
+    # Counted as they go, so the restore's record has them however the run ends.
+    unfinished = await _erasures(ch, store, point, erasures, still_open, steps, tally)
+    tally.failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(after, ch, steps, held=not unfinished)
@@ -534,9 +607,10 @@ async def _reconcile(
         for entry in redactions:
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
-            failed += state == "failed"
+            tally.failed += state == "failed"
     if store == "clickhouse":
         await _reopen_org_deletions(point, steps)
+    failed = tally.failed
     if failed:
         print(
             f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
@@ -554,6 +628,52 @@ async def _reconcile(
         conversations,
         await _transfers(ch, store, apply=True, live=live, steps=steps),
     )
+
+
+@dataclass(slots=True)
+class _Tally:
+    """What an applied run's `restore.reconciled` record counts, filled in as its steps
+    run: the erasures it listed to run again, the open ones it left to the recovery worker
+    and the redactions (None until it lists them), and how many of those and the index
+    reset did not complete."""
+
+    listed: dict[str, int] | None = None
+    failed: int = 0
+
+
+async def _restore_mark(store: Restored, point: datetime, tally: _Tally, *, completed: bool) -> int:
+    """The applied run's `restore.reconciled` governance record, ids and counts only: the
+    store restored and its point, the run's `tally`, and whether every step completed.
+    The journal then shows the restore before the checkpoints the audit verifier seals
+    again after the point. 0, or 1 with the refusal printed."""
+    from server.core import governance_journal
+    from server.core.datetimes import iso_utc_ms
+    from server.core.errors import GovernanceOutboxUnavailable
+    from server.erasure.app.replay import REPLAY_ACTOR
+
+    run_id = str(uuid.uuid4())
+    change = governance_journal.evidence_change(
+        "restore.reconciled",
+        run_id,
+        filed_on="deployment",
+        body={
+            "run_id": run_id,
+            "points": [[store, iso_utc_ms(point)]],
+            "listed": tally.listed,
+            "failed": tally.failed,
+            "completed": completed,
+        },
+        actor=REPLAY_ACTOR,
+    )
+    try:
+        await governance_journal.record(change)
+    except GovernanceOutboxUnavailable:
+        print(
+            "loom reconcile: the governance outbox refused the restore's record; run again",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 async def _transfers(
@@ -768,13 +888,14 @@ async def _erasures(
     erasures: list[dict[str, Any]],
     still_open: list[dict[str, Any]],
     steps: list[StepTime],
+    tally: _Tally,
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
-    how many did not complete. An entry whose run raises is counted and the rest run:
-    the republication of memory rows runs whatever an erasure did, and the knowledge
-    documents held for publication are published only when every entry completed
-    (`_republish`). After a Postgres restore the registry's mirror then takes the
-    deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    how many did not complete, each added to `tally` as it ends. An entry whose run raises
+    is counted and the rest run: the republication of memory rows runs whatever an
+    erasure did, and the knowledge documents held for publication are published only when
+    every entry completed (`_republish`). After a Postgres restore the registry's mirror
+    then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -785,11 +906,15 @@ async def _erasures(
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
             print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
-            failed += status != "completed"
+            if status != "completed":
+                failed += 1
+                tally.failed += 1
     with _timed(steps, "open_erasures") as step:
         step.rows = len(still_open)
         for entry in still_open:
-            failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
+            if await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed":
+                failed += 1
+                tally.failed += 1
     if store == "postgres":
         await _land_namespaces_mirror(ch, steps)
     return failed

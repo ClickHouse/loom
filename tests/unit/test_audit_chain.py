@@ -532,7 +532,7 @@ def test_notes_verify_after_a_reseal_restore_and_a_rotation(
     """A restore onto new roots reseals the audit key, which keeps its id and public half,
     and a rotation keeps the retired key's public half: every note of the chain, signed
     before and after both, still checks under the key history."""
-    first = _fresh(audit_keys.ensure())
+    first = _fresh(audit_keys.ensure(keep=()))
     a = _fresh(chain_app.sign(_cp(T0), 1))
     # the key resealed under a new sealing root with the old one kept as previous, and the
     # signing root replaced, as a restore onto a deployment with new roots leaves it
@@ -554,7 +554,7 @@ def test_notes_verify_after_a_reseal_restore_and_a_rotation(
 def test_a_checkpoint_note_verifies_under_an_independent_signed_note_verifier(
     table: Table, digest: str
 ) -> None:
-    _fresh(audit_keys.ensure())
+    _fresh(audit_keys.ensure(keep=()))
     cp = _cp(T0, receipts=4 if digest else 0, digest=digest)
     signed = _fresh(chain_app.sign(cp, 5))
     keys = _fresh(chain_app.public_keys())

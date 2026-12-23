@@ -145,6 +145,24 @@ def _query() -> search.HybridSearchQuery:
 
 SUBQUERY = "FROM loom.documents WHERE org = {wh_org:String}"
 Call = Callable[[Withheld, _Recorder], Awaitable[Any]]
+
+
+async def _stale_list(held: Withheld, client: _Recorder) -> Any:
+    """The stale list's page under the documents filter `held` makes it read."""
+    term = await list_living.Selection(stale=True).documents_term(
+        KnowledgeListInput(org=ORG, namespace=NS), [NS], held
+    )
+    return await document_marks.stale_page(
+        ORG,
+        [NS],
+        repo_id="",
+        after=document_marks.STALE_START,
+        limit=10,
+        documents_term=term,
+        ch=client,
+    )
+
+
 # Each statement that takes the withheld term, by the call that builds the term and sends
 # it in one task: a search leg, which reads what is withheld itself, or the store read a
 # request passes `exclude=held.sql` (or the stale list's documents filter) to.
@@ -175,17 +193,7 @@ STATEMENTS: dict[str, Call] = {
     "list": lambda held, client: documents_repo.list_with_chunk_counts(
         ORG, [NS], exclude=held.sql, ch=client
     ),
-    "stale list": lambda held, client: document_marks.stale_page(
-        ORG,
-        [NS],
-        repo_id="",
-        after=document_marks.STALE_START,
-        limit=10,
-        documents_term=list_living.Selection(stale=True).documents_term(
-            KnowledgeListInput(org=ORG, namespace=NS), [NS], held
-        ),
-        ch=client,
-    ),
+    "stale list": _stale_list,
     "inspect newest documents": lambda held, client: inspect_store.newest_documents(
         ORG, NS, limit=10, exclude=held.sql, ch=client
     ),
@@ -256,12 +264,12 @@ async def test_a_native_term_sends_its_statements_with_the_condition_cache_off(
             assert "{wh_org:String}" not in sql and "use_query_condition_cache" not in settings
 
 
-def test_the_lexical_leg_counts_a_native_withhold_as_a_narrowing() -> None:
+async def test_the_lexical_leg_counts_a_native_withhold_as_a_narrowing() -> None:
     q = search.HybridSearchQuery(
         org=ORG, namespaces=(NS,), embedding_model="m", query_vec=[0.1], top_k=5
     )
-    assert lexical_leg._narrowed(q, TAGGED) and lexical_leg._narrowed(q, UNREAD)
-    assert not lexical_leg._narrowed(q, Withheld())
+    assert await lexical_leg._narrowed(q, TAGGED) and await lexical_leg._narrowed(q, UNREAD)
+    assert not await lexical_leg._narrowed(q, Withheld())
 
 
 async def test_a_worker_pass_starts_unmarked(monkeypatch: pytest.MonkeyPatch) -> None:

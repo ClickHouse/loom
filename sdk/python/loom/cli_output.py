@@ -85,6 +85,17 @@ def utc_minute(value: object) -> str:
     return at.strftime("%Y-%m-%d %H:%M UTC")
 
 
+def subject_of(row: Mapping[str, Any]) -> dict[str, Any]:
+    """An audit row's subject as a dict: the wire's JSON text parsed; {} for anything else."""
+    raw = row.get("subject")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def option(flag: str, value: str) -> list[str]:
     """An option and its value as a printed command carries them: one word when the
     value begins with `-`, which as a word of its own a parser reads as an option."""

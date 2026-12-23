@@ -18,6 +18,8 @@ from server.memory.app.extract.models import (
 from server.memory.app.extract.scope_parse import parse_scope
 from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
+from server.memory.domain.graph_quality import canonical_entity_text, stored_triple
+from server.memory.domain.search_text import canonicalize_verb
 
 
 def reply_payload(text: str) -> dict[str, Any]:
@@ -33,6 +35,22 @@ def reply_payload(text: str) -> dict[str, Any]:
     except json.JSONDecodeError as e:
         raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
     return payload
+
+
+def relation_triple(
+    rel: dict[str, Any],
+) -> tuple[tuple[str, str, str], tuple[str, str, str]] | None:
+    """One `{"s", "v", "o"}` relation of a reply as `(stored, written)`, or None where the
+    triple writer drops it, as a point write refuses it. `stored` is the triple as the
+    writer stores it (`stored_triple`), which two spellings of one triple share, so it
+    dedupes; `written` is what the writer is given: the subject and object lower-cased,
+    the verb as written with whitespace normalised, since the writer stems it once, as it
+    does a point write's, and a stem stemmed again can change (found -> find)."""
+    s = str(rel.get("s", "")).strip().lower()
+    v = " ".join(str(rel.get("v", "")).split())
+    o = str(rel.get("o", "")).strip().lower()
+    stored = stored_triple(s, v, o)
+    return (stored, (s, v, o)) if stored else None
 
 
 def _parse_fact_list(
@@ -149,26 +167,18 @@ def _parse_fact_list(
             question_topic = " ".join(raw_topic.split())[:120]
 
         raw_relations = raw.get("relations", [])
-        relations: list[tuple[str, str, str]] = []
-        relation_phrases: list[str] = []
+        # Each triple as written under the triple the writer stores, so two spellings of
+        # one triple are one relation (`acme's` and `acme`, `founded by` and `founded_by`).
+        relations: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         if isinstance(raw_relations, list):
-            from server.memory.domain.search_text import canonicalize_verb, verb_phrase
-
             for rel in raw_relations[:4]:
-                if not isinstance(rel, dict):
-                    continue
-                s = str(rel.get("s", "")).strip().lower()
-                v = canonicalize_verb(str(rel.get("v", "")))
-                o = str(rel.get("o", "")).strip().lower()
-                if not s or not v or not o:
-                    continue
-                if len(s) < 2 or len(v) < 2 or len(o) < 1:
-                    continue
-                relations.append((s, v, o))
-                relation_phrases.append(verb_phrase(str(rel.get("v", ""))) or v)
+                if isinstance(rel, dict) and (pair := relation_triple(rel)):
+                    stored, written = pair
+                    relations.setdefault(stored, written)
 
-        # Per-occurrence operands for cross-session count/sum/date-diff;
-        # canonical predicate so occurrences group.
+        # Per-occurrence operands for cross-session count/sum/date-diff. The predicate
+        # as written: the derived writer stems it once, as it does a bulk write's, and
+        # occurrences group on that stem.
         raw_derived = raw.get("derived", [])
         derived: list[dict[str, object]] = []
         if isinstance(raw_derived, list):
@@ -176,8 +186,9 @@ def _parse_fact_list(
                 if not isinstance(d, dict):
                     continue
                 obj = str(d.get("object", "")).strip()
-                pred = canonicalize_verb(str(d.get("predicate", "")))
-                if not obj or not pred:
+                pred = " ".join(str(d.get("predicate", "")).split())
+                # Dropped as the writer drops it: a predicate that stems to under two.
+                if not obj or len(canonicalize_verb(pred)) < 2:
                     continue
                 nv = d.get("numeric_value")
                 try:
@@ -208,8 +219,7 @@ def _parse_fact_list(
                 entity_types=entity_types,
                 linked_keys=linked_keys,
                 source_message_indices=source_message_indices,
-                relations=relations,
-                relation_phrases=relation_phrases,
+                relations=list(relations.values()),
                 derived=derived,
                 temporal_anchor=temporal_anchor,
                 temporal_confidence=temporal_confidence,
@@ -272,8 +282,6 @@ def _parse_entity_types(raw_types: object, entities: list[str]) -> dict[str, str
     namespace's accepted types."""
     if not isinstance(raw_types, dict):
         return {}
-    from server.memory.domain.graph_quality import canonical_entity_text
-
     named = {canonical_entity_text(e) for e in entities}
     out: dict[str, str] = {}
     for raw_entity, raw_type in raw_types.items():

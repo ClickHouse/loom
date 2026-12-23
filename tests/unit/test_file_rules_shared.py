@@ -176,6 +176,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: memory_repo.MemoryRow | Non
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(_bl, "get_client", lambda: ch, raising=False)
@@ -237,6 +238,14 @@ async def test_an_update_keeps_the_old_files(monkeypatch: pytest.MonkeyPatch) ->
 _NOWFF = datetime(2026, 9, 25, 12, 0)
 
 
+def _names(p: dict[str, Any]) -> list[str]:
+    """The namespaces a statement reads, from its namespace condition's parameters
+    (`label_scope.namespaces_sql`: one name, or several)."""
+    if "ls_g0" in p:
+        return list(p["ls_g0"])
+    return [p["ls_t0"]] if "ls_t0" in p else []
+
+
 class _NsCH:
     """Answers each namespace's query with its own rows; records the calls."""
 
@@ -250,9 +259,10 @@ class _NsCH:
         p = dict(params or {})
         self.sql = sql
         self.calls.append(p)
-        if p["ns"] in self.fail:
+        (ns,) = _names(p)
+        if ns in self.fail:
             raise RuntimeError("boom")
-        return [dict(r) for r in self.by_ns.get(p["ns"], [])]
+        return [dict(r) for r in self.by_ns.get(ns, [])]
 
 
 def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
@@ -330,7 +340,7 @@ async def test_extra_namespace_rows_merge_constraint_first_with_author_and_age(
         )
     )
     # one query per namespace; the tag filter rides the caller's only
-    assert [c["ns"] for c in ch.calls] == ["jdoe", "code-clickhouse"]
+    assert [_names(c) for c in ch.calls] == [["jdoe"], ["code-clickhouse"]]
     assert ch.calls[0]["tags"] == ["repo:x"] and ch.calls[1]["tags"] == []
     assert "actor" in ch.sql and "conflict_with" in ch.sql
     keys = [(h.namespace, h.memory_key) for h in out.hits]
@@ -515,7 +525,7 @@ async def test_an_unreadable_or_failing_extra_namespace_is_skipped(
             extra_namespaces=["secret", "broken"],
         )
     )
-    assert "secret" not in [c["ns"] for c in ch.calls]  # never queried
+    assert ["secret"] not in [_names(c) for c in ch.calls]  # never queried
     assert [h.memory_key for h in out.hits] == ["mine"]
     assert "Team rule" not in out.rendered
 
@@ -561,13 +571,13 @@ class _OwnCH(_NsCH):
         from server.core.ch import statement_timeout_var
 
         p = dict(params or {})
-        if "nss" not in p:
+        if "actors" not in p:
             return await super().query_all(sql, p)
         self.deadline = statement_timeout_var.get()
         self.calls.append(p)
         rows = [
             dict(r) | {"row_namespace": ns}
-            for ns in p["nss"]
+            for ns in _names(p)
             for r in self.by_ns.get(ns, [])
             if p["any_actor"] or r["actor"] in p["actors"]
         ]
@@ -633,12 +643,12 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
     assert asked == ["all_mine"] and current_budget_shape() == "own_namespaces"
     # one statement for the caller's other namespaces, whatever their number: by the
     # request's `repo:` tags alone, and without a namespace the request named
-    own = [c for c in ch.calls if "nss" in c]
+    own = [c for c in ch.calls if "actors" in c]
     assert ch.deadline == mff._OWN_ROWS_SECONDS  # the statements are bounded on the server too
-    assert [(c["nss"], c["actors"], c["tags"]) for c in own] == [
+    assert [(_names(c), c["actors"], c["tags"]) for c in own] == [
         (["records"], [_ME, _ME_BEFORE], ["repo:x"])
     ]
-    assert sorted(c["ns"] for c in ch.calls if "ns" in c) == ["code-x", "session"]
+    assert sorted(_names(c)[0] for c in ch.calls if "actors" not in c) == ["code-x", "session"]
     # the request's own rows first, in their order; then the caller's row from elsewhere,
     # under any spelling of their principal. Another person's row there is a team's, and
     # is not read
@@ -800,7 +810,7 @@ async def test_with_auth_off_every_row_of_the_other_namespaces_is_the_single_use
     monkeypatch.setattr(type(mff.settings), "auth_actually_required", lambda self: False)
     monkeypatch.setattr(trace, "reader_actors", none)  # a call with no token
     out = await mff.handle_memory_for_file(_request())
-    assert [(c["actors"], c["any_actor"]) for c in ch.calls if "nss" in c] == [([], 1)]
+    assert [(c["actors"], c["any_actor"]) for c in ch.calls if "actors" in c] == [([], 1)]
     assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "lesson")]
 
 
@@ -815,7 +825,7 @@ async def test_with_auth_off_a_tokens_rows_are_still_its_principals(
     _fan_out(monkeypatch, "all_mine", ["records"])
     monkeypatch.setattr(type(mff.settings), "auth_actually_required", lambda self: False)
     out = await mff.handle_memory_for_file(_request())
-    assert [(c["actors"], c["any_actor"]) for c in ch.calls if "nss" in c] == [
+    assert [(c["actors"], c["any_actor"]) for c in ch.calls if "actors" in c] == [
         ([_ME, _ME_BEFORE], 0)
     ]
     assert [(h.namespace, h.memory_key) for h in out.hits] == [("records", "lesson")]
@@ -835,7 +845,7 @@ async def test_a_caller_with_no_principal_reads_no_other_namespace(
     _fan_out(monkeypatch, "all_mine", ["records"])
     monkeypatch.setattr(trace, "reader_actors", none)
     out = await mff.handle_memory_for_file(_request())
-    assert out.total == 0 and not [c for c in ch.calls if "nss" in c]
+    assert out.total == 0 and not [c for c in ch.calls if "actors" in c]
 
 
 @pytest.mark.asyncio
@@ -969,7 +979,7 @@ async def test_a_request_that_names_no_repository_reads_no_other_namespace(
     for tags in ([], ["project:testbed"]):
         out = await mff.handle_memory_for_file(_request(tags=tags))
         assert out.total == 0
-    assert asked == [] and not [c for c in ch.calls if "nss" in c]
+    assert asked == [] and not [c for c in ch.calls if "actors" in c]
 
 
 @pytest.mark.asyncio
@@ -1029,7 +1039,7 @@ async def test_the_shipped_scope_reads_the_addressed_namespace_alone(
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     asked = _fan_out(monkeypatch, "this", ["records"])
     out = await mff.handle_memory_for_file(_request())
-    assert asked == [] and [c.get("ns") for c in ch.calls] == ["session"]
+    assert asked == [] and [_names(c) for c in ch.calls] == [["session"]]
     assert out.total == 0
 
 
@@ -1054,7 +1064,7 @@ async def test_other_namespaces_that_fail_or_run_late_leave_the_requests_own_row
     monkeypatch.setattr(mff, "_OWN_ROWS_SECONDS", 0.05)
     out = await mff.handle_memory_for_file(_request())
     assert [h.memory_key for h in out.hits] == ["mine"]
-    assert [c.get("ns") for c in ch.calls] == ["session"]
+    assert [_names(c) for c in ch.calls] == [["session"]]
 
 
 @pytest.mark.asyncio
@@ -1065,7 +1075,7 @@ async def test_a_listing_for_another_reader_reads_no_other_namespace(
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     asked = _fan_out(monkeypatch, "all_mine", ["records"])
     rows, _ = await mff.listing_rows(_request())
-    assert rows == [] and asked == [] and [c.get("ns") for c in ch.calls] == ["session"]
+    assert rows == [] and asked == [] and [_names(c) for c in ch.calls] == [["session"]]
 
 
 # --- the namespaces the caller took up ---------------------------------------
@@ -1095,7 +1105,7 @@ class _TakenCH(_OwnCH):
             await asyncio.sleep(self.slow)
         return [
             dict(r) | {"row_namespace": ns}
-            for ns in p["nss"]
+            for ns in _names(p)
             for r in self.by_ns.get(ns, [])
             if r["matched_files"]
         ]
@@ -1150,7 +1160,7 @@ async def test_eight_home_rules_do_not_hide_a_taken_up_rule(
         '- Team rule (namespace "team-pay", by lee, 3 days ago) [constraint]: Payments code '
         "never logs card data. [id: rules/no-card-data]"
     ) in out.rendered.splitlines()
-    assert [c["nss"] for c in _taken(ch)] == [["team-pay"]]
+    assert [_names(c) for c in _taken(ch)] == [["team-pay"]]
     assert _taken(ch)[0]["lim"] == 8 and ch.taken_deadline == mff._TAKEN_UP_SECONDS
     assert "LIMIT {lim:UInt32} BY namespace" in ch.taken_sql
 
@@ -1250,7 +1260,7 @@ async def test_the_first_three_taken_up_namespaces_are_read_and_the_rest_named(
     out = await mff.handle_memory_for_file(
         _request(include_taken_up=True, extra_namespaces=[" code-x"])
     )
-    assert [c["nss"] for c in _taken(ch)] == [["t1", "t2", "t3"]]
+    assert [_names(c) for c in _taken(ch)] == [["t1", "t2", "t3"]]
     assert out.namespaces_skipped == ["t4", "t5"]
     # The request's `repo:` tags say whose rows are read; its tag filter is not applied.
     assert (_taken(ch)[0]["repo_tags"], _taken(ch)[0]["tags"]) == (["repo:x"], [])
@@ -1334,7 +1344,7 @@ async def test_without_the_flag_no_take_up_read_is_made(monkeypatch: pytest.Monk
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     asked = _take_up(monkeypatch, ["team-pay"])
     out = await mff.handle_memory_for_file(_request())
-    assert asked == [] and [c.get("ns") for c in ch.calls] == ["session"]
+    assert asked == [] and [_names(c) for c in ch.calls] == [["session"]]
     assert [h.memory_key for h in out.hits] == ["mine"] and "Team rule" not in out.rendered
 
 
@@ -1364,7 +1374,8 @@ async def test_a_failing_taken_up_read_is_dropped_and_reported(
         _request(include_taken_up=True, extra_namespaces=["code-x"])
     )
     assert sorted(h.memory_key for h in out.hits) == ["mine", "rule"]
-    assert [c["nss"] for c in _taken(ch)] == [["team-pay", "team-ops"]]  # one statement
+    # one statement, over both namespaces
+    assert [sorted(_names(c)) for c in _taken(ch)] == [["team-ops", "team-pay"]]
     assert _noted() == ["memory.for_file: taken_up_dropped (RuntimeError)"]
 
 
@@ -1432,7 +1443,7 @@ async def test_a_row_the_caller_wrote_in_a_taken_up_namespace_is_read_once(
     out = await mff.handle_memory_for_file(_request(include_taken_up=True))
     # The caller's other namespaces are read as without the flag, a taken-up one included.
     own = [c for c in ch.calls if "any_actor" in c]
-    assert {tuple(c["nss"]) for c in own} == {("records", "team-pay")}
+    assert {tuple(_names(c)) for c in own} == {("records", "team-pay")}
     assert [(h.namespace, h.memory_key) for h in out.hits] == [
         ("team-pay", "rules/no-card-data"),
         ("records", "lesson"),
@@ -1863,8 +1874,8 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(
     from server.code.app import pr_decisions_state
     from server.code.domain import pr_decisions
 
-    async def undecided(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
-        return {("clickhouse", "code-loom"): 2}
+    async def undecided(org: str, trunks: list[str]) -> dict[str, int]:
+        return {"code-loom": 2} if org == "clickhouse" else {}
 
     async def uncapped(org: str, ns: str, **kw: Any) -> Any:
         return SimpleNamespace(cap_source="uncapped")

@@ -1,6 +1,7 @@
-{{- /* No ingress: the app's event connection is outbound. An empty egress list would
-render as "nothing" for DNS but leave the app unable to answer, so each list is required
-here as in the schema, which a Helm run can skip. */}}
+{{- /* No ingress but the consent callback's port, under delegation.enabled, from
+delegation.ingressFrom: the app's event connection is outbound. An empty egress list
+would render as "nothing" for DNS but leave the app unable to answer, so each list is
+required here as in the schema, which a Helm run can skip. */}}
 {{- $net := .Values.network }}
 {{- if not $net.dns.nameservers }}
 {{- fail "chat app needs at least one DNS nameserver" }}
@@ -22,6 +23,14 @@ spec:
     matchLabels:
       {{- include "loom-chat-app.selector" . | nindent 6 }}
   policyTypes: [Ingress, Egress]
+  {{- if .Values.delegation.enabled }}
+  ingress:
+    - from:
+        {{- toYaml .Values.delegation.ingressFrom | nindent 8 }}
+      ports:
+        - port: {{ include "loom-chat-app.callbackPort" . }}
+          protocol: TCP
+  {{- end }}
   egress:
     - to:
         {{- range $net.dns.nameservers }}

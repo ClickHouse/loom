@@ -143,7 +143,7 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
 
     class _Files:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return rows if params["ns"] == "mem-home" and "arrayExists" in sql else []
+            return rows if params.get("ls_t0") == "mem-home" and "arrayExists" in sql else []
 
     async def linked(*_args: Any) -> dict[str, list[dict[str, Any]]]:
         return links
@@ -1327,7 +1327,9 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
 
     class _Files:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [dict(row)] if params["ns"] == "code-repo" and "arrayExists" in sql else []
+            return (
+                [dict(row)] if params.get("ls_t0") == "code-repo" and "arrayExists" in sql else []
+            )
 
     async def fresh(_org: str, rows: list[Any]) -> list[str]:
         return ["fresh"] * len(rows)

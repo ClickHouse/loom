@@ -50,7 +50,7 @@ PG_SITES: dict[tuple[str, str], str] = {
         "covered by the recount: the pre-copy Postgres serves no write"
     ),
     ("core/authority_copy.py", "forget_summaries"): "the journal floor, no head table",
-    ("erasure/store/steps_pg.py", "scrub_pg_document_people"): (
+    ("erasure/store/steps_pg.py", "_document_heads_page"): (
         "liveness-neutral: a user's erasure rewrites the names in a head's people columns"
         " and keeps its deleted flag"
     ),
