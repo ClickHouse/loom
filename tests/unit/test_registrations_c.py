@@ -424,7 +424,10 @@ static void (*hook)(int) = on_hook;
 cmdProc declared;
 int prototype(void);
 char *text(void);
+int (wrapped)(void);
+char *((twice))(void);
 struct opt o[] = { { &timeout }, { &verbose }, { &hook }, { declared }, { prototype }, { text } };
+struct opt w[] = { { wrapped }, { twice } };
 void f(void) {
     static int calls;
     int other;
@@ -435,6 +438,8 @@ void f(void) {
         ("opt#0", "declared"),
         ("opt#0", "prototype"),
         ("opt#0", "text"),
+        ("opt#0", "wrapped"),
+        ("opt#0", "twice"),
         ("opt#0", "other"),
     ], "a table that outlives the call cannot name the local `other`, so it is a function"
 
@@ -457,8 +462,9 @@ using proc_t = void(int);
 using ptr_t = proc_t *;
 hook_t hook;
 ptr_t pointer;
+void (&bound)(int) = on_bound;
 proc_t declared;
-Opt o[] = { { hook }, { pointer }, { declared } };
+Opt o[] = { { hook }, { pointer }, { bound }, { declared } };
 """
     assert _keys(_facts(source, "src/a.cpp"), "table") == [("Opt#0", "declared")]
 
