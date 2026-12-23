@@ -60,9 +60,8 @@ _ACHAT: Final = "bench.judges:achat"
 # token counts the reserve learns from, and `_error_body`, which decodes the 400 the
 # refusal readers read. Left out: the `traits` helpers the refusal readers
 # (`learn_from_refusal`, `resend_starved`) call (`learn_output_limit`, `starved_error`,
-# `lower_effort`, `refused_field`), which learn what a provider's 400 names, and
-# `traits.traits`, which reads the process's learned traits; the lists it starts from are
-# pinned below.
+# `learn_refusal`), which learn what a provider's 400 names, and `traits.traits`, which
+# reads the process's learned traits; the lists it starts from are pinned below.
 _CHAT_WIRE: Final = (
     "server.llm.chat_completions:ChatCompletions.payload",
     "server.llm.openai:effort_for",
@@ -98,8 +97,8 @@ _CHAT_WIRE_CONSTANTS: Final = (
 # The Messages API wire `achat` sends a Claude model through, which any run may name as
 # its judge, and `is_claude`, which picks the wire; the cap, reserve and re-send
 # functions are the ones above. Left out, as above: the `traits` helpers the refusal
-# reader calls (`learn_output_limit`, `refused_key`, `refused_field`, `names`,
-# `names_inside`) and `traits.traits`. Neither wire pins a setting its functions read
+# reader calls (`learn_output_limit`, `learn_refusal`, `names`, `names_inside`) and
+# `traits.traits`. Neither wire pins a setting its functions read
 # (`llm_anthropic_effort`, `llm_openai_reasoning_effort`,
 # `llm_hidden_reasoning_reserve_max`): a setting is the run's environment, and a pin
 # never depends on the shell that computes it.
