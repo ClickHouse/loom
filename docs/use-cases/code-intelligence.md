@@ -26,7 +26,7 @@ tree, start with [repository Q&A without a checkout](../guides/repository-questi
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
+Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. One person on one machine runs [Loom Lite](loom-lite.md).
 
 <script type="application/ld+json">
 {
@@ -46,7 +46,7 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+        "text": "Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. One person on one machine runs Loom Lite."
       }
     }
   ]

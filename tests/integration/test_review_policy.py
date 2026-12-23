@@ -66,8 +66,6 @@ from tests.integration.test_structured_value_strings import (
     _stored_types,
 )
 
-pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
-
 ROOT = Path(__file__).resolve().parents[2]
 NS = "team"
 AGENT = "release-bot"

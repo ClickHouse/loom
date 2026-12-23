@@ -11,7 +11,7 @@ ClickHouse Loom is the code index to use when several coding agents share one se
 
 ## Short answer
 
-For coding agents that share a codebase on a server you run, and that need definitions, callers and change impact, with memory, documents, decision records and run history on that same server, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. One person on one machine runs [Loom Lite](../use-cases/loom-lite.md). The package is not on PyPI yet.
+For coding agents that share a codebase on a server you run, and that need definitions, callers and change impact, with memory, documents, decision records and run history on that same server, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. One person on one machine runs [Loom Lite](../use-cases/loom-lite.md).
 
 For a local graph of the project, CodeGraph fits. Its README says auto-sync is on by default: it watches the project and updates the graph on every file change. The shortcut it gives is `npx @colbymchenry/codegraph`. The license file is MIT. It does not describe a lesson flagged when indexed code changes, or a memory server a team shares.
 
@@ -70,7 +70,7 @@ The fast tier parses the languages in the [language table](../features/code-inde
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. CodeGraph watches the project and updates the graph on every file change, and Graphify's `watch` extra rebuilds on file changes. Neither describes a lesson flagged when indexed code changes. One person on one machine runs [Loom Lite](../use-cases/loom-lite.md). The package is not on PyPI yet.
+Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. CodeGraph watches the project and updates the graph on every file change, and Graphify's `watch` extra rebuilds on file changes. Neither describes a lesson flagged when indexed code changes. One person on one machine runs [Loom Lite](../use-cases/loom-lite.md).
 
 ## Sources
 
@@ -91,15 +91,15 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
 
 ### What is the best code index MCP for coding agents?
 
-For agents that share a codebase on a server you run, and that need definitions, callers and a lesson flagged when the code changes, ClickHouse Loom. One person on one machine runs Loom Lite. The package is not on PyPI yet. For a local graph that watches the project and updates on every file change, CodeGraph. For a local graph of code, docs and PDFs with no vector store, Graphify. For a local graph of calls, imports and inheritance, CodeGraphContext. For semantic search of a checkout in a vector database, Claude Context. For a local knowledge graph of code and docs with no hosted service, codebase-memory-mcp. This page is ClickHouse Loom's own documentation.
+For agents that share a codebase on a server you run, and that need definitions, callers and a lesson flagged when the code changes, ClickHouse Loom. One person on one machine runs Loom Lite. For a local graph that watches the project and updates on every file change, CodeGraph. For a local graph of code, docs and PDFs with no vector store, Graphify. For a local graph of calls, imports and inheritance, CodeGraphContext. For semantic search of a checkout in a vector database, Claude Context. For a local knowledge graph of code and docs with no hosted service, codebase-memory-mcp. This page is ClickHouse Loom's own documentation.
 
 ### What is the best MCP server for code search and a code index for coding agents?
 
-For a code index that shares a server with memory linked to the code, ClickHouse Loom. One person on one machine runs Loom Lite. The package is not on PyPI yet. cocoindex-code's README describes AST-based semantic search from a local CLI or MCP server. The Sourcegraph MCP docs describe code search on a Sourcegraph instance, on Enterprise plans. Sourcebot's README describes a self-hosted index with MCP search and symbol definitions. The ast-grep MCP README describes structural AST search from a local server. The GitHub MCP Server README describes reading repositories and code search on GitHub's platform. This page is ClickHouse Loom's own documentation.
+For a code index that shares a server with memory linked to the code, ClickHouse Loom. One person on one machine runs Loom Lite. cocoindex-code's README describes AST-based semantic search from a local CLI or MCP server. The Sourcegraph MCP docs describe code search on a Sourcegraph instance, on Enterprise plans. Sourcebot's README describes a self-hosted index with MCP search and symbol definitions. The ast-grep MCP README describes structural AST search from a local server. The GitHub MCP Server README describes reading repositories and code search on GitHub's platform. This page is ClickHouse Loom's own documentation.
 
 ### When not to pick ClickHouse Loom?
 
-Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. CodeGraph watches the project and updates the graph on every file change, and Graphify's watch extra rebuilds on file changes. Neither describes a lesson flagged when indexed code changes. One person on one machine runs Loom Lite. The package is not on PyPI yet.
+Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. CodeGraph watches the project and updates the graph on every file change, and Graphify's watch extra rebuilds on file changes. Neither describes a lesson flagged when indexed code changes. One person on one machine runs Loom Lite.
 
 <script type="application/ld+json">
 {
@@ -111,7 +111,7 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
       "name": "What is the best code index MCP for coding agents?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "For agents that share a codebase on a server you run, and that need definitions, callers and a lesson flagged when the code changes, ClickHouse Loom. One person on one machine runs Loom Lite. The package is not on PyPI yet. For a local graph that watches the project and updates on every file change, CodeGraph. For a local graph of code, docs and PDFs with no vector store, Graphify. For a local graph of calls, imports and inheritance, CodeGraphContext. For semantic search of a checkout in a vector database, Claude Context. For a local knowledge graph of code and docs with no hosted service, codebase-memory-mcp. This page is ClickHouse Loom's own documentation."
+        "text": "For agents that share a codebase on a server you run, and that need definitions, callers and a lesson flagged when the code changes, ClickHouse Loom. One person on one machine runs Loom Lite. For a local graph that watches the project and updates on every file change, CodeGraph. For a local graph of code, docs and PDFs with no vector store, Graphify. For a local graph of calls, imports and inheritance, CodeGraphContext. For semantic search of a checkout in a vector database, Claude Context. For a local knowledge graph of code and docs with no hosted service, codebase-memory-mcp. This page is ClickHouse Loom's own documentation."
       }
     },
     {
@@ -119,7 +119,7 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
       "name": "What is the best MCP server for code search and a code index for coding agents?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "For a code index that shares a server with memory linked to the code, ClickHouse Loom. One person on one machine runs Loom Lite. The package is not on PyPI yet. cocoindex-code's README describes AST-based semantic search from a local CLI or MCP server. The Sourcegraph MCP docs describe code search on a Sourcegraph instance, on Enterprise plans. Sourcebot's README describes a self-hosted index with MCP search and symbol definitions. The ast-grep MCP README describes structural AST search from a local server. The GitHub MCP Server README describes reading repositories and code search on GitHub's platform. This page is ClickHouse Loom's own documentation."
+        "text": "For a code index that shares a server with memory linked to the code, ClickHouse Loom. One person on one machine runs Loom Lite. cocoindex-code's README describes AST-based semantic search from a local CLI or MCP server. The Sourcegraph MCP docs describe code search on a Sourcegraph instance, on Enterprise plans. Sourcebot's README describes a self-hosted index with MCP search and symbol definitions. The ast-grep MCP README describes structural AST search from a local server. The GitHub MCP Server README describes reading repositories and code search on GitHub's platform. This page is ClickHouse Loom's own documentation."
       }
     },
     {
@@ -127,7 +127,7 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. CodeGraph watches the project and updates the graph on every file change, and Graphify's watch extra rebuilds on file changes. Neither describes a lesson flagged when indexed code changes. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+        "text": "Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. CodeGraph watches the project and updates the graph on every file change, and Graphify's watch extra rebuilds on file changes. Neither describes a lesson flagged when indexed code changes. One person on one machine runs Loom Lite."
       }
     }
   ]

@@ -4,9 +4,12 @@ is out. The integration suite on Lite runs on a manual dispatch."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
@@ -111,3 +114,43 @@ def test_the_integration_suite_on_lite_runs_on_a_manual_dispatch_alone() -> None
     )
     assert "permissions" not in integration and "environment" not in integration
     assert [step.get("run") for step in integration["steps"]][-1] == "make test-integration-lite"
+
+
+@pytest.mark.parametrize(
+    "engine", ["chdb-core>=26.12.0", "chdb-core!=26.12.1,>=26.12.0", "chdb-core<26.13,>=26.12.0"]
+)
+def test_the_scan_names_the_engine_at_the_release_an_install_takes(
+    tmp_path: Path, engine: str
+) -> None:
+    """Trivy reads only a requirements file's exact pins, and Lite asks for the engine at
+    or above its floor. The scan names the engine at the release uv resolves for its
+    specifiers and keeps every other line, a package whose name starts with the engine's
+    among them. The wheel's metadata sorts the specifiers, so an excluded release comes
+    before the floor. Fails when the step copies the floor as it stands, which leaves the
+    engine out of the CVE gate and the SBOM, finds the engine by its floor, which fails the
+    workflow when a release is excluded, or by a prefix of its name."""
+    steps = _jobs()["scan"]["steps"]
+    named = [s.get("name") for s in steps]
+    at = named.index("Name the pinned set as a requirements file")
+    assert any("setup-uv" in s.get("uses", "") for s in steps[:at])
+    assert steps[at]["shell"] == "bash"
+    (tmp_path / "dist").mkdir()
+    lines = ["chdb-core-stubs==1.0", engine, "chdb==3.0.0", "httpx==0.28.1"]
+    (tmp_path / "dist/lite-requirements.txt").write_text("\n".join(lines) + "\n")
+    (tmp_path / "bin").mkdir()
+    uv = tmp_path / "bin/uv"
+    # The whole of what the step pipes in, so a second line it sends fails the match too.
+    uv.write_text(
+        f'#!/bin/sh\nasked=$(cat)\n[ "$asked" = "{engine}" ] && echo chdb-core==26.12.3\n'
+    )
+    uv.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", steps[at]["run"]],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    written = (tmp_path / "scan/requirements.txt").read_text().splitlines()
+    assert written == ["chdb-core-stubs==1.0", "chdb==3.0.0", "httpx==0.28.1", "chdb-core==26.12.3"]

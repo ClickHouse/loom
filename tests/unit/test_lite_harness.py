@@ -2,8 +2,7 @@
 ClickHouse HTTP shim answers clickhouse-connect's HTTP clients as a server does,
 does no better than Lite's own transport (no session survives a request), takes only
 its one login and listens on loopback alone. The markers that skip what Lite cannot
-run apply only under the harness, the zero server UUID's only while the engine reports
-one."""
+run apply only under the harness."""
 
 from __future__ import annotations
 
@@ -206,32 +205,17 @@ def test_lite_markers_skip_only_under_the_harness(
         def test_reader_user():
             pass
 
-        @pytest.mark.lite_zero_server_uuid
-        def test_second_process():
-            pass
-
         def test_plain():
             pass
         """
     )
     pytester.syspathinsert(ROOT)
     monkeypatch.delenv("LOOM_IT_LITE", raising=False)
-    monkeypatch.delenv("LOOM_IT_LITE_ZERO_SERVER_UUID", raising=False)
-    pytester.runpytest("-p", "no:randomly", "--strict-markers").assert_outcomes(passed=3)
-    # The engine's zero server UUID means nothing off the harness.
-    monkeypatch.setenv("LOOM_IT_LITE_ZERO_SERVER_UUID", "1")
-    pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=3)
-    # Under the harness, a second process runs while the engine reports a server UUID
-    # and skips while it reports a zero one.
+    pytester.runpytest("-p", "no:randomly", "--strict-markers").assert_outcomes(passed=2)
     monkeypatch.setenv("LOOM_IT_LITE", "1")
-    monkeypatch.delenv("LOOM_IT_LITE_ZERO_SERVER_UUID")
     result = pytester.runpytest("-p", "no:randomly", "-rs")
-    result.assert_outcomes(passed=2, skipped=1)
+    result.assert_outcomes(passed=1, skipped=1)
     result.stdout.fnmatch_lines(["*Loom Lite: runs as a second ClickHouse user*"])
-    monkeypatch.setenv("LOOM_IT_LITE_ZERO_SERVER_UUID", "1")
-    result = pytester.runpytest("-p", "no:randomly", "-rs")
-    result.assert_outcomes(passed=1, skipped=2)
-    result.stdout.fnmatch_lines(["*while chdb-core reports a zero serverUUID()*"])
 
 
 def test_the_harness_gives_pytest_no_store_or_settings_source() -> None:

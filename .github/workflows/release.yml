@@ -179,10 +179,10 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           MODE: ${{ inputs.dry_run && 'report' || 'strict' }}
         run: bash scripts/release/preflight.sh "$MODE"
-      # A warning only, as lite's own: until both releases Lite pins are on PyPI, no Lite is
-      # published.
-      - name: Check the chdb-core and Pillow releases Loom Lite pins on PyPI
-        run: python3 scripts/gates/lite_engine.py --report
+      # A warning only, as lite's own: until the Pillow release Lite pins is on PyPI, no
+      # Lite is published.
+      - name: Check the Pillow release Loom Lite pins on PyPI
+        run: python3 scripts/gates/lite_pillow.py
       # A repeat run reuses published images. An uncached rebuild would move
       # the version's tags onto other bytes.
       - name: Are this version's images published
@@ -1034,10 +1034,10 @@ jobs:
     name: PyPI (clickhouse-loom-server, clickhouse-loom-lite)
     # After the release is out, as the SDK: a tag whose run fails before then publishes
     # nothing. A final only: a candidate's version is not the one the wheels carry. And
-    # only once both releases Lite pins are on PyPI, so every Lite published installs.
+    # only once the Pillow release Lite pins is on PyPI, so every Lite published installs.
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success' && needs.lite.result == 'success'
-      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.engine_published == 'true' }}
+      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.pillow_published == 'true' }}
     needs: [version, release-check, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1070,12 +1070,12 @@ jobs:
     # published, docker and docker-tag upstream are skipped, and this still runs.
     # A final's SDK runs Loom Lite through uvx at its own version, so it waits until
     # pypi-lite published that Lite; a candidate's runs the newest final and does not.
-    # While PyPI lacks either release Lite pins, no Lite is published
-    # and the SDK goes out without waiting; when PyPI did not answer, it waits.
+    # While PyPI lacks the Pillow release Lite pins, no Lite is published and the SDK goes
+    # out without waiting; when PyPI did not answer, it waits.
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success'
       && (needs.pypi-lite.result == 'success' || needs.version.outputs.prerelease == 'true'
-      || needs.lite.outputs.engine_published == 'false') }}
+      || needs.lite.outputs.pillow_published == 'false') }}
     needs: [version, release-check, lite, pypi-lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15

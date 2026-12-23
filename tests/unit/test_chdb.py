@@ -150,15 +150,59 @@ class _Refusing:
         raise RuntimeError("Code: 46. Unknown function stem: SELECT secret FROM other.rows")
 
 
+def _installed(monkeypatch: pytest.MonkeyPatch, release: str | None) -> None:
+    """chdb-core `release` installed, or (None) no chdb-core distribution at all."""
+    import importlib.metadata
+
+    def version(name: str) -> str:
+        assert name == "chdb-core"
+        if release is None:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return release
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+
 def test_a_refused_capability_probe_names_the_fix_and_keeps_no_engine_text(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _installed(monkeypatch, "26.13.0")
     with caplog.at_level("ERROR"), pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb.require_capabilities(_Refusing())
     assert "lacks stem() or lowerUTF8() (RuntimeError;" in refused.value.reason
-    assert f"pip install 'chdb-core>={chdb.MIN_CHDB_CORE}'" in refused.value.reason
+    # A release above the floor can lack it too: the refusal names the one installed.
+    assert "chdb-core 26.13.0 is installed, and that release breaks Loom" in refused.value.reason
+    assert "'chdb-core==<release>'" in refused.value.reason
     assert "secret" not in refused.value.reason and str(refused.value) == refused.value.reason
     assert "SELECT secret FROM other.rows" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("release", "fix"),
+    [
+        ("26.11.2", "chdb-core 26.11.2 is installed: pip install 'chdb-core>={floor}'"),
+        ("{floor}rc1", "chdb-core {floor}rc1 is installed: pip install 'chdb-core>={floor}'"),
+        ("{floor}.dev0", "chdb-core {floor}.dev0 is installed: pip install 'chdb-core>={floor}'"),
+        (None, "the chdb module here is not chdb-core's: pip install 'chdb-core>={floor}'"),
+        ("{floor}", "chdb-core {floor} is installed, and that release breaks Loom: install"),
+        ("{floor}.post1", "chdb-core {floor}.post1 is installed, and that release breaks Loom"),
+        # A pre-release of a release above the floor is above it.
+        ("{next}rc1", "chdb-core {next}rc1 is installed, and that release breaks Loom: install"),
+        ("27.1.0", "chdb-core 27.1.0 is installed, and that release breaks Loom: install"),
+    ],
+)
+def test_the_engine_fix_says_only_what_the_installed_release_needs(
+    monkeypatch: pytest.MonkeyPatch, release: str | None, fix: str
+) -> None:
+    floor = chdb.MIN_CHDB_CORE
+    *line, patch = floor.split(".")
+    names = {"floor": floor, "next": ".".join([*line, str(int(patch) + 1)])}
+    _installed(monkeypatch, release and release.format(**names))
+    said = chdb._engine_fix()
+    assert said.startswith(fix.format(**names))
+    # Each case says its own fix alone.
+    assert ("chdb-core==<release>" in said) == ("breaks Loom" in fix)
+    assert ("pip install" in said) != ("breaks Loom" in fix)
 
 
 @pytest.mark.parametrize(
@@ -170,8 +214,9 @@ def test_a_refused_capability_probe_names_the_fix_and_keeps_no_engine_text(
     ],
 )
 def test_a_failed_start_the_engine_explains_is_refused_in_looms_words(
-    tmp_path: Path, text: str, said: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, said: str
 ) -> None:
+    _installed(monkeypatch, "26.11.2")
     refusal = chdb._start_refusal(RuntimeError(text), tmp_path)
     assert refusal is not None and said in refusal.reason
     assert text not in refusal.reason
@@ -725,12 +770,19 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
-def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
-    """Its type tells it apart in a log line; its code, status and detail are unchanged."""
+@pytest.mark.parametrize("storage", ["clickhouse", "chdb"])
+def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type(
+    storage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its type tells it apart in a log line; its code, status and detail are unchanged.
+    The refusal reads as the store raises it: the server's through the HTTP driver, the
+    engine's on chDB (the `engine` fixture sets the storage for the module's later tests)."""
     from server.core.errors import BackendUnavailableError
-    from tests.unit.ch_fake import server_error
+    from tests.unit.ch_fake import chdb_error, server_error
 
-    late = ch.late_send(server_error(f"{ch.DEADLINE_MESSAGE}: while executing throwIf"), "w")
+    monkeypatch.setattr(chdb.settings, "storage", storage)
+    refusal = server_error if storage == "clickhouse" else chdb_error
+    late = ch.late_send(refusal(f"{ch.DEADLINE_MESSAGE}: while executing throwIf"), "w")
     assert isinstance(late, ch.LateSendError) and isinstance(late, BackendUnavailableError)
     assert late.status_code == 503
     assert late.to_detail() == {
@@ -740,7 +792,7 @@ def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
         "outcome_unknown": False,
         "retry_after_s": 1,
     }
-    assert ch.late_send(server_error("another refusal: while executing throwIf"), "w") is None
+    assert ch.late_send(refusal("another refusal: while executing throwIf"), "w") is None
 
 
 async def _until_none_running(client: chdb.AsyncChdbClient, marker: str) -> list[Any]:

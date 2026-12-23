@@ -60,8 +60,9 @@ requires = [
   # parsers and boto3 (the S3 document store, Bedrock), as the image has them
   # (scripts/release/prepare.py keeps this version the release's).
   "clickhouse-loom-server[extractor,local-embedder,code,aws]==1.4.1",
-  # The engine: its embedded Keeper and a server UUID (server/core/chdb.py MIN_CHDB_CORE).
-  "chdb-core==26.11.2",
+  # The engine, at or above the oldest release the preflight accepts (server/core/chdb.py
+  # MIN_CHDB_CORE): an install takes the newest chdb-core.
+  "chdb-core>=26.12.0",
   # Lite installs wheels only. The server lock builds this release line from source.
   "pillow==13.1.0",
 ]

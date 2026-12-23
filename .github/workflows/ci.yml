@@ -2700,34 +2700,21 @@ jobs:
     needs: validate-ref
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      # Off until the chdb-core release Lite pins (lite/pyproject.toml) is on PyPI, where
-      # every install of Lite comes from. The pull request that turns the check on deletes
-      # this switch and the conditions on it, and is the check's first run.
-      CHDB_CHECK: "off"
     steps:
-      - name: The chdb check is off
-        if: env.CHDB_CHECK != 'on'
-        run: >-
-          echo "::notice title=tenant isolation (chdb) is off::It runs nothing until the
-          chdb-core release Lite pins is on PyPI (CHDB_CHECK in ci.yml)."
       - *integration_checkout
       - *integration_python
       - *integration_uv
-      - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
-        if: env.CHDB_CHECK == 'on'
+      - name: Install Loom from uv.lock (dev, code extras) and the newest engine Lite takes
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
-          engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Test end-user issuer
-        if: env.CHDB_CHECK == 'on'
         run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: pytest tenant isolation on Loom Lite
-        if: env.CHDB_CHECK == 'on'
         run: >-
           python -m tests.integration._lite_server --auth --keep -q
           tests/integration/test_cross_principal_leakage.py

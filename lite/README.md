@@ -10,8 +10,8 @@ Docker, no database to run, and no API key needed to start.
 ## Run it
 
 Both the Python and npm commands install the embedded engine (`chdb-core`)
-automatically. Publication of both packages waits for the pinned chdb-core and
-Pillow releases on PyPI.
+automatically. Publication of both packages waits for the pinned Pillow release on
+PyPI.
 
 With Node.js 22.15 or later in the 22 series, or 23.11 or later, run
 
@@ -57,6 +57,11 @@ claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 `--ephemeral` starts a Loom that keeps nothing: it serves a new temporary directory on
 a free port and removes the directory when it stops. Use it in a test suite, a CI job
 or an evaluation run. Any number run side by side, and none touches `~/.loom/lite`.
+On Windows, in most of Loom's own CI runs, an ephemeral start's server exits partway
+through its boot, for a reason not known yet: the start exits with 3 before it writes
+`--ready-file`, and `loom.lite.ephemeral()` raises "Loom Lite exited with 3 without
+serving"
+([An ephemeral start](https://github.com/ClickHouse/loom/blob/main/docs/architecture/loom-lite.md#an-ephemeral-start)).
 
 ```bash
 rm -f ./loom.json    # a killed run's file would name a Loom that is gone

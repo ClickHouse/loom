@@ -142,3 +142,106 @@ def test_the_ephemeral_pair_fails_when_the_sdk_leaves_its_own_directory(
 ) -> None:
     with pytest.raises(AssertionError, match=r"left \['tmp/loom-lite-sdk-"):
         _pair(monkeypatch, leaks=False, sdk_leftover=True)
+
+
+def _a_start_exits(
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    *,
+    leaves: str = "",
+    log: str = "(the end of its log)",
+    serves: int = 0,
+) -> list[int | str]:
+    """Fake Lites of which the first `serves` serve and the next exits with `code` before
+    serving, `log` the end of its output, leaving `leaves` under their temporary
+    directory. The list returned holds each start made: "served", or its exit code."""
+    starts: list[int | str] = []
+
+    @contextmanager
+    def ephemeral() -> Iterator[str]:
+        if len(starts) < serves:
+            starts.append("served")
+            yield f"http://127.0.0.1:{7800 + len(starts)}"
+            return
+        starts.append(code)
+        if leaves:
+            Path(os.environ["TMPDIR"], leaves).mkdir()
+        raise RuntimeError(f"Loom Lite exited with {code} without serving:\n{log}")
+
+    monkeypatch.setattr(lite_smoke.lite, "ephemeral", ephemeral)
+    return starts
+
+
+@pytest.mark.parametrize(
+    ("platform", "code", "log", "warned"),
+    [
+        ("win32", 3, "(the end of its log)", True),
+        ("win32", 1, "(the end of its log)", False),
+        ("linux", 3, "(the end of its log)", False),
+        ("win32", 3, "Traceback (most recent call last):", False),
+        ("win32", 3, '  File "x.py", line 1\nValueError\nApplication startup failed.', False),
+        ("win32", 3, "! Loom Lite's server stops: its supervisor's pipe failed", False),
+    ],
+)
+def test_only_the_boot_exit_on_windows_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    platform: str,
+    code: int,
+    log: str,
+    warned: bool,
+) -> None:
+    """On Windows the first instance's exit with uvicorn's startup failure code before it
+    serves, with no traceback, startup failure or stop line in the end of its output, is
+    a warning, and no second instance starts. Another exit there, one that shows any of
+    those, and the same exit elsewhere, fail the step. Fails when the tolerance reaches
+    past that one exit."""
+    monkeypatch.setattr(lite_smoke.sys, "platform", platform)
+    starts = _a_start_exits(monkeypatch, code, log=log)
+    if warned:
+        assert lite_smoke.ephemeral_pair() is False
+        warning = (
+            "::warning::the first ephemeral instance: Loom Lite exited with 3 without serving:"
+        )
+        assert warning in capsys.readouterr().out
+    else:
+        with pytest.raises(RuntimeError, match=f"exited with {code} without serving"):
+            lite_smoke.ephemeral_pair()
+    assert starts == [code]
+
+
+@pytest.mark.parametrize("why", ["", "its supervisor's pipe failed (6: The handle is invalid.)"])
+def test_the_stop_line_the_boot_exit_looks_for_is_the_one_the_server_writes(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The smoke runs with the SDK alone, so it holds the server's own stop line as text.
+    An exit 3 whose end shows the line the server writes, after a normal stop or a
+    warning, fails the step. Fails when that line changes and the tolerance misses it."""
+    from server.cli import _lite_child
+
+    monkeypatch.setattr(lite_smoke.sys, "platform", "win32")
+    said = f"{lite_smoke.WINDOWS_BOOT_EXIT}:\n{_lite_child.stop_line('server.cli', why)}"
+    assert not lite_smoke._windows_boot_exit(RuntimeError(said))
+
+
+def test_the_second_instances_boot_exit_on_windows_is_a_warning_too(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exit hits either instance of the pair in the Lite workflow's Windows runs: the
+    second's is a warning as the first's is, and the pair goes unchecked. Fails when the
+    tolerance covers the first instance alone, which holds a release on the second's."""
+    monkeypatch.setattr(lite_smoke.sys, "platform", "win32")
+    starts = _a_start_exits(monkeypatch, 3, serves=1)
+    assert lite_smoke.ephemeral_pair() is False
+    warning = "::warning::the second ephemeral instance: Loom Lite exited with 3 without serving:"
+    assert warning in capsys.readouterr().out
+    assert starts == ["served", 3]
+
+
+def test_a_windows_boot_exit_that_leaves_a_directory_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lite_smoke.sys, "platform", "win32")
+    _a_start_exits(monkeypatch, 3, leaves="loom-lite-left")
+    with pytest.raises(AssertionError, match=r"left \['tmp/loom-lite-left'\]"):
+        lite_smoke.ephemeral_pair()
