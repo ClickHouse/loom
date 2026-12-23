@@ -265,16 +265,20 @@ in ClickHouse as before.
     runs keeps what an N-1 row states. A key that rows of both builds link to one fact
     reads as N's: there an N-1 row can lose that fact until it is stated again.
 12. **A request field N adds is ignored by N-1** until N-1 stops serving: it answers the
-    call as if the field were not sent, naming it in `ignored_args`. So `memory.restore`'s
-    preconditions `if_superseded_by` and `only_if_superseded` (the dashboard's Undo sends
-    them) do not hold on an N-1 replica, which restores a deleted row or one retired
-    behind another memory, and the `relations` of `memory.set`, `memory.update` and
-    `memory.update_by_id` are dropped there, so that write graphs none of the facts it
-    names. The `entities` of `memory.update` and `memory.update_by_id` are dropped there
-    too: that revision copies the replaced value's list, pairs the names it mines from the
-    new text, and removes no link of an unchanged value. `memory.get_by_id`'s
-    `omit_high_value` does not hold there either: N-1 answers a `high` row with its value
-    and hash, and audits that read as a sensitive one. `memory.verify`'s `if_match_sha256`
+    call as if the field were not sent, naming it in `ignored_args`. `dry_run` and
+    `preview_sha256` are the exception: an op that changes state and has no field for one
+    refuses it with 422 `UNKNOWN_ARGUMENT` and changes nothing (`arg_check.DRY_RUN_KEYS`),
+    so a preview a newer client sends to an older replica is never run for real. Every
+    other field is ignored, so `memory.restore`'s preconditions `if_superseded_by` and
+    `only_if_superseded` (the dashboard's Undo sends them) do not hold on an N-1 replica,
+    which restores a deleted row or one retired behind another memory, and the
+    `relations` of `memory.set`, `memory.update` and `memory.update_by_id` are dropped
+    there, so that write graphs none of the facts it names. The `entities` of
+    `memory.update` and `memory.update_by_id` are dropped there too: that revision copies
+    the replaced value's list, pairs the names it mines from the new text, and removes no
+    link of an unchanged value. `memory.get_by_id`'s `omit_high_value` does not hold there
+    either: N-1 answers a `high` row with its value and hash, and audits that read as a
+    sensitive one. `memory.verify`'s `if_match_sha256`
     does not hold on an N-1 replica, which attests or revokes the row it reads.
     `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
     replaces the category unguarded and takes no claim on its name, so its write can also
@@ -15301,6 +15305,27 @@ in ClickHouse as before.
      the new keys hold field names, fixed words and counts, never content.
      `tests/unit/test_event_args.py` and `tests/unit/test_ledger_invariants.py` check N's
      side; the mixed-version gate does not check this rule.
+
+671. **Derived namespace names are reserved, and every build carries the label columns**
+     (`350_label_state.sql` and `pg_migrations/151_label_state.sql`;
+     `label_scope.LABEL_READER_MIGRATION`): N's gate refuses every request that names a
+     namespace whose name ends in `~derived` after at least one character (only a platform
+     admin's `erasure.request` may name one), with auth on or off, as rule 51 does for
+     mirrors and through the same helper. `namespace.register` and `namespace.restore`
+     refuse the form, and N's org-wide scopes and exports leave it out; N's namespace
+     erasure also erases the name with `~derived` after it. N-1 admits the form as any
+     other name. The migration refuses to run while any namespace of the form is
+     registered or holds live rows in ClickHouse (`prechecks.no_shadow_names`), naming up
+     to ten with their tables as rule 51 does and counting the rest; the operator clears
+     it with N-1, as rule 51 says. No build registers such a name, since a new name never
+     holds `~`, so the one gap is a row an N-1 process writes under an older name of the
+     form after the migration ran. The migration also adds the label columns, each with a
+     default, to the head, dependent and history tables: N-1 writes version rows without
+     them and carries them on `memory` and `documents` (`rmt_carry`), and no build writes a
+     label yet, so nothing is lost ([labels](labels.md#rolling-upgrades)).
+     `tests/unit/test_naming_shadows.py` checks N's side, and the mixed-version gate checks
+     that a labelled memory and document keep their label through a version write by each
+     build.
 
 ## What checks them
 

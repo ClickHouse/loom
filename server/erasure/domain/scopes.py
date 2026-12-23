@@ -183,19 +183,20 @@ def _scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
 
 
 def names_reserved(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names a mirror or a code store."""
+    """Whether a namespace scope names a reserved name: a mirror, a code store or a derived
+    shadow."""
     return any(is_reserved_name(ns) for ns in _scope_namespaces(scope_type, scope_value))
 
 
 def only_reserved(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names mirrors and code stores and nothing else: such a saga
-    is a platform admin's to see."""
+    """Whether a namespace scope names reserved names and nothing else: such a saga is a
+    platform admin's to see."""
     names = _scope_namespaces(scope_type, scope_value)
     return bool(names) and all(is_reserved_name(ns) for ns in names)
 
 
 def shown_scope(scope_type: str, scope_value: str) -> str:
-    """A saga's scope as it is answered or audited: a mirror's or a code store's name as
+    """A saga's scope as it is answered or audited: a reserved name (`is_reserved_name`) as
     `-`, a namespace list without them, a speaker scope as its counts
     (`speaker_summary`), every other scope as it is."""
     if scope_type == "speaker":

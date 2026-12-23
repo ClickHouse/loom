@@ -679,7 +679,7 @@ Restore a snapshot payload into a target namespace.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `target_namespace` | `str` | required | Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits); created (with the caller as admin) when absent, and reactivated when soft-deleted. |
+| `target_namespace` | `str` | required | Where the payload is written, never a collection (`col-…`, `@me`) or a mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits, or a name ending in `~derived`); created (with the caller as admin) when absent… |
 | `payload` | `NamespaceSnapshotOutput` | required | A `namespace.snapshot` output, unchanged. |
 | `rebind_agent` | `str \| None` | `None` | Rebind every memory row's `agent` to this when set; default preserves source. |
 

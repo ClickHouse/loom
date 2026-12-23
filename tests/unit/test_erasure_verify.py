@@ -148,8 +148,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # catalogue's counts and clocks of each source, the links, aliases, facet values,
     # derivation records and audit samples derived from its items, the catalogue's index
     # lines, the vocabulary refs anchored in a code namespace, the staged shipments of an
-    # index another Loom instance built, and the records of its entity kinds
-    assert len(out) == 167 and sum(out.values()) == 0
+    # index another Loom instance built, the records of its entity kinds, and the label
+    # sets and removal entries of the namespace and its derived shadow
+    assert len(out) == 169 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -278,7 +279,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
     # the memories of any writer, and their history, that name the user as their verifier
     assert set(erasure_census.VERIFIER_RESIDUE) <= set(out)
-    assert len(out) == 109
+    # the label sets that hold the user's person entry
+    assert "loom.label_sets" in out and "loom.label_removals" not in out
+    assert len(out) == 110
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
