@@ -68036,6 +68036,8 @@
             "reads_as",
             "audience_groups",
             "dry_run",
+            "companion_writer",
+            "declares_derivation",
             "replace",
             "clear_flags"
            ]
@@ -68418,6 +68420,36 @@
            "type": null,
            "required": false,
            "help": "Save nothing: print, for each --reads-as label, each source that maps it, the principals it maps to there and how many of the source's copies each list names",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--companion-writer"
+           ],
+           "dest": "companion_writer",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The bot of the same org that writes what this bot reads: a read-only bot's reads are then recorded, so the companion's writes can be labelled from them",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--declares-derivation"
+           ],
+           "dest": "declares_derivation",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "The bot declares what each of its writes derives from",
            "metavar": null
           },
           {

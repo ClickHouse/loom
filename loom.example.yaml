@@ -1385,6 +1385,11 @@ settings:
   # [live]
   # label_removals_max: 10000
 
+  # Days a run's record of the namespaces it read is kept: a run begun within it may be
+  # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
+  # their expiry from the write, so a change applies to rows written after it. [live]
+  # run_reads_retention_days: 30
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]

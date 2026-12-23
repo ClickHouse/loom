@@ -227,9 +227,10 @@ _CHDB_THROW_IF_START = re.compile(r"Code: 395\. DB::Exception: ")
 _THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
-def error_line(e: BaseException, limit: int = 200) -> str:
-    """The first line of an error a person can read: without the driver's
-    prefix and the URL it appends, or the exception's type when it has no text."""
+def error_line(e: BaseException, limit: int | None = 200) -> str:
+    """The first line of an error a person can read, cut to `limit` characters
+    (None: uncut): without the driver's prefix and the URL it appends, or the
+    exception's type when it has no text."""
     lines = str(e).splitlines()
     if not lines:
         return type(e).__name__

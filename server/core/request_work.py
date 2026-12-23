@@ -18,6 +18,8 @@ a read the check needed failed.
 While a history policy mode judges calls, the bag holds the call the transport's gate
 judged, its arguments included, only until the call ends (`drop_policy_call`), and its
 repr leaves that call out.
+Beside the bag, a content read collects the namespaces its reply serves from (`Served`,
+`collect_served`), which the transport records as the run's reads before the reply leaves.
 Like the cost accumulator, nothing is recorded when no bag is bound (a publication lane, a
 test) — a long-lived task never accumulates across requests. A worker pass binds a fresh bag
 of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
@@ -136,6 +138,9 @@ class RequestWork:
     # under, whatever agent its handler hands the read it makes. None where no gate
     # judged a call (a worker, a pipeline).
     exposed_agent: str | None = None
+    # The namespaces the call's handler served from (`collect_served`), which its stored
+    # answer keeps for a replay's record; None until a handler collects them.
+    served: Served | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -391,10 +396,67 @@ def note_row_namespace(org: str, namespace: str) -> None:
     namespace of the row this call acts on. Called only where that check passed
     (`authz.row_in_scope`, `id_namespace.namespace_for_id`, the past-time lookup of
     `memory.get_by_id`, the writer check of `code.draft_doc` and the admin check of an
-    update in `namespace.register`); a later note replaces an earlier one."""
+    update in `namespace.register`); a later note replaces an earlier one. The namespace
+    also counts as one the reply serves from (`note_served`)."""
+    note_served(namespace)
     bag = _current.get()
     if bag is not None:
         bag.row_namespace = (org, namespace)
+
+
+@dataclass
+class Served:
+    """The namespaces a content read's reply serves an item from, which the run's record
+    of its reads takes (`server.memory.app.run_reads`). `unknown`: a served item's
+    namespace could not be read, so the record fails closed."""
+
+    namespaces: set[str] = field(default_factory=set)
+    unknown: bool = False
+
+
+# The running content read's served namespaces; None outside one. A note mutates the set and
+# never sets the variable, so every task the handler starts shares it.
+_served: contextvars.ContextVar[Served | None] = contextvars.ContextVar(
+    "loom_served_namespaces", default=None
+)
+
+
+@contextmanager
+def collect_served() -> Iterator[Served]:
+    """Collect the namespaces the handler inside serves from, starting from none. Kept
+    whatever the diagnostics and receipt settings say: the run's record decides labels.
+    The request keeps them past the block, for its stored answer (`served_namespaces`)."""
+    served = Served()
+    bag = _current.get()
+    if bag is not None:
+        bag.served = served
+    token = _served.set(served)
+    try:
+        yield served
+    finally:
+        _served.reset(token)
+
+
+def note_served(namespace: str) -> None:
+    """Note a namespace the running content read serves an item from; nothing outside
+    `collect_served` or for an empty name."""
+    served = _served.get()
+    if served is not None and namespace:
+        served.namespaces.add(namespace)
+
+
+def note_served_unknown() -> None:
+    """Note that a served item's namespace could not be read."""
+    served = _served.get()
+    if served is not None:
+        served.unknown = True
+
+
+def served_namespaces() -> list[str]:
+    """The namespaces this request's handler noted it served from (`collect_served`),
+    sorted; none when it collected none, or outside a request."""
+    bag = _current.get()
+    return sorted(bag.served.namespaces) if bag is not None and bag.served is not None else []
 
 
 def drop_row_namespace() -> None:

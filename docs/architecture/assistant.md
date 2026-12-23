@@ -1110,12 +1110,17 @@ server the statement fans out to), so a signature lifted from one statement read
 nothing when sent with another, by the same caller or any other. The policy reads every
 setting through `toString`, so a statement that sets one to a number or an array cannot
 make the policy raise an error, whose message would quote the policy and its key; and
-Loom never passes on a ClickHouse message that names the scope settings, and cuts every
-`unhex('…')` literal, the form a policy holds its key in, out of a message it quotes.
-ClickHouse quotes the statement in its messages, so a scope setting's name or a hex
-literal in a message does not show what went wrong: Loom answers that a statement must
-not set Loom's analysis settings only when ClickHouse refused a setting change that
-names a scope setting or a profile's stamp.
+Loom never answers with a ClickHouse message that names one of Loom's analysis settings
+(any `<prefix>loom_` setting, the scope settings and the profiles' stamps among them).
+Where the probe, `insights.query` or `loom ch-setup` quotes a ClickHouse message, in an
+answer, the server log or the command's output, it first cuts out every `unhex('…')`
+literal, the form a policy holds its key in, and the start of one where ClickHouse's own
+quote of a statement ends (a syntax error quotes 160 characters), and only then cuts the
+message to length, so no part of a literal is left. ClickHouse quotes the statement in
+its messages, so a scope setting's name or a hex literal in a message does not show what
+went wrong: Loom answers that a statement must not set Loom's analysis settings only
+when ClickHouse refused a setting change that names a scope setting or a profile's
+stamp.
 
 **The settings prefix.** ClickHouse takes a custom setting only under a prefix its
 `custom_settings_prefixes` names: `SQL_` in ClickHouse's default configuration,
@@ -1188,8 +1193,8 @@ changes it. It keeps the secrets out of what is logged instead:
   the HMAC, are written in the policy as `decrypt(encrypt(pad, key), key)` (AES-256-ECB),
   which ClickHouse evaluates to the pad and prints as `decrypt('aes-256-ecb', '[HIDDEN]')`
   in an error message, in `SHOW CREATE ROW POLICY` and, from ClickHouse 26.12, in
-  `system.row_policies`. The HMAC is the same, so a build N-1, which wrote the pads in
-  clear, signs statements these policies accept.
+  `system.row_policies`. `decrypt` gives back the pad, so the policy computes the same
+  HMAC-SHA256 that Loom signs a scope with (`sign_scope`).
 
 The key is in ClickHouse's own access storage (on disk, or in Keeper when access is
 replicated), in a backup of the access entities, in the distributed DDL queue of a
@@ -1249,11 +1254,10 @@ keeps:
   loosens N's policies. N-1 keeps answering on N's entities: its statements that name a
   column N dropped are refused until the roll forward.
 - **The order of a write.** The version is the last of the entities. The main
-  profile's pins come after every policy, the canary's included: on an upgrade the older
-  profile's `log_queries = 0` stays in force until no policy holds the pads in clear.
-  They come before every grant, so a new pin is in force before the grant it guards. A
-  first draw by a boot or `loom ch-setup`, made while no analyst user exists, stores the
-  secrets row before it creates the user. A rotation, by the CLI or the printed SQL
+  profile's pins come after every policy, the canary's included, and before every grant,
+  so a new pin is in force before the grant it guards. A first draw by a boot or
+  `loom ch-setup`, made while no analyst user exists, stores the secrets row before it
+  creates the user. A rotation, by the CLI or the printed SQL
   (both with [analysis key rotation](#analysis-key-rotation-limits)), is a short maintenance step that keeps analysis
   unavailable while it runs:
 

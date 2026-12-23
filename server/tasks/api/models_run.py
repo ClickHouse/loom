@@ -397,6 +397,10 @@ class RunBeginInput(BaseModel):
     # `off` when metadata says `off_record`. Hidden over MCP: the run's person chooses
     # it, not the agent.
     presence: Presence | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # The run this run continues, in the caller's run family: the reads its record holds
+    # count as this run's too. "" for none. Hidden over MCP: the run's caller links its
+    # runs, not the agent.
+    parent_run: str = Field(default="", max_length=128, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("budget_usd")
     @classmethod
@@ -423,6 +427,8 @@ class RunBeginOutput(BaseModel):
     # Protocol nudge: what to do with the run_id. Descriptions are read once;
     # a field on the response is read every call.
     next: str = ""
+    # The run this run continues, once linked; '' when none was linked.
+    parent_run: str = ""
 
 
 class RunReflection(BaseModel):

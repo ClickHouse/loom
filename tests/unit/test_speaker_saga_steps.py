@@ -2031,6 +2031,27 @@ def _written_during_the_rewrite(
     return read, written
 
 
+def _run_at(world: World, where: str, read: Any) -> speaker_saga.SpeakerRun:
+    """The run of an erasure by email over PLANNING, the head `read`: `listed` by the
+    preview of NS, `found` after a preview of NS that listed nothing, or in an included
+    `mirror`, by Ana's name as well."""
+    if where == "listed":
+        world.preview(read)
+        return _from_preview(world)
+    world.preview()
+    if where == "found":
+        return _from_preview(world)
+    world.live_mirrors = {NS: MIRROR}
+    return _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
+
+
+async def _steps_before_the_rewrite(run: speaker_saga.SpeakerRun) -> None:
+    for name, step in speaker_saga.SPEAKER_STEPS:
+        if name == "speaker.rewrite":
+            return
+        await step(run)
+
+
 # Fails when the rewrite's second try at a listed document of a scope namespace keeps a
 # head the source wrote since that ties none of its turns to the person, and the receipt
 # leaves the document out, counts the turns the first plan would have removed, or the
@@ -2067,16 +2088,7 @@ async def test_a_rerun_after_a_stop_between_the_conflict_and_the_second_record_k
 ) -> None:
     ns = MIRROR if where == "mirror" else NS
     read, written = _written_during_the_rewrite(world, monkeypatch, ns)
-    if where == "listed":
-        world.preview(read)
-        run = _from_preview(world)
-    elif where == "found":
-        world.preview()
-        run = _from_preview(world)
-    else:
-        world.preview()
-        world.live_mirrors = {NS: MIRROR}
-        run = _from_preview(world, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
+    run = _run_at(world, where, read)
     stops: list[str] = []
     load = speaker_documents.load_current
 
@@ -2112,6 +2124,68 @@ async def test_a_rerun_after_a_stop_between_the_conflict_and_the_second_record_k
     else:
         assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert await _resume_until_clean(run) == [{}]
+
+
+# Fails when the rewrite's second try records the head written since, which still ties
+# the person's turn to them, and its own rewrite conflicts with a source head that no
+# longer does: the step finishes with the second record naming a turn that head holds
+# byte for byte, which the census counts as a removed turn back. In a mirror, once
+# `speaker.purge_versions` purged the versions that named the person, no page finds the
+# document again, and the saga never completes.
+@pytest.mark.parametrize("where", ["listed", "found", "mirror"])
+async def test_a_second_try_whose_rewrite_meets_a_head_that_unties_the_person_keeps_that_head(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    ns = MIRROR if where == "mirror" else NS
+    read = _planning(ns=ns)
+    tied = _planning(revision=3, ns=ns)
+    untied = _planning(participants=(Participant("Ana Ruiz", "", ""), BEN), revision=4, ns=ns)
+    world.add(read)
+    run = _run_at(world, where, read)
+
+    async def written_since(org: str, at: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        # The source writes the address as each rewrite runs.
+        world.below_head(world.live.pop((ns, PLANNING)))
+        world.add(tied if d == read else untied)
+        return Rewritten(False, True, d.row.revision, 0, 0, False)
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", written_since)
+    await _all_steps(run)
+    assert world.head(PLANNING, ns=ns) == untied
+    value = world.recorded("document", ns)[PLANNING]
+    assert (value["rev"], value["removed"], value["turns"]) == (tied.row.revision, [], 0)
+    assert value["new"] is (where != "listed")
+    assert (ns, PLANNING) not in world.versions
+    assert await _resume_until_clean(run) == [{}]
+
+
+# Fails when the pass over the records takes a head just above a record that still ties
+# the person's turn to them for a source's write that untied it: a held document found
+# after the preview, whose rewrite stopped once the source wrote the next revision, is
+# left to its hold, and its record keeps the turn its release removes.
+async def test_a_held_head_just_above_its_record_that_still_ties_the_person_keeps_the_record(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = _planning()
+    world.add(read)
+    run = _run_at(world, "found", read)
+
+    async def stopped(org: str, at: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        # The source writes the address again as the rewrite runs, and the step stops.
+        world.below_head(world.live.pop((NS, PLANNING)))
+        world.add(_planning(revision=3))
+        raise ConnectionError("the step stops")
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", stopped)
+    await _steps_before_the_rewrite(run)
+    with pytest.raises(ConnectionError):
+        await speaker_saga.step_rewrite(run)
+    recorded = world.recorded("document", NS)[PLANNING]
+    assert (recorded["rev"], recorded["new"], len(recorded["removed"])) == (2, True, 1)
+    world.holds[(NS, PLANNING)] = (7,)
+    await speaker_saga.step_rewrite(run)
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    assert world.recorded("document", NS)[PLANNING] == recorded
 
 
 # Fails when the release of a held mirror copy applies the choices made for the document
