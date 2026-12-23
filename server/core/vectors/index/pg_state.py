@@ -156,11 +156,12 @@ WRITE_PURGE_DUE = (
     + f"), actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
 
-# The value of every slot of the org's namespaces, and the reason its detail holds: what
-# the cached state holds. A `failed` build row of the release before this one, which gave
-# the reason `cache_too_small`, reads as held (`domain.slot_value`).
+# The value of every slot of the org's namespaces, and the reason, model and total its
+# detail holds: what the cached state holds. A `failed` build row of the release before
+# this one, which gave the reason `cache_too_small`, reads as held (`domain.slot_value`).
 STATE = (
-    "SELECT namespace, slot, value, detail ->> 'reason' AS reason "
+    "SELECT namespace, slot, value, detail ->> 'reason' AS reason, "
+    "detail ->> 'model' AS model, (detail ->> 'total')::bigint AS total "
     "FROM loom.chunk_vector_state WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
@@ -227,6 +228,11 @@ _SLOT_ROWS = (
 SLOT_ROWS = _SLOT_ROWS.replace("<of>", "")
 ORG_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3")
 NAMESPACE_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3 AND namespace = $4")
+# The org, namespace and detail's `model` of every row of slot $1 that holds value $2.
+MODELS_HOLDING = (
+    "SELECT org, namespace, detail ->> 'model' AS model "
+    "FROM loom.chunk_vector_state WHERE slot = $1 AND value = $2"
+)
 
 
 # --- What a detail holds ---
@@ -277,8 +283,8 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 
 async def read_state(org: str) -> list[dict[str, Any]]:
     """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
-    and the `reason` of its detail): what a write and a search plan read of an org,
-    with no other detail."""
+    and the `reason`, `model` and `total` of its detail): what a write and a search
+    plan read of an org, with no other detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]
@@ -370,6 +376,12 @@ async def read_slots(
     if namespace is None:
         return _raw(await pg.fetch(ORG_SLOT_ROWS, list(slots), sample, org))
     return _raw(await pg.fetch(NAMESPACE_SLOT_ROWS, list(slots), sample, org, namespace))
+
+
+async def models_holding(slot: str, value: str) -> list[dict[str, Any]]:
+    """The org, namespace and detail's `model` of every `slot` row of the deployment
+    that holds `value`."""
+    return [dict(r) for r in await pg.fetch(MODELS_HOLDING, slot, value)]
 
 
 async def write_method(org: str, namespace: str, value: str, *, actor: str) -> None:

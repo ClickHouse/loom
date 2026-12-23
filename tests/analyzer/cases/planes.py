@@ -3117,6 +3117,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
     await store.copy_page(None, ch=ch)
     await store.held_originals(ORG, NS, ["0" * 64], ch=ch)
+    await store.addresses_naming(ORG, NS, ["0" * 64], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:

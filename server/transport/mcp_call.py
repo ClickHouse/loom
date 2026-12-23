@@ -68,7 +68,12 @@ from server.observability.consumer import (
     startup_recall,
 )
 from server.observability.ledger import acting_party, required_call_exit, run_id_of
-from server.observability.run_context import claimed_run, clean_run_id, set_ledger_run
+from server.observability.run_context import (
+    claimed_run,
+    clean_run_id,
+    set_claim_stamped,
+    set_ledger_run,
+)
 from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
@@ -456,19 +461,19 @@ async def _call_tool(
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity, and the
     repository a code read that names none reads (one no index holds ends the call) → stamp
-    the session run's id → argument refusal + validation → the audience, and where it
-    narrows the call an unaddressed search's namespace → authorization → the org's
-    slot for a call whose token names no org → admission (traffic class,
-    namespace rate tier, audit row and registration, read scope, policy) → the run the
-    call is filed under: the claimed run for a decision or an SDK connection's call whose
-    claim holds, else the session run, which begins here → stamp admitted trace identity
-    → idempotency replay (as `gates.idempotency_check` admits) → capture consent (so a
-    replay skips its lookup) → the handler → success telemetry → the response. The early
-    rate charge and an org token's in-flight slot come before all of these
-    (`mcp._charged_call`). Every phase that can end the call returns its response
-    and this function returns it at once, so no gate runs after a refusal. After the
-    handler nothing refuses: `gates.handled` writes the restricted-access audit row of
-    the namespace the handler's own check admitted the caller on."""
+    the session run's id, or the claimed run's into a report that names none → argument
+    refusal + validation → the audience, and where it narrows the call an unaddressed
+    search's namespace → authorization → the org's slot for a call whose token names no
+    org → admission (traffic class, namespace rate tier, audit row and registration, read
+    scope, policy) → the run the call is filed under: the claimed run for a decision or an
+    SDK connection's call whose claim holds, else the session run, which begins here →
+    stamp admitted trace identity → idempotency replay (as `gates.idempotency_check`
+    admits) → capture consent (so a replay skips its lookup) → the handler → success
+    telemetry → the response. The early rate charge and an org token's in-flight slot come
+    before all of these (`mcp._charged_call`). Every phase that can end the call returns
+    its response and this function returns it at once, so no gate runs after a refusal.
+    After the handler nothing refuses: `gates.handled` writes the restricted-access audit
+    row of the namespace the handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -514,10 +519,11 @@ async def _call_tool(
         return source  # no index holds the checkout's repository
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
+    _stamp_claimed_run(op, arguments, defaults)
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = await _named_input(
+    input_obj = await _named_input(
         req_id,
         op,
         arguments,
@@ -526,9 +532,8 @@ async def _call_tool(
         toolset=toolset,
         include_example=not explicit_identity,
     )
-    if isinstance(validated, dict):
-        return validated  # misspelled-argument refusal, or VALIDATION_FAILED
-    input_obj = validated
+    if isinstance(input_obj, dict):
+        return input_obj  # misspelled-argument refusal, or VALIDATION_FAILED
 
     bound = await _call_reach(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(bound, dict):
@@ -788,6 +793,23 @@ def _stamp_session_run(
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
         return None, False
+
+
+def _stamp_claimed_run(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, str] | None
+) -> None:
+    """Give a report that names no run (`_mcp_runs.CLAIM_RUN_OPS`) the run the connection's
+    X-Loom-Run-Id header claims, before validation, which requires one. With no claim, or
+    in a call addressed to another namespace than the connection's, where the claimed run
+    is not, validation refuses it. The handler answers a claim it cannot find as it does
+    an id the caller sent, and the replay hash holds it: each run's report is its own. It
+    leaves the run open whoever began it, so the handler is told (`set_claim_stamped`)."""
+    if op.name not in _mcp_runs.CLAIM_RUN_OPS or named(str(arguments.get("run_id") or "")):
+        return
+    claim = claimed_run()
+    if claim and defaults and _mcp_runs.addressed_home(arguments, defaults):
+        arguments["run_id"] = claim
+        set_claim_stamped(True)
 
 
 async def _input_with_session_run(

@@ -264,7 +264,7 @@ def test_outcome_by_id_in_scope_is_recorded(store, monkeypatch) -> None:
 
 def test_run_credit_lookup_carries_the_scope() -> None:
     from server.identity.domain.read_scope import ReadFilters
-    from server.tasks.store.runs import live_memories_by_key
+    from server.memory.store.usage import live_memories_by_key
 
     seen: dict[str, Any] = {}
 

@@ -47,9 +47,9 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    `server version`, `session search`, `token`, `source`, `auth`,
    `namespace`, `out-of-date checks`, `capture review`, `flush`,
    `instructions`, `hooks`, `pointers`, `recall`, `prompt recall`,
-   `memory-free subagents`, `repository rules`, `native memory`,
-   `decisions block offers` (`ok` is false when `server`, `token`, `auth` or
-   `namespace` fails).
+   `error recall`, `memory-free subagents`, `repository rules`,
+   `native memory`, `decisions block offers` (`ok` is false when `server`,
+   `token`, `auth` or `namespace` fails).
    `source` names where the token was found (in Codex, only the lookup).
    It checks the MCP entry's server in Claude Code, the hooks' in Codex
    (reference.md, `server`).

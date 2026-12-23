@@ -13,6 +13,7 @@ import {
 import {
   agentMode,
   decodeTokenClaims,
+  errorRecallSetting,
   gitToplevel,
   loomConfig,
   loomConfigPath,
@@ -42,6 +43,7 @@ import {
   helperToken,
   hooksServerUrl,
   installContext,
+  installErrorRecall,
   installMode,
   installNative,
   installNoRecallAgents,
@@ -117,6 +119,9 @@ export async function clientStatus({
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
+  // What a failed shell command does (`errorRecallSetting`), where the memory plane runs
+  // in Claude Code; unset, the check is left out.
+  errorRecall,
   // The subagent types the hooks give no memory (`noRecallAgents`); none, no line.
   memoryFreeAgents = [],
   // The checkout's last saved repository rules sync (`lastSyncOutcome`), where
@@ -289,10 +294,11 @@ export async function clientStatus({
     add(
       "prompt recall",
       "WARN",
-      `the prompt recall is set to "${unknownRecall}", which is not \`first\`, \`on\` or \`off\`, so it is off; ` +
+      `the prompt recall is set to "${unknownRecall}", which is not \`first\`, \`topic\`, \`on\` or \`off\`, so it is off; ` +
         "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
     );
   }
+  if (errorRecall) add("error recall", "PASS", `${errorRecall.mode} (${errorRecall.source})`);
   if (memoryFreeAgents.length) add("memory-free subagents", "PASS", memoryFreeAgents.join(", "));
   const syncGap = syncGapLine(instructionsSync);
   if (syncGap) add("repository rules", "WARN", syncGap);
@@ -390,6 +396,16 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
               LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
               CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
             }),
+      // Codex tells no hook that a command failed.
+      errorRecall:
+        memory && !fixed
+          ? errorRecallSetting({
+              ...process.env,
+              CLAUDE_PLUGIN_OPTION_ERROR_RECALL: process.env.CLAUDE_PLUGIN_OPTION_ERROR_RECALL || installErrorRecall(),
+              CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
+              CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || installContext(),
+            })
+          : undefined,
       // In every mode, as the list also stops a pull request's offer. Codex names no
       // subagent in a tool event, so the list has no effect there.
       memoryFreeAgents: fixed

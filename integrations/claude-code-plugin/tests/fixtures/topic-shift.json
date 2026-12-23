@@ -1,0 +1,3133 @@
+{
+  "sessions": [
+    {
+      "id": "s01",
+      "held_out": false,
+      "paths": ["/w/src/auth/session.py", "/w/tests/test_session.py"],
+      "prompts": [
+        {
+          "text": "Users get logged out after ten minutes even though the session should last an hour. Find out why.",
+          "shift": false
+        },
+        {
+          "text": "The refresh happens in src/auth/session.py, look at rotate_token first.",
+          "shift": false
+        },
+        {
+          "text": "can you show me where the expiry is compared?",
+          "shift": false
+        },
+        {
+          "text": "yes, do that",
+          "shift": false
+        },
+        {
+          "text": "add a test for the clock skew case",
+          "shift": false
+        },
+        {
+          "text": "still red:\n```\nE   AssertionError: assert 540 == 3600\ntests/test_session.py:41: AssertionError\n```",
+          "shift": false
+        },
+        {
+          "text": "use a frozen clock there instead of sleeping",
+          "shift": false
+        },
+        {
+          "text": "Next: the signup form accepts addresses without a domain, tighten the validation.",
+          "shift": true
+        },
+        {
+          "text": "what does the validator return for an empty string?",
+          "shift": false
+        },
+        {
+          "text": "keep the error text as it was",
+          "shift": false
+        },
+        {
+          "text": "Unrelated question: how do we rotate the signing keys in staging?",
+          "shift": true
+        },
+        {
+          "text": "and who can trigger it?",
+          "shift": false
+        },
+        {
+          "text": "Two workers sometimes pick up the same message from the mail queue, src/mailer/queue.py needs a proper claim.",
+          "shift": true
+        },
+        {
+          "text": "wrap the claim in a transaction",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s02",
+      "held_out": false,
+      "paths": ["/w/web/src/pages/Invoices.tsx", "/w/web/src/lib/money.ts"],
+      "prompts": [
+        {
+          "text": "The invoice table shows amounts without the currency symbol for customers in Japan.",
+          "shift": false
+        },
+        {
+          "text": "check formatAmount in web/src/lib/money.ts",
+          "shift": false
+        },
+        {
+          "text": "does Intl.NumberFormat handle zero-decimal currencies on its own?",
+          "shift": false
+        },
+        {
+          "text": "then drop our own rounding and let the formatter do it",
+          "shift": false
+        },
+        {
+          "text": "add a story with yen, euro and dinar",
+          "shift": false
+        },
+        {
+          "text": "Next, dark mode contrast on badges",
+          "shift": true
+        },
+        {
+          "text": "which colour token do they use?",
+          "shift": false
+        },
+        {
+          "text": "make the text one step darker",
+          "shift": false
+        },
+        {
+          "text": "the contrast checker says 3.9:1, we need 4.5:1",
+          "shift": false
+        },
+        {
+          "text": "Separate issue: the date picker opens behind the modal on small screens.",
+          "shift": true
+        },
+        {
+          "text": "is it the z-index of the overlay/backdrop pair or the portal?",
+          "shift": false
+        },
+        {
+          "text": "try rendering it into the modal's own container",
+          "shift": false
+        },
+        {
+          "text": "ok next task: people want to export the invoice list as a spreadsheet, start with the button and an empty handler.",
+          "shift": true
+        },
+        {
+          "text": "put the button left of the filter",
+          "shift": false
+        },
+        {
+          "text": "Search in the invoice archive ignores umlauts, a customer named Müller is found only when typed exactly.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s03",
+      "held_out": true,
+      "paths": ["/w/internal/cache/store.go", "/w/internal/cache/store_test.go"],
+      "prompts": [
+        {
+          "text": "Our cache keeps growing until the pod is killed. Can you find what never gets evicted?",
+          "shift": false
+        },
+        {
+          "text": "internal/cache/store.go has the eviction loop",
+          "shift": false
+        },
+        {
+          "text": "I suspect sweepExpired never sees keys written by the bulk loader",
+          "shift": false
+        },
+        {
+          "text": "write a test that proves it",
+          "shift": false
+        },
+        {
+          "text": "it passes locally but CI prints:\n```\n--- FAIL: TestSweepBulk (0.31s)\n    store_test.go:88: 412 keys left, want 0\n```",
+          "shift": false
+        },
+        {
+          "text": "maybe the ticker is not started in the test, check that",
+          "shift": false
+        },
+        {
+          "text": "Moving on to the health endpoint: it answers 200 while the database is down.",
+          "shift": true
+        },
+        {
+          "text": "should it be a 503 or a 500?",
+          "shift": false
+        },
+        {
+          "text": "do 503, and leave the liveness probe alone",
+          "shift": false
+        },
+        {
+          "text": "We need rate limiting for the public search API, sixty requests a minute for each client address.",
+          "shift": true
+        },
+        {
+          "text": "use a token bucket, not a fixed window/sliding window mix",
+          "shift": false
+        },
+        {
+          "text": "what happens to clients behind one proxy?",
+          "shift": false
+        },
+        {
+          "text": "New topic: goroutine leak in websocket hub",
+          "shift": true
+        },
+        {
+          "text": "show me the profile first",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s04",
+      "held_out": false,
+      "paths": ["/w/etl/load_orders.py", "/w/etl/schema.sql"],
+      "prompts": [
+        {
+          "text": "The nightly load of orders takes four hours, it used to take forty minutes. Where does the time go?",
+          "shift": false
+        },
+        {
+          "text": "profile only the first ten thousand rows",
+          "shift": false
+        },
+        {
+          "text": "it is normalise_address, called once per line item",
+          "shift": false
+        },
+        {
+          "text": "cache it by postcode",
+          "shift": false
+        },
+        {
+          "text": "and rerun etl/load_orders.py on yesterday's dump",
+          "shift": false
+        },
+        {
+          "text": "now:\nrows=10000 parse=1.2s normalise=0.4s insert=61.8s",
+          "shift": false
+        },
+        {
+          "text": "so the inserts are the slow half, batch them",
+          "shift": false
+        },
+        {
+          "text": "Different question: can a column be dropped while the dashboards still read the view?",
+          "shift": true
+        },
+        {
+          "text": "even when the view names its columns?",
+          "shift": false
+        },
+        {
+          "text": "Next task: write a small command that compares row counts between the warehouse and the source tables.",
+          "shift": true
+        },
+        {
+          "text": "print only the tables that differ",
+          "shift": false
+        },
+        {
+          "text": "exit with 1 when any differ",
+          "shift": false
+        },
+        {
+          "text": "Three customers appear twice in the monthly revenue report after the merger of the two regions.",
+          "shift": true
+        },
+        {
+          "text": "group by the account id, not by name",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s05",
+      "held_out": false,
+      "paths": ["/w/app/models/booking.rb", "/w/spec/models/booking_spec.rb"],
+      "prompts": [
+        {
+          "text": "Bookings can overlap when two people reserve the same room within a second of each other. How would you prevent that?",
+          "shift": false
+        },
+        {
+          "text": "an exclusion constraint sounds right, go with it",
+          "shift": false
+        },
+        {
+          "text": "what about bookings in the tentative state, does the constraint use room_period_excl for them too?",
+          "shift": false
+        },
+        {
+          "text": "skip tentative ones",
+          "shift": false
+        },
+        {
+          "text": "update app/models/booking.rb to turn the database error into a validation message",
+          "shift": false
+        },
+        {
+          "text": "failure:\n  1) Booking rejects an overlap\n     Failure/Error: expect(second).not_to be_valid\n       expected `#<Booking id: nil>.valid?` to be falsey",
+          "shift": false
+        },
+        {
+          "text": "right, the check only happens on save. Adjust the spec",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: the weekly digest mail goes out twice to people with two memberships.",
+          "shift": true
+        },
+        {
+          "text": "where do we collect the recipients?",
+          "shift": false
+        },
+        {
+          "text": "dedupe by address, case-insensitive",
+          "shift": false
+        },
+        {
+          "text": "Let's move on to the calendar feed. Phones show every event one hour late.",
+          "shift": true
+        },
+        {
+          "text": "switch to the admin search, it times out when someone types a single letter.",
+          "shift": true
+        },
+        {
+          "text": "require three letters",
+          "shift": false
+        },
+        {
+          "text": "Write a seed script with fifty rooms, a few hundred bookings and some cancelled ones for demos.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s06",
+      "held_out": true,
+      "paths": ["/w/crates/parser/src/lexer.rs", "/w/crates/parser/src/lib.rs"],
+      "prompts": [
+        {
+          "text": "The lexer panics on an unterminated string literal, it should return an error with the position.",
+          "shift": false
+        },
+        {
+          "text": "the panic is in crates/parser/src/lexer.rs near the bottom",
+          "shift": false
+        },
+        {
+          "text": "return LexError::UnterminatedString with a span",
+          "shift": false
+        },
+        {
+          "text": "does the caller print the span already?",
+          "shift": false
+        },
+        {
+          "text": "error[E0308]: mismatched types\n  --> crates/parser/src/lexer.rs:212:20\n   |\n212 |             return Err(LexError::Unterminated);\n   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Option<Token>`, found `Result<_, LexError>`",
+          "shift": false
+        },
+        {
+          "text": "so change the signature of next_token as well",
+          "shift": false
+        },
+        {
+          "text": "good, commit that",
+          "shift": false
+        },
+        {
+          "text": "Next up is speed: tokenizing a two megabyte file takes nine seconds.",
+          "shift": true
+        },
+        {
+          "text": "try memchr for the comment scan",
+          "shift": false
+        },
+        {
+          "text": "criterion says 40% better, is that before/after with the same input?",
+          "shift": false
+        },
+        {
+          "text": "Can we ship the parser as a WebAssembly package for the playground on the website?",
+          "shift": true
+        },
+        {
+          "text": "how large is the binary?",
+          "shift": false
+        },
+        {
+          "text": "Next: README badges outdated",
+          "shift": true
+        },
+        {
+          "text": "replace the version badge first",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s07",
+      "held_out": false,
+      "paths": ["/w/src/api/orders.ts", "/w/src/api/client.ts"],
+      "prompts": [
+        {
+          "text": "GET /api/orders returns the full customer object for each order, the mobile team wants only id and name.",
+          "shift": false
+        },
+        {
+          "text": "should /api/orders/:id change as well?",
+          "shift": false
+        },
+        {
+          "text": "no, leave the detail route",
+          "shift": false
+        },
+        {
+          "text": "the serializer is in src/api/orders.ts",
+          "shift": false
+        },
+        {
+          "text": "add toOrderSummary next to toOrder",
+          "shift": false
+        },
+        {
+          "text": "are there consumers of the old shape inside the repo?",
+          "shift": false
+        },
+        {
+          "text": "grep found:\nweb/src/OrderList.tsx:44: order.customer.email\nweb/src/OrderList.tsx:51: order.customer.phone",
+          "shift": false
+        },
+        {
+          "text": "then the list view needs those two, keep email and phone behind ?expand=customer",
+          "shift": false
+        },
+        {
+          "text": "Now a separate problem: the client retries POST requests after a timeout and we end up with duplicate payments.",
+          "shift": true
+        },
+        {
+          "text": "send an Idempotency-Key header and store it server side",
+          "shift": false
+        },
+        {
+          "text": "for how long do we keep them?",
+          "shift": false
+        },
+        {
+          "text": "on a different note, can you draft the changelog entry for the 4.2 release?",
+          "shift": true
+        },
+        {
+          "text": "make it shorter, three bullets",
+          "shift": false
+        },
+        {
+          "text": "Upgrade the compiler to the current major version and list what breaks in strict mode.",
+          "shift": true
+        },
+        {
+          "text": "how many errors in total?",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s08",
+      "held_out": false,
+      "paths": ["/w/ansible/roles/web/tasks/main.yml", "/w/ansible/inventory.ini"],
+      "prompts": [
+        {
+          "text": "The playbook restarts nginx on every run even if the configuration did not change.",
+          "shift": false
+        },
+        {
+          "text": "look at ansible/roles/web/tasks/main.yml",
+          "shift": false
+        },
+        {
+          "text": "handlers should do that, right?",
+          "shift": false
+        },
+        {
+          "text": "move the restart to a handler and notify it from the template task",
+          "shift": false
+        },
+        {
+          "text": "run it with check/diff mode first",
+          "shift": false
+        },
+        {
+          "text": "changed: [web-2]\nRUNNING HANDLER [web : restart proxy]\nok: [web-1]",
+          "shift": false
+        },
+        {
+          "text": "why was web-2 changed?",
+          "shift": false
+        },
+        {
+          "text": "Next, certificates. They expire in nine days and nobody gets a warning.",
+          "shift": true
+        },
+        {
+          "text": "put the check in the nightly job and mail the ops list at fourteen days",
+          "shift": false
+        },
+        {
+          "text": "another issue: the backup volume is 93% full, find the oldest snapshots we may delete.",
+          "shift": true
+        },
+        {
+          "text": "don't delete anything yet, only list them",
+          "shift": false
+        },
+        {
+          "text": "sort by size",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: SSH banner wrong hostname",
+          "shift": true
+        },
+        {
+          "text": "same fix for the other two regions",
+          "shift": false
+        },
+        {
+          "text": "Laptops of people who left are still in the inventory, make a list with the last login of each.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s09",
+      "held_out": true,
+      "paths": ["/w/lib/screens/chat_screen.dart", "/w/lib/state/chat_store.dart"],
+      "prompts": [
+        {
+          "text": "Scrolling the chat stutters on older phones once there are more than two hundred messages.",
+          "shift": false
+        },
+        {
+          "text": "is ListView.builder used or a plain column?",
+          "shift": false
+        },
+        {
+          "text": "in lib/screens/chat_screen.dart the whole list rebuilds for each incoming message",
+          "shift": false
+        },
+        {
+          "text": "split the row into its own widget",
+          "shift": false
+        },
+        {
+          "text": "measure frame times before and after",
+          "shift": false
+        },
+        {
+          "text": "before: 34ms avg, 91ms worst\nafter: 12ms avg, 40ms worst",
+          "shift": false
+        },
+        {
+          "text": "worst is still high, what is it doing then?",
+          "shift": false
+        },
+        {
+          "text": "Next thing: push notifications arrive but tapping one opens the home screen, not the conversation.",
+          "shift": true
+        },
+        {
+          "text": "does the payload carry the conversation id?",
+          "shift": false
+        },
+        {
+          "text": "Unrelated, the app asks for the microphone permission at first launch. Ask only when somebody records a voice message.",
+          "shift": true
+        },
+        {
+          "text": "also explain why in the prompt text",
+          "shift": false
+        },
+        {
+          "text": "Localise the onboarding screens into Portuguese and Polish.",
+          "shift": true
+        },
+        {
+          "text": "who reviews the translations?",
+          "shift": false
+        },
+        {
+          "text": "Next: crash on empty contact list",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s10",
+      "held_out": false,
+      "paths": ["/w/ml/train.py", "/w/ml/features.py"],
+      "prompts": [
+        {
+          "text": "Validation accuracy dropped from 0.91 to 0.84 after last week's retraining. Help me find the cause.",
+          "shift": false
+        },
+        {
+          "text": "compare the feature distributions of both runs",
+          "shift": false
+        },
+        {
+          "text": "user_tenure_days is all zeros in the new data",
+          "shift": false
+        },
+        {
+          "text": "the join is in ml/features.py",
+          "shift": false
+        },
+        {
+          "text": "revert that join and train again",
+          "shift": false
+        },
+        {
+          "text": "epoch 3/10 loss=0.412 val_acc=0.905",
+          "shift": false
+        },
+        {
+          "text": "good enough, keep it running",
+          "shift": false
+        },
+        {
+          "text": "OK, next issue. Training needs 48 GB of memory because the whole dataset is loaded at once.",
+          "shift": true
+        },
+        {
+          "text": "stream it from parquet",
+          "shift": false
+        },
+        {
+          "text": "what batch size fits on the smaller card?",
+          "shift": false
+        },
+        {
+          "text": "no train/test leakage from the shuffle buffer, please",
+          "shift": false
+        },
+        {
+          "text": "Back to the labelling tool: annotators lose their work when the browser tab reloads.",
+          "shift": true
+        },
+        {
+          "text": "Set up a weekly job that sends the drift report to the analysts' channel.",
+          "shift": true
+        },
+        {
+          "text": "monday morning is fine",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s11",
+      "held_out": false,
+      "paths": ["/w/src/scheduler/cron.py", "/w/src/scheduler/lease.py"],
+      "prompts": [
+        {
+          "text": "Jobs run twice at the switch to daylight saving time. Which part decides the next run?",
+          "shift": false
+        },
+        {
+          "text": "src/scheduler/cron.py, next_fire_time",
+          "shift": false
+        },
+        {
+          "text": "compute in UTC and convert at the end",
+          "shift": false
+        },
+        {
+          "text": "but keep the wall clock time for daily jobs",
+          "shift": false
+        },
+        {
+          "text": "test it with zoneinfo and the last Sunday in October",
+          "shift": false
+        },
+        {
+          "text": "FAILED tests/test_cron.py::test_fall_back - assert datetime(2031, 10, 26, 1, 30) == datetime(2031, 10, 26, 2, 30)",
+          "shift": false
+        },
+        {
+          "text": "the expected value in that test is wrong",
+          "shift": false
+        },
+        {
+          "text": "Next one: leases are never released when a worker is killed, so the job is stuck until someone clears the row.",
+          "shift": true
+        },
+        {
+          "text": "let the lease expire after three missed heartbeats",
+          "shift": false
+        },
+        {
+          "text": "how much load does the heartbeat add with 500 workers?",
+          "shift": false
+        },
+        {
+          "text": "Different topic: prometheus histogram buckets",
+          "shift": true
+        },
+        {
+          "text": "use exponential ones",
+          "shift": false
+        },
+        {
+          "text": "Done. Switching to the CLI: `jobs list` should show paused jobs in grey.",
+          "shift": true
+        },
+        {
+          "text": "respect NO_COLOR",
+          "shift": false
+        },
+        {
+          "text": "Another thing: our log lines have no year in the timestamp.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s12",
+      "held_out": true,
+      "paths": ["/w/server/upload.js", "/w/server/thumbs.js"],
+      "prompts": [
+        {
+          "text": "Uploads larger than 100 MB fail with a socket hang up. The proxy limit is 1 GB, so it must be us.",
+          "shift": false
+        },
+        {
+          "text": "server/upload.js buffers the whole body, doesn't it?",
+          "shift": false
+        },
+        {
+          "text": "switch to streaming then",
+          "shift": false
+        },
+        {
+          "text": "pipe through busboy and write to a temp file",
+          "shift": false
+        },
+        {
+          "text": "clean up the temp file when the client disconnects",
+          "shift": false
+        },
+        {
+          "text": "Error: EMFILE: too many open files, open '/tmp/upload-7f3a'\n    at Object.openSync (node:fs:601:3)",
+          "shift": false
+        },
+        {
+          "text": "we never close the write stream on error",
+          "shift": false
+        },
+        {
+          "text": "Next: thumbnails of rotated photos come out sideways.",
+          "shift": true
+        },
+        {
+          "text": "read the orientation tag before resizing",
+          "shift": false
+        },
+        {
+          "text": "Our storage bill doubled in March, find out which customers upload the most and whether old versions are ever removed.",
+          "shift": true
+        },
+        {
+          "text": "top twenty is enough",
+          "shift": false
+        },
+        {
+          "text": "Password reset links should stop working after the first use.",
+          "shift": true
+        },
+        {
+          "text": "and after an hour in any case",
+          "shift": false
+        },
+        {
+          "text": "completely unrelated: what is the difference between a hard link and a symlink?",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s13",
+      "held_out": false,
+      "paths": ["/w/src/main/java/shop/CartService.java", "/w/src/test/java/shop/CartServiceTest.java"],
+      "prompts": [
+        {
+          "text": "Removing the last item from a cart throws a NullPointerException in production.",
+          "shift": false
+        },
+        {
+          "text": "java.lang.NullPointerException: Cannot invoke \"shop.Cart.total()\" because \"cart\" is null\n\tat shop.CartService.remove(CartService.java:77)",
+          "shift": false
+        },
+        {
+          "text": "open src/main/java/shop/CartService.java around there",
+          "shift": false
+        },
+        {
+          "text": "return an empty cart, not null",
+          "shift": false
+        },
+        {
+          "text": "does the DiscountEngine cope with an empty cart?",
+          "shift": false
+        },
+        {
+          "text": "add a unit test for both",
+          "shift": false
+        },
+        {
+          "text": "run the whole module once",
+          "shift": false
+        },
+        {
+          "text": "Next, let's look at the shipping estimate. It ignores public holidays.",
+          "shift": true
+        },
+        {
+          "text": "where would the holiday calendar come from?",
+          "shift": false
+        },
+        {
+          "text": "keep a static table for now, one row per country",
+          "shift": false
+        },
+        {
+          "text": "A separate question: is constructor injection preferred over field injection here?",
+          "shift": true
+        },
+        {
+          "text": "I want structured logs in JSON for every service, with the request id in each line.",
+          "shift": true
+        },
+        {
+          "text": "mask the card number",
+          "shift": false
+        },
+        {
+          "text": "info/debug only, nothing at trace",
+          "shift": false
+        },
+        {
+          "text": "Next: gift card balance rounding",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s14",
+      "held_out": false,
+      "paths": ["/w/src/components/Tree.vue", "/w/src/stores/tree.ts"],
+      "prompts": [
+        {
+          "text": "Collapsing a node in the tree also collapses its siblings.",
+          "shift": false
+        },
+        {
+          "text": "the open state lives in src/stores/tree.ts",
+          "shift": false
+        },
+        {
+          "text": "key it by id, not by depth",
+          "shift": false
+        },
+        {
+          "text": "toggleNode gets the wrong argument from the keyboard handler",
+          "shift": false
+        },
+        {
+          "text": "fix both callers",
+          "shift": false
+        },
+        {
+          "text": "and does arrow left still move to the parent?",
+          "shift": false
+        },
+        {
+          "text": "Drag and drop of files into the sidebar does nothing in Safari, while other browsers upload them fine.",
+          "shift": true
+        },
+        {
+          "text": "log the dataTransfer types first",
+          "shift": false
+        },
+        {
+          "text": "types: [\"public.file-url\", \"Files\"]",
+          "shift": false
+        },
+        {
+          "text": "so check for Files, wherever in the list",
+          "shift": false
+        },
+        {
+          "text": "Next: i18n plural rules Arabic",
+          "shift": true
+        },
+        {
+          "text": "add zero, two, few and many",
+          "shift": false
+        },
+        {
+          "text": "Unrelated thing I noticed: bundle size went from 310 kB to 520 kB since Monday. Which dependency did that?",
+          "shift": true
+        },
+        {
+          "text": "lazy load the chart part",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s15",
+      "held_out": true,
+      "paths": ["/w/terraform/network.tf", "/w/terraform/variables.tf"],
+      "prompts": [
+        {
+          "text": "The plan wants to destroy and recreate our load balancer although I only changed a tag.",
+          "shift": false
+        },
+        {
+          "text": "# aws_lb.public must be replaced\n~ name = \"edge\" -> \"edge-prod\" # forces replacement",
+          "shift": false
+        },
+        {
+          "text": "ah, the name changed too. Keep the old name",
+          "shift": false
+        },
+        {
+          "text": "it is set in terraform/variables.tf",
+          "shift": false
+        },
+        {
+          "text": "add a lifecycle block with prevent_destroy",
+          "shift": false
+        },
+        {
+          "text": "plan again and show only the summary",
+          "shift": false
+        },
+        {
+          "text": "Next task: open port 8443 for the partner network only.",
+          "shift": true
+        },
+        {
+          "text": "their range is a /28",
+          "shift": false
+        },
+        {
+          "text": "put the range into a variable, not inline",
+          "shift": false
+        },
+        {
+          "text": "separate topic: monthly cost of idle machines. Give me a list by team.",
+          "shift": true
+        },
+        {
+          "text": "anything without a team tag goes to \"unknown\"",
+          "shift": false
+        },
+        {
+          "text": "Write a runbook for restoring the primary database from last night's snapshot.",
+          "shift": true
+        },
+        {
+          "text": "mention who has to approve it",
+          "shift": false
+        },
+        {
+          "text": "one page at most",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s16",
+      "held_out": false,
+      "paths": ["/w/src/billing/tax.py", "/w/src/billing/export.py"],
+      "prompts": [
+        {
+          "text": "Tax is rounded per line, but the authority expects rounding per invoice. Change that.",
+          "shift": false
+        },
+        {
+          "text": "src/billing/tax.py, line_tax and invoice_tax",
+          "shift": false
+        },
+        {
+          "text": "what do existing invoices look like, do we have to migrate them?",
+          "shift": false
+        },
+        {
+          "text": "leave the old ones, only new invoices change",
+          "shift": false
+        },
+        {
+          "text": "use Decimal.quantize with ROUND_HALF_UP",
+          "shift": false
+        },
+        {
+          "text": "E       assert Decimal('19.98') == Decimal('19.99')",
+          "shift": false
+        },
+        {
+          "text": "that is the right new value, update the assertion",
+          "shift": false
+        },
+        {
+          "text": "next: the accountant's export misses credit notes.",
+          "shift": true
+        },
+        {
+          "text": "src/billing/export.py filters on the status, I think",
+          "shift": false
+        },
+        {
+          "text": "include them with a negative total",
+          "shift": false
+        },
+        {
+          "text": "Als Nächstes: Mahnungen werden auch an gekündigte Kunden verschickt, bitte prüfen.",
+          "shift": true
+        },
+        {
+          "text": "nur wenn noch ein offener Betrag besteht",
+          "shift": false
+        },
+        {
+          "text": "Investigate why webhook deliveries to one partner have been failing with a TLS error since yesterday evening.",
+          "shift": true
+        },
+        {
+          "text": "did they change their certificate?",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s17",
+      "held_out": false,
+      "paths": ["/w/src/game/physics.cpp", "/w/src/game/world.hpp"],
+      "prompts": [
+        {
+          "text": "Fast objects tunnel through thin walls. What are my options?",
+          "shift": false
+        },
+        {
+          "text": "swept collision for the fast ones only",
+          "shift": false
+        },
+        {
+          "text": "add it to src/game/physics.cpp behind a flag",
+          "shift": false
+        },
+        {
+          "text": "call it from World::step, before resolveContacts",
+          "shift": false
+        },
+        {
+          "text": "no virtual calls in the inner loop please",
+          "shift": false
+        },
+        {
+          "text": "physics_bench: 1.9 ms/step (was 1.1)",
+          "shift": false
+        },
+        {
+          "text": "too slow, can we reject by bounding box earlier?",
+          "shift": false
+        },
+        {
+          "text": "new task: save games from version 3 crash the loader.",
+          "shift": true
+        },
+        {
+          "text": "bump the format version and convert on read",
+          "shift": false
+        },
+        {
+          "text": "do it without a third party library",
+          "shift": false
+        },
+        {
+          "text": "Next: gamepad rumble",
+          "shift": true
+        },
+        {
+          "text": "200 ms, half strength",
+          "shift": false
+        },
+        {
+          "text": "The Linux build fails with undefined references to the audio library when linking statically.",
+          "shift": true
+        },
+        {
+          "text": "order of the libraries, maybe?",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s18",
+      "held_out": true,
+      "paths": ["/w/app/Http/Controllers/ReportController.php", "/w/routes/web.php"],
+      "prompts": [
+        {
+          "text": "Generating the yearly report hits the 30 second limit. Move it to a background job.",
+          "shift": false
+        },
+        {
+          "text": "the entry point is app/Http/Controllers/ReportController.php",
+          "shift": false
+        },
+        {
+          "text": "store the finished file for seven days",
+          "shift": false
+        },
+        {
+          "text": "dispatch BuildYearlyReport and poll the status",
+          "shift": false
+        },
+        {
+          "text": "show a progress bar while it runs",
+          "shift": false
+        },
+        {
+          "text": "[2031-02-11 09:14:02] local.ERROR: Class \"App\\Jobs\\BuildYearlyReport\" not found",
+          "shift": false
+        },
+        {
+          "text": "autoload dump missing?",
+          "shift": false
+        },
+        {
+          "text": "Next, permissions. Editors can open other teams' reports by guessing the number in the address.",
+          "shift": true
+        },
+        {
+          "text": "return 404, not 403",
+          "shift": false
+        },
+        {
+          "text": "same check on the download",
+          "shift": false
+        },
+        {
+          "text": "Add a banner announcing the maintenance window on Saturday night, dismissible, stored per user.",
+          "shift": true
+        },
+        {
+          "text": "yellow, like the trial banner",
+          "shift": false
+        },
+        {
+          "text": "Different question: do we still need the legacy importer at all?",
+          "shift": true
+        },
+        {
+          "text": "Next: avatar upload size limit",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s19",
+      "held_out": false,
+      "paths": ["/w/pkg/controller/reconcile.go", "/w/config/crd.yaml"],
+      "prompts": [
+        {
+          "text": "The operator updates the deployment in an endless loop, every few seconds a new revision.",
+          "shift": false
+        },
+        {
+          "text": "compare with equality.Semantic before the update",
+          "shift": false
+        },
+        {
+          "text": "pkg/controller/reconcile.go writes the status too, is that part of the loop?",
+          "shift": false
+        },
+        {
+          "text": "patch the status only when it changed",
+          "shift": false
+        },
+        {
+          "text": "I0211 reconcile.go:118] \"updated\" generation=4812\nI0211 reconcile.go:118] \"updated\" generation=4813",
+          "shift": false
+        },
+        {
+          "text": "the defaulted fields differ, print the diff of the two specs",
+          "shift": false
+        },
+        {
+          "text": "Next item: requests and limits should be configurable per environment.",
+          "shift": true
+        },
+        {
+          "text": "default to 100m and 128Mi",
+          "shift": false
+        },
+        {
+          "text": "unrelated: how do I see which pods were evicted last night?",
+          "shift": true
+        },
+        {
+          "text": "is that kubectl events/describe or the metrics?",
+          "shift": false
+        },
+        {
+          "text": "Our helm upgrade fails when somebody edited the config map by hand.",
+          "shift": true
+        },
+        {
+          "text": "force the ownership of these fields",
+          "shift": false
+        },
+        {
+          "text": "Different topic: leader election timeouts",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s20",
+      "held_out": false,
+      "paths": ["/w/src/search/index.py", "/w/src/search/query.py"],
+      "prompts": [
+        {
+          "text": "Searching for \"running shoes\" finds nothing, though we sell plenty. Stemming?",
+          "shift": false
+        },
+        {
+          "text": "check the analyzer in src/search/index.py",
+          "shift": false
+        },
+        {
+          "text": "the query side does not use the same analyzer",
+          "shift": false
+        },
+        {
+          "text": "set search_analyzer to english_custom and reindex",
+          "shift": false
+        },
+        {
+          "text": "do the reindex with an alias, no downtime",
+          "shift": false
+        },
+        {
+          "text": "how long will that take for two million products?",
+          "shift": false
+        },
+        {
+          "text": "Next, synonyms. Marketing has a list with 300 pairs.",
+          "shift": true
+        },
+        {
+          "text": "load them at query time, so that we need no reindex",
+          "shift": false
+        },
+        {
+          "text": "Another topic: autocomplete shows discontinued products.",
+          "shift": true
+        },
+        {
+          "text": "filter by availability",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: zero-result dashboard",
+          "shift": true
+        },
+        {
+          "text": "group by query, weekly",
+          "shift": false
+        },
+        {
+          "text": "also show the click rate",
+          "shift": false
+        },
+        {
+          "text": "Next question: how many people use the filters at all?",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s21",
+      "held_out": true,
+      "paths": ["/w/scripts/release.sh", "/w/package.json"],
+      "prompts": [
+        {
+          "text": "Automate our release: bump the version, tag, build, publish. Right now it is a wiki page with eleven steps.",
+          "shift": false
+        },
+        {
+          "text": "start with a dry run mode",
+          "shift": false
+        },
+        {
+          "text": "put it into scripts/release.sh",
+          "shift": false
+        },
+        {
+          "text": "fail early when NPM_TOKEN is missing",
+          "shift": false
+        },
+        {
+          "text": "./scripts/release.sh: line 23: [[: 4.10.0: syntax error: invalid arithmetic operator (error token is \".10.0\")",
+          "shift": false
+        },
+        {
+          "text": "versions need a proper comparison",
+          "shift": false
+        },
+        {
+          "text": "sort -V then",
+          "shift": false
+        },
+        {
+          "text": "Next: pull requests from forks don't get a preview deployment.",
+          "shift": true
+        },
+        {
+          "text": "security reasons, I guess. Can a maintainer trigger one by a label?",
+          "shift": false
+        },
+        {
+          "text": "separate thing, our linter config is copied in nine repositories. Make a shared package out of it.",
+          "shift": true
+        },
+        {
+          "text": "which rules differ between them?",
+          "shift": false
+        },
+        {
+          "text": "Draft a deprecation notice for the old plugin interface, removal is planned for the next major version.",
+          "shift": true
+        },
+        {
+          "text": "friendlier tone",
+          "shift": false
+        },
+        {
+          "text": "Unrelated. How large may a git tag message be?",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s22",
+      "held_out": false,
+      "paths": ["/w/android/app/src/main/java/app/SyncWorker.kt", "/w/android/app/src/main/AndroidManifest.xml"],
+      "prompts": [
+        {
+          "text": "Background sync stops after a day on some phones. Battery optimisation, or is it our code?",
+          "shift": false
+        },
+        {
+          "text": "SyncWorker.kt schedules it, have a look",
+          "shift": false
+        },
+        {
+          "text": "use enqueueUniquePeriodicWork instead of a new request each launch",
+          "shift": false
+        },
+        {
+          "text": "what is the shortest interval allowed?",
+          "shift": false
+        },
+        {
+          "text": "fifteen minutes is fine",
+          "shift": false
+        },
+        {
+          "text": "WM-WorkerWrapper: Worker result FAILURE for Work [ id=5f0c, tags={ app.SyncWorker } ]",
+          "shift": false
+        },
+        {
+          "text": "the token is expired at that point, refresh it before the sync",
+          "shift": false
+        },
+        {
+          "text": "Next: crash when the camera permission is revoked while the scanner is open.",
+          "shift": true
+        },
+        {
+          "text": "show the explanation screen",
+          "shift": false
+        },
+        {
+          "text": "Our tablet layout wastes half of the screen, make a two pane version for the order list.",
+          "shift": true
+        },
+        {
+          "text": "master on the left, 320 dp",
+          "shift": false
+        },
+        {
+          "text": "keep portrait/landscape state on rotation",
+          "shift": false
+        },
+        {
+          "text": "New issue. The release build is missing the crash symbols.",
+          "shift": true
+        },
+        {
+          "text": "upload them from the pipeline",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s23",
+      "held_out": false,
+      "paths": ["/w/src/report/pdf.py", "/w/src/report/layout.py"],
+      "prompts": [
+        {
+          "text": "Long product names run out of the table cell in the PDF report.",
+          "shift": false
+        },
+        {
+          "text": "wrap them in src/report/layout.py",
+          "shift": false
+        },
+        {
+          "text": "at most two lines, then an ellipsis",
+          "shift": false
+        },
+        {
+          "text": "measure with stringWidth, not the character count",
+          "shift": false
+        },
+        {
+          "text": "what about names without spaces?",
+          "shift": false
+        },
+        {
+          "text": "expected 2 lines, got 3 for \"Donaudampfschifffahrtsgesellschaft\"",
+          "shift": false
+        },
+        {
+          "text": "cut inside the word when it is longer than a line",
+          "shift": false
+        },
+        {
+          "text": "OK next, page numbers. \"Page 1 of 1\" shows on every page.",
+          "shift": true
+        },
+        {
+          "text": "two passes are fine",
+          "shift": false
+        },
+        {
+          "text": "Unrelated. Can we sign the PDF with our company certificate?",
+          "shift": true
+        },
+        {
+          "text": "which library does that?",
+          "shift": false
+        },
+        {
+          "text": "back to the invoices: the total on the last page misses the shipping costs.",
+          "shift": true
+        },
+        {
+          "text": "The customs form for shipments to Switzerland needs the tariff number of each article.",
+          "shift": true
+        },
+        {
+          "text": "it is in the product table already",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s24",
+      "held_out": true,
+      "paths": ["/w/src/queue/consumer.ts", "/w/src/queue/dlq.ts"],
+      "prompts": [
+        {
+          "text": "Messages that fail five times disappear. They should land in a dead letter queue.",
+          "shift": false
+        },
+        {
+          "text": "src/queue/dlq.ts exists but nobody calls it",
+          "shift": false
+        },
+        {
+          "text": "call moveToDlq from the consumer's catch block",
+          "shift": false
+        },
+        {
+          "text": "include the last error and the attempt count",
+          "shift": false
+        },
+        {
+          "text": "and alert when there are more than ten",
+          "shift": false
+        },
+        {
+          "text": "TypeError: Cannot read properties of undefined (reading 'headers')\n    at moveToDlq (/w/src/queue/dlq.ts:19:31)",
+          "shift": false
+        },
+        {
+          "text": "messages from the old producer have no headers, handle that",
+          "shift": false
+        },
+        {
+          "text": "Next question is about ordering: are two messages with the same key ever processed in parallel?",
+          "shift": true
+        },
+        {
+          "text": "what about consumer group rebalances, at-least-once/exactly-once?",
+          "shift": false
+        },
+        {
+          "text": "Customers complain that the confirmation e-mail arrives twenty minutes after the purchase.",
+          "shift": true
+        },
+        {
+          "text": "measure each hop",
+          "shift": false
+        },
+        {
+          "text": "On a different topic, we should drop Node 18 from the build matrix.",
+          "shift": true
+        },
+        {
+          "text": "and add 24",
+          "shift": false
+        },
+        {
+          "text": "Give support a page where they can see every message sent to one customer in the past month.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s25",
+      "held_out": false,
+      "paths": ["/w/src/editor/undo.ts", "/w/src/editor/commands.ts"],
+      "prompts": [
+        {
+          "text": "Undo after pasting an image removes the whole paragraph.",
+          "shift": false
+        },
+        {
+          "text": "src/editor/undo.ts groups by time, 500 ms",
+          "shift": false
+        },
+        {
+          "text": "close the group before a paste",
+          "shift": false
+        },
+        {
+          "text": "add a pasteBoundary command",
+          "shift": false
+        },
+        {
+          "text": "does redo still work?",
+          "shift": false
+        },
+        {
+          "text": "1 failing\n  undo › keeps text typed before a paste\n    Expected: \"hello\"\n    Received: \"\"",
+          "shift": false
+        },
+        {
+          "text": "the selection is restored too early",
+          "shift": false
+        },
+        {
+          "text": "Next, spellcheck in code blocks",
+          "shift": true
+        },
+        {
+          "text": "turn the attribute off there",
+          "shift": false
+        },
+        {
+          "text": "separate bug: typing in Korean duplicates the last character.",
+          "shift": true
+        },
+        {
+          "text": "composition events, I bet",
+          "shift": false
+        },
+        {
+          "text": "test with IME on macOS/Windows",
+          "shift": false
+        },
+        {
+          "text": "We should autosave drafts every few seconds and recover them after a browser crash.",
+          "shift": true
+        },
+        {
+          "text": "local storage or IndexedDB?",
+          "shift": false
+        },
+        {
+          "text": "go with IndexedDB",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s26",
+      "held_out": false,
+      "paths": ["/w/api/schema.graphql", "/w/api/resolvers/user.js"],
+      "prompts": [
+        {
+          "text": "A query for fifty users makes fifty-one database calls. Fix the resolver.",
+          "shift": false
+        },
+        {
+          "text": "it's api/resolvers/user.js, the team field",
+          "shift": false
+        },
+        {
+          "text": "use a DataLoader per request",
+          "shift": false
+        },
+        {
+          "text": "why per request and not global?",
+          "shift": false
+        },
+        {
+          "text": "okay, do it",
+          "shift": false
+        },
+        {
+          "text": "queries: 2 (was 51)",
+          "shift": false
+        },
+        {
+          "text": "same for the projects field",
+          "shift": false
+        },
+        {
+          "text": "Next: clients can ask for nested friends of friends without limit. Put a depth limit in.",
+          "shift": true
+        },
+        {
+          "text": "seven levels",
+          "shift": false
+        },
+        {
+          "text": "À propos d'autre chose : les dates du rapport hebdomadaire sont affichées au format américain.",
+          "shift": true
+        },
+        {
+          "text": "seulement pour les utilisateurs français",
+          "shift": false
+        },
+        {
+          "text": "new topic, file downloads. Links must expire after ten minutes.",
+          "shift": true
+        },
+        {
+          "text": "sign the user id as well",
+          "shift": false
+        },
+        {
+          "text": "Mobile users on trains lose their half written comments whenever the connection drops.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s27",
+      "held_out": true,
+      "paths": ["/w/src/net/http2.c", "/w/src/net/buf.c"],
+      "prompts": [
+        {
+          "text": "Valgrind reports a use after free when the peer resets a stream during a flush.",
+          "shift": false
+        },
+        {
+          "text": "==4121== Invalid read of size 8\n==4121==    at 0x40A1F3: stream_flush (http2.c:918)\n==4121==  Address 0x5b2c0a8 is 24 bytes inside a block of size 312 free'd",
+          "shift": false
+        },
+        {
+          "text": "look at the reset path in src/net/http2.c",
+          "shift": false
+        },
+        {
+          "text": "hold a reference in stream_flush until the write returns",
+          "shift": false
+        },
+        {
+          "text": "refcount or a flag?",
+          "shift": false
+        },
+        {
+          "text": "a flag, simpler",
+          "shift": false
+        },
+        {
+          "text": "run it under the sanitizer too",
+          "shift": false
+        },
+        {
+          "text": "Next: header compression table is not resized when the peer lowers its limit.",
+          "shift": true
+        },
+        {
+          "text": "what does the RFC demand?",
+          "shift": false
+        },
+        {
+          "text": "Add support for reading the private key from a hardware token instead of a file.",
+          "shift": true
+        },
+        {
+          "text": "only on Linux at first",
+          "shift": false
+        },
+        {
+          "text": "A different matter: our man page still documents options removed two years ago.",
+          "shift": true
+        },
+        {
+          "text": "list them before you delete anything",
+          "shift": false
+        },
+        {
+          "text": "Next: fuzzing corpus minimisation",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s28",
+      "held_out": false,
+      "paths": ["/w/src/db/migrate.py", "/w/migrations/0042_add_region.sql"],
+      "prompts": [
+        {
+          "text": "The migration that adds the region column locks the customers table for minutes. Make it safe.",
+          "shift": false
+        },
+        {
+          "text": "migrations/0042_add_region.sql",
+          "shift": false
+        },
+        {
+          "text": "first nullable, backfill in chunks, then the constraint",
+          "shift": false
+        },
+        {
+          "text": "name the constraint customers_region_not_null",
+          "shift": false
+        },
+        {
+          "text": "chunk size of 5,000",
+          "shift": false
+        },
+        {
+          "text": "can reads/writes continue during the backfill?",
+          "shift": false
+        },
+        {
+          "text": "ERROR:  canceling statement due to lock timeout\nCONTEXT:  while updating tuple (18231,7) in relation \"customers\"",
+          "shift": false
+        },
+        {
+          "text": "retry the chunk after a second",
+          "shift": false
+        },
+        {
+          "text": "Next: rollbacks. None of our migrations has a down step.",
+          "shift": true
+        },
+        {
+          "text": "not needed for old ones",
+          "shift": false
+        },
+        {
+          "text": "Next up: connection pool sizing",
+          "shift": true
+        },
+        {
+          "text": "we have four replicas with eight workers each",
+          "shift": false
+        },
+        {
+          "text": "Deleting an account must also remove the avatar, the audit entries and the search documents.",
+          "shift": true
+        },
+        {
+          "text": "keep the invoices, the law says ten years",
+          "shift": false
+        },
+        {
+          "text": "and the read/write split, does the replica see the deletion in time?",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s29",
+      "held_out": false,
+      "paths": ["/w/src/theme/tokens.css", "/w/src/components/Button.svelte"],
+      "prompts": [
+        {
+          "text": "Focus outlines disappeared after the redesign. Keyboard users can't see where they are.",
+          "shift": false
+        },
+        {
+          "text": "src/theme/tokens.css sets outline to none",
+          "shift": false
+        },
+        {
+          "text": "use focus-visible",
+          "shift": false
+        },
+        {
+          "text": "two pixels, brand colour",
+          "shift": false
+        },
+        {
+          "text": "Button.svelte has a class called no-ring, what is that for?",
+          "shift": false
+        },
+        {
+          "text": "remove it everywhere",
+          "shift": false
+        },
+        {
+          "text": "Next: the hero image shifts the layout while it loads.",
+          "shift": true
+        },
+        {
+          "text": "set width and height",
+          "shift": false
+        },
+        {
+          "text": "Another issue: print stylesheet",
+          "shift": true
+        },
+        {
+          "text": "hide the navigation and the footer",
+          "shift": false
+        },
+        {
+          "text": "Visitors with a slow connection see the fallback font for several seconds.",
+          "shift": true
+        },
+        {
+          "text": "preload the regular weight only",
+          "shift": false
+        },
+        {
+          "text": "woff2/woff, do we need both?",
+          "shift": false
+        },
+        {
+          "text": "switching to the newsletter form: it accepts the same address twice.",
+          "shift": true
+        },
+        {
+          "text": "say \"already subscribed\", nothing more",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s30",
+      "held_out": true,
+      "paths": ["/w/src/chat/bot.py", "/w/src/chat/intents.yaml"],
+      "prompts": [
+        {
+          "text": "The support bot answers \"I did not understand\" to every message with an emoji in it.",
+          "shift": false
+        },
+        {
+          "text": "strip_emoji runs after the tokenizer, that is the wrong way round",
+          "shift": false
+        },
+        {
+          "text": "check src/chat/bot.py",
+          "shift": false
+        },
+        {
+          "text": "but keep the emoji in the transcript",
+          "shift": false
+        },
+        {
+          "text": "try the message from ticket 881",
+          "shift": false
+        },
+        {
+          "text": "input: \"where is my parcel 📦\"\nintent: none (0.21)",
+          "shift": false
+        },
+        {
+          "text": "the threshold is 0.4, so it was not the emoji alone",
+          "shift": false
+        },
+        {
+          "text": "Next, opening hours. The bot promises an answer within an hour on Sundays.",
+          "shift": true
+        },
+        {
+          "text": "say Monday morning instead",
+          "shift": false
+        },
+        {
+          "text": "Otra cosa: el bot responde en inglés a los clientes de México.",
+          "shift": true
+        },
+        {
+          "text": "usa el idioma del navegador",
+          "shift": false
+        },
+        {
+          "text": "Agents want to see the last three orders of the customer beside the conversation.",
+          "shift": true
+        },
+        {
+          "text": "with a link to each",
+          "shift": false
+        },
+        {
+          "text": "Autre sujet : la page des tarifs n'affiche pas la TVA pour les clients belges.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s31",
+      "held_out": false,
+      "paths": ["/w/src/geo/tiles.rs", "/w/src/geo/simplify.rs"],
+      "prompts": [
+        {
+          "text": "Map tiles at low zoom are 4 MB each. Simplify the geometry before encoding.",
+          "shift": false
+        },
+        {
+          "text": "there is a simplify function in src/geo/simplify.rs, unused",
+          "shift": false
+        },
+        {
+          "text": "use a tolerance per zoom level, tolerance_for(zoom)",
+          "shift": false
+        },
+        {
+          "text": "borders of neighbouring countries drift apart now",
+          "shift": false
+        },
+        {
+          "text": "simplify shared edges once",
+          "shift": false
+        },
+        {
+          "text": "tile 3/4/2: 212 kB (was 4.1 MB)",
+          "shift": false
+        },
+        {
+          "text": "nice, what about zoom 0?",
+          "shift": false
+        },
+        {
+          "text": "Next: labels overlap in dense cities.",
+          "shift": true
+        },
+        {
+          "text": "drop the smaller town",
+          "shift": false
+        },
+        {
+          "text": "Different thing: can we cache tiles at the edge for a day?",
+          "shift": true
+        },
+        {
+          "text": "with an ETag/Last-Modified pair?",
+          "shift": false
+        },
+        {
+          "text": "Import the new cycling routes that the city publishes every quarter.",
+          "shift": true
+        },
+        {
+          "text": "shapefile, 40 MB",
+          "shift": false
+        },
+        {
+          "text": "keep only the official ones",
+          "shift": false
+        },
+        {
+          "text": "Un'altra cosa: i nomi delle strade in Alto Adige devono comparire in due lingue.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s32",
+      "held_out": false,
+      "paths": ["/w/infra/ci.yml", "/w/Makefile"],
+      "prompts": [
+        {
+          "text": "Our pipeline takes 35 minutes. Get it under fifteen.",
+          "shift": false
+        },
+        {
+          "text": "which steps are the slowest?",
+          "shift": false
+        },
+        {
+          "text": "run the two test suites in parallel",
+          "shift": false
+        },
+        {
+          "text": "the Makefile builds the image twice",
+          "shift": false
+        },
+        {
+          "text": "cache by the hash of the lockfile, key deps-${hash}",
+          "shift": false
+        },
+        {
+          "text": "Restored cache in 48s, size 1.9 GB",
+          "shift": false
+        },
+        {
+          "text": "that is slower than installing. Skip the browser downloads",
+          "shift": false
+        },
+        {
+          "text": "Contributors on Windows cannot run the hooks because of the line endings.",
+          "shift": true
+        },
+        {
+          "text": "add a gitattributes entry",
+          "shift": false
+        },
+        {
+          "text": "Next: nobody knows which commit is on staging. Print it in the footer.",
+          "shift": true
+        },
+        {
+          "text": "short hash and the build time",
+          "shift": false
+        },
+        {
+          "text": "unrelated, do we pay for the runners by minute?",
+          "shift": true
+        },
+        {
+          "text": "linux/arm64 would be cheaper, right?",
+          "shift": false
+        },
+        {
+          "text": "Let the bot close stale questions after sixty days without an answer, with a friendly message.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s33",
+      "held_out": true,
+      "paths": ["/w/src/inventory/stock.py", "/w/src/inventory/api.py"],
+      "prompts": [
+        {
+          "text": "Stock goes negative when two warehouses confirm the same order.",
+          "shift": false
+        },
+        {
+          "text": "reserve() in src/inventory/stock.py reads and writes in two steps",
+          "shift": false
+        },
+        {
+          "text": "use SELECT ... FOR UPDATE on stock_levels",
+          "shift": false
+        },
+        {
+          "text": "no, an atomic update with a condition is enough",
+          "shift": false
+        },
+        {
+          "text": "return 409 when nothing is left",
+          "shift": false
+        },
+        {
+          "text": "AssertionError: -1 != 0 : stock after 20 parallel reservations",
+          "shift": false
+        },
+        {
+          "text": "the test uses its own connection without a transaction",
+          "shift": false
+        },
+        {
+          "text": "Next issue: the barcode scanner sends a trailing newline and the lookup fails.",
+          "shift": true
+        },
+        {
+          "text": "trim on the server",
+          "shift": false
+        },
+        {
+          "text": "Purchasing wants a forecast: how many units of each article will we need next month?",
+          "shift": true
+        },
+        {
+          "text": "a moving average is good enough for now",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: CSV import encoding",
+          "shift": true
+        },
+        {
+          "text": "try utf-8 first, then latin-1",
+          "shift": false
+        },
+        {
+          "text": "New task. Suppliers should get a read only login.",
+          "shift": true
+        },
+        {
+          "text": "only their own articles, of course",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s34",
+      "held_out": false,
+      "paths": ["/w/src/video/player.js", "/w/src/video/captions.js"],
+      "prompts": [
+        {
+          "text": "Captions drift out of sync after seeking.",
+          "shift": false
+        },
+        {
+          "text": "src/video/captions.js keeps its own clock, use the player's",
+          "shift": false
+        },
+        {
+          "text": "listen to timeupdate or requestVideoFrameCallback?",
+          "shift": false
+        },
+        {
+          "text": "the latter where it exists",
+          "shift": false
+        },
+        {
+          "text": "fine in Chrome, still off by half a second in Firefox",
+          "shift": false
+        },
+        {
+          "text": "cue 14 expected at 61.20, shown at 61.74",
+          "shift": false
+        },
+        {
+          "text": "round down, not to the nearest",
+          "shift": false
+        },
+        {
+          "text": "Next: remember the volume between visits.",
+          "shift": true
+        },
+        {
+          "text": "per device, no need for the server",
+          "shift": false
+        },
+        {
+          "text": "Teachers asked for chapters: a list of titles with timestamps next to the video.",
+          "shift": true
+        },
+        {
+          "text": "they type them in the upload form",
+          "shift": false
+        },
+        {
+          "text": "mm:ss/hh:mm:ss, accept both",
+          "shift": false
+        },
+        {
+          "text": "Next: keyboard shortcuts overlay",
+          "shift": true
+        },
+        {
+          "text": "open it with a question mark",
+          "shift": false
+        },
+        {
+          "text": "close it with escape",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s35",
+      "held_out": false,
+      "paths": ["/w/src/mail/render.py", "/w/templates/order.html"],
+      "prompts": [
+        {
+          "text": "Order mails look broken in Outlook. The columns are stacked and the logo is huge.",
+          "shift": false
+        },
+        {
+          "text": "tables then, no flexbox",
+          "shift": false
+        },
+        {
+          "text": "change templates/order.html",
+          "shift": false
+        },
+        {
+          "text": "set the logo width as an attribute",
+          "shift": false
+        },
+        {
+          "text": "inline the styles with inline_css before sending",
+          "shift": false
+        },
+        {
+          "text": "WARNING: 14 rules could not be inlined (media queries)",
+          "shift": false
+        },
+        {
+          "text": "keep these in the head",
+          "shift": false
+        },
+        {
+          "text": "Next: bounce handling. We keep sending to dead addresses.",
+          "shift": true
+        },
+        {
+          "text": "stop after the second hard bounce",
+          "shift": false
+        },
+        {
+          "text": "one different question: is the plain text part still needed?",
+          "shift": true
+        },
+        {
+          "text": "次に、請求書の宛名に「様」が二重に付く問題を直してください。",
+          "shift": true
+        },
+        {
+          "text": "会社名の場合は「御中」にしてください",
+          "shift": false
+        },
+        {
+          "text": "Marketing would like to test two subject lines and send the better one to the remaining recipients.",
+          "shift": true
+        },
+        {
+          "text": "after four hours",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s36",
+      "held_out": true,
+      "paths": ["/w/src/vm/gc.zig", "/w/src/vm/heap.zig"],
+      "prompts": [
+        {
+          "text": "Pauses of the garbage collector reach 80 ms with a one gigabyte heap. I want them below ten.",
+          "shift": false
+        },
+        {
+          "text": "incremental marking, a slice per allocation",
+          "shift": false
+        },
+        {
+          "text": "put the mark stack into heap.zig as MarkQueue",
+          "shift": false
+        },
+        {
+          "text": "how do we handle writes during marking?",
+          "shift": false
+        },
+        {
+          "text": "a write barrier then",
+          "shift": false
+        },
+        {
+          "text": "max pause 11.2 ms, p99 6.8 ms, throughput -7%",
+          "shift": false
+        },
+        {
+          "text": "can the barrier be cheaper?",
+          "shift": false
+        },
+        {
+          "text": "Next: strings are never deduplicated.",
+          "shift": true
+        },
+        {
+          "text": "only for short ones",
+          "shift": false
+        },
+        {
+          "text": "The debugger shows wrong line numbers inside closures.",
+          "shift": true
+        },
+        {
+          "text": "off by the number of captured variables, it seems",
+          "shift": false
+        },
+        {
+          "text": "Different issue: bytecode verifier crash",
+          "shift": true
+        },
+        {
+          "text": "panic: index out of bounds: index 256, len 256\nsrc/vm/verify.zig:74:22",
+          "shift": false
+        },
+        {
+          "text": "jump targets are not checked",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s37",
+      "held_out": false,
+      "paths": ["/w/src/crm/import.py", "/w/src/crm/contacts.py"],
+      "prompts": [
+        {
+          "text": "Importing contacts creates duplicates when the phone number has a different format.",
+          "shift": false
+        },
+        {
+          "text": "normalise to E.164 with parse_phone",
+          "shift": false
+        },
+        {
+          "text": "in src/crm/contacts.py, there is a helper already",
+          "shift": false
+        },
+        {
+          "text": "assume the country of the account when there is no prefix",
+          "shift": false
+        },
+        {
+          "text": "merge or skip duplicates?",
+          "shift": false
+        },
+        {
+          "text": "merge, the newer value wins",
+          "shift": false
+        },
+        {
+          "text": "merged 212, created 1804, failed 3 (row 17, 90, 1311)",
+          "shift": false
+        },
+        {
+          "text": "what is wrong with row 90?",
+          "shift": false
+        },
+        {
+          "text": "Next: sales wants to undo an import within a day.",
+          "shift": true
+        },
+        {
+          "text": "tag each row with the batch id",
+          "shift": false
+        },
+        {
+          "text": "Outra coisa: o campo CPF aceita números inválidos, precisamos validar os dígitos.",
+          "shift": true
+        },
+        {
+          "text": "também para CNPJ",
+          "shift": false
+        },
+        {
+          "text": "separate request from legal: contacts who objected to calls need a visible mark.",
+          "shift": true
+        },
+        {
+          "text": "red phone icon",
+          "shift": false
+        },
+        {
+          "text": "Meetings created from the phone app appear in the wrong time zone on the web calendar.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s38",
+      "held_out": false,
+      "paths": ["/w/src/auth/oauth.go", "/w/src/auth/oauth_test.go"],
+      "prompts": [
+        {
+          "text": "Login with the company account fails for users whose e-mail contains a plus sign.",
+          "shift": false
+        },
+        {
+          "text": "src/auth/oauth.go builds the callback by hand",
+          "shift": false
+        },
+        {
+          "text": "use url.Values",
+          "shift": false
+        },
+        {
+          "text": "is LoginHint encoded twice?",
+          "shift": false
+        },
+        {
+          "text": "got  \"ann%252Btest@corp.example\"\nwant \"ann%2Btest@corp.example\"",
+          "shift": false
+        },
+        {
+          "text": "yes, twice. Remove ours",
+          "shift": false
+        },
+        {
+          "text": "Next, sessions of disabled employees stay alive until the token expires.",
+          "shift": true
+        },
+        {
+          "text": "revoke on the directory webhook",
+          "shift": false
+        },
+        {
+          "text": "should the refresh/access tokens both go?",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: go vet complains about a copied mutex.",
+          "shift": true
+        },
+        {
+          "text": "pointer receiver",
+          "shift": false
+        },
+        {
+          "text": "Record every administrator action with who, when and from which address.",
+          "shift": true
+        },
+        {
+          "text": "keep it for a year",
+          "shift": false
+        },
+        {
+          "text": "admins must not be able to edit it",
+          "shift": false
+        },
+        {
+          "text": "is append-only storage enough, or do we need write-once/read-many?",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s39",
+      "held_out": true,
+      "paths": ["/w/src/pricing/rules.py", "/w/tests/test_rules.py"],
+      "prompts": [
+        {
+          "text": "Two discounts add up to 110% and we paid a customer for buying a lamp.",
+          "shift": false
+        },
+        {
+          "text": "cap the sum at 70%",
+          "shift": false
+        },
+        {
+          "text": "the rules are combined in src/pricing/rules.py",
+          "shift": false
+        },
+        {
+          "text": "apply them in the order of rule.priority",
+          "shift": false
+        },
+        {
+          "text": "are discounts applied before or after tax?",
+          "shift": false
+        },
+        {
+          "text": "test_rules.py ....F.. [ 77%]\nE   assert Decimal(\"29.97\") == Decimal(\"30.00\")",
+          "shift": false
+        },
+        {
+          "text": "multiply, don't add. The new value is right",
+          "shift": false
+        },
+        {
+          "text": "Next: vouchers. A voucher can be used twice in two browser tabs.",
+          "shift": true
+        },
+        {
+          "text": "same trick, conditional update",
+          "shift": false
+        },
+        {
+          "text": "Und dann noch etwas anderes: der Warenkorb verliert die Artikel nach dem Login.",
+          "shift": true
+        },
+        {
+          "text": "beide Körbe zusammenführen",
+          "shift": false
+        },
+        {
+          "text": "Product managers need to preview a price change for a sample of last week's orders.",
+          "shift": true
+        },
+        {
+          "text": "a table with old, new and difference",
+          "shift": false
+        },
+        {
+          "text": "back to basics: which currency do we store prices in?",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s40",
+      "held_out": false,
+      "paths": ["/w/src/sim/solver.jl", "/w/src/sim/mesh.jl"],
+      "prompts": [
+        {
+          "text": "The solver diverges for meshes with very thin triangles.",
+          "shift": false
+        },
+        {
+          "text": "check the time step in src/sim/solver.jl",
+          "shift": false
+        },
+        {
+          "text": "limit it by the shortest edge, min_edge(mesh)",
+          "shift": false
+        },
+        {
+          "text": "that makes everything slow because of three bad cells",
+          "shift": false
+        },
+        {
+          "text": "merge these cells in a preprocessing step",
+          "shift": false
+        },
+        {
+          "text": "residual 1e-3 -> 4e-9 in 212 iterations",
+          "shift": false
+        },
+        {
+          "text": "write that up as a comment",
+          "shift": false
+        },
+        {
+          "text": "Next: plots. The colour bar has no unit.",
+          "shift": true
+        },
+        {
+          "text": "kelvin",
+          "shift": false
+        },
+        {
+          "text": "Read measurements from the wind tunnel, a binary format with a small text header, and overlay them on the result.",
+          "shift": true
+        },
+        {
+          "text": "the header gives the byte order",
+          "shift": false
+        },
+        {
+          "text": "Next: GPU version feasibility",
+          "shift": true
+        },
+        {
+          "text": "estimate only, no code yet",
+          "shift": false
+        },
+        {
+          "text": "Weiteres Thema: die Lizenz der Netzbibliothek muss in die Dokumentation aufgenommen werden.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s41",
+      "held_out": false,
+      "paths": ["/w/src/forms/builder.tsx", "/w/src/forms/validate.ts"],
+      "prompts": [
+        {
+          "text": "Conditional fields keep their old value when they are hidden, and it gets submitted.",
+          "shift": false
+        },
+        {
+          "text": "clear it on hide? or ignore it on submit?",
+          "shift": false
+        },
+        {
+          "text": "ignore on submit, so that nothing is lost when it is shown again",
+          "shift": false
+        },
+        {
+          "text": "that belongs in src/forms/validate.ts",
+          "shift": false
+        },
+        {
+          "text": "visibleFields(form) should return the names",
+          "shift": false
+        },
+        {
+          "text": "Type 'string | undefined' is not assignable to type 'string'.  TS2322  validate.ts:58",
+          "shift": false
+        },
+        {
+          "text": "an empty string is fine there",
+          "shift": false
+        },
+        {
+          "text": "Next: file field size limit",
+          "shift": true
+        },
+        {
+          "text": "25 MB in total",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: screen readers don't announce errors.",
+          "shift": true
+        },
+        {
+          "text": "use a live region",
+          "shift": false
+        },
+        {
+          "text": "Partners want to embed our forms on their own pages with their own colours.",
+          "shift": true
+        },
+        {
+          "text": "iframe/script tag, which one is safer?",
+          "shift": false
+        },
+        {
+          "text": "then the iframe",
+          "shift": false
+        },
+        {
+          "text": "next topic, answers should be exportable to a spreadsheet.",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s42",
+      "held_out": true,
+      "paths": ["/w/src/backup/snapshot.sh", "/w/src/backup/prune.sh"],
+      "prompts": [
+        {
+          "text": "The prune script deleted a backup that was only two days old. How could that happen?",
+          "shift": false
+        },
+        {
+          "text": "read src/backup/prune.sh, the date comparison looks odd",
+          "shift": false
+        },
+        {
+          "text": "it compares strings, right?",
+          "shift": false
+        },
+        {
+          "text": "use epoch seconds from stat --format=%Y",
+          "shift": false
+        },
+        {
+          "text": "never delete the newest three, whatever their age",
+          "shift": false
+        },
+        {
+          "text": "+ find /backups -mtime +30 -print\n/backups/db-2031-01-02.gz\n/backups/db-2031-01-03.gz",
+          "shift": false
+        },
+        {
+          "text": "good list. Now let it delete",
+          "shift": false
+        },
+        {
+          "text": "Next: encrypt backups before they leave the machine.",
+          "shift": true
+        },
+        {
+          "text": "where do we keep the key?",
+          "shift": false
+        },
+        {
+          "text": "Different task, restore drill. Restore the newest backup into an empty database every Sunday and compare row counts.",
+          "shift": true
+        },
+        {
+          "text": "mail me only when it fails",
+          "shift": false
+        },
+        {
+          "text": "Office printers vanish from the network after the router was replaced.",
+          "shift": true
+        },
+        {
+          "text": "static addresses, I think",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: fail2ban for the mail server",
+          "shift": true
+        }
+      ]
+    },
+    {
+      "id": "s43",
+      "held_out": false,
+      "paths": ["/w/src/upload/multipart.ts"],
+      "prompts": [
+        {
+          "text": "Uploads above 5 GB stop at the last part with an EntityTooSmall error.",
+          "shift": false
+        },
+        {
+          "text": "the part size is computed in src/upload/multipart.ts",
+          "shift": false
+        },
+        {
+          "text": "round it up to the next 8 MB",
+          "shift": false
+        },
+        {
+          "text": "src/upload/limits.ts has the constants, read them from there",
+          "shift": false
+        },
+        {
+          "text": "packages/cli/src/push.ts splits big files by hand and needs the bigger size too",
+          "shift": false
+        },
+        {
+          "text": "Next: the progress bar jumps back to zero after a retry.",
+          "shift": true
+        },
+        {
+          "text": "only the failed part should count again",
+          "shift": false
+        },
+        {
+          "text": "web/components/ProgressBar.tsx smooths the value over two seconds, maybe the jump starts there",
+          "shift": false
+        },
+        {
+          "text": "Object names with a plus sign arrive as a space in the download link, see src/download/sign.ts.",
+          "shift": true
+        },
+        {
+          "text": "encode the key once, not twice",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s44",
+      "held_out": false,
+      "paths": ["/w/worker/consumer.py", "/w/worker/retry.py"],
+      "prompts": [
+        {
+          "text": "The consumer acknowledges a message before the handler has finished, so a crash loses it.",
+          "shift": false
+        },
+        {
+          "text": "worker/consumer.py, the loop at the bottom",
+          "shift": false
+        },
+        {
+          "text": "acknowledge after the handler returns",
+          "shift": false
+        },
+        {
+          "text": "retries live in worker/retry.py, check the backoff there",
+          "shift": false
+        },
+        {
+          "text": "tests/worker/conftest.py already has a fake broker with redelivery",
+          "shift": false
+        },
+        {
+          "text": "docs/runbooks/queues.md describes the old order, correct the paragraph about crashes",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: the metrics endpoint answers 500 while the exporter starts.",
+          "shift": true
+        },
+        {
+          "text": "return an empty body until the first scrape",
+          "shift": false
+        },
+        {
+          "text": "Since the base image was upgraded, deploy/entrypoint.sh no longer forwards SIGTERM to the child process.",
+          "shift": true
+        },
+        {
+          "text": "exec should be enough",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s45",
+      "held_out": true,
+      "paths": ["/w/lib/parser/lexer.rs", "/w/lib/parser/ast.rs"],
+      "prompts": [
+        {
+          "text": "String literals with an escaped quote end too early.",
+          "shift": false
+        },
+        {
+          "text": "lib/parser/lexer.rs reads them byte by byte",
+          "shift": false
+        },
+        {
+          "text": "handle the backslash before the quote check",
+          "shift": false
+        },
+        {
+          "text": "lib/parser/span.rs computes the columns, multi-byte characters may be off as well",
+          "shift": false
+        },
+        {
+          "text": "compare with examples/strings.toml, every literal in there should survive a round trip",
+          "shift": false
+        },
+        {
+          "text": "Next one: error messages print the whole source line, even at 10,000 characters.",
+          "shift": true
+        },
+        {
+          "text": "cut it around the caret",
+          "shift": false
+        },
+        {
+          "text": "cli/src/report.rs draws the caret, trim before that",
+          "shift": false
+        },
+        {
+          "text": "Comments between match arms disappear when the formatter runs.",
+          "shift": true
+        },
+        {
+          "text": "lib/format/arms.rs probably walks only the patterns",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s46",
+      "held_out": false,
+      "paths": ["/w/app/services/report_builder.rb"],
+      "prompts": [
+        {
+          "text": "The quarterly report takes 40 seconds to render for large accounts.",
+          "shift": false
+        },
+        {
+          "text": "most of the time goes into ReportBuilder#rows",
+          "shift": false
+        },
+        {
+          "text": "preload the line items",
+          "shift": false
+        },
+        {
+          "text": "app/models/account.rb loads the preferences one by one, worth a look",
+          "shift": false
+        },
+        {
+          "text": "could config/initializers/pool.rb cap the connections below what the report needs?",
+          "shift": false
+        },
+        {
+          "text": "down to 3 seconds, good",
+          "shift": false
+        },
+        {
+          "text": "Next task: customers want the report as a PDF by mail every quarter.",
+          "shift": true
+        },
+        {
+          "text": "borrow the layout from app/mailers/digest_mailer.rb",
+          "shift": false
+        },
+        {
+          "text": "send at seven in the morning, in the customer's time zone",
+          "shift": false
+        },
+        {
+          "text": "Impersonating a customer from the back office leaves the admin logged out afterwards. Fix app/controllers/impersonation_controller.rb.",
+          "shift": true
+        },
+        {
+          "text": "restore the old session on exit",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s47",
+      "held_out": false,
+      "paths": ["/w/terraform/network.tf", "/w/terraform/variables.tf"],
+      "prompts": [
+        {
+          "text": "The staging plan wants to destroy and recreate the subnets on every apply.",
+          "shift": false
+        },
+        {
+          "text": "terraform/network.tf uses count, so an added zone shifts the indexes",
+          "shift": false
+        },
+        {
+          "text": "key the subnets by zone with for_each",
+          "shift": false
+        },
+        {
+          "text": "modules/peering/main.tf has the same pattern with the route tables",
+          "shift": false
+        },
+        {
+          "text": "write the state moves to terraform/moved.tf, so that no subnet is destroyed",
+          "shift": false
+        },
+        {
+          "text": "Unrelated: who can read the state bucket?",
+          "shift": true
+        },
+        {
+          "text": "restrict it to the deploy role",
+          "shift": false
+        },
+        {
+          "text": "policies/state-bucket.json was attached by hand, import it",
+          "shift": false
+        },
+        {
+          "text": "Nobody renews the certificate of the internal load balancer, and it runs out in five weeks.",
+          "shift": true
+        },
+        {
+          "text": "terraform/dns.tf already validates the public one",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s48",
+      "held_out": true,
+      "paths": ["/w/src/editor/history.ts"],
+      "prompts": [
+        {
+          "text": "Undo jumps two steps back after a paste.",
+          "shift": false
+        },
+        {
+          "text": "src/editor/history.ts groups by time, I think the paste and the cursor move land in one group",
+          "shift": false
+        },
+        {
+          "text": "start a new group on paste",
+          "shift": false
+        },
+        {
+          "text": "src/editor/clipboard.ts fires two transactions per paste, merge them",
+          "shift": false
+        },
+        {
+          "text": "look at src/editor/selection.ts as well, restoring the cursor happens there",
+          "shift": false
+        },
+        {
+          "text": "Next, the word count. It counts hyphenated words twice.",
+          "shift": true
+        },
+        {
+          "text": "share the splitter with src/editor/spellcheck.ts",
+          "shift": false
+        },
+        {
+          "text": "what about apostrophes?",
+          "shift": false
+        },
+        {
+          "text": "Right-to-left paragraphs lose their alignment in exported documents, probably in src/export/docx.ts.",
+          "shift": true
+        },
+        {
+          "text": "src/export/styles.ts maps the paragraph attributes",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s49",
+      "held_out": false,
+      "paths": ["/w/cmd/agent/main.go", "/w/internal/config/load.go"],
+      "prompts": [
+        {
+          "text": "The agent ignores the proxy setting when it runs as a service.",
+          "shift": false
+        },
+        {
+          "text": "the environment is read in internal/config/load.go",
+          "shift": false
+        },
+        {
+          "text": "services do not inherit the user's environment, fall back to the config file",
+          "shift": false
+        },
+        {
+          "text": "internal/httpclient/transport.go opens connections without any proxy",
+          "shift": false
+        },
+        {
+          "text": "packaging/unit.toml sets a few variables, add the proxy ones",
+          "shift": false
+        },
+        {
+          "text": "explain the order of precedence in docs/configuration.md",
+          "shift": false
+        },
+        {
+          "text": "Separate question: is there a way to cap the log directory at 200 MB?",
+          "shift": true
+        },
+        {
+          "text": "rotate by size, keep five",
+          "shift": false
+        },
+        {
+          "text": "Windows users get a security prompt because .github/workflows/release.yml signs the macOS installer only.",
+          "shift": true
+        },
+        {
+          "text": "scripts/notarize.sh shows how the credentials are fetched",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s50",
+      "held_out": false,
+      "paths": ["/w/src/pricing/discount.py", "/w/src/pricing/cart.py"],
+      "prompts": [
+        {
+          "text": "A percentage voucher also reduces the shipping fee, only the goods should get cheaper.",
+          "shift": false
+        },
+        {
+          "text": "src/pricing/discount.py takes the cart total",
+          "shift": false
+        },
+        {
+          "text": "pass the subtotal of the goods",
+          "shift": false
+        },
+        {
+          "text": "src/pricing/shipping.py subtracts vouchers a second time, remove the whole block",
+          "shift": false
+        },
+        {
+          "text": "run tests/pricing/test_vouchers.py first",
+          "shift": false
+        },
+        {
+          "text": "frontend/src/cart/Summary.tsx shows the old total until a reload",
+          "shift": false
+        },
+        {
+          "text": "Another problem: gift cards with a zero balance can be selected at checkout.",
+          "shift": true
+        },
+        {
+          "text": "grey them out with a hint",
+          "shift": false
+        },
+        {
+          "text": "src/pricing/giftcard.py has is_spendable for exactly that",
+          "shift": false
+        },
+        {
+          "text": "Sales tax for Canadian provinces is missing from src/pricing/regions.py, start with Ontario and Quebec.",
+          "shift": true
+        },
+        {
+          "text": "data/tax_rates.csv lists the percentages",
+          "shift": false
+        }
+      ]
+    },
+    {
+      "id": "s51",
+      "held_out": true,
+      "paths": ["/w/server/ws/hub.py"],
+      "prompts": [
+        {
+          "text": "Clients that lose the connection miss the messages sent in between.",
+          "shift": false
+        },
+        {
+          "text": "server/ws/hub.py drops the queue on disconnect",
+          "shift": false
+        },
+        {
+          "text": "keep the queue for a minute and replay on reconnect",
+          "shift": false
+        },
+        {
+          "text": "web/src/socket.ts needs to send the last id it has seen",
+          "shift": false
+        },
+        {
+          "text": "server/ws/auth.py rejects the reconnect when the ticket is older than 30 seconds",
+          "shift": false
+        },
+        {
+          "text": "put the limit in server/settings.py",
+          "shift": false
+        },
+        {
+          "text": "Next up: presence shows people as online hours after they closed the laptop.",
+          "shift": true
+        },
+        {
+          "text": "send a ping every twenty seconds",
+          "shift": false
+        },
+        {
+          "text": "infra/nginx.conf closes idle sockets after sixty, enough room for two missed pings",
+          "shift": false
+        },
+        {
+          "text": "Emoji reactions arrive in the wrong order on slow networks, server/reactions/store.py sorts by client clock.",
+          "shift": true
+        }
+      ]
+    }
+  ]
+}
