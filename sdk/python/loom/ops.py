@@ -25903,6 +25903,7 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
+    confirmed: NotRequired[bool]
 
 
 class DecisionChangeOut(TypedDict, total=False):
@@ -36820,6 +36821,8 @@ class MemoryVerifyOutput(TypedDict, total=False):
     verification: NotRequired[str]
     version: NotRequired[int]
     content_sha256: NotRequired[str]
+    marks_cleared: NotRequired[bool]
+    attestation_kept: NotRequired[bool]
 
 
 class MemorySchemaApproveInput(TypedDict, total=False):

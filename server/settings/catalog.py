@@ -10869,8 +10869,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # check, its review records, the record insert and the attestation write. 200 repeats
     # by one person against a local server, after 20 warm-up calls, measured p99 309 ms,
     # where 100 verifies of a semantic row on the same server measured p99 231 ms: the
-    # decision's share is about a third over the base budget's work.
-    "memory.verify": {"decision": 180},
+    # decision's share is about a third over the base budget's work. "code_links": the
+    # memory names an indexed repository, so its code links were read before the write, for
+    # `marks_cleared`: memory.bulk_get's wait on top of "decision". Not measured.
+    "memory.verify": {"decision": 180, "code_links": 430},
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},

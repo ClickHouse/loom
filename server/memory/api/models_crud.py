@@ -166,6 +166,16 @@ class CodeLink(BaseModel):
     # link where it was written, and for code that was not found.
     was_path: Annotated[str, CONTENT] = ""
     was_symbol: Annotated[str, CONTENT] = ""
+    # Somebody said the memory is still true after this mark was made (`memory.verify`), so
+    # `code_state` counts the link as `fresh`. Left out when false.
+    confirmed: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_unconfirmed(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.confirmed:
+            data.pop("confirmed", None)
+        return data
 
 
 class CodeStateOptional(BaseModel):
@@ -1964,9 +1974,10 @@ class MemoryVerifyOutput(BaseModel):
     # The row's key; '' when not found.
     memory_key: str = ""
     namespace: str = ""
-    # The attester now on the row; '' after a revoke. For a decision, the earliest person
-    # other than its writer whose confirmation stands at this content (else the writer);
-    # `verified_at` is the newest such confirmation, or your repeat of one.
+    # The attester now on the row; '' after a revoke. With `attestation_kept`, the person
+    # who attested before this call. For a decision, the earliest person other than its
+    # writer whose confirmation stands at this content (else the writer); `verified_at` is
+    # the newest such confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None
@@ -1976,3 +1987,11 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
+    # The memory's code showed as changed, unresolved or missing before this call, and every
+    # read now shows it as fresh until that code changes again. False when it showed no such
+    # mark, when its code links could not be read, and for a revoke.
+    marks_cleared: bool = False
+    # This was not a person's own call and a person's attestation binds this content: the
+    # attestation stays as it was, its time included, and the marks are cleared. False for a
+    # decision, whose review records decide its attestation.
+    attestation_kept: bool = False

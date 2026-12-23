@@ -8974,6 +8974,8 @@ pub struct CodeLink {
     pub was_path: String,
     #[serde(default = "default_code_link_was_symbol")]
     pub was_symbol: String,
+    #[serde(default = "default_code_link_confirmed")]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106508,6 +106510,10 @@ pub struct MemoryVerifyOutput {
     pub version: Integer,
     #[serde(default = "default_memory_verify_output_content_sha256")]
     pub content_sha256: String,
+    #[serde(default = "default_memory_verify_output_marks_cleared")]
+    pub marks_cleared: bool,
+    #[serde(default = "default_memory_verify_output_attestation_kept")]
+    pub attestation_kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143060,6 +143066,9 @@ fn default_code_link_was_path() -> String {
 fn default_code_link_was_symbol() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_link_confirmed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_search_hit_code_moved() -> Vec<CodeLink> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -158156,6 +158165,12 @@ fn default_memory_verify_output_version() -> Integer {
 }
 fn default_memory_verify_output_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_verify_output_marks_cleared() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_verify_output_attestation_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_schema_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

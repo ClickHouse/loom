@@ -3324,6 +3324,7 @@ type CodeLink struct {
 	Suggestion    *string `json:"suggestion,omitempty"`
 	WasPath       *string `json:"was_path,omitempty"`
 	WasSymbol     *string `json:"was_symbol,omitempty"`
+	Confirmed     *bool   `json:"confirmed,omitempty"`
 }
 
 // CodeMapInput is the request to code.map.
@@ -19094,20 +19095,22 @@ type MemoryVerifyInput struct {
 
 // MemoryVerifyOutput is the response from memory.verify.
 type MemoryVerifyOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Found         bool               `json:"found"`
-	Changed       *bool              `json:"changed,omitempty"`
-	MemoryID      *string            `json:"memory_id,omitempty"`
-	MemoryKey     *string            `json:"memory_key,omitempty"`
-	Namespace     *string            `json:"namespace,omitempty"`
-	VerifiedBy    *string            `json:"verified_by,omitempty"`
-	VerifiedAt    Optional[string]   `json:"verified_at,omitempty"`
-	Verification  *string            `json:"verification,omitempty"`
-	Version       *int64             `json:"version,omitempty"`
-	ContentSHA256 *string            `json:"content_sha256,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Found           bool               `json:"found"`
+	Changed         *bool              `json:"changed,omitempty"`
+	MemoryID        *string            `json:"memory_id,omitempty"`
+	MemoryKey       *string            `json:"memory_key,omitempty"`
+	Namespace       *string            `json:"namespace,omitempty"`
+	VerifiedBy      *string            `json:"verified_by,omitempty"`
+	VerifiedAt      Optional[string]   `json:"verified_at,omitempty"`
+	Verification    *string            `json:"verification,omitempty"`
+	Version         *int64             `json:"version,omitempty"`
+	ContentSHA256   *string            `json:"content_sha256,omitempty"`
+	MarksCleared    *bool              `json:"marks_cleared,omitempty"`
+	AttestationKept *bool              `json:"attestation_kept,omitempty"`
 }
 
 // MentorAdoption is a model used by Loom operations.

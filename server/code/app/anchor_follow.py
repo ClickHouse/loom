@@ -141,11 +141,21 @@ class _Answer[R: FollowRow]:
     link: Link
     doubt: bool  # unresolved, only for new definitions in its file that are not close to it
     latest: str = ""  # the newest commit that changed its code (`Move.latest`)
+    edited_at: str = ""  # `Move.edited_at`
 
     @property
     def went_stale(self) -> bool:
         """It enters `changed`, `unresolved` or `missing`."""
         return bool(self.link.changed_since) and self.link.state != self.read.before.state
+
+    @property
+    def edited_again(self) -> bool:
+        """It stays `changed`, over another text than the last check found."""
+        before = self.read.before
+        return (
+            self.link.state == before.state == "changed"
+            and self.link.checked_hash != before.checked_hash
+        )
 
 
 # a link not found keeps the commit it was last read at
@@ -511,7 +521,8 @@ async def _recheck[R: FollowRow](
 ) -> list[Move[R]]:
     """The moves of these links rechecked at `head`, each followed over `changed` or
     from its own commit. What a link becomes is read twice: first to learn which links go
-    stale, then, for those, with the commit that changed or removed their code."""
+    stale, then, for those, with the commit that changed or removed their code. One whose
+    changed code was edited again keeps the commit it names, and its move the later one."""
     found: list[_Read[R]] = []
     lost: dict[str, str] = {}  # qualified name -> the path it was lost from
     for a in rows:
@@ -579,12 +590,17 @@ async def _recheck[R: FollowRow](
         after = again()
         doubt = after.state == "unresolved" and renamed.unmatched
         answers.append(_Answer(r, again, after, doubt))
-    stale = [x for x in answers if x.doubt or x.went_stale]
+    stale = [x for x in answers if x.doubt or x.went_stale or x.edited_again]
     for x, at in zip(stale, await _found_at(subject, org, cns, stale, head, files), strict=True):
+        if x.edited_again:
+            x.edited_at = at.commit or head
+            continue
         x.link, x.latest = x.again(since=at.commit), at.latest or at.commit
         if x.doubt and await removed_plainly(files, _local(x.read.before), at):
             x.link = x.again(since=at.commit, uncertain=False)
-    return moves + [Move(x.read.row, x.link, x.latest) for x in answers if x.link != x.read.before]
+    return moves + [
+        Move(x.read.row, x.link, x.latest, x.edited_at) for x in answers if x.link != x.read.before
+    ]
 
 
 async def _found_at[R: FollowRow](

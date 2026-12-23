@@ -2110,8 +2110,8 @@ leaves only the branch refs unmarked and notes `event_refs: branch_state_unknown
 marks the memory (`marks`) when the ref is cued with a class the build knows, of a
 repository indexed here, made from the memory's current inputs; the item merged or closed
 (not as a duplicate) after `written_at`, and was opened before it (a branch has no opening
-time); the head is served; and no attestation of the current text is dated at or after
-the event. The mirror is the one place an item's state lives, so a ref stored before its
+time); the head is served; and no attestation of the current text, nor its `confirmed_at`,
+is dated at or after the event. The mirror is the one place an item's state lives, so a ref stored before its
 item is mirrored needs no retry, a reopen unmarks at the next read, and a memory is never
 written by the mark: a person keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
 now, a repeat by the same actor too, so a keep after a reopen and a second close clears

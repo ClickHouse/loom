@@ -26,7 +26,7 @@ from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, Que
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.store.sql import FILE_LISTING_VISIBLE, attested_sql
 from server.settings import settings
 
 TABLE = "loom.memory_code_links"
@@ -1046,6 +1046,7 @@ async def stale_of_served(
     """Up to `limit` (at least one) of the namespace's live links in `states` made from
     their served memory as it is now (under `memory_keys` when given), into `readable`
     code, the newest checked of each memory, newest first; `total` counts their memories.
+    A stale mark is left out once cleared: `code_change.standing`'s rule in SQL.
     A memory's code namespace is `trunk`, else that of the first (repo tag, namespace) of
     `tag_namespaces` it is tagged."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
@@ -1066,19 +1067,24 @@ async def stale_of_served(
                uniqExact(l.memory_id) OVER () AS total
         FROM (
             SELECT memory_id, memory_key, code_namespace, path, qualified_name, state,
-                   changed_since, checked_at, inputs_hash
+                   changed_since, checked_at, changed_at, inputs_hash
             {_LIVE} AND {narrow} AND code_namespace IN {{readable:Array(String)}}
         ) AS l
         INNER JOIN (
             SELECT memory_id,
                    {inputs_hash_sql("toString(content_sha256)", "files", cns_now, "user_id")}
-                   AS inputs_now
+                   AS inputs_now,
+                   greatest(ifNull(confirmed_at, toDateTime(0)),
+                            if({attested_sql()}, ifNull(verified_at, toDateTime(0)),
+                               toDateTime(0))) AS cleared_until
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_id IN (SELECT memory_id FROM {TABLE} WHERE {narrow})
               AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
         ) AS m ON m.memory_id = l.memory_id
         WHERE l.inputs_hash = m.inputs_now
+          AND (l.state NOT IN {{stale:Array(String)}}
+               OR if(l.changed_at > toDateTime(0), l.changed_at, l.checked_at) > m.cleared_until)
         ORDER BY l.checked_at DESC, l.memory_key, l.path, l.qualified_name
         LIMIT 1 BY l.memory_id
         LIMIT {{lim:UInt32}}
@@ -1087,6 +1093,7 @@ async def stale_of_served(
             "org": org,
             "ns": namespace,
             "states": list(states),
+            "stale": list(code_change.STALE),
             "mks": list(memory_keys or []),
             "trunk": trunk,
             "repo_tags": [t for t, _ in tag_namespaces],

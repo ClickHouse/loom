@@ -398,7 +398,7 @@ _CONTRACT: dict[str, RuleContract] = {
     # version too.
     "code_links_stale": RuleContract(
         "usage_heuristic",
-        1,
+        2,
         exceptions=(
             "Only repositories the caller may read, and links made from the current revision."
         ),
@@ -429,7 +429,7 @@ _CONTRACT: dict[str, RuleContract] = {
     # change to either raises this version.
     "event_stale": RuleContract(
         "usage_heuristic",
-        2,
+        3,
         exceptions=(
             "Only repositories the caller may read; only references made from the memory as "
             "it is now; an issue closed as a duplicate is not counted."

@@ -277,7 +277,7 @@ async def _confirmed_omissions(
     for link in links:
         if link["code_namespace"] != trunk_ns:
             continue
-        if not link["complete"] or link["state"] not in code_change.LOCATED:
+        if not link["complete"] or not code_change.located(link):
             uncertain.add(link["memory_id"])
         elif source is not None and not source.excludes(
             link["path"], link["checked_commit"], link["start_line"], link["end_line"]
@@ -409,7 +409,7 @@ def _source_lesson(
         link
         for link in links
         if link["complete"]
-        and link["state"] in code_change.LOCATED
+        and code_change.located(link)
         and link["path"] == path
         and windows.overlaps_window(
             path, link["checked_commit"], link["start_line"], link["end_line"]
