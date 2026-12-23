@@ -422,6 +422,7 @@ OpName = Literal[
     "memory.list",
     "memory.lock",
     "memory.move",
+    "memory.move_to_team",
     "memory.outcome",
     "memory.outcome_run",
     "memory.outline",
@@ -1013,6 +1014,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.list",
     "memory.lock",
     "memory.move",
+    "memory.move_to_team",
     "memory.outcome",
     "memory.outcome_run",
     "memory.outline",
@@ -5652,6 +5654,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "memory.move_to_team": OpSpec(
+        "memory.move_to_team",
+        "MemoryMoveToTeamInput",
+        "MemoryMoveToTeamBody",
+        "MemoryMoveToTeamOutput",
+        True,
+        "writer",
+        "experimental",
+        500,
+        True,
+        False,
+    ),
     "memory.outcome": OpSpec(
         "memory.outcome",
         "MemoryOutcomeInput",
@@ -8698,6 +8712,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
         "audience": "audience",
     },
+    "knowledge.vector_search_set": {"scope": "", "vector_class": "", "audience": "audience"},
+    "knowledge.vector_search_status": {
+        "vector_class": "",
+        "reply_offset": "",
+        "audience": "audience",
+    },
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
@@ -8907,7 +8927,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.worker_capabilities": {"reply_offset": ""},
     "knowledge.source.worker_resources": {"audience": "audience"},
     "knowledge.suites.get": {"audience": "audience"},
-    "knowledge.vector_search_status": {"reply_offset": ""},
     "learnings.list": {"reply_offset": "", "audience": "audience"},
     "learnings.quality": {"reply_offset": ""},
     "live.query": {"audience": "audience"},
@@ -9336,6 +9355,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_list": "memory.list",
     "loom_memory_lock": "memory.lock",
     "loom_memory_move": "memory.move",
+    "loom_memory_move_to_team": "memory.move_to_team",
     "loom_memory_outcome_run": "memory.outcome_run",
     "loom_memory_outline": "memory.outline",
     "loom_memory_owner_report": "memory.owner_report",
@@ -29515,114 +29535,56 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
-    "Set a namespace's document vector search method. Setting the method the"
+    "Set the vector search method of one class and scope of a namespace. Setting the"
 
     org: Required[str]
     namespace: Required[str]
-    method: Required[Literal["brute_force", "hnsw"]]
+    vector_class: NotRequired[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    scope: NotRequired[str]
+    method: Required[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
     dry_run: NotRequired[bool]
 
 
 class KnowledgeVectorSearchSetBody(TypedDict, total=False):
-    "Set a namespace's document vector search method. Setting the method the"
+    "Set the vector search method of one class and scope of a namespace. Setting the"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    method: Required[Literal["brute_force", "hnsw"]]
+    vector_class: NotRequired[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    scope: NotRequired[str]
+    method: Required[Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]]
     dry_run: NotRequired[bool]
 
 
 class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
-    method: Required[Literal["brute_force", "hnsw"]]
-    state: Required[Literal["off", "building", "ready", "failed"]]
-    serving: Required[bool]
-    reason: NotRequired[
-        Literal[
-            "",
-            "building",
-            "merging",
-            "page_size",
-            "filtered",
-            "unverified",
-            "erasure",
-            "fleet_upgrading",
-            "recall_check_failed",
-            "queued",
-            "held",
-            "disabled",
-        ]
-    ]
-    detail: NotRequired[str]
-    embedding_model: Required[str]
-    embedding_dim: Required[int]
-    chunks_live: Required[int]
-    chunks_indexed: NotRequired[int]
-    dead_share: NotRequired[float]
-    parts: NotRequired[int]
-    checked_recall: NotRequired[Optional[float]]
-    built_at: NotRequired[Optional[str]]
-    verified_at: NotRequired[Optional[str]]
-    index_bytes: NotRequired[int]
-    memory_bytes: NotRequired[int]
-    memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
-    budget_limit: NotRequired[str]
-    estimate: Required["VectorSearchEstimate"]
-    reference: NotRequired[Optional["VectorSearchReference"]]
-    eligible: Required[bool]
-    refusal: NotRequired[str]
-    class_defaults: NotRequired[list["VectorClassDefault"]]
-    ivf: NotRequired[Optional["VectorIvfStatus"]]
-    vector_copy: NotRequired[Optional["VectorCopyStatus"]]
+    classes: NotRequired[list["ClassStatus"]]
+    can_change_defaults: NotRequired[bool]
+    org_budget: NotRequired[Optional["OrgBudget"]]
+    dry_run: Required["DryRun"]
     changed: NotRequired[bool]
+    applied: NotRequired[list["Applied"]]
 
 
-class VectorSearchEstimate(TypedDict, total=False):
-    "What an HNSW index of the namespace's live chunks takes."
-
-    storage_bytes: Required[int]
-    memory_bytes: Required[int]
-    build_seconds: Required[int]
-
-
-class VectorSearchReference(TypedDict, total=False):
-    "The published benchmark row nearest the namespace's size, at the deployment's"
-
-    chunks: Required[int]
-    dims: Required[int]
-    recall_hnsw: Required[float]
-    recall_brute_force: Required[float]
-    p95_hnsw_ms: Required[float]
-    p95_brute_force_ms: Required[float]
-
-
-class VectorClassDefault(TypedDict, total=False):
-    "One vector class and its default method, a platform setting no search reads."
+class ClassStatus(TypedDict, total=False):
+    "One vector class of the namespace: its default and its scopes."
 
     vector_class: Required[
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
     ]
-    method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    default: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     exact_tables: NotRequired[list[str]]
-
-
-class VectorIvfStatus(TypedDict, total=False):
-    "The clusters of a namespace whose method is `ivf`, read through its coded copy."
-
-    generation: NotRequired[int]
-    clusters: NotRequired[Optional[int]]
-    clusters_capped_by: NotRequired[str]
-    probes: NotRequired[int]
-    codes_multiplier: NotRequired[int]
-    fresh_rows: NotRequired[int]
-    recentre_due: NotRequired[bool]
-    checked_recall: NotRequired[Optional[float]]
-    checked_recall_strict: NotRequired[Optional[float]]
-    phase: NotRequired[str]
-    detail: NotRequired[str]
+    embedding_model: Required[str]
+    embedding_dim: Required[int]
+    vector_copy: NotRequired[Optional["VectorCopyStatus"]]
+    scopes: NotRequired[list["ScopeStatus"]]
 
 
 class VectorCopyStatus(TypedDict, total=False):
-    "The namespace's coded copy of its vectors, which searches rescore from once ready."
+    "The namespace's coded copy of a class's vectors, which searches rescore from once"
 
     state: Required[Literal["waiting", "queued", "backfilling", "ready"]]
     copied: NotRequired[int]
@@ -29633,8 +29595,121 @@ class VectorCopyStatus(TypedDict, total=False):
     reason: NotRequired[str]
 
 
+class ScopeStatus(TypedDict, total=False):
+    "One scope's method and the state of its index. A viewer reads the sizes of the"
+
+    scope: Required[str]
+    label: NotRequired[str]
+    configured: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    phase: Required[
+        Literal[
+            "ready",
+            "queued",
+            "building",
+            "verifying",
+            "held",
+            "failed",
+            "backfilling",
+            "clustering",
+            "warming",
+            "below_minimum",
+        ]
+    ]
+    source: Required[Literal["default", "override", "upgrade"]]
+    reason: NotRequired[str]
+    detail: NotRequired[str]
+    progress: NotRequired[Optional[int]]
+    recall: NotRequired[Optional[float]]
+    clusters: NotRequired[Optional[int]]
+    generation: NotRequired[Optional[int]]
+    fresh_rows: NotRequired[Optional[int]]
+    recentre_due: NotRequired[bool]
+    rows: NotRequired[Optional[int]]
+    indexed_rows: NotRequired[Optional[int]]
+    dead_share: NotRequired[Optional[float]]
+    parts: NotRequired[Optional[int]]
+    partitions: NotRequired[Optional[int]]
+    memory_bytes: NotRequired[Optional[int]]
+    memory_counted_by: NotRequired[Optional[Literal["observed", "block_capacity"]]]
+    storage_bytes: NotRequired[Optional[int]]
+    budget_limit: NotRequired[str]
+    built_at: NotRequired[Optional[str]]
+    verified_at: NotRequired[Optional[str]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
+    refused: NotRequired[dict[str, str]]
+    warnings: NotRequired[list["ScopeWarning"]]
+
+
+class VectorIvfStatus(TypedDict, total=False):
+    "The clusters of a scope configured or serving `ivf`, beside the scope's own"
+
+    clusters_capped_by: NotRequired[str]
+    probes: NotRequired[int]
+    codes_multiplier: NotRequired[int]
+    checked_recall_strict: NotRequired[Optional[float]]
+    band: NotRequired[int]
+    band_held_by: NotRequired[str]
+
+
+class ScopeWarning(TypedDict, total=False):
+    "A fact of a scope's state worth reading, in one sentence."
+
+    code: Required[str]
+    text: Required[str]
+
+
+class OrgBudget(TypedDict, total=False):
+    "The org's use of the vector index budgets now."
+
+    memory_share: NotRequired[Optional[float]]
+    parts_share: NotRequired[Optional[float]]
+
+
+class DryRun(TypedDict, total=False):
+    "What setting a method on a scope would cost. Nothing is built by it."
+
+    method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    partitions: Required[int]
+    parts: Required[int]
+    table_parts: Required[int]
+    part_budget: Required[int]
+    memory_bytes: Required[int]
+    storage_bytes: Required[int]
+    build_seconds: Required[int]
+    rebuild_seconds: Required[int]
+    cold_load_seconds: Required[int]
+    dead_row_rebuild_seconds: NotRequired[Optional[int]]
+    p95_ms: NotRequired[Optional[float]]
+    cpu_ms_per_search: NotRequired[Optional[float]]
+    org_share: NotRequired[Optional[float]]
+    deployment_share: NotRequired[Optional[float]]
+    clusters: NotRequired[Optional[int]]
+    warnings: NotRequired[list["DryRunWarning"]]
+
+
+class DryRunWarning(TypedDict, total=False):
+    "A figure of a dry run worth reading before the change is applied."
+
+    code: Required[
+        Literal[
+            "below_min_size",
+            "budget_share",
+            "org_share",
+            "part_budget",
+            "scoped_graph",
+            "cold_load",
+            "no_reference",
+            "one_cluster",
+            "default_not_built",
+        ]
+    ]
+    setting: NotRequired[Optional[str]]
+    text: Required[str]
+
+
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
-    "Read a namespace's document vector search method and the status of its index."
+    "Read a namespace's vector search method of every class and scope."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -29642,10 +29717,15 @@ class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
 
 
 class KnowledgeVectorSearchStatusBody(TypedDict, total=False):
-    "Read a namespace's document vector search method and the status of its index."
+    "Read a namespace's vector search method of every class and scope."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -29653,49 +29733,17 @@ class KnowledgeVectorSearchStatusBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
 
 
 class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
-    method: Required[Literal["brute_force", "hnsw"]]
-    state: Required[Literal["off", "building", "ready", "failed"]]
-    serving: Required[bool]
-    reason: NotRequired[
-        Literal[
-            "",
-            "building",
-            "merging",
-            "page_size",
-            "filtered",
-            "unverified",
-            "erasure",
-            "fleet_upgrading",
-            "recall_check_failed",
-            "queued",
-            "held",
-            "disabled",
-        ]
-    ]
-    detail: NotRequired[str]
-    embedding_model: Required[str]
-    embedding_dim: Required[int]
-    chunks_live: Required[int]
-    chunks_indexed: NotRequired[int]
-    dead_share: NotRequired[float]
-    parts: NotRequired[int]
-    checked_recall: NotRequired[Optional[float]]
-    built_at: NotRequired[Optional[str]]
-    verified_at: NotRequired[Optional[str]]
-    index_bytes: NotRequired[int]
-    memory_bytes: NotRequired[int]
-    memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
-    budget_limit: NotRequired[str]
-    estimate: Required["VectorSearchEstimate"]
-    reference: NotRequired[Optional["VectorSearchReference"]]
-    eligible: Required[bool]
-    refusal: NotRequired[str]
-    class_defaults: NotRequired[list["VectorClassDefault"]]
-    ivf: NotRequired[Optional["VectorIvfStatus"]]
-    vector_copy: NotRequired[Optional["VectorCopyStatus"]]
+    classes: NotRequired[list["ClassStatus"]]
+    can_change_defaults: NotRequired[bool]
+    org_budget: NotRequired[Optional["OrgBudget"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -30591,6 +30639,7 @@ class BulkSetResult(TypedDict, total=False):
     peers: NotRequired[list["MemorySetPeer"]]
     next: NotRequired[str]
     pinned_blocker_id: NotRequired[str]
+    ontology_notes: NotRequired[list["OntologyNote"]]
 
 
 class MemorySetPeer(TypedDict, total=False):
@@ -30601,6 +30650,29 @@ class MemorySetPeer(TypedDict, total=False):
     excerpt: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     similarity: NotRequired[float]
+
+
+class OntologyNote(TypedDict, total=False):
+    "What the namespace's vocabulary made of one term a write used."
+
+    kind: Required[Literal["relation_verb", "entity_type"]]
+    name: Required[str]
+    reason: Required[
+        Literal[
+            "alias",
+            "unregistered",
+            "pending",
+            "retired",
+            "type_unregistered",
+            "type_pending",
+            "type_ambiguous",
+            "entity_not_named",
+            "endpoint_type",
+        ]
+    ]
+    stored_as: NotRequired[str]
+    text: Required[str]
+    suggest: NotRequired[str]
 
 
 class ChecksHeld(TypedDict, total=False):
@@ -34687,6 +34759,31 @@ class CarriedEdge(TypedDict, total=False):
     already_present: NotRequired[bool]
 
 
+class MemoryMoveToTeamInput(TypedDict, total=False):
+    "Move the caller's own private note about `namespace` into that namespace, where"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    new_key: NotRequired[str]
+
+
+class MemoryMoveToTeamBody(TypedDict, total=False):
+    "Move the caller's own private note about `namespace` into that namespace, where"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    new_key: NotRequired[str]
+
+
+class MemoryMoveToTeamOutput(TypedDict, total=False):
+    moved: Required[bool]
+    already_there: NotRequired[bool]
+    version: Required[int]
+    memory_key: Required[str]
+
+
 class MemoryOutcomeInput(TypedDict, total=False):
     "External outcome signal for a memory row."
 
@@ -34897,6 +34994,7 @@ class MemorySetInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     only_for: NotRequired[Literal["", "session", "branch"]]
+    private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -34936,6 +35034,7 @@ class MemorySetBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     only_for: NotRequired[Literal["", "session", "branch"]]
+    private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -34981,6 +35080,10 @@ class MemorySetOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     advisories: NotRequired[list[str]]
     chunks_written: NotRequired[int]
+    ontology_notes: NotRequired[list["OntologyNote"]]
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
+    recorded_conversation_note: NotRequired[str]
 
 
 class MemoryPromoteInput(TypedDict, total=False):
@@ -36520,6 +36623,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]
+    ontology_notes: NotRequired[list["OntologyNote"]]
     ontology_warnings: NotRequired[list[str]]
     evidence_ids: NotRequired[list[str]]
     belief_source_links: NotRequired[int]
@@ -37038,6 +37142,7 @@ class MemoryUpdateOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    ontology_notes: NotRequired[list["OntologyNote"]]
 
 
 class MemoryUpdateCandidate(TypedDict, total=False):
@@ -37089,6 +37194,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
+    ontology_notes: NotRequired[list["OntologyNote"]]
 
 
 class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):

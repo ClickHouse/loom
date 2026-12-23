@@ -150,6 +150,7 @@
   "tests/integration/test_document_worker_load.py": 207.45,
   "tests/integration/test_documented_pending_edit_count.py": 0.61,
   "tests/integration/test_documented_stored_active_procedure.py": 2.27,
+  "tests/integration/test_edit_drift.py": 73.89,
   "tests/integration/test_embedding_cache_org.py": 2.44,
   "tests/integration/test_embedding_dim_index.py": 7.01,
   "tests/integration/test_embedding_worker.py": 88.89,

@@ -478,7 +478,7 @@ def _no_governance_reads() -> Iterator[None]:
     (`governance_journal._held`) when the deployment has a journal store. The unit fakes
     answer no such read, so here each key reads as the rows its caller passed, else as new;
     a test of the comparison puts the read back (`tests/unit/test_governed_write.py`). A
-    write that passes no rows refuses where the table's own read would
+    write that passes no `stored` refuses where the table's own read would
     (`governance_journal.refuse_keyed_apart`)."""
     from server.core import governance_journal
 

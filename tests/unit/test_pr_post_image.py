@@ -2703,15 +2703,63 @@ def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:
     assert {names[i] for i in ov.gone} == {"pkg.util::load", "pkg.util::store"}
 
 
+def _deleted_overlay(index: Any, kind: str, deleted: tuple[str, ...]) -> po.PrOverlay:
+    """The overlay of a pull request (`kind="pr"`) or a working tree that only deletes
+    `deleted`."""
+    if kind == "pr":
+        return _overlay_of(index, {}, "".join(GONE_DIFF.replace(UTIL, p) for p in deleted))
+    img = po.PostImage(pr_number=0, files={}, diff="", kind="working", deleted=deleted)
+    return asyncio.run(po.load_posted_overlay(index, "acme", "code-ch", img))
+
+
+@pytest.mark.parametrize("kind", ["pr", "working"])
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_deleted_file_whose_merge_raises_stays_hidden_and_leaves_the_changes_unknown(
+    monkeypatch: pytest.MonkeyPatch, raises: bool, kind: str
+) -> None:
+    """Its removed calls are not in `changes`, which a working tree's note says and
+    `changes_known` does not claim; a pull request's answer lists no changes and serves the
+    same rows, so its note does not say it, nor does a brief."""
+    real = po.merge_file
+
+    def merge(path: str, **kw: Any) -> Any:
+        if raises and path == APP:
+            raise IndexError("merge bug")
+        return real(path, **kw)
+
+    monkeypatch.setattr(po, "merge_file", merge)
+    index = _index()
+    ov = _deleted_overlay(index, kind, (APP,))
+    assert ov.replaced == {APP} and ov.changes_known is not raises
+    wire = ov.disclosure()
+    if kind == "working":
+        assert wire["overlay_changes_known"] is not raises
+    else:
+        assert "overlay_changes_known" not in wire
+    run = index.edges[0]["from_symbol_id"]  # the deleted file's calls, from `pkg.app::run`
+    assert po.apply_overlay(index.edges[:2], ov, [run], direction="callees").rows == []
+    removed = [("removed", "pkg.util::load"), ("removed", "pkg.util::store")]
+    assert [(c.change, c.callee) for c in ov.changes] == ([] if raises else removed)
+    unlisted = raises and kind == "working"
+    assert ov.note == ("calls of 1 deleted file(s) not listed as removed" if unlisted else "")
+    assert po.brief_note(ov.note) == "" and not po.note_may_change(ov.note)
+
+
+@pytest.mark.parametrize("kind", ["pr", "working"])
 def test_the_deleted_files_past_the_checked_ones_are_hidden_and_counted(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     monkeypatch.setattr(po, "DELETED_MAX", 1)
     monkeypatch.setattr(po, "LOST_MAX", 1)
-    ov = _overlay_of(_index(), {}, GONE_DIFF + GONE_DIFF.replace(UTIL, APP))
+    ov = _deleted_overlay(_index(), kind, (UTIL, APP))
     assert ov.replaced == {UTIL, APP} and len(ov.gone) == 1
+    # the file past the cut has no index rows read, so its removed calls are not listed,
+    # which only a working tree's answer would list
+    assert not ov.changes_known
+    unlisted = "; calls of 1 deleted file(s) not listed as removed" if kind == "working" else ""
     assert ov.note == (
-        "callers of 1 deleted file(s) not checked; callers of 1 removed definition(s) not checked"
+        "callers of 1 deleted file(s) not checked; callers of 1 removed definition(s) not"
+        f" checked{unlisted}"
     )
     assert po.brief_note(f"{ov.note}; {po.INDEX_ROWS_UNREAD}") == po.INDEX_ROWS_UNREAD
 

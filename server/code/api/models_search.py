@@ -367,8 +367,8 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # request named several namespaces or a repository group of several members.
     fanout: dict[str, Any] = Field(default_factory=dict)
     # Set when an audience cut namespaces the request named: the code leg read partly
-    # (`audience`), and `withheld.audience` the lexical candidates of those namespaces, at
-    # most 200 each, left out when the count is zero or did not finish in time. Absent
+    # (`audience`), and `withheld.audience` their lexical candidates, at most 200 each,
+    # unless zero or uncounted (`code_index: audience_uncounted` in `degraded`). Absent
     # (off the wire) otherwise.
     coverage: Coverage | None = None
     # Caller-facing warning when retrieval is unavailable or vector indexing is
@@ -389,6 +389,10 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # The ranked pool the results were served from (`search_cursor.ServedPool`), where a
     # reply budget's cut continues; None for an answer served from no pool.
     _pool: Any = PrivateAttr(default=None)
+    # The code namespace a single-namespace search read, set on its answer: a repository
+    # group left with one member is searched on that member; '' for a fanned-out answer,
+    # whose units each name theirs.
+    _served_namespace: str = PrivateAttr(default="")
 
 
 # ============================================================
@@ -467,3 +471,7 @@ class CodeAskOutput(AudienceEcho):
     # Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1
     # unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS).
     as_of: dict[str, Any] = Field(default_factory=dict)
+    # Off the wire: the namespace the citations' read receipts are filed in: the trunk a
+    # cached copy's answer was synthesized on, when the caller reads it, else the
+    # namespace read (`answers_cache.cited_namespace`).
+    _cited_namespace: str = PrivateAttr(default="")

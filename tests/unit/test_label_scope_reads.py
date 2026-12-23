@@ -117,6 +117,11 @@ _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
     "condition; its own read of the writer's live row only sets `proposed`"
 )
+_SAMPLED = (
+    "draws the addresses of a source's copies for a profile preview and serves no row: "
+    "`source_profile._readable` keeps an item only where the visibility check of a links "
+    "read (`item_links_read.visible`) admits it"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -713,6 +718,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
         ("server.memory.store.graph_support:support_sql",),
         _GUARD,
@@ -819,6 +825,10 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.conflict_candidates:pinned_key_holders": (
         "a write's guard of a pinned key: the pin of a row the caller's label scope leaves "
         "out still guards its key, and the holder is returned marked `hidden`"
+    ),
+    "server.memory.store.private_notes:heads": (
+        "a private save and a move decide on the row that holds the key, whatever its labels; "
+        "it returns no value"
     ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,

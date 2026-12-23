@@ -76,6 +76,12 @@ def test_repo_and_branch_validation() -> None:
     assert not reg.valid_branch("x.lock")
 
 
+@pytest.mark.parametrize("branch", ["main\n", "release/26.8\n"])
+def test_a_branch_with_a_final_newline_is_refused(branch: str) -> None:
+    # `$` alone matches before a final newline; the name lands in git refspecs.
+    assert not reg.valid_branch(branch)
+
+
 def _digest(identity: bytes) -> str:
     return hashlib.sha256(identity).hexdigest()[:32]
 

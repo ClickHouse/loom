@@ -217,6 +217,8 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.redaction:scrub_shared_copies": "memory.redact",
     "server.memory.store.refusals:_delete_old_shared": "memory.demote",
     "server.memory.store.refusals:_delete_old_vector": "erasure.fence",
+    "server.memory.store.run_reads_pg:insert": "pg.retention_sweep",
+    "server.memory.store.run_reads_pg:sweep_expired": "pg.retention_sweep",
     "server.memory.store.term_freq:_rebuild_spellings": "store.derived",
     "server.memory.store.term_freq:rebuild": "store.derived",
     "server.memory.store.webhooks:clear_outbox": "store.settled",

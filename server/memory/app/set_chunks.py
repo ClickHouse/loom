@@ -1,9 +1,9 @@
 """Verbatim chunks for a long `memory.set` value.
 
-`memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's stored JSON, so the
-rest of a long value (an investigation note, an evidence dump, a report stored as one
-memory) would be findable only through that head. A searchable value whose stored JSON runs
-past the excerpt's room after its key is therefore also written to `loom.memory_chunks`
+`memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's JSON, so the rest of
+a long value (an investigation note, an evidence dump, a report stored as one memory) would
+be findable only through that head. A searchable value whose stored JSON runs past the
+excerpt's room after its key is therefore also written to `loom.memory_chunks`
 in the 800/100 geometry `memory.set_from_messages` uses, with `parent_memory_key` set to
 the memory key so the search's chunk plane lifts the parent fact.
 
@@ -462,9 +462,11 @@ def _chunked_text(value: Any, memory_type: str, memory_key: str, limit: int | No
         limit = EXCERPT_LIMIT
     if not is_searchable_type(memory_type):
         return ""
-    # The excerpt is cut from the stored JSON, where a non-ASCII character takes six (a
-    # short Cyrillic or CJK text already runs past it), and keeps room for the key suffix
-    # `build_excerpt` adds.
+    # Measured on the stored JSON, where a non-ASCII character takes six: never shorter
+    # than the text the excerpt is cut from (`build_excerpt` reads those escapes back), so
+    # every value the excerpt clips is chunked, and a value's chunk identities, which
+    # search checks a chunk against, do not depend on its excerpt. The excerpt keeps room
+    # for the key suffix `build_excerpt` adds.
     if memory_key and not is_import_key(memory_key):
         limit -= len(f" (#{memory_key})")
     embedded = procedural_text_source(memory_type, value) or json.dumps(value)

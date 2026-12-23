@@ -4365,6 +4365,68 @@ async def test_a_postgres_restore_runs_two_user_erasures_of_one_org_again_in_one
     assert _completed(erased, said)
 
 
+async def test_a_postgres_restore_lists_an_erasure_abandoned_since_the_point_and_its_run_again_completes_it(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two users of one org are erased after the copy and Postgres is put back; the second
+    user's ClickHouse ledger row is written again as abandoned (out of attempts), its
+    checkpoint naming every step but the census. The reconcile, with no sender for the
+    org's registry mirror, runs the first user's erasure again and lists the second's,
+    whose row it leaves abandoned. With the deployment's sender running, the run again of
+    the listed erasure (`loom erasure-re-verify --resume`, in this process) runs the
+    Postgres steps the restored ledger row does not record: the row reads completed and
+    no registry, tree, group or grant row names either user."""
+    from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
+    from tests.integration.test_pg_authority import _resume_erasure
+
+    drill = await _two_erased_users(control_plane_url, mint_test_token)
+    o, listed = drill.o, drill.ids["u2"]
+    # `attempts` at the budget, as an abandonment writes it: a recovery pass leaves the
+    # row to the operator.
+    ch_client.command(
+        "INSERT INTO loom.erasure_requests SELECT * REPLACE ('failed' AS status, "
+        "concat({prefix:String}, '5) reached') AS failure_reason, "
+        "arrayFilter(s -> s != 'verify.residue', steps_completed) AS steps_completed, "
+        "toUInt16(5) AS attempts, version + 1 AS version) "
+        "FROM (SELECT * FROM loom.erasure_requests FINAL "
+        "WHERE org = {o:String} AND id = {id:UUID})",
+        parameters={"prefix": ABANDONED_REASON_PREFIX, "o": o.org, "id": listed},
+        settings=_SEQUENTIAL,
+    )
+
+    def ledger_row() -> tuple[str, str]:
+        return ch_client.query(
+            "SELECT toString(status), failure_reason FROM loom.erasure_requests FINAL "
+            "WHERE org = {o:String} AND id = {id:UUID}",
+            settings=_SEQUENTIAL,
+            parameters={"o": o.org, "id": listed},
+        ).result_rows[0]
+
+    def abandoned() -> bool:
+        status, reason = ledger_row()
+        return status == "failed" and reason.startswith(ABANDONED_REASON_PREFIX)
+
+    assert abandoned()
+    # The sender is held off for the reconcile alone: the run again belongs to a
+    # deployment that runs.
+    with monkeypatch.context() as stopped:
+        async with _no_registry_sender(stopped, o.org):
+            rc, said = await _ran(drill.point, stores)
+    assert rc == 0 and f"erasure {drill.ids['u1']} (user_id): completed" in said
+    assert "  erasures abandoned since: " in said
+    assert f"    erasure {listed}: org {o.org}, user_id u2\n" in said
+    assert f"erasure {listed} (user_id)" not in said  # no step of the reconcile ran it
+    assert abandoned()
+    assert await drill.named() > 0
+    assert await _resume_erasure(o.org, listed) == 0
+    assert ledger_row()[0] == "completed"
+    assert await drill.named() == 0
+
+
 async def test_a_reconcile_cut_off_at_a_group_removal_is_run_again(
     erased: _Erased, stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

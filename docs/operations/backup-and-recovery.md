@@ -973,6 +973,10 @@ says; then:
    and a dataset's rows live in ClickHouse alone, and `loom rechunk` skips a file
    `knowledge.ingest` stored from an upload, which only a new ingest of its original
    (`knowledge.download` returns it) cuts again.
+7. After a Postgres restore, once the deployment runs, run again each erasure the
+   reconcile listed under "erasures abandoned since", with
+   `loom erasure-re-verify --id <id> --resume`: the run writes the erasure's record, then
+   runs every Postgres step the restored ledger row does not record.
 
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
 returns them to the backup's time: a hold placed since is absent, one released since is
@@ -1168,7 +1172,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   does one that completed after the point while its Postgres ledger row missed the
   completion, an edge the recovery pass closes at its first pass ten minutes after the
   request, or after the completion if that is later. An abandoned one is never run
-  (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
+  by the reconcile's erasure steps (`loom erasure-re-verify` owns it). A governance
+  journal the reconcile replays (after a Postgres restore, one held in a bucket) makes
+  again the `erasure.request` record of one requested since its replay start
+  ([replaying the governance journal](#replaying-the-governance-journal)). After a
+  Postgres restore the reconcile lists each one abandoned since the point, and its run
+  again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the
+  restored ledger row does not record. A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
   extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
   `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`
@@ -1579,7 +1589,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `374_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `375_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1597,7 +1607,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   session's that the store completed and whose request is older than the ledger it
   reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 374 wrote it best effort after), or by its ledger row in the day before
+  before migration 375 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1731,13 +1741,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 373 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 374 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 373 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 374 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 373 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `374_erasure_receipts.sql` was
+  process of any build to 374 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `375_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats
@@ -2165,23 +2175,30 @@ first made them again in.
 Before anything is applied the reconcile:
 
 1. verifies the key history whole, then each note from the last one appended an hour before
-   the earliest replay start through the head, and opens every restrictive record after it.
-   On the bucket an object of that range with a second version or a delete marker fails it
-   too (`overwritten`), whatever its current version says. A note that does not verify, or
-   a record whose month data key was destroyed, stops the run (exit 4) and names the record
+   the earliest replay start through the head, and opens every restrictive record after it
+   and every widening record from the governance tables' replay start. On the bucket an
+   object of that range with a second version or a delete marker fails it too
+   (`overwritten`), whatever its current version says. A note that does not verify, or a
+   record whose month data key was destroyed, stops the run (exit 4) and names the record
    and the fault, with the bucket object or the head row that shows a fault of the store. A
-   store that cannot be read stops it (exit 2). A journal whose genesis records a coverage
-   start after the earliest replay start, or that holds no genesis, leaves the recovery
-   target not met: a change made in between is in no record;
+   store that cannot be read, or a record it opens of a kind this build does not know,
+   restrictive or widening, stops it (exit 2). When the genesis records a coverage start
+   after the earliest replay start and names the store the deployment journalled to
+   before, that store's chain is verified and opened the same way first
+   ([below](#journal-coverage-and-the-last-restore)). A journal whose coverage starts after
+   the earliest replay start, or that holds no genesis, leaves the recovery target not
+   met: a change made in between is in no record;
 2. reads the outbox, whether or not its store was restored, for the records the journal
    does not hold: in a restored outbox, a change committed before the point that the
    drainer had not appended yet; in one that was not, a change it had not appended when the
-   workers stopped. With `--apply` it appends them under the drainer's lease and verifies
-   them; with `--journal-read-only`, as a restore drill runs, it appends nothing, and no
-   step of the run leaves an outbox row, its `restore.reconciled` record and the erasures
-   and redactions it runs again included. Either way it makes them again from the outbox
-   rows. A journal store that fails during the append stops the run (exit 2) and may
-   have taken some of the rows: the next run reads those back as journal records.
+   workers stopped. A row of a kind this build does not know, restrictive or widening,
+   stops the run before any is appended (exit 2). With `--apply` it appends them under the
+   drainer's lease and verifies them; with `--journal-read-only`, as a restore drill runs,
+   it appends nothing, and no step of the run leaves an outbox row, its
+   `restore.reconciled` record and the erasures and redactions it runs again included.
+   Either way it makes them again from the outbox rows. A journal store that fails during
+   the append stops the run (exit 2) and may have taken some of the rows: the next run
+   reads those back as journal records.
 
 It then takes each selected record, every governed write before any removal, so holds and
 revocations are in force first, each in journal order:
@@ -2275,16 +2292,21 @@ run that ends with exit 1, 2 or 4 leaves it not met too, and its report says why
 file readable by its owner alone; the reconcile refuses, before it connects, when either
 exists or the directory is missing or not writable. Without it the text prints at the end.
 It holds each group's point and replay start, the journal's coverage start and last record,
-the range verified, the outbox rows the journal lacked and whether they were appended
+the range verified (and that of the store the journal followed, when the run read it), the
+outbox rows the journal lacked and whether they were appended
 (`appended`; `append interrupted` when the journal store failed during the append, which
 may have left some of them in the journal; `to append` in a dry run; or `not appended` with
 `--journal-read-only` or a journal with no genesis yet), how many evidence records of each
 kind it read (`evidence`), every restrictive record selected with its status (`would
-apply`, `applied`, `held`, `skipped`, `re-issue` or `failed`) and why, each census, the
-document vector indexes asked to be built again, the step times, and whether the recovery
-target is met. An erasure's line names its scope type, `discover` beside it when the run
-finds a speaker erasure's decisions again. It names ids, kinds, orgs and namespaces, never
-a value.
+apply`, `applied`, `held`, `skipped`, `re-issue` or `failed`) and why, every widening change
+the restored store lacks with its audit event ([below](#widening-changes-after-a-restore)),
+each window in which a change may be in no record, each census, the document vector indexes
+asked to be built again, the step times, and whether the recovery target is met. An
+erasure's line names its scope type, `discover` beside it when the run finds a speaker
+erasure's decisions again. It names ids, kinds, orgs and namespaces, never a value. Below
+the journal's last record it says that a change committed after that record is not in the
+journal: if the journal store was unreachable before the failure, make those changes again
+from the checklist.
 
 ### The re-issue checklist
 
@@ -2299,6 +2321,112 @@ With no journal store, or for what the run could not make again:
 3. If an audit-key rotation is recorded after the replay start (the last exported evidence
    pack or the operator's record), run `loom secrets rotate --audit-key` before serving.
 4. Run `loom erasure-re-verify` for each erasure made again, then serve.
+
+### Journal coverage and the last restore
+
+A window in which a change may be in no record is in the report's `uncovered` list, each
+with its start, end and step: before the journal's coverage start, while no journal store
+was configured or the journal was the restored Postgres one, and for a governed field that
+joined the journal after its group's replay start, until every replica ran the build that
+journals it. Each leaves the recovery target not met.
+
+A journal store configured in place of another (`LOOM_GOVERNANCE_JOURNAL_STORE`, or the
+document bucket moved to S3) starts a journal of its own. Its genesis names the store the
+deployment journalled to before, when this deployment can still open it and it holds a
+journal, with that journal's last record and its hash; while that store does not answer,
+the drainer appends no genesis and the outbox keeps every row. A restore to a point before
+the change opens that store read-only and verifies its chain from its own anchor through
+the record the genesis names: a store that does not answer stops the run (exit 2), and a
+chain that ends before that record or holds another one there stops it (exit 4, the
+report's `previous_chain`). Its records are made again or listed before the journal's own
+(source `previous journal`), a record the drainer appended again to the new store after
+the change is taken once, and the journal's coverage starts at that store's genesis
+(`journal.previous_store` names it). When that store is the restored Postgres, which took
+its journal back too, the window before the change of store is not covered.
+
+An applied run records its outcome as the last restore of the store it reconciled, one row
+for each store, so the run for one store of a restore of both keeps the other's outcome.
+`/v1/health/ready` lists the `restore_recovery_target` check, and `loom doctor` prints a
+`last_restore` line. Both warn while the last restore of either store missed its recovery
+target and no governance backup completed after it, naming the store, the restore's time
+and its first reason. The check is reported and never makes a replica unready.
+
+### Widening changes after a restore
+
+A restore never makes a widening change again: a grant, a released hold, a raised quota, a
+consent, a lifted revocation. Whether it should still hold is a decision for the people who
+own it. After the restrictive records, `loom reconcile` lists each widening change the
+journal holds from the governance tables' replay start that the restored store lacks, and
+writes one `governance.restore_not_reapplied` audit event for each row of it (with
+`--apply`; a dry run says `would write`).
+
+- The check reads the restored rows once the outbox is drained, before any step of the run
+  writes to the restored store, so a version the source cleanup or the replay writes never
+  reads as holding a widening of the same row. A legal hold the run writes back from the
+  Postgres record is read as the restored row, in an apply and a dry run alike: it holds
+  what the record holds, a release made after the point among it. A row drawn after the
+  change was recorded holds it, or a later change of the row, when the restored copy could
+  hold that version: drawn before the group's point plus the write margin, and before each
+  restrictive record of the row whose replay may version the row after the change. The
+  replay versions a row at its record's commit time rounded up to the second, or a second
+  past the version it wrote for the record before. Any other row holds the change when it
+  holds its values: an older row, one drawn at the same time, and one drawn later, such as a
+  row an earlier run of the same restore wrote. So a second run lists every change the first
+  listed, and may list one more, as superseded: a change the first run found held in a row
+  drawn before a later restriction of the same field, once the replay wrote that restriction
+  over it. The outbox is never asked: a backup copies its tables one after another, so a
+  restored outbox row says nothing about the table the change was made in.
+- The event is filed where the change's own record was: its namespace, its org (namespace
+  `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
+  namespace's readers and an org's event to the org's admins and to platform admins. A
+  deployment's event (a revocation lifted, a rate limit, budget or setting raised) is read
+  by a platform admin whose token spans orgs (`*`), naming org `-`; a token of one org that
+  names `-` reads its own org. The report of each run of the restore lists every event for
+  the operator who ran it. A change filed on a namespace the restore lacks is filed on its
+  org instead, with `namespace_missing` true, no key in `ids` and an empty `change_id` (a
+  request id may name the namespace): that namespace's readers went with it, and the org's
+  admins may not read the namespace or what it holds. The report names the namespace, the
+  key and the change for the operator. A sign-in link's event is filed on its org and names
+  its account's namespace, as the link's own `auth.sso_linked` event does.
+- Its subject names ids: the row's key without the org and namespace it is filed on, the
+  record and its change, the parent a collection was moved under, which the collection's
+  readers saw as its parent once it was moved, and the set members the change added or
+  removed to widen access, never a value. Members are named only where every reader of the
+  org sees them: a directory group's members, a directory user's subjects and a service
+  account's roles. A list of them longer than 300 characters names its first members and
+  counts the rest. Any other set's members are counted (`2 removed`): a bot's, service
+  account's or consent's namespaces, a hold's targets, a repository's audience grants, a
+  repository group's members, a source group's members, keys and URIs. The report names
+  every member an event counts under `members` for the operator to put back, except keys,
+  URIs, label mappings and document digests, which are values. It names the change in
+  plain words (`label`), the dashboard control that makes it again (`control`, `—` where
+  none does) and how (`redo`). Audit log → Events prints it as "Not re-applied after a
+  restore", with how to redo it. A change whose restored row cannot be read by its key (a
+  Postgres head keyed apart from its record) has `checked` false, and both say "not
+  checked: confirm before redoing": the restored store may hold it.
+- The widening part of a change that also restricted is `widening part`: a bot whose
+  ceiling lost one namespace and gained another has its loss made again and its gain
+  listed, and a collection moved to a parent some subjects reach less and others more is
+  detached, with its attach under the new parent listed. A change that releases an earlier
+  restriction of the same row and field names it in `reverses`. A change a later
+  restriction of the same row and field overrides names it in `superseded_by`, and the
+  report marks it `do not redo`.
+- A change the deployment's configuration made, such as a repository's audience grants an
+  operator entry sets, is journalled with the configuration generation that made it. It
+  gets no event: the configuration writes it again at the next start, while
+  `LOOM_CONFIG_GENERATION` is above the generation of the restored row, and the report lists
+  it under `configuration` as re-applied from configuration, with that generation.
+- Directory group members added and directory users added or reactivated are counted per
+  org in the report's `scim`: a full re-provisioning from the identity provider makes them
+  again.
+- A second run of the same restore (the same store and points) finds the events the first
+  one wrote and writes none again (`already written`). A restore that also restored the
+  audit log lost them, and writes them again. A failed event, and a listing that a failed
+  read or a fault stopped, fail the run (exit 1): run it again.
+
+Redo each change through the control named, which shows its own preview before anything is
+applied. [The governance journal reference](../reference/governance-journal.md#widening-changes-and-their-redo)
+lists every kind of widening change with its control and redo.
 
 ## The Postgres journal and a ClickHouse restore
 
@@ -2553,9 +2681,11 @@ removed since. The restore ends both before any client reaches it:
    the copy has), each by its `kind` ([revoke and
    rotate](../guides/tokens-and-grants.md#revoke-and-rotate)):
 
-   - `revocation`: `loom revoke-token` with its jti or subject, its `issued_before` when
-     it has one, and its `expires_at` unless that reads 2105-12-31, the date of a
-     revocation for good, which takes no `--expires-at`.
+   - `revocation`: `loom revoke-token` with its jti, or its subject and `--org` its `org`
+     (a subject's row that names no org, which holds in every org, with `--jti` and its
+     subject, which writes the same row), its `issued_before` when it has one, and its
+     `expires_at` unless that reads 2105-12-31, the date of a revocation for good, which
+     takes no `--expires-at`.
    - `cutoff`: written by a bot disable or replace, an SSO adopt, or an admin revoke up to
      an instant, as its `reason` says. Never issue it with `loom revoke-token`, which writes
      the subject's own row and would replace it. The copy holds each bot as it was at the
@@ -2612,11 +2742,12 @@ removed since. The restore ends both before any client reaches it:
 
    A platform admin [every org admits](sso.md#deprovisioning-without-scim), a handle in
    `LOOM_PLATFORM_ADMINS` or a token from `loom mint-token --platform-admin` ([platform
-   admins](sso.md#platform-admins)), sends each other `cutoff` row of step 1 again with `POST /v1/admin/revoke_subject`, its
-   subject, `org` an org the subject signs in to, and `issued_before` six seconds before
+   admins](sso.md#platform-admins)), sends each other `cutoff` row of step 1 again with
+   `POST /v1/admin/revoke_subject`, its subject, `org` the row's `org` (for a row that
+   names none, each org the subject signs in to), and `issued_before` six seconds before
    the recorded one: the route adds six seconds for clock skew, so this writes the
    recorded cutoff beside the subject's own row. For each `scim` row it sends the same
-   route with its subject, `org` an org the user signs in to, and `issued_before` set to
+   route with its subject, `org` each org the user signs in to, and `issued_before` set to
    now, which ends every token the user holds on a cutoff that a later SCIM reactivation
    does not lift. For each `org_admin` row it reads the org's `version` with `org.get`,
    then calls `org.update` with that `version` and the same `remove_org_admin`.

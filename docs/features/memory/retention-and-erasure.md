@@ -607,9 +607,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 373 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 374 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `374_erasure_receipts.sql`
+holds erasures from the last time any build before migration `375_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1095,7 +1095,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`374_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`375_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1327,6 +1327,9 @@ count reopens (`documents.tombstone` for the documents that still name the user)
 the name rewrite, under the ClickHouse authority the removal from a
 `loom authority migrate` pre-copy unless an earlier attempt ran it, the record of held
 documents, and the census.
+Under the Postgres authority it also runs each Postgres step the erasure's Postgres
+ledger row does not record, and `idempotency.delete` and
+`namespaces.forget_optout_adder`, which mark nothing.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
@@ -1979,12 +1982,19 @@ reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds th
 | `unused`     | It was served on 10 or more of the last 90 days to agents that report what they use, and no run ever reported it as used or as evidence. |
 | `not_served` | It was written more than 90 days ago and no agent was served it for 90 days.                                                             |
 
-Only active and conflicted memories are listed. A memory that is pinned, locked, verified
-for its current text, of sensitivity `high`, or of type `episodic` or `profile` is never
-listed, nor is a definition of the whole namespace, and one with file rules only under
-`misleading`. A dashboard read does not count as served. A token narrowed to one user
-lists and counts that user's memories alone, those among the first 1,000 memories of the
-namespace's group: in a larger group some of that user's memories are not listed.
+Only active and conflicted memories are listed. A memory that is pinned, locked,
+verified for its current text, of sensitivity `high`, or of type `episodic` or `profile`
+is never listed, nor is a definition of the whole namespace, and one with file rules
+only under `misleading`. For `not_served`, a memory was served when any `memory` [read
+receipt](../../architecture/read-receipts.md#kinds) names its key: a search, recall or
+read of it, a lesson beside a code answer, a decision a pull request block, a code read
+or a run lists, a version, event or row its history, timeline, related or inspection
+read lists, and a close row a write's conflict check showed. Each put the memory in
+front of an agent, so it was read. `unused` counts only the days a recall served it to a
+run that reports what it used. A dashboard read does not count as served. A token
+narrowed to one user lists and counts that user's memories alone, those among the first
+1,000 memories of the namespace's group: in a larger group some of that user's memories
+are not listed.
 
 Several agents, users or sessions can hold a memory under the same key. A run reports the
 key, so a use of one of these memories keeps all of them out of `unused`, while a day the

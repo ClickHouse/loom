@@ -861,12 +861,12 @@ def _project_entries(out: MemoryListOutput, keep: frozenset[str] | None) -> Memo
 
 
 # JSON field names are concatenated into SQL, so they must be safe identifiers.
-_SAFE_IDENT_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
+_SAFE_IDENT_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
 _AGGREGATE_FUNCS = frozenset({"count", "sum", "avg", "min", "max"})
 
 
 def _assert_safe_ident(name: str, label: str) -> None:
-    if not _SAFE_IDENT_RE.match(name or ""):
+    if not _SAFE_IDENT_RE.fullmatch(name or ""):
         raise HTTPException(
             status_code=400,
             detail={
@@ -1236,8 +1236,9 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
 
 
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
-    """Every live row's identity and key in one read: a set an exporter can check its paged
-    listing against, since a row that moves while pages are read can be skipped."""
+    """The identity and key of every row memory.list serves with `include_superseded` and
+    `include_duplicates`, in one read: a set an exporter can check its paged listing
+    against. A row that moves while pages are read can be skipped."""
     import server.memory.store as memory_repo
 
     rows = await memory_repo.live_keys(

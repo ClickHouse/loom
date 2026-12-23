@@ -375,6 +375,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.link",
             "memory.lock",
             "memory.move",
+            "memory.move_to_team",
             "memory.outcome",
             "memory.outcome_run",
             "memory.pin",

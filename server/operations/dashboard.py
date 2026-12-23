@@ -290,6 +290,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
         ),
+        "memory.move_to_team": (
+            "the person asks their agent, which saved the note; no dashboard page shows private "
+            "notes yet"
+        ),
         "memory.delete_version": (
             "the Memories page deletes the rows ticked on it with memory.apply, which "
             "tombstones each row at the version its preview showed"

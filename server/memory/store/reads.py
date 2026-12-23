@@ -34,6 +34,7 @@ from server.memory.domain.delete_marks import (
     TRACE_BODY_SQL,
     WITHDRAW_VERSION_TRACE,
 )
+from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
@@ -2159,7 +2160,7 @@ async def find_related_by_entities(
     }
     excerpts = await ch.query_all(
         f"""
-        SELECT memory_id, version, substring(value_preview, 1, 1200) AS content_excerpt
+        SELECT memory_id, version, value_preview
         FROM loom.memory
         WHERE org = {{org:String}}
           AND {label_scope.key_sql(label, excerpt_params)}
@@ -2168,7 +2169,11 @@ async def find_related_by_entities(
         """,
         params=excerpt_params,
     )
-    by_pair = {(str(e["memory_id"]), int(e["version"])): e["content_excerpt"] for e in excerpts}
+    # Cut as a search excerpt is (`build_excerpt`), after the preview's escapes are read back.
+    by_pair = {
+        (str(e["memory_id"]), int(e["version"])): build_excerpt(str(e["value_preview"] or ""))
+        for e in excerpts
+    }
     # A hit whose version the fetch did not return was merged away under a newer version
     # of its key, or erased, after the scan: it is left out, and the rest keep their order.
     hits: list[dict[str, Any]] = []
@@ -2669,15 +2674,18 @@ async def live_keys(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The identity and key of every live row of the namespace, as one statement reads
-    them: the rows memory.list serves with every identity at "*" and superseded and
-    duplicate rows included (a proposed row, on trial, is not), under the same label scope.
+    """The identity and key of every row memory.list serves with every identity at "*" and
+    superseded and duplicate rows included, as one statement reads them, under the same
+    label scope: no deleted row, no rejected row and no proposed row, which is on trial.
     At most `limit` + 1, so a caller can tell it was cut."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
         await label_scope.where(params, org=org, targets=[namespace]),
+        # list_by_namespace's predicates: an exporter reads a key outside its listing as
+        # a row its pages skipped.
+        "status != 'rejected'",
         "tombstoned_at IS NULL",
         "status != 'proposed'",
         *scope_where(scope, params),

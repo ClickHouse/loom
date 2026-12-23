@@ -881,8 +881,9 @@ is already `public` signs in to nothing: a password sign-in answers 403
 `AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
 page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
 tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
-revocable by name (`loom revoke-token --subject public`, `POST /v1/admin/revoke_subject`),
-which ends the tokens a replica of the previous release still serves. A new grant to its
+revocable by name in each org (`loom revoke-token --subject public --org <org>`,
+`POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
+still serves. A new grant to its
 verified email is refused, since it would be written under the handle, and so is that
 person's `namespace.join` where it would write over a row the handle holds; the grants it
 holds keep serving its email, read through the directory as before. An instance import and
@@ -1233,6 +1234,57 @@ create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the 
 authority, set `governance_journal_store: postgres` to keep it in Postgres. With ClickHouse
 alone there is no other store for it: the alert keeps firing, and the outbox keeps every
 row, until the originals move to a bucket that can hold it.
+
+## Memory search text in any script
+
+From this release a memory's search document holds each non-ASCII character of its value
+as itself: its excerpt, the text its vector embeds, the excerpt columns' text indexes and
+the term frequencies read a Chinese, Thai or Cyrillic word as written. A document an
+earlier release wrote holds each such character as its JSON escape (`\u4ed6` for `他`):
+its vector embeds the escapes and its terms are words like `u4ed6`, so a search in that
+script misses it. No migration rewrites a row, and the stored value, its version and its
+`content_sha256` stay as they are. A replica of an earlier release that still serves
+writes cuts escaped documents
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 732), so once every
+replica runs this release, for each namespace that holds such values:
+
+1. Re-embed the documents that hold an escape, passing each answer's `next_cursor` back
+   as `cursor` until it comes back null:
+
+   ```bash
+   loom call memory.reindex --org <org> --namespace <ns> [cursor=<next_cursor>]
+   ```
+
+   Without `force` the walk reads the memories with no vector of the configured model,
+   then the namespace's memories and shared copies whose vector embeds such an escape.
+   It writes search documents, never a memory version
+   ([maintenance](./maintenance.md)).
+
+2. Count the namespace's memory terms again: the term frequencies and the spelling counts
+   keep the terms of the documents the reindex replaced.
+
+   ```bash
+   loom lexical-stats-rebuild --org <org> --namespace <ns> --no-knowledge --no-sessions
+   ```
+
+A profile section's vector is embedded again by the first read that finds it, with no
+step, and a memory restored with an escaped document gets a stub that the embedding worker
+fills.
+
+On a paid embedder the reindex costs one embedding of each document it reads: its excerpt,
+at most 1,200 characters, and a memory's key words. 100,000 such documents of 1,500
+tokens each are 150 million tokens, which a provider that bills 0.02 USD per million
+tokens charges 3 USD for. This query counts, per namespace, an upper bound of the
+documents the reindex reads for this change (every excerpt that holds a `\u`):
+
+```sql
+SELECT namespace, count() AS escaped
+FROM loom.memory_embeddings FINAL
+WHERE org = '<org>' AND tombstoned_at IS NULL
+  AND embedding_dim > 0 AND position(content_excerpt, '\\u') > 0
+GROUP BY namespace
+ORDER BY escaped DESC
+```
 
 ## Upgrade procedure
 
@@ -2610,6 +2662,64 @@ Before rolling back to a build without the copy's clusters, stop every process o
 newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
+
+Before rolling back to a build whose index builds drop a graph only for a `method` row
+that says `brute_force`, wait until the first query below answers no row. Each namespace
+it lists was set to a scan or cleared to its class default, and only the newer build
+drops its graph. One still listed after the rollback keeps its graph, and an erasure the
+older build runs waits for a drop that never comes: write `brute_force` over its
+`method` row with the second statement
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+cleared override (`method` `default`) into a `brute_force` override, which stays after
+the roll forward: note those namespaces from the first query, and once the newer build
+serves again clear each with
+`loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
+for a row of `loom.memory_vector_state`).
+
+Run the ClickHouse statements on `loom.memory_vector_state`, which is in ClickHouse
+under either authority, and on `loom.chunk_vector_state`:
+
+```sql
+SELECT org, namespace, anyIf(value, slot = 'method') AS method
+FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING method IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+
+INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'brute_force', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING anyIf(value, slot = 'method') IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+```
+
+Under the Postgres authority the document index's state is in Postgres, one row per
+slot updated in place: run these there in place of the ClickHouse statements on
+`loom.chunk_vector_state`:
+
+```sql
+SELECT m.org, m.namespace, m.value AS method
+FROM loom.chunk_vector_state m
+LEFT JOIN loom.chunk_vector_state b
+  ON b.org = m.org AND b.namespace = m.namespace AND b.slot = 'build'
+WHERE m.slot = 'method' AND m.value IN ('exact', 'codes_first', 'default')
+  AND coalesce(b.value, '') <> 'off';
+
+UPDATE loom.chunk_vector_state m
+SET value = 'brute_force', detail = '{}', actor = 'operator',
+    written_at = greatest(date_trunc('milliseconds', clock_timestamp()),
+                          m.written_at + interval '1 millisecond')
+WHERE m.slot = 'method' AND m.value IN ('exact', 'codes_first', 'default')
+  AND NOT EXISTS (
+    SELECT 1 FROM loom.chunk_vector_state b
+    WHERE b.org = m.org AND b.namespace = m.namespace AND b.slot = 'build'
+      AND b.value = 'off'
+  );
+```
 
 Before rolling back to a build whose Python tier indexes every delta over the whole
 tree, stop every process of the newer build and delete from each Python tier checkout a
