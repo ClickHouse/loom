@@ -738,3 +738,59 @@ async def test_a_row_count_within_its_band_schedules_no_cards(store: Store, told
     store.target.total_rows = 5_000
     await handlers.recheck(*KEY, notify=False)
     assert store.refreshes == [KEY, KEY]  # 1 thousand to 1 million
+
+
+async def test_head_change_during_run_re_reads_value_sample(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a registration's head changes mid-run (e.g. a re-add updates value_columns),
+    the next step re-reads values rather than building later cards from the old sample."""
+    seen_columns: list[tuple[str, ...]] = []
+    first_row = _row(tables=12, generation=1, value_columns=("db.t00.id",))
+    second_row = _row(tables=12, generation=2, value_columns=("db.t00.status",))
+    calls = 0
+
+    async def dynamic_row(org: str, ns: str, name: str, *, fresh: bool = False) -> SourceRow:
+        nonlocal calls
+        calls += 1
+        world.heads.append(fresh)
+        return first_row if calls == 1 else second_row
+
+    async def tracking_read_values(row: SourceRow) -> dict[str, dict[str, ColumnValues]]:
+        world.value_reads += 1
+        seen_columns.append(tuple(row.value_columns))
+        return {}
+
+    monkeypatch.setattr(registrations, "row", dynamic_row)
+    monkeypatch.setattr(live_cards, "read_values", tracking_read_values)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert world.value_reads == 2
+    assert seen_columns == [("db.t00.id",), ("db.t00.status",)]
+
+
+async def test_head_change_during_run_retries_previously_refused_card(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a card is refused in step 1 and a re-add changes the head before step 2,
+    the refusal cache is cleared so the updated card is written instead of skipped."""
+    refused_uri = schema_cards.card_address("events", "db.t00")
+    world.refusals.add(refused_uri)
+    first_row = _row(tables=12, generation=1)
+    second_row = _row(tables=12, generation=2)
+    calls = 0
+
+    async def dynamic_row(org: str, ns: str, name: str, *, fresh: bool = False) -> SourceRow:
+        nonlocal calls
+        calls += 1
+        world.heads.append(fresh)
+        if calls >= 2:
+            # Simulate the re-add removing the secret so the card is no longer refused.
+            world.refusals.discard(refused_uri)
+            return second_row
+        return first_row
+
+    monkeypatch.setattr(registrations, "row", dynamic_row)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert refused_uri in world.stored
