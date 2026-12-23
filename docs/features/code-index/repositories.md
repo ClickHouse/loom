@@ -403,17 +403,11 @@ index another branch of a repository, add the branch to it.
 `code.repo.update` changes what a repository added here says about itself without
 changing what is indexed. A maintainer (role `admin` on the namespace) names the fields:
 
-| Field                                                                | Applies                                                                                                                       |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `depends_on`, `org_readable` (a platform admin's)                    | at once: every process reads the entry within `LOOM_CODE_REPOS_REFRESH_SECONDS`, this one immediately                         |
-| `forge`, `scip_producer`, `scip_extra_producers`, `scip_ts_projects` | at the next ingest pass                                                                                                       |
-| `access_token` (a rotation)                                          | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
-
-A changed `scip_ts_projects` clears the TypeScript tier's watermark under the entry's claim,
-so its next pass indexes the new list in full, without waiting for a commit, and retires
-the rows of a project the list no longer names. A pass that ran on the old list (one in
-flight during the update, or one whose registry snapshot had not caught up) reads the
-entry's list back after it writes the watermark and clears it again when the list changed.
+| Field                                             | Applies                                                                                                                       |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `depends_on`, `org_readable` (a platform admin's) | at once: every process reads the entry within `LOOM_CODE_REPOS_REFRESH_SECONDS`, this one immediately                         |
+| `forge`                                           | at the next ingest pass                                                                                                       |
+| `access_token` (a rotation)                       | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
 
 The call takes the entry's account claim, waiting as the other registry writers do,
 reads the row under it and writes only that row: if another change still holds the entry
@@ -423,12 +417,13 @@ and taken by another repository (or the same one at another branch or remote) si
 call read it, the update is refused (`NOT_A_REPO`) and nothing changes. The answer lists
 the fields written and when each applies.
 
-An update does not change the remote, the branch, the paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding
-model: naming one is refused (`REMOVE_AND_ADD`); remove the repository and add it again.
+An update does not change the remote, the branch, the paths and excludes, `embed_exclude`,
+the compiler tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), the
+contrib and ignore-file rules or the embedding model: naming one is refused
+(`REMOVE_AND_ADD`); remove the repository and add it again.
 An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
-An entry another Loom instance indexes takes no `access_token`, `scip_producer`,
-`scip_extra_producers` or `scip_ts_projects` (`INDEXED_ELSEWHERE`): nothing fetches or compiles
-it here, and its indexer builds the index from its own entry.
+An entry another Loom instance indexes takes no `access_token` (`INDEXED_ELSEWHERE`):
+nothing fetches it here, and its indexer builds the index from its own entry.
 
 ### An index another Loom instance builds
 

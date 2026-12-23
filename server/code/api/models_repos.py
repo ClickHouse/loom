@@ -560,12 +560,12 @@ class CodeRepoRemoveInput(BaseModel):
 class CodeRepoUpdateInput(BaseModel):
     """Change what a repository added from the page (a registry entry) says about itself
     without changing what is indexed: where its pull requests are read from, the namespaces
-    it depends on, whether the whole org reads it (a platform admin's), its access token
-    (a rotation: the new token is checked against the remote, then stored sealed) and its
-    compiler tiers. Name the fields to change; None keeps a field. An operator's entry
-    (listed in the deployment's configuration) changes there. What decides what is indexed
-    (the remote, the branch, the paths and excludes, the embedding and contrib rules, the
-    ignore file) is not changed here: naming one is refused, and the way is
+    it depends on, whether the whole org reads it (a platform admin's) and its access token
+    (a rotation: the new token is checked against the remote, then stored sealed). Name the
+    fields to change; None keeps a field. An operator's entry (listed in the deployment's
+    configuration) changes there. What decides what is indexed (the remote, the branch, the
+    paths and excludes, the compiler tiers and their TypeScript projects, the embedding and
+    contrib rules, the ignore file) is not changed here: naming one is refused, and the way is
     `code.repo.remove` and `code.repo.add`."""
 
     org: str
@@ -585,13 +585,10 @@ class CodeRepoUpdateInput(BaseModel):
         description="A rotation of the stored token for the entry's remote.",
         json_schema_extra=CREDENTIAL,
     )
-    # The compiler tier's producer, '' inferred; applies at the next pass, which runs the
-    # new producer.
+    # Refused with REMOVE_AND_ADD when named: each decides what is indexed.
     scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] | None = None
     scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
-    # Clears the TypeScript tier's watermark: its next pass indexes the new list in full.
     scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
-    # Refused with REMOVE_AND_ADD when named: each decides what is indexed.
     repo: str | None = None
     branch: str | None = None
     path_prefixes: list[str] | None = Field(default=None, fail_fast=True)

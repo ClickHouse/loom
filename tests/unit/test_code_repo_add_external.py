@@ -178,21 +178,11 @@ async def test_an_external_add_takes_nothing_a_fetch_would_use(
     assert receiving.ch.inserted == [] and receiving.grants == []
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"scip_producer": "go"},
-        {"scip_extra_producers": ["python"]},
-        {"scip_ts_projects": ["web"]},
-        {"access_token": "ghp_x"},
-    ],
-)
-async def test_an_update_of_an_external_entry_takes_nothing_it_would_build_or_fetch_with(
-    receiving: Any, fields: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+async def test_an_update_of_an_external_entry_takes_no_token(
+    receiving: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The compiler tier skips an external entry on every pass and nothing fetches it, so
-    an update of a tier field or the token would change nothing here: it is refused, as the
-    add refuses the token, and the row stays as added."""
+    """Nothing fetches an external entry, so an update of its token would change nothing
+    here: it is refused, as the add refuses the token, and the row stays as added."""
     await admin.handle_code_repo_add(_external())
     added = list(receiving.ch.inserted)
 
@@ -203,10 +193,10 @@ async def test_an_update_of_an_external_entry_takes_nothing_it_would_build_or_fe
     monkeypatch.setattr(admin.authz, "check_authorized", maintainer)
     with pytest.raises(ValidationError) as refused:
         await admin.handle_code_repo_update(
-            CodeRepoUpdateInput(org=ORG, namespace="widgets-main", **fields)
+            CodeRepoUpdateInput(org=ORG, namespace="widgets-main", access_token="ghp_x")
         )
     assert refused.value.to_detail()["code"] == "INDEXED_ELSEWHERE"
-    assert f"takes no {next(iter(fields))}" in refused.value.message
+    assert "takes no access_token" in refused.value.message
     assert receiving.ch.inserted == added
 
 

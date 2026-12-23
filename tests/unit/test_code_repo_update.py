@@ -172,6 +172,9 @@ async def test_a_branch_takes_the_fields_it_names_and_inherits_the_others(
     [
         ("repo", "acme/other"),
         ("branch", "dev"),
+        ("scip_producer", "go"),
+        ("scip_extra_producers", ["python"]),
+        ("scip_ts_projects", ["web", "tools"]),
         ("path_prefixes", ["src/"]),
         ("exclude", ["vendor/"]),
         ("exclude_generated", True),

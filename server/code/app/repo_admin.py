@@ -74,7 +74,6 @@ from server.code.domain.index.remote import (
     written_as_path,
 )
 from server.code.domain.index.repos import registry_repos
-from server.code.domain.index.tier_health import WATERMARK_FOR_TIER
 from server.core import (
     governance_journal,
     leases,
@@ -1146,17 +1145,14 @@ _UPDATABLE = (
     "depends_on",
     "org_readable",
     "access_token",
-    "scip_producer",
-    "scip_extra_producers",
-    "scip_ts_projects",
 )
 _AT_ONCE = ("depends_on", "org_readable")
-# What only this deployment's fetch and compiler tier read: an entry another Loom instance
-# indexes takes none of them, as its add takes no token.
-_BUILT_HERE = ("access_token", "scip_producer", "scip_extra_producers", "scip_ts_projects")
 _DECIDES_WHAT_IS_INDEXED = (
     "repo",
     "branch",
+    "scip_producer",
+    "scip_extra_producers",
+    "scip_ts_projects",
     "path_prefixes",
     "exclude",
     "exclude_generated",
@@ -1186,11 +1182,6 @@ def _update_columns(input: CodeRepoUpdateInput) -> dict[str, Any]:
         "github_token_enc": None
         if input.access_token is None
         else reg.encrypt_token(input.access_token),
-        "scip_producer": input.scip_producer,
-        "scip_extra_producers": input.scip_extra_producers,
-        "scip_ts_projects": None
-        if input.scip_ts_projects is None
-        else _stripped(input.scip_ts_projects),
     }
     return {column: value for column, value in wanted.items() if value is not None}
 
@@ -1247,12 +1238,10 @@ def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, 
             f"{quoted_name(cfg.git_branch)}: nothing was changed",
             code="NOT_A_REPO",
         )
-    if code_repos.externally_indexed(entry) and (
-        named := [f for f in _BUILT_HERE if getattr(input, f) is not None]
-    ):
+    if code_repos.externally_indexed(entry) and input.access_token is not None:
         raise ValidationError(
-            f"an entry another Loom instance indexes takes no {' or '.join(named)}: nothing "
-            "is fetched or compiled for it here; its indexer's own entry sets them",
+            "an entry another Loom instance indexes takes no access_token: nothing is "
+            "fetched for it here, as its add takes no token",
             code="INDEXED_ELSEWHERE",
         )
     if input.org_readable and entry.classification == "restricted":
@@ -1319,17 +1308,6 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
         if not await CodeRepo(ch).change_code_repo_fields(row, changes):
             raise GrantBusyError(
                 f"{quoted_name(cfg.namespace)} changed while this update was made; retry"
-            )
-        if "scip_ts_projects" in changes:
-            # The TypeScript tier's watermark stands for the projects it indexed: cleared,
-            # its next pass indexes the new list in full, as a first run does, and retires
-            # the rows of a project the list no longer names.
-            await CodeRepo(ch).set_state(
-                cfg.org,
-                cfg.namespace,
-                WATERMARK_FOR_TIER["typescript"],
-                "",
-                detail="scip_ts_projects changed",
             )
     await reg.refresh_db_repos(force=True)
     changed = [f for f in _UPDATABLE if _column_of(f) in changes]
