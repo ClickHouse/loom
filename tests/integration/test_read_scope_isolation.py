@@ -748,9 +748,10 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
 
 
 def _saved_message(ch: Any, seed: _Seed, msg_id: str) -> list[tuple[Any, ...]]:
-    """The message's rows as (user, text, saved, live), its saved state read where its
-    authority holds it: ClickHouse's row alone, or under Postgres its head beside the
-    ClickHouse row that keeps the text under its writer."""
+    """The message's rows as (user, text, saved by that user, live), its saved state read
+    where its authority holds it: ClickHouse's row alone, or under Postgres its head,
+    whose user is the saver, beside the ClickHouse row that keeps the text under its
+    writer and the stamp of its liveness."""
     rows = [
         tuple(r)
         for r in ch.query(
@@ -771,8 +772,9 @@ def _saved_message(ch: Any, seed: _Seed, msg_id: str) -> list[tuple[Any, ...]]:
     head = _in_process.run(lambda: pg_conversation_states.read_by_keys([key])).get(key)
     if head is None:
         return []
-    (user_id, content, _saved, _live) = rows[0]
-    return [(user_id, content, head.is_saved, head.tombstoned_at is None)]
+    (writer, content, _saved, live) = rows[0]
+    saved = head.is_saved and head.user_id == writer
+    return [(writer, content, saved, live and head.tombstoned_at is None)]
 
 
 @pytest.mark.parametrize("other_user", ["*", V])
