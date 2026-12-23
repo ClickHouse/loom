@@ -16548,9 +16548,28 @@ in ClickHouse as before.
      that the stored entities are at N's version while both builds answer
      `insights.query`.
 
-718. **Receipts of the history, grep, live, code, decision, run, timeline, related and
+718. **Registration facts** (`loom.code_registrations`, `369_code_registrations.sql`): N-1
+     neither reads nor writes the table (rule 1). A file N-1 indexes keeps the facts of
+     its earlier content, and one it deletes or renames keeps them at a path that is gone.
+     The `file` row of a path names the blob its facts were read from, so a reader takes a
+     path's rows only when that blob is the one in `code_files`. N's ingest pass looks
+     once in 24 hours for files whose `file` row names another blob and reads them again,
+     and tombstones the rows of paths without a live `code_files` row that are older than
+     an hour. So a rollback needs no step, and after the next upgrade the rows are right
+     within a day. `facts_version` states the rules a file was read under, 0 when its
+     facts could not be read: a build takes its own version or a higher one as read, and
+     reads a lower one again. When N and N-1 both write the table and N raised the
+     version, N-1 leaves N's rows alone, a file N-1 indexes gets N-1's version, and
+     N's next look reads it again. An erasure or a repository retire that N-1 runs purges
+     the table too: `code_index.purge` reads the code tables from `system.columns` at run
+     time. `tests/unit/test_registrations_ingest.py` checks the version rule,
+     `tests/unit/test_code_tombstone_file.py` the delete step and
+     `tests/integration/test_code_registrations_live_ch.py` the look; the mixed-version
+     gate does not check this rule.
+
+719. **Receipts of the history, grep, live, code, decision, run, timeline, related and
      inspect reads and of a write's conflict check** (rows of `loom.read_receipts` and
-     `loom.read_receipts_private`; migration 369 holds no statement): N writes a
+     `loom.read_receipts_private`; migration 370 holds no statement): N writes a
      `memory` receipt for each version `memory.history` lists, each event, related row
      and listed row of `memory.timeline`, `memory.related` and `memory.inspect`, each
      decision `decision.pr_block`, `code.why`, `code.catch_up` and `code.review_brief`
@@ -16576,7 +16595,7 @@ in ClickHouse as before.
      (`RECALLED_KINDS`). Under `audit_reads_required` `bots` or `all`, N-1 serves those
      reads with nothing committed, so N commits their receipts before the reply, and
      answers 503 `read_receipts_unavailable` when it cannot, only once no live process
-     is known to run below migration 369 (`RECEIPT_COVERAGE_MIGRATION`, `required_from`
+     is known to run below migration 370 (`RECEIPT_COVERAGE_MIGRATION`, `required_from`
      on `records_receipts`); until then N queues them, as N-1 serves none. N's write,
      and a `code.catch_up` with `remember`, queues its receipts while
      `read_receipts_enabled` is on and is never refused for them, and a write's dry run

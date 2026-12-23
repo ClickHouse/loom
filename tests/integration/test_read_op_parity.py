@@ -17,6 +17,10 @@ LOOM_LIVE_PRIVATE_HOSTS, as CI's integration job does. The seed fixes the `live.
 answer, so the HTTP leg must answer it as the vector holds it, which every SDK's round
 trip of the vector returns.
 
+`test_links_depth2_parity` reads a document's links two steps out, as the dashboard's
+Links section sends it, over HTTP, MCP and the Python SDK, and compares each graph with
+the answer the section's own test mocks (`LINKS_ANSWER`).
+
 Skips without LOOM_BASE_URL (tests/integration/conftest.py); the `knowledge.query`,
 `knowledge.get` and live cases also without LOOM_CH_HOST, since they write in this process
 or create ClickHouse users there.
@@ -31,6 +35,7 @@ import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -39,13 +44,17 @@ import pytest_asyncio
 from loom import Agent, cli
 from loom.errors import LoomError
 
+from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.domain import slack
+from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion, Writer
+from server.knowledge.store.item_links import link_row
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import lean_results
 from server.transport.next_render import Listing, continuation_places, render_nexts
 from tests.integration import _speakers, fixtures_live
 from tests.integration._in_process import run
+from tests.integration._links import insert_links
 from tests.integration._live_targets import LiveTargets
 from tests.integration._resources import (
     ch_client_from_env,
@@ -53,7 +62,7 @@ from tests.integration._resources import (
     past_rate_limit_sync,
     unique_org,
 )
-from tests.read_parity import IDENTITY, normalized, vectors
+from tests.read_parity import IDENTITY, ROOT, normalized, vectors
 
 VECTORS = vectors()
 # The vectors whose answer the seed fixes, but for their volatile fields.
@@ -67,6 +76,24 @@ CHAT_TEAM, CHAT_CHANNEL, CHAT_MEMBER = "T0123ABCD", "C0123ABCD", "U0123ABCD"
 CHAT_TS = "1796306640.000000"
 _MCP_PROTOCOL = "2025-06-18"
 _CLI_CODE = re.compile(r"\[([A-Z_]+)\]")
+
+# The links world: an issue two changes fix, the first carried to older releases by two
+# backports in the reader's namespace and by one in a namespace it does not read. Each
+# address maps to its namespace, its title, and the relation it asserts and to what.
+PUB, RESTRICTED = "pub", "restricted"
+ISSUE, ISSUE_TITLE = "issues/101.md", "Checkout times out on large carts"
+FIX = "changes/7.md"
+LINKED = {
+    FIX: (PUB, "Batch cart price lookups", "fixes", ISSUE),
+    "changes/12.md": (PUB, "Raise the checkout timeout", "fixes", ISSUE),
+    "changes/8.md": (PUB, "Batch cart price lookups for release 2.3", "backport_of", FIX),
+    "changes/9.md": (PUB, "Batch cart price lookups for release 2.2", "backport_of", FIX),
+    "changes/10.md": (RESTRICTED, "Batch cart price lookups for the internal build", "backport_of", FIX),
+}  # fmt: skip
+HIDDEN = "changes/10.md"
+# The `links` the Links section sends at two steps, and the answer its test mocks for it.
+DEPTH_2 = {"depth": 2}
+LINKS_ANSWER = ROOT / "frontend" / "src" / "components" / "docs" / "linksDepth2.fixture.json"
 
 # A leg's outcome: ("answer", the answer) or ("refusal", the error code).
 Outcome = tuple[str, Any]
@@ -395,3 +422,94 @@ def test_every_leg_gives_the_same_answer(
         listing = Listing(transport="mcp", tools=parity.tools, writes=True)
         shaped = render_nexts(shaped, continuation_places(op), lambda: listing)
         assert normalized(shown, volatile) == normalized(shaped, volatile)
+
+
+@pytest.fixture
+def linked(control_plane_url: str, ch_client: Any, mint_test_token: Any) -> Parity:
+    """The links world in a fresh org, read by a viewer of `pub` alone. The documents are
+    added over HTTP; each link is its own document's strong assertion, written through
+    the store's row builder, since no op writes a link of these relations."""
+    org = unique_org("links-parity")
+
+    def token(role: str, namespaces: list[str]) -> str:
+        return mint_test_token(
+            subject=f"links-{role}", org=org, namespaces=namespaces, roles=[role], ttl_seconds=900
+        )
+
+    writer = token("writer", [PUB, RESTRICTED])
+    docs = {ISSUE: (PUB, ISSUE_TITLE), **{uri: (ns, t) for uri, (ns, t, _, _) in LINKED.items()}}
+    for uri, (ns, title) in docs.items():
+        body = {"org": org, "namespace": ns, "source_uri": uri, "title": title, "content": title}
+        r = _post(control_plane_url, writer, "knowledge.add", body)
+        assert r.status_code == 200, f"{uri}: {r.text[:300]}"
+    by = Writer(actor="human:links-writer", source_class="derived")
+    # A minute ago: a read serves the links asserted by the time it starts.
+    at = naive_utc_now_ms() - timedelta(minutes=1)
+    rows = [
+        link_row(
+            ItemRef(org, ns, uri, 1),
+            LinkAssertion(relation, uri, to, Basis.DECLARED, Authority.STRONG, f"field:{relation}"),
+            by,
+            asserted_at=at,
+            version=1,
+        )
+        for uri, (ns, _, relation, to) in LINKED.items()
+    ]
+    insert_links(ch_client, rows)
+    viewer = token("viewer", [PUB])
+    session = _session(control_plane_url, viewer)
+    listed = _mcp(control_plane_url, viewer, "tools/list", {}, session).json()["result"]["tools"]
+    return Parity(control_plane_url, org, writer, viewer, frozenset(t["name"] for t in listed))
+
+
+def test_links_depth2_parity(linked: Parity, mint_test_token: Any) -> None:
+    """The issue's links two steps out are the same nodes and edges over HTTP, through the
+    Python SDK and, after the server's MCP shaping, over MCP; they are the nodes and edges
+    the dashboard's Links section test mocks. The backport in `restricted` is in none of
+    them and in no count, and a caller of another org gets the org gate's 403 for the
+    issue as for a document that does not exist, naming nothing."""
+    body = {"org": linked.org, "namespace": PUB, "source_uri": ISSUE, "links": DEPTH_2}
+    status, answered = _http(linked, "knowledge.get", body)
+    assert status == 200, answered
+    graph = answered["graph"]
+
+    async def sdk() -> dict[str, Any] | None:
+        async with Agent(
+            org=linked.org, namespace=PUB, agent=AGENT, api_key=linked.viewer, base_url=linked.base
+        ) as agent:
+            return await agent.knowledge.get(ISSUE, links=DEPTH_2)
+
+    by_sdk = asyncio.run(sdk())
+    assert by_sdk is not None
+    assert normalized(by_sdk["graph"]) == normalized(graph)
+
+    args, result = _mcp_call(linked, "knowledge.get", body)
+    assert result["isError"] is False, result
+    by_mcp = result["structuredContent"]
+    shaped = _mcp_op_shape("knowledge.get")(answered, args)
+    assert normalized(by_mcp["graph"]) == normalized(shaped["graph"])
+
+    # Nodes and edges come in the order of the org's address keys: they compare sorted.
+    def ordered(items: list[dict[str, Any]], *key: str) -> list[dict[str, Any]]:
+        return sorted(items, key=lambda x: tuple(x[k] for k in key))
+
+    recorded = json.loads(LINKS_ANSWER.read_text(encoding="utf-8"))["graph"]
+    assert ordered(graph["nodes"], "address") == ordered(recorded["nodes"], "address")
+    assert ordered(graph["edges"], "from", "to") == ordered(recorded["edges"], "from", "to")
+
+    for answer in (answered, by_sdk, by_mcp):
+        assert HIDDEN not in json.dumps(answer)
+    # The fix's links the reader reads: the issue and two backports, never the third.
+    assert next(n for n in graph["nodes"] if n["address"] == FIX)["degree"] == 3
+
+    other = mint_test_token(
+        subject="links-other", org=f"{linked.org}-other", roles=["admin", "writer"], ttl_seconds=900
+    )
+    refused = [
+        _post(linked.base, other, "knowledge.get", {**body, "source_uri": uri})
+        for uri in (ISSUE, "issues/missing.md")
+    ]
+    assert [r.status_code for r in refused] == [403, 403], refused[0].text[:300]
+    details = [{k: v for k, v in r.json()["detail"].items() if k != "request_id"} for r in refused]
+    assert details[0]["code"] == "AUTH_INSUFFICIENT" and details[0] == details[1], details
+    assert "changes/" not in refused[0].text and ISSUE_TITLE not in refused[0].text

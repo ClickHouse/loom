@@ -1572,6 +1572,42 @@ test("a paused compaction start prints the primer without stored text", async (t
   assert.deepEqual(repos.split(",").sort(), [XY_REPO, `repo:${repoIdentity(upstream).id}`].sort());
 });
 
+test("the holdout says so once, to the person, and the start reads no stored text", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({ pack: () => ({ rendered: "<pinned>Deploys go out on Tuesdays.</pinned>" }) });
+  t.after(loom.close);
+  const line =
+    "Loom: this session gets no recalled memory (holdout, LOOM_RECALL_HOLDOUT=100). Loom tools still answer.";
+  const start = (source, { env = {}, ...more } = {}) =>
+    startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, LOOM_RECALL_HOLDOUT: "100", LOOM_SESSION_BRIEF_PRIMER: "on", ...env },
+      source,
+      ...more,
+    });
+  for (const source of ["startup", "resume", "clear"]) {
+    const { systemMessage, hookSpecificOutput } = JSON.parse(await start(source));
+    assert.equal(systemMessage, line, source);
+    assert.ok(hookSpecificOutput.additionalContext.includes(SWITCHES_LINE), "the primer's other lines");
+    assert.doesNotMatch(hookSpecificOutput.additionalContext, /holdout|Deploys go out/);
+  }
+  // The session went on: nothing new to say.
+  assert.doesNotMatch(await start("compact"), /holdout/);
+  assert.deepEqual(
+    ["context.pack", "session.brief_list", "memory.user_corrections.list"].filter((op) => loom.ops.includes(op)),
+    [],
+  );
+  // Another notice due at the start follows it.
+  const both = JSON.parse(await start("startup", { shown: false })).systemMessage.split("\n");
+  assert.deepEqual([both[0], both.length], [line, 2]);
+  // The primer off: the person is still told. Elsewhere it is the primer's first line.
+  const bare = await start("startup", { env: { LOOM_INJECT_CONTEXT: "false" } });
+  assert.deepEqual(JSON.parse(bare), { systemMessage: line });
+  assert.ok((await start("startup", { client: "codex" })).startsWith(`${line}\n\n`));
+  // A session with no memory plane loses the offer of a pull request's decisions, so it is told.
+  const code = { CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "code") };
+  assert.equal(JSON.parse(await start("startup", { env: code })).systemMessage, line);
+});
+
 test("the primer's pack, as every request of the hook, names the session's repository and the hook's client", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);
