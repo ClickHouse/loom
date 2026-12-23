@@ -1932,7 +1932,7 @@ reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds th
 Only active and conflicted memories are listed. A memory that is pinned, locked,
 verified for its current text, of sensitivity `high`, or of type `episodic` or `profile`
 is never listed, nor is a definition of the whole namespace, and one with file rules
-only under `misleading`. For `not_served`, a memory was served when any [read
+only under `misleading`. For `not_served`, a memory was served when any `memory` [read
 receipt](../../architecture/read-receipts.md#kinds) names its key: a search, recall or
 read of it, a lesson beside a code answer, a decision a pull request block, a code read
 or a run lists, a version, event or row its history, timeline, related or inspection

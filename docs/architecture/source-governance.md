@@ -1349,37 +1349,33 @@ new entry that takes over following their release: it keeps the done entry's hom
 its deferred records from that entry's learned time and, as a resumed finish does, deletes
 the receipts of the copies released since that entry last looked.
 
-The records of what the leg purged are written once it has walked every entry it reached:
-under the Postgres memory authority after one rewrite of each org's content key partition
-for the whole pass, as the document purge worker writes its runs', so a source key a purge
-deleted is out of the partition's file before its address reads `purged`. An org whose
-rewrite fails writes none, a batch whose write fails none of its own, and the next pass
-purges those records again. Then the leg finishes each entry whose walk ended, none once
-its share is spent: those left are walked and recorded, and the next pass finishes them
-with nothing to purge. When no record of the source is left `removed`, the entry deletes
-the read receipts of each home's copies from both receipt tables, keeping its position on
-the entry: a delete the share cuts goes on from there in the next pass, and a retry of the
-finish deletes nothing again. First those of each copy its records name, by the copy's
-address whatever source they name, 1,000 addresses a statement: a recalled document's
-receipt (a search hit, a passage `memory.ask` gave the model) names its address and no
-source. A mirror's copy is also answered under the source's namespace at its address
-without the mirror's `#<source id>`, so the recalled documents' receipts at that address
-there go too, except where the namespace holds a document of its own at that address: such
-a receipt cannot say whether it read the copy or that document, and it is kept. Then those
-that name the source (a fetched or listed copy's, of a copy the walk did not reach too).
-The governance record of each delete names the source and, for one by address, the
-addresses' SHA-256. Each delete first writes the audit chain's `revoked` marker of every
-receipt it takes, under `<source id>@<learned_at>`, and is not sent when a marker cannot
-be written, so a sealed window's recount reads the removal as lawful
-([the audit chain](read-receipts.md#the-audit-chain)). Each home where a record was purged then has its vector purge window
-pulled in to close by the entry's `due_by`: the document purge worker takes `removed`
-records of every cause, and while an unfinished mutation held the leg back it can have
-purged some of the source's, its own window closing hours later. One
-`knowledge.source.copies_purged` audit row in the registry
+The records of what the leg purged are written once it has walked every entry it reached. A
+batch whose write fails writes none of its own, and the next pass purges those records
+again. Then the leg finishes each entry whose walk ended, none once its share is spent:
+those left are walked and recorded, and the next pass finishes them with nothing to purge.
+When no record of the source is left `removed`, the entry deletes the read receipts of each
+home's copies from both receipt tables, keeping its position on the entry: a delete the
+share cuts goes on from there in the next pass, and a retry of the finish deletes nothing
+again. First those of each copy its records name, by the copy's address whatever source they
+name, 1,000 addresses a statement: a recalled document's receipt (a search hit, a passage
+`memory.ask` gave the model) names its address and no source. A mirror's copy is also
+answered under the source's namespace at its address without the mirror's `#<source id>`, so
+the recalled documents' receipts at that address there go too, except where the namespace
+holds a document of its own at that address: such a receipt cannot say whether it read the
+copy or that document, and it is kept. Then those that name the source (a fetched or listed
+copy's, of a copy the walk did not reach too). The governance record of each delete names
+the source and, for one by address, the addresses' SHA-256. Each delete first writes the
+audit chain's `revoked` marker of every receipt it takes, under `<source id>@<learned_at>`,
+and is not sent when a marker cannot be written, so a sealed window's recount reads the
+removal as lawful ([the audit chain](read-receipts.md#the-audit-chain)). Each home where a
+record was purged then has its vector purge window pulled in to close by the entry's
+`due_by`: the document purge worker takes `removed` records of every cause, and while an
+unfinished mutation held the leg back it can have purged some of the source's, its own
+window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
-counted. The receipt is filed and the entry written `done` under the sources lease, unless
-a home was added since the walk ended. A pass cut anywhere is run again whole:
+counted. The receipt is filed and the entry written `done` under the sources lease, unless a
+home was added since the walk ended. A pass cut anywhere is run again whole:
 `privacy_remove` writes its records before its tombstones, the next pass reads them, and a
 pass that finds the entry's receipt filed already files no second one.
 

@@ -78,14 +78,16 @@ one branch of an op that answers item text: the dry run of a source's profile ch
 | `memory.timeline`, `memory.related`                                       | each event, or each related row                                                                                                                            | the statement, which selects the version and no hash                                            |
 | `memory.inspect`                                                          | the newest rows each view lists                                                                                                                            | none: each row carries its version                                                              |
 | `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included                                                                                  | none: the check reads no version                                                                |
-| `decision.record`                                                         | each document its answer names as resting on a decision the call changed (`resting_documents`)                                                             | none: the listing reads no revision                                                             |
+| `decision.record`                                                         | each document its answer names as resting on a decision the call changed (`resting_documents`)                                                             | the listing, as it reads each document's title (`resting_documents`)                            |
 
 An answer that names a stored row by key alone (a decision, an event, a related row, a
 code read's lesson, a write's close row) gives it the revision a read of the request
 noted, and where none did, a receipt at version 0 with no hash: the row was served, at a
 revision not recorded (`keyed_items`). A decision a brief stored, or a decision record
-read for a block, holds no version of its row. A write's receipts name what its conflict
-check showed the caller, not the row it wrote.
+read for a block, holds no version of its row. A write's receipts name what its answer
+showed the caller beside the write, not the row it wrote: the close rows its conflict
+check served, or, for `decision.record`, which runs no conflict check, the documents
+resting on the decision it changed.
 
 A search hit that is a disputed definition carries the other definitions of its name
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
@@ -1725,7 +1727,7 @@ at most once a minute for each table (`read receipts not committed to <table>`).
 Not every receipted op is covered alike. `memory.history`, `knowledge.grep`,
 `live.query`, the code reads, `decision.pr_block`, `run.get`, `memory.timeline`,
 `memory.related` and `memory.inspect` are receipted from `RECEIPT_COVERAGE_MIGRATION`
-(`371_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
+(`372_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
 While a live process is known to run one, a covered read of those ops queues its
 receipts as at `off`; once every live process runs this release it commits them, and
 with no recent read of the replica list it commits or is refused as any covered read is
@@ -2232,15 +2234,15 @@ rollout, and a rollback has nothing to undo.
 
 An older build writes no receipt for `memory.history`, `knowledge.grep`, `live.query`, a
 code read, `decision.pr_block`, `run.get`, `memory.timeline`, `memory.related`,
-`memory.inspect` or a write's `peers`, and over MCP labels none of `knowledge.grep`,
-`live.query`, `memory.inspect`, `run.get` and the code reads with the session's run, so
-a session of code reads alone begins no run there (rule 726). While both builds serve,
-such a read has receipts or none by the replica that answered it, and a missing receipt
-means "not recorded". A `code_unit` row has the columns of any receipt, so both builds
-erase it by namespace and by reader, and neither build's `run.reliance` lists it. Under
-`audit_reads_required` those ops queue their receipts until no older process is live
-([required receipts](#required-receipts)). No gate holds the rollout, and a rollback has
-nothing to undo.
+`memory.inspect`, a write's `peers` or `decision.record`'s resting documents, and over
+MCP labels none of `knowledge.grep`, `live.query`, `memory.inspect`, `run.get` and the
+code reads with the session's run, so a session of code reads alone begins no run there
+(rule 729). While both builds serve, such a read has receipts or none by the replica
+that answered it, and a missing receipt means "not recorded". A `code_unit` row has the
+columns of any receipt, so both builds erase it by namespace and by reader, and neither
+build's `run.reliance` lists it. Under `audit_reads_required` those ops queue their
+receipts until no older process is live ([required receipts](#required-receipts)). No
+gate holds the rollout, and a rollback has nothing to undo.
 
 An older build files the receipt of an op run whole under private work under `-` for
 each of the agent, user and session that the request named to the transport alone

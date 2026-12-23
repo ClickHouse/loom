@@ -8182,7 +8182,25 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for its namespace's lock before it leaves the head to a later read."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for each lock it takes (its namespace's, its org's rows) before it leaves the head to a later read."
+        },
+        "pg_content_key_retire_interval_s": {
+          "default": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds after an org's content key retirement was claimed before its next one is, so the key deletes of an interval share one re-wrap of the org's keys; an org's first deletes after a quiet interval are claimed at once."
+        },
+        "pg_content_key_rewrap_read_bytes_per_second": {
+          "default": 33554432,
+          "minimum": 65536,
+          "type": "integer",
+          "description": "Bytes a second a content key retirement's statements read from outside shared buffers at most, measured from their own plans."
+        },
+        "pg_content_key_rewrap_wal_bytes_per_second": {
+          "default": 8388608,
+          "minimum": 65536,
+          "type": "integer",
+          "description": "Bytes of WAL a second a content key retirement's statements write at most, measured from their own plans (the standbys absorb it under synchronous replication)."
         },
         "pg_dedicated_long_max_sessions": {
           "default": 1,

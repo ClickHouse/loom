@@ -27,6 +27,7 @@ from server.memory.store import read_receipts as store
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.bot_auth_shapes import auth_shapes, person
+from tests.unit.test_read_receipts import _WRITES, _answers, _receipts_wrapper
 
 SHA = "a" * 64
 # The commit through the client, which the `stored` fixture stands in for.
@@ -181,25 +182,34 @@ def test_a_read_an_older_release_serves_unreceipted_is_refused_with_no_process_l
     assert stored.committed == [] and stored.queued == [] and stored.refused == [store.TABLE]
 
 
-def test_a_write_queues_the_receipts_of_its_check_and_a_dry_run_commits_them(
-    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", sorted(_WRITES))
+def test_a_write_queues_its_receipts_and_a_dry_run_commits_them(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """A write's receipts are the close rows its conflict check served (`peers`). Fails
-    when a bot's write waits on them, which a refusal would answer after the write landed,
-    or when its dry run, a similarity read that writes nothing, does not."""
-    from server.memory.api.models_common import MemorySetPeer
-    from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+    """A write's receipts are what its answer names beside the write: the close rows its
+    conflict check served (`peers`), or the documents resting on a decision. Fails when a
+    bot's write waits on them, which a refusal would answer after the write landed, or
+    when the dry run of a write that has one, a similarity read that writes nothing, does
+    not."""
+    from server.operations.registry import OPERATIONS_BY_NAME
 
-    peer = MemorySetPeer(memory_id="m", memory_key="k", excerpt="x", similarity=0.9)
-    op = _registered(monkeypatch, "memory.set", MemorySetOutput(version=1, peers=[peer]))
-    write = MemorySetInput(org="o", namespace="n", agent="codex", memory_key="w", value="v")
+    write, answer, note, expected = _answers()[name]
+    keys = [receipt[2] for receipt in expected]
+    op = OPERATIONS_BY_NAME[name].handler
+
+    async def read(_input: Any) -> Any:
+        note()
+        return answer
+
+    monkeypatch.setattr(_receipts_wrapper(op), "__wrapped__", read)
     bot = auth_shapes("b1")["own"]
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
     _read(bot, op, write)
-    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
-    _read(bot, op, write.model_copy(update={"dry_run": True}))
-    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [keys]
+    if "dry_run" in type(write).model_fields:
+        _read(bot, op, write.model_copy(update={"dry_run": True}))
+        assert [_keys(rows) for _, rows in stored.committed] == [keys]
 
 
 def test_a_catch_up_that_moves_the_position_queues_its_receipts(

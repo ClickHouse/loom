@@ -2948,8 +2948,8 @@ def _record_answers(
             [_receipt(MEMORY, "n", "k", 7)],
         ),
         "memory.set": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
-        # A document resting on the decision the call changed, named by title: its listing
-        # reads no revision.
+        # A document resting on the decision the call changed, named by title, at the
+        # revision of the row its title was read from.
         "decision.record": (
             DecisionRecordInput(**ident, category="c", scenario="s", reasoning="r", outcome="o"),
             DecisionRecordOutput(
@@ -2959,8 +2959,8 @@ def _record_answers(
                     RestingDocumentOut(namespace="d", source_uri="doc://a", title="A")
                 ],
             ),
-            _no_note,
-            [_receipt(DOCUMENT, "d", "doc://a", 0)],
+            lambda: rr.note_document("d", "doc://a", revision=3),
+            [_receipt(DOCUMENT, "d", "doc://a", 3)],
         ),
         "memory.pin": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
         "memory.bulk_set": (

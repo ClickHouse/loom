@@ -48040,6 +48040,8 @@ pub struct ErasureStatusOutput {
     pub copies_reached: Option<Vec<CopyReachedOut>>,
     #[serde(default = "default_erasure_status_output_storage_clear_at")]
     pub storage_clear_at: Option<String>,
+    #[serde(default = "default_erasure_status_output_keys_retired")]
+    pub keys_retired: Option<bool>,
     #[serde(default = "default_erasure_status_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_status_output_sources_without_reader")]
@@ -151342,6 +151344,9 @@ fn default_erasure_status_output_copies_reached() -> Option<Vec<CopyReachedOut>>
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_storage_clear_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_keys_retired() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_purge() -> bool {

@@ -980,6 +980,54 @@ which the design has no setting to raise: close the cell to new orgs with
 `loom cell limit --cell <cell> --closed` so the next org is placed elsewhere, and move an
 org whose own rate is the cause to another cell.
 
+### Content key retirement
+
+Under the Postgres authority every key delete marks its org owed a retirement of the wrap
+its content keys sit under, and the `content_key_retire` worker re-wraps the org's live keys
+under a new wrap at a paced rate, then deletes the old one; the `key_tables_rewrite` worker
+then rewrites the wraps and answer key tables out of their files ([content
+keys](../architecture/storage-authority.md#content-keys)). Until both are done, the keys an
+erasure deleted stay readable in Postgres's files, and the erasure's `keys_retired` reads
+false. A ClickHouse-only deployment runs neither worker.
+
+| Gauge                                      | Reads                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `loom.pg.content_keys.overdue_s`           | seconds the oldest work owed has been past due, over the orgs the worker takes (every org while the org registry cannot be read): an org owed a retirement since `LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S` passed after its last claim, a retirement claimed and not finished, counted from its claim, or a table of keys whose oldest delete no rewrite has covered; 0 for none |
+| `loom.pg.content_keys.suspended_overdue_s` | the same over the suspended orgs, whose retirement waits for their resume; no rule reads it                                                                                                                                                                                                                                                                                    |
+
+| Signal                           | Alert when                                                                                                                          | Means                                                                                       | First step        |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------- |
+| `loom.pg.content_keys.overdue_s` | above `contentKeyRetireBehindSeconds` (a day) for 30 minutes ([`LoomContentKeyRetireBehind`](alerts.md#loomcontentkeyretirebehind)) | erased keys stay readable in Postgres's files: a retirement or a key table rewrite is stuck | the runbook below |
+
+Runbook for retirement work that stays overdue:
+
+1. In `/v1/admin/workers.status`, the last passes of `content_key_retire` and
+   `key_tables_rewrite`: a failing pass names its error, and so does a pass in which one
+   org's claim or page failed; that org waits for the next pass, and the others go on.
+2. `heap_pages` and `key_pages` rising on each pass while the gauge grows: at its pace the
+   walk takes longer than the threshold for the org's keys. Raise
+   `LOOM_PG_CONTENT_KEY_REWRAP_WAL_BYTES_PER_SECOND` or
+   `LOOM_PG_CONTENT_KEY_REWRAP_READ_BYTES_PER_SECOND` within what the standbys and the disks
+   absorb beside the cell's commits.
+3. `rows_waited` on every pass: a transaction holds a key row the walk waits for. A
+   `claims_waited` count on every pass: transactions inserting an org's keys hold it past
+   the claim's 50 ms each time. `pg_stat_activity` names the holder.
+4. `busy` on every `key_tables_rewrite` pass: a reader holds a table of keys past the
+   rewrite's 50 ms lock timeout each time, and `pg_stat_activity` names it. With a
+   `the copy of ... ran past 150ms` line in the workers' logs, no session holds it back: the
+   copy outlasts its 150 ms statement timeout. Run `VACUUM FULL` on the table once in a
+   quiet window, which compacts a bloated file so that the next pass copies it in time; a
+   table past the size its bound copies, about 100,000 rows, can give up on every pass
+   ([content keys](../architecture/storage-authority.md#content-keys)). `waiting` on every
+   pass, with a `the rewrite of ... waits for ... to end` warning in the workers' logs: an
+   older snapshot holds the rewrite back; end it as in [long
+   transactions](postgres.md#long-transactions).
+5. `refused` on every `key_tables_rewrite` pass, with a `may not rewrite` warning that names
+   the table: Loom's role owns neither the table nor the database and, from Postgres 17,
+   holds no MAINTAIN on it; the rewrite of `pg_statistic` needs the database's owner or
+   `pg_maintain` ([requirements](postgres.md#requirements)). Once the role may, the next
+   pass rewrites the table.
+
 ### Integrity invariants
 
 Each of these gauges should read 0 forever, except five, and `LoomIntegrityInvariantBroken`
