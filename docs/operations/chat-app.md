@@ -184,10 +184,13 @@ other. `chat_app/chart/examples/delegation-values.yaml` holds a whole values fil
 `delegation.return_url` is one of the bot's redirect URIs exactly as registered: https,
 at most 512 characters, with no fragment, no user name and no white space. Loom compares
 the two as text. Its path is `delegation.callback.path` (`/delegation/callback` by
-default). The state key is read at use; a rotated key ends the links signed with the old
-one. The config is refused with `delegation_needs_key` under `loom.token_file`, and with
-`delegation_return_url_required` or `delegation_state_key_required` when either key is
-missing.
+default), and the config refuses any other with `invalid_value` at
+`delegation.callback.path`. The config is refused with `delegation_needs_key` under
+`loom.token_file`, and with `delegation_return_url_required` or
+`delegation_state_key_required` when either key is missing. The state key is read at
+use, so a rotated key ends the links signed with the old one; `serve` reads it once
+before it binds the callback, and refuses one it cannot read (`unreadable`) or one
+under 32 bytes (`invalid_value`) at `delegation.state_key_file`.
 
 The callback answers `GET` on its path alone, and 404 to any other method or path. Each
 answer is a static page of one sentence, never cached or sent on as a referrer:

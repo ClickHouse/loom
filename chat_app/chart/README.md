@@ -58,8 +58,10 @@ The chart sets these config keys from the values and the mounts, and refuses a `
 that sets one: `loom.key_file` or `loom.token_file`, `platform.credential_files`,
 `store.dsn_file` or `store.embedded_file`, `readiness.status_file`,
 `telemetry.service_name`, the release's full name, `telemetry.otlp_endpoint`, from
-`telemetry.otlpEndpoint`, `delegation.enabled`, from `delegation.enabled`, and
-`delegation.state_key_file`, the mount of `secrets.stateKey`. The templates make these
+`telemetry.otlpEndpoint`, and, with `delegation.enabled`, `delegation.enabled` and
+`delegation.state_key_file`, the mount of `secrets.stateKey`. With delegation off the
+chart adds nothing to `config.delegation`, so a build without delegation loads the
+config too during a rolling update. The templates make these
 refusals, and those of one replica on the embedded store, at least one nameserver and
 HTTPS egress, a store egress under postgres, one Loom credential, an image digest,
 alerts with an endpoint, and delegation with the bot's key, the state key and

@@ -30,7 +30,7 @@ from loom.errors import LoomError
 from loom.machine import MachineLogin
 
 from loom_chat_app import inventory, logs
-from loom_chat_app.config import RENEW_AHEAD_S, ChatAppConfig
+from loom_chat_app.config import RENEW_AHEAD_S, ChatAppConfig, ConfigError
 
 AGENT_NAME = "chat-app"
 # The header naming a person Loom has no account for, which a trusted caller asking as
@@ -257,10 +257,14 @@ class LoomClient:
         self._streams: dict[loom.Agent, int] = {}
 
     @property
-    def bot_agent(self) -> loom.Agent | None:
+    def bot_agent(self) -> loom.Agent:
         """The agent on the bot's login, whose key a code redemption and a delegation
-        exchange prove; None with a token file."""
-        return self._agent if self._login is not None else None
+        exchange prove. The config refuses delegation with a token file."""
+        agent = self._agent
+        if self._login is None or agent is None:
+            detail = "consented delegation needs the bot's key"
+            raise ConfigError("delegation_needs_key", "delegation.enabled", detail)
+        return agent
 
     def _build_agent(self, bearer: str | None) -> loom.Agent:
         """An agent on the bot's login, else on `bearer`, which is never blank. Either is

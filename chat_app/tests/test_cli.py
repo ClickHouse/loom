@@ -12,14 +12,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import yaml
-from conftest import T0, Backend, eventually
+from conftest import T0, Backend, eventually, free_port
 from fake_loom import FakeLoom
 from loom_chat_app import cli
 from loom_chat_app.adapters import testing
 from loom_chat_app.adapters.base import PlatformEvent
 from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.store.base import NewTurn, Store, turn_id
 
 
@@ -209,6 +211,39 @@ async def test_serve_runs_on_the_embedded_store_until_sigterm(
     assert (serving.returncode, out) == (0, "")
     lines = [json.loads(line) for line in err.splitlines()]
     assert "turn_settled" in [line["event"] for line in lines]
+    assert [line for line in lines if line["level"] != "info"] == []
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_serve_answers_the_consent_callback_until_sigterm(
+    command: Command, delegation_config: ChatAppConfig
+) -> None:
+    port = free_port()
+    command.config["loom"] = delegation_config.loom.model_dump(mode="json", exclude_unset=True)
+    delegation = delegation_config.delegation.model_dump(mode="json", exclude_unset=True)
+    command.config["delegation"] = {**delegation, "callback": {"port": port}}
+    serving = command.start("serve")
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as browser:
+
+            async def answered() -> bool:
+                try:
+                    r = await browser.get(delegation_config.delegation.callback.path)
+                except httpx.ConnectError:
+                    return False
+                return r.status_code == 400  # a link with no state has expired
+
+            await eventually(answered, 30)
+        # The drain stops the callback too, so the process ends well within the grace.
+        serving.send_signal(signal.SIGTERM)
+        out, err = serving.communicate(timeout=30)
+    finally:
+        if serving.poll() is None:
+            serving.kill()
+            serving.communicate()
+    assert (serving.returncode, out) == (0, "")
+    lines = [json.loads(line) for line in err.splitlines()]
+    assert {"level": "info", "event": "delegation_callback", "outcome": "expired"} in lines
     assert [line for line in lines if line["level"] != "info"] == []
 
 

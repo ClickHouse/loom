@@ -181,13 +181,21 @@ def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["ftp://collector.example.com", "http://", "collector.example.com:4318"]
+    "endpoint",
+    [
+        "ftp://collector.example.com",
+        "http://",
+        "collector.example.com:4318",
+        # A host that changes under NFKC normalisation, which the URL parser refuses.
+        "http://collector\u2100.example.com:4318",
+    ],
 )
 def test_an_otlp_endpoint_that_is_no_http_url_is_refused(
     tmp_path: Path, files: dict[str, str], endpoint: str
 ) -> None:
     error = refused(tmp_path, {**valid(files), "telemetry": {"otlp_endpoint": endpoint}})
     assert (error.code, error.path) == ("invalid_value", "telemetry.otlp_endpoint")
+    assert "collector" not in str(error)
 
 
 def test_an_otlp_endpoint_loads_without_its_trailing_slash(
@@ -331,9 +339,21 @@ def test_delegation_loads_off_with_its_defaults(tmp_path: Path, files: dict[str,
             "delegation.return_url",
         ),
         (
+            lambda f: keyed(f, return_url="https://chat\u2100.example.com/delegation/callback"),
+            "invalid_value",
+            "delegation.return_url",
+        ),
+        (
             lambda f: keyed(f, return_url="https://chat.example.com/" + "c" * 490),
             "out_of_bounds",
             "delegation.return_url",
+        ),
+        (
+            lambda f: keyed(
+                f, enabled=True, return_url="https://chat.example.com/cb", state_key_file=f["token"]
+            ),
+            "invalid_value",
+            "delegation.callback.path",
         ),
         (
             lambda f: keyed(f, prompt_interval_days=0),
@@ -354,6 +374,7 @@ def test_delegation_is_refused_by_its_code_and_path(
 ) -> None:
     error = refused(tmp_path, data(files))
     assert (error.code, error.path) == (code, path)
+    assert "example.com" not in str(error)
 
 
 @pytest.mark.parametrize("days", [1, 90])

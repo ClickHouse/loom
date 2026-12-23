@@ -5,8 +5,8 @@ nothing it reads reaches a log."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-import socket
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
@@ -14,12 +14,12 @@ from urllib.parse import urlencode
 import httpx
 import loom
 import pytest
-from conftest import RETURN_URL
+from conftest import RETURN_URL, free_port
 from fake_loom import FakeLoom
 from loom_chat_app import callback
-from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.config import ChatAppConfig, ConfigError
 from loom_chat_app.delegation import sign_state, state_key
-from loom_chat_app.store.base import Store
+from loom_chat_app.store.base import Store, StoreUnavailable
 
 PLATFORM, WORKSPACE, MEMBER = "testing", "workspace-1", "U1"
 ALICE = "alice@example.com"
@@ -27,6 +27,7 @@ PATH = "/delegation/callback"
 DONE = "Done. The app can now read as you"
 EXPIRED = "This link has expired."
 NOT_GIVEN = "Permission was not given. The app still cannot read as you."
+UNAVAILABLE = "The app could not finish this; try the link again in a minute."
 
 
 def signed(cfg: ChatAppConfig, *, at: datetime | None = None, key: bytes | None = None) -> str:
@@ -39,6 +40,24 @@ def signed(cfg: ChatAppConfig, *, at: datetime | None = None, key: bytes | None 
         MEMBER,
         at or datetime.now(UTC),
     )
+
+
+def on_port(cfg: ChatAppConfig, port: int) -> ChatAppConfig:
+    """`cfg` with the callback on `port`."""
+    served = cfg.delegation.callback.model_copy(update={"port": port})
+    delegation = cfg.delegation.model_copy(update={"callback": served})
+    return cfg.model_copy(update={"delegation": delegation})
+
+
+def logged(caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str], base: str) -> str:
+    """The app's log lines and every record but the test browser's own line for each
+    request it sent to `base`."""
+    records = [
+        record.getMessage()
+        for record in caplog.records
+        if not record.getMessage().startswith(f"HTTP Request: GET {base}")
+    ]
+    return "\n".join(records) + capsys.readouterr().err
 
 
 async def stored(store: Store) -> dict[str, str]:
@@ -180,17 +199,62 @@ async def test_no_log_holds_the_code_the_state_or_the_grant(
     caplog.set_level(logging.DEBUG)
     for code in ("code-secret-1", "code-secret-2"):
         await browser.get(f"{PATH}?{urlencode({'code': code, 'state': state})}")
-    # Every record but the test browser's own line for each request it sent.
-    records = [
-        record.getMessage()
-        for record in caplog.records
-        if not record.getMessage().startswith(f"HTTP Request: GET {browser.base_url}")
-    ]
-    logged = "\n".join(records) + capsys.readouterr().err
-    assert '"event": "delegation_callback", "outcome": "granted"' in logged
-    assert '"outcome": "expired"' in logged  # the verifier was spent by the first
+    lines = logged(caplog, capsys, str(browser.base_url))
+    assert '"event": "delegation_callback", "outcome": "granted"' in lines
+    assert '"outcome": "expired"' in lines  # the verifier was spent by the first
     for secret in ("code-secret", state, "grant-1", "verifier-1", ALICE):
-        assert secret not in logged
+        assert secret not in lines
+
+
+@pytest.mark.usefixtures("pending")
+@pytest.mark.parametrize(("fault", "error"), [("store", "StoreUnavailable"), ("key", "ValueError")])
+async def test_a_store_or_state_key_fault_is_unavailable_and_logs_its_class_alone(
+    browser: httpx.AsyncClient,
+    delegation_config: ChatAppConfig,
+    store: Store,
+    fake_loom: FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    fault: str,
+    error: str,
+) -> None:
+    state = signed(delegation_config)
+    if fault == "store":
+
+        async def down(*args: object) -> dict[str, str]:
+            raise StoreUnavailable("OperationalError")
+
+        monkeypatch.setattr(store, "grant_get", down)
+    else:
+        # The key was rotated, after the callback started, to one too short to sign with.
+        assert delegation_config.delegation.state_key_file is not None
+        delegation_config.delegation.state_key_file.write_text("key-7f3a")
+    caplog.set_level(logging.DEBUG)
+    r = await browser.get(f"{PATH}?{urlencode({'code': 'code-secret', 'state': state})}")
+    assert (r.status_code, fake_loom.token_forms) == (503, [])
+    assert UNAVAILABLE in r.text
+    lines = logged(caplog, capsys, str(browser.base_url))
+    said = {"level": "warning", "event": "delegation_callback", "outcome": "unavailable"}
+    assert json.dumps({**said, "error": error}) in lines
+    for secret in ("Traceback", "code-secret", state, "key-7f3a", ALICE):
+        assert secret not in lines
+
+
+@pytest.mark.parametrize(("key", "code"), [(b"key-7f3a", "invalid_value"), (None, "unreadable")])
+async def test_a_state_key_no_state_opens_with_stops_the_callback_before_it_serves(
+    delegation_config: ChatAppConfig, store: Store, bot: loom.Agent, key: bytes | None, code: str
+) -> None:
+    key_file = delegation_config.delegation.state_key_file
+    assert key_file is not None
+    if key is None:
+        key_file.unlink()
+    else:
+        key_file.write_bytes(key)
+    with pytest.raises(ConfigError) as caught:
+        callback.CallbackServer(on_port(delegation_config, free_port()), store, bot)
+    assert (caught.value.code, caught.value.path) == (code, "delegation.state_key_file")
+    assert "key-7f3a" not in str(caught.value)
 
 
 @pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -198,13 +262,8 @@ async def test_no_log_holds_the_code_the_state_or_the_grant(
 async def test_the_server_answers_on_its_port_without_naming_itself(
     delegation_config: ChatAppConfig, store: Store, bot: loom.Agent, fake_loom: FakeLoom
 ) -> None:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    delegation = delegation_config.delegation.model_copy(
-        update={"callback": delegation_config.delegation.callback.model_copy(update={"port": port})}
-    )
-    cfg = delegation_config.model_copy(update={"delegation": delegation})
+    port = free_port()
+    cfg = on_port(delegation_config, port)
     server = callback.CallbackServer(cfg, store, bot)
     served = asyncio.create_task(server.run())
     try:

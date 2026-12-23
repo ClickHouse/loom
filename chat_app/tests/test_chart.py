@@ -52,10 +52,13 @@ def test_the_chart_renders_the_config_the_app_loads(tmp_path: Path) -> None:
         given = yaml.safe_load(values.read_text())
         telemetry = given["config"].get("telemetry", {})
         assert cfg.telemetry.export_interval_s == telemetry.get("export_interval_s", 60)
-        # The delegation switch and its key file are the chart's.
+        # The delegation switch and its key file are the chart's. Off, the section is the
+        # values' own, so a build without delegation loads the config too.
         enabled = given.get("delegation", {}).get("enabled", False)
         assert cfg.delegation.enabled == enabled
         assert (cfg.delegation.state_key_file is not None) == enabled
+        if not enabled:
+            assert rendered.get("delegation") == given["config"].get("delegation")
 
 
 def test_the_smoke_config_loads_with_its_secret_files(tmp_path: Path) -> None:

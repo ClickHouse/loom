@@ -109,13 +109,16 @@ telemetry export the chart decides. */}}
 {{- $telemetry := get $cfg "telemetry" | default dict -}}
 {{- $_ := set $telemetry "service_name" (include "loom-chat-app.fullname" .) -}}
 {{- $_ := set $telemetry "otlp_endpoint" .Values.telemetry.otlpEndpoint -}}
-{{- $delegation := get $cfg "delegation" | default dict -}}
-{{- $_ := set $delegation "enabled" .Values.delegation.enabled -}}
-{{- if .Values.delegation.enabled -}}
-{{- $_ := set $delegation "state_key_file" (printf "%s/delegation-state-key" $secrets) -}}
-{{- end -}}
-{{- range $section, $value := dict "loom" $loom "platform" $platform "store" $store "readiness" $readiness "telemetry" $telemetry "delegation" $delegation -}}
+{{- range $section, $value := dict "loom" $loom "platform" $platform "store" $store "readiness" $readiness "telemetry" $telemetry -}}
 {{- $_ := set $cfg $section $value -}}
+{{- end -}}
+{{- /* With delegation off the section stays the values' own, so the config is one a
+build without delegation also loads during a rolling update. */ -}}
+{{- if .Values.delegation.enabled -}}
+{{- $delegation := get $cfg "delegation" | default dict -}}
+{{- $_ := set $delegation "enabled" true -}}
+{{- $_ := set $delegation "state_key_file" (printf "%s/delegation-state-key" $secrets) -}}
+{{- $_ := set $cfg "delegation" $delegation -}}
 {{- end -}}
 {{- toYaml $cfg -}}
 {{- end -}}

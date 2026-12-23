@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+import socket
 import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -279,7 +280,6 @@ def delegation_config(tmp_path: Path, fake_loom: FakeLoom) -> ChatAppConfig:
 async def bot(delegation_config: ChatAppConfig) -> AsyncIterator[loom.Agent]:
     """The agent on the bot's login, which redeems codes at the fake Loom."""
     client = LoomClient(delegation_config)
-    assert client.bot_agent is not None
     yield client.bot_agent
     await client.close()
 
@@ -359,6 +359,13 @@ def ask(
         "",
         f"tag-{key}",
     )
+
+
+def free_port() -> int:
+    """A local TCP port no socket holds now."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
 
 
 async def eventually(check: Callable[[], Awaitable[bool] | bool], within_s: float = 10.0) -> None:

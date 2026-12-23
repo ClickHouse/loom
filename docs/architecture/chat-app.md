@@ -430,9 +430,9 @@ config load) and `render(doc)`; `adapters.register` adds one from outside the pa
 The first chat platform's adapter, `slack`:
 
 - **Events** arrive over the platform's socket mode, an outbound websocket opened with
-  the app-level token (`events.SocketEvents`), so the app takes no inbound traffic: a
-  message in a direct conversation with the app (`message.im`), and a mention of the app
-  in any conversation (`app_mention`). A mention names no kind of conversation, so the
+  the app-level token (`events.SocketEvents`), so the app takes no inbound traffic from
+  the platform: a message in a direct conversation with the app (`message.im`), and a
+  mention of the app in any conversation (`app_mention`). A mention names no kind of conversation, so the
   conversation's lookup, never the event, tells a direct conversation of several people
   from a channel. An
   envelope is acknowledged once intake stored its turn, and any envelope the app does

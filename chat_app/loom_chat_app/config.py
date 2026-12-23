@@ -11,7 +11,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, cast, get_args
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import yaml
 from loom.errors import LoomError
@@ -264,6 +264,15 @@ class ReadinessConfig(_Strict):
     status_file: Path = Path("/run/chat-app/ready.json")
 
 
+def _url_parts(url: str) -> SplitResult | None:
+    """The parts of `url`, or None where `urlsplit` refuses it: its error quotes the URL,
+    and a refusal never holds a value."""
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
+
+
 class TelemetryConfig(_Strict):
     # An OTLP/HTTP collector's base URL, such as http://collector:4318; empty exports
     # nothing. The metrics go to its /v1/metrics.
@@ -275,8 +284,10 @@ class TelemetryConfig(_Strict):
     @field_validator("otlp_endpoint")
     @classmethod
     def _http_url(cls, endpoint: str) -> str:
-        parts = urlsplit(endpoint)
-        if endpoint and (parts.scheme not in ("http", "https") or not parts.netloc):
+        parts = _url_parts(endpoint)
+        if endpoint and (
+            parts is None or parts.scheme not in ("http", "https") or not parts.netloc
+        ):
             raise PydanticCustomError("invalid_value", "name an http or https URL, or nothing")
         return endpoint.rstrip("/")
 
@@ -284,7 +295,7 @@ class TelemetryConfig(_Strict):
 class CallbackConfig(_Strict):
     # The port the consent callback listens on, apart from anything else.
     port: int = Field(default=8080, ge=1024, le=65535)
-    # Its path: the path of `delegation.return_url`.
+    # Its path, the path of `delegation.return_url`; the config refuses any other.
     path: str = Field(default="/delegation/callback", pattern=r"^/[A-Za-z0-9/_-]{1,100}$")
 
 
@@ -305,9 +316,10 @@ class DelegationConfig(_Strict):
     def _redirect_uri(cls, url: str | None) -> str | None:
         if url is None:
             return url
-        parts = urlsplit(url)
+        parts = _url_parts(url)
         if (
-            parts.scheme != "https"
+            parts is None
+            or parts.scheme != "https"
             or not parts.hostname
             or parts.fragment
             or parts.username is not None
@@ -366,6 +378,14 @@ class ChatAppConfig(_Strict):
                 "delegation_state_key_required",
                 "name the file holding the key that signs a consent link's state",
                 {"config_key": "delegation.state_key_file"},
+            )
+        # Loom sends the person back to the return URL, and the callback and the chart's
+        # Ingress answer on the callback path alone.
+        if urlsplit(delegation.return_url).path != delegation.callback.path:
+            raise PydanticCustomError(
+                "invalid_value",
+                "name the path of delegation.return_url",
+                {"config_key": "delegation.callback.path"},
             )
         return self
 

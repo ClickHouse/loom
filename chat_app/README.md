@@ -23,7 +23,9 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `delegation_return_url_required` and `delegation_state_key_required`. `serve` then asks Loom
 what only Loom can tell, and refuses the same way with `unmapped_service_refused` and a
 reason (`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or
-`unchecked`) before it opens the platform's event connection.
+`unchecked`) before it opens the platform's event connection. With `delegation.enabled`
+it also refuses a `delegation.state_key_file` it cannot read (`unreadable`) or that holds
+under 32 bytes (`invalid_value`).
 
 | Key                               | Default                      | Meaning                                                                                                                |
 | --------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -66,7 +68,7 @@ reason (`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or
 | `delegation.state_key_file`       | none                         | the key that signs a consent link's state, 32 bytes or more, read at use; required when enabled                        |
 | `delegation.prompt_interval_days` | 7 (1–90)                     | days before a private line of one kind may go to one person again                                                      |
 | `delegation.callback.port`        | 8080 (1024–65535)            | the port the callback listens on                                                                                       |
-| `delegation.callback.path`        | `/delegation/callback`       | the callback's path, the path of `delegation.return_url`                                                               |
+| `delegation.callback.path`        | `/delegation/callback`       | the callback's path, which must be the path of `delegation.return_url`                                                 |
 
 The credential is exactly one of `loom.client_id` with `loom.key_file`, or
 `loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`

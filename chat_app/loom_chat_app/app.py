@@ -119,9 +119,7 @@ async def _serve(
     runner = Runner(cfg, turns, adapter, loom, readiness.current, holder=holder)
     scheduler = Scheduler(turns, runner, cfg, holder=holder)
     automations = frozenset(cfg.identity.automations)
-    # The config refuses delegation without the bot's key, so the bot's agent is there.
-    agent = loom.bot_agent
-    callback = CallbackServer(cfg, turns, agent) if cfg.delegation.enabled and agent else None
+    callback = CallbackServer(cfg, turns, loom.bot_agent) if cfg.delegation.enabled else None
     callback_served = asyncio.create_task(callback.run()) if callback is not None else None
     checking = asyncio.create_task(readiness.run(stop))
     events = asyncio.create_task(

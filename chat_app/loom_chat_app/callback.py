@@ -24,7 +24,7 @@ import uvicorn
 from loom.errors import AuthInvalid, BackendUnavailable
 
 from loom_chat_app import logs
-from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.config import ChatAppConfig, ConfigError
 from loom_chat_app.delegation import open_state, person_grants, state_key
 from loom_chat_app.store.base import Store
 
@@ -71,11 +71,21 @@ def page_text(outcome: Outcome) -> str:
 
 def app(cfg: ChatAppConfig, store: Store, agent: loom.Agent) -> ASGIApp:
     """The callback: `GET {delegation.callback.path}?code=...&state=...`, redeemed on the
-    bot's `agent`, its grant written to `store`."""
+    bot's `agent`, its grant written to `store`. `ConfigError` when the state key cannot
+    be read or is too short."""
     path = cfg.delegation.callback.path
     key_file, return_url = cfg.delegation.state_key_file, cfg.delegation.return_url
     if key_file is None or return_url is None:
         raise ValueError("the callback needs delegation.state_key_file and return_url")
+    # Read again at each request, so a rotated key is picked up; a key no state could be
+    # opened with stops the replica here, not at the first consent.
+    try:
+        state_key(key_file)
+    except OSError as e:
+        detail = f"the file cannot be read ({type(e).__name__})"
+        raise ConfigError("unreadable", "delegation.state_key_file", detail) from None
+    except ValueError as e:
+        raise ConfigError("invalid_value", "delegation.state_key_file", str(e)) from None
 
     async def redeem(query: bytes) -> tuple[Outcome, str]:
         """The outcome, and the class of the error behind a failure ('' for none)."""
@@ -123,8 +133,7 @@ def app(cfg: ChatAppConfig, store: Store, agent: loom.Agent) -> ASGIApp:
             logs.warning("delegation_callback", outcome=outcome, error=error)
         else:
             logs.info("delegation_callback", outcome=outcome)
-        status, sentence = _PAGES[outcome]
-        await _answer(send, status, sentence)
+        await _answer(send, _PAGES[outcome][0], page_text(outcome))
 
     return callback
 
@@ -149,13 +158,15 @@ class _Server(uvicorn.Server):
 
 class CallbackServer:
     """The callback served by uvicorn on `delegation.callback.port`, beside the app's
-    loops, on the process's store. The socket is bound when the server is built, so a
-    port in use stops the replica before it serves."""
+    loops, on the process's store. The state key is checked and the socket bound when
+    the server is built, so a bad key or a port in use stops the replica before it
+    serves."""
 
     def __init__(self, cfg: ChatAppConfig, store: Store, agent: loom.Agent) -> None:
+        served = app(cfg, store, agent)
         self._socket = socket.create_server(("", cfg.delegation.callback.port))
         config = uvicorn.Config(
-            app(cfg, store, agent),
+            served,
             http="h11",
             ws="none",
             lifespan="off",

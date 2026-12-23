@@ -15,7 +15,12 @@ spec:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   rules:
+    {{- if $ingress.host }}
+    - host: {{ $ingress.host | quote }}
+      http:
+    {{- else }}
     - http:
+    {{- end }}
         paths:
           - path: {{ include "loom-chat-app.callbackPath" . | quote }}
             pathType: Exact
@@ -24,7 +29,4 @@ spec:
                 name: {{ include "loom-chat-app.fullname" . }}
                 port:
                   name: callback
-      {{- with $ingress.host }}
-      host: {{ . | quote }}
-      {{- end }}
 {{- end }}
