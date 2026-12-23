@@ -1667,6 +1667,21 @@ async def _named(
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+async def test_one_row_per_user_needs_only_the_fence_probe(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    ledger = _Policy("copper lark", {"day": "2024-01-01"})
+    rows = [
+        _stored("A copper lark sings", "u"),
+        _stored("A sparrow sings", "v"),
+        {**_stored(None, "w"), **_TWO_READINGS},
+    ]
+    assert await _named(monkeypatch, native, ledger, rows) == [0, 2]
+    # Each user needs the policy read and one candidate lookup.
+    assert len(ledger.sent) == 2 * len(rows)
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
 @pytest.mark.parametrize("case", _REFUSED)
 async def test_the_rows_named_are_the_rows_the_fence_refuses_alone(
     monkeypatch: pytest.MonkeyPatch, native: bool, case: str

@@ -716,14 +716,12 @@ async def check_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> 
 
 
 async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list[int]:
-    """The positions in `rows` of the rows the policy refuses, for a caller that writes
-    the rest: the write fence refuses an insert whole and names no row, so this asks the
-    ledger as the fence does, one probe per `(org, namespace, user_id)` group. The rows
-    of a group that refuses are then matched in one batch, a probe for each row in the
-    group's scope, as a read of the past matches the keys it serves (`refused_sized`,
-    `_matched_many_postgres`): its statements grow with the fingerprints the rows send,
-    not with how many rows are refused. The answer only says which rows to leave out:
-    the insert's own fence still decides what is written."""
+    """Return the positions to omit before the caller writes the remaining rows.
+
+    Probe each user's live and retired rows separately, as the write fence does.
+    When a group matches and has several rows, the batch matcher for historical
+    reads identifies each match. The insert's own fence still checks the write.
+    """
     groups: dict[tuple[_Key, bool], dict[int, list[Any]]] = {}
     sessions: dict[tuple[_Key, bool], set[str]] = {}
     for at, row in enumerate(rows):
@@ -748,10 +746,12 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
             return await _matches_clickhouse(ch, key, inspected, erasure_only=retired, sessions=ids)
 
         for (key, retired), members in groups.items():
-            # The fence's probe of the whole group, which waits on an unfinished erasure.
+            # The group probe also waits for unfinished erasures.
             if not await refuses(key, retired, [v for own in members.values() for v in own]):
                 continue
-            # A probe for each row, over each of its readings.
+            if len(members) == 1:
+                refused.extend(members)
+                continue
             probes = [ReadProbe(key, retired, tuple(own)) for own in members.values()]
             if conn is not None:
                 named = await _matched_many_postgres(conn, probes)

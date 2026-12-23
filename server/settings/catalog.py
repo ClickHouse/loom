@@ -10102,10 +10102,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import": 30000,
     # ~50 sections × per-section memory.set; embed-on-write dominates.
     "memory.import_curated": 30000,
-    # One embed_many over at most 256 chunks and two synchronous inserts, after the reads
-    # that leave out what a previous deletion refuses, one for the chunks and one for the
-    # digests: a probe for each `(org, namespace, user_id)` group of the items, and one
-    # batched match of the items of a group that refuses, whatever share of them it is.
+    # Before embedding up to 256 chunks and writing two batches, check chunks and digests
+    # per user. A group with several items and a match needs one more batched check.
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,

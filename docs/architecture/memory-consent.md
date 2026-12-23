@@ -221,10 +221,10 @@ writer deleted. The write fence refuses a whole batch that holds one such value,
 queued capture would repeat that refusal on every attempt. A deletion is a decision, not
 a failure: the extraction skips that fact, reports it in `refused` with the verdict
 `forgotten`, and writes the other facts, so the capture ends `done` with no attempt spent.
-The check costs one policy read per user of the write. Where that read matches, the
-user's facts are matched in one batch, each in that user's scope, as a read of the past
-matches the keys it serves (`refusals.refused_rows`): its statements grow with the
-fingerprints the facts send, not with how many of the facts are refused. A value too
+Loom checks each user's facts together. If a deletion matches the user's only fact,
+that check identifies it. If the user has several facts and any match,
+`refusals.refused_rows` identifies them in one batch using the same matcher as a read
+of the past. Large sets of fingerprints can take several statements. A value too
 large to verify and an unfinished erasure that may reach the write still fail it. The
 fence remains the authority: a deletion that lands between this check and the insert
 refuses the batch once, and the next replay skips the fact.
