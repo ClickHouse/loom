@@ -38,7 +38,7 @@ ORG_ARG=${3:-}
 NS_ARG=${4:-}
 SCIP_PYTHON=${SCIP_PYTHON:-scip-python}
 # The node heap scip-python runs under (MB): the worker passes code_scip_py_heap_mb, held
-# under the repository sandbox's data limit.
+# inside the sandbox under its data limit.
 SCIP_PYTHON_HEAP_MB=${SCIP_PYTHON_HEAP_MB:-16384}
 if [[ -n "${DELTA_OUT:-}" ]]; then
   BASE=${2:?base sha or --full}
@@ -189,9 +189,11 @@ else
   if ((status != 0)); then
     # node's two out-of-memory messages, the C++ allocator's, and V8's check on an
     # allocation the kernel refused
-    oom='Allocation failed - (JavaScript heap|process) out of memory|std::bad_alloc'
-    oom+='|Check failed: \(result\.ptr\) != nullptr'
-    if grep -qE "$oom" "$WORK/scip-python.log"; then
+    if grep -qE \
+      -e 'Allocation failed - (JavaScript heap|process) out of memory' \
+      -e 'std::bad_alloc' \
+      -e 'Check failed: \(result\.ptr\) != nullptr' \
+      "$WORK/scip-python.log"; then
       echo ">> scip-python ran out of memory: heap ${SCIP_PYTHON_HEAP_MB} MiB" >&2
     fi
     exit "$status"

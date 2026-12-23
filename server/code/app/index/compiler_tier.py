@@ -801,13 +801,13 @@ _heap_caps_logged: set[tuple[str, int, int]] = set()
 
 
 def capped_heap_mb(heap_mb: int, setting: str) -> int:
-    """An indexer's heap (`heap_mb`, read from `setting`). Where a repository job runs
-    under LOOM_CODE_SANDBOX_MEMORY_MB, the data limit of each of its processes (inside
-    the sandbox on Linux), at most three quarters of that limit. A heap at the limit is
-    never reached: the kernel refuses the runtime's memory first and it aborts without
-    naming either setting (node with std::bad_alloc). The quarter left is for what the
-    runtime allocates beside its heap. Elsewhere nothing bounds the job's memory and the
-    heap is passed as set."""
+    """`heap_mb` (read from `setting`), capped at three quarters of
+    LOOM_CODE_SANDBOX_MEMORY_MB when the job runs under that data limit
+    (`sandbox.data_limited()`).
+
+    A heap at the limit is never reached: the kernel refuses the runtime's other memory
+    first and it aborts without naming either setting (node with std::bad_alloc). The last
+    quarter is for what the runtime allocates beside its heap."""
     if not data_limited():
         return heap_mb
     cap = settings.code_sandbox_memory_mb * 3 // 4
