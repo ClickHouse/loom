@@ -456,6 +456,29 @@ async def test_a_branch_namespace_reads_its_trunk(trunks_read: list[list[str]]) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("trunks_read")
+async def test_a_branch_namespace_shows_no_link_of_a_trunk_the_caller_may_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import code_link_reads
+    from server.memory.store import code_links as store_links
+
+    async def trunk_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [{"memory_id": "m", "code_namespace": "code-app", "state": "fresh"}]
+
+    async def current(org: str, links: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return links
+
+    async def readable(org: str, nss: set[str]) -> set[str]:
+        return nss - {"code-app"}
+
+    monkeypatch.setattr(store_links, "for_paths", trunk_link)
+    monkeypatch.setattr(code_link_reads, "current_links", current)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    await _read_links("code-app-release")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("links_fail", [True, False])
 async def test_listing_rows_says_when_the_links_read_failed_and_keeps_the_file_match(
     monkeypatch: pytest.MonkeyPatch, links_fail: bool
