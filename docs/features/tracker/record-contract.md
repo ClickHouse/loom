@@ -222,8 +222,6 @@ Rules:
   once. A process applies its reads in the order they started, so a read that began
   before a write is never applied over the refresh that followed it. A read that waits
   for the one before it has the time of one read for the wait and its own statement.
-  A request served from the last snapshot because no read landed lists
-  `tracker: sources_registry_unread` in `degraded`.
 - A server's connection to a source follows what it last read: after a rotated
   credential or a changed address, its next read of the source connects again, and the
   connection to a removed source is closed. A connection that is replaced or closed ends
