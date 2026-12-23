@@ -83,6 +83,7 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     "knowledge.source.worker.stored": "source.worker.poll",
     "knowledge.source.worker.renew": "source.worker.poll",
     "knowledge.source.worker.put": "source.worker.write",
+    "knowledge.source.worker.put_batch": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
     # A client's reports of its run's live state: their own bucket, so reports never
     # spend the budget of the ops filed under default (the run's own begin and close

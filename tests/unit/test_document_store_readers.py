@@ -474,6 +474,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.turn_backfill._suppressed_maps": "retirement and sync",
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
+    # A batch's heads, which its one write stores over: the worker's own copies.
+    "knowledge.app.ingest_lane._write": "worker",
     "knowledge.app.tune.document_drafts": "count",
     # A write's stored vectors of the inputs it embeds: a vector, never a document's text.
     "knowledge.app.vector_reuse._lookup": "writer",
@@ -491,7 +493,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
+    "knowledge.app.writes._bulk_write": "writer",
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",
     "knowledge.app.writes.prepare_text": "writer",

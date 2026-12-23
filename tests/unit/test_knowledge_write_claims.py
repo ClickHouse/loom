@@ -130,7 +130,7 @@ def _keeps_chunks(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
 
     held = store.documents[URI]
     store.documents[URI] = held.model_copy(update={"actor": SYNC_WORKER_ACTOR})
-    monkeypatch.setattr(turns, "_commit_guard", guard)
+    monkeypatch.setattr(turns, "commit_guard", guard)
     turn = SimpleNamespace(src=SimpleNamespace(org="o", namespace="n"), home="n")
     upload = (held.title, held.content, list(held.tags))
     return lambda: turns._keeps_chunks(turn, URI, upload, {}, access=None)  # type: ignore[arg-type]

@@ -338,6 +338,10 @@ operation.
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
   dashboard: no person renews a turn's share ([turns](#turns)).
+- `knowledge.source.worker.put_batch` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_batch)):
+  a worker subject calls it inside a turn to upload up to 500 documents at once;
+  `loom call knowledge.source.worker.put_batch`; over MCP, through `loom_op`. Not in the
+  dashboard: no person uploads a turn's documents ([turns](#turns)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
@@ -1451,7 +1455,15 @@ document id, revision and link in its metadata, and the worker subject that uplo
 as `source_worker_subject`. An imported document is never mined into memories. `put`
 answers `stored`, `unchanged`, `too_large` (a text over 4,000,000 bytes), `over_cap`
 or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does not
-own is at the document's address.
+own is at the document's address. A worker whose claim lists `put_batch` in
+`server_features` can upload up to 500 documents in one call with
+`knowledge.source.worker.put_batch` (experimental), and send a document type the
+deployment's extractor converts, such as a PDF, as its bytes. Each entry answers what
+its `put` would answer, each is written whole or not at all, and the call stops at the
+first entry that fails: that entry answers `failed` with its error code and every later
+one `not_attempted`. A call sent again with its idempotency key answers what the first
+answered and writes nothing
+([a worker subject's turn](../architecture/document-sources.md#a-worker-subjects-turn)).
 
 A `put` of new text under an address a
 [required regression suite](regression-suites.md#a-document) covers answers 409

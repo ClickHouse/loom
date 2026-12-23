@@ -67,6 +67,7 @@ ADMITTED: Final[dict[str, str]] = {
     "knowledge.source.remove": _REMOVES,
     "knowledge.source.worker.commit": _CONTINUES,
     "knowledge.source.worker.put": _CONTINUES,
+    "knowledge.source.worker.put_batch": _CONTINUES,
     "knowledge.source.worker.renew": _CONTINUES,
     "knowledge.source.worker.stored": _CONTINUES,
     "knowledge.source.worker_assign_preview": _READS,

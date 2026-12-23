@@ -606,6 +606,7 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ledger.speaker_requesters(ORG, [_ID], ch=ch)
     await store.active_entries(ORG, "n", limit=10_001, ch=ch)
     await store.entries_erased_whole_at(ORG, "n", "0" * 64, limit=10_001, ch=ch)
+    await store.entries_erased_whole_among(ORG, "n", ["0" * 64, "1" * 64], limit=10_001, ch=ch)
     await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 

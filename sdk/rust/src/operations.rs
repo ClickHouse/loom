@@ -2208,6 +2208,26 @@ impl crate::Client {
         self.call("knowledge.source.worker.put", &request, options)
             .await
     }
+    /// Call `knowledge.source.worker.put_batch`.
+    pub async fn knowledge_source_worker_put_batch(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutBatchInput,
+    ) -> Result<crate::KnowledgeSourceWorkerPutBatchOutput, crate::Error> {
+        self.knowledge_source_worker_put_batch_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.put_batch` with per-request options and metadata.
+    pub async fn knowledge_source_worker_put_batch_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutBatchInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerPutBatchOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.put_batch", &request, options)
+            .await
+    }
     /// Call `knowledge.source.worker.renew`.
     pub async fn knowledge_source_worker_renew(
         &self,

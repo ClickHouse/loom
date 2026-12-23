@@ -914,6 +914,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "knowledge.source.worker.put_batch": ("sdk_method",),
     "knowledge.source.worker.renew": ("sdk_method",),
     "knowledge.source.worker.stored": (
         "sdk_method",

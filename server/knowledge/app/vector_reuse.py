@@ -38,7 +38,16 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # The write path, a metric label.
-ReusePath = Literal["upsert", "bulk_add", "worker_put", "sync", "discussion", "ingest", "rechunk"]
+ReusePath = Literal[
+    "upsert",
+    "bulk_add",
+    "worker_put",
+    "worker_put_batch",
+    "sync",
+    "discussion",
+    "ingest",
+    "rechunk",
+]
 
 # Past this many digests the bloom filter on `embed_input_sha256` skips few granules, so a
 # namespace-wide probe would read the namespace's whole range for the model.

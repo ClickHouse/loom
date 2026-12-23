@@ -12114,6 +12114,34 @@ type KnowledgeSourceWorkerAttention struct {
 	Reason    *string `json:"reason,omitempty"`
 }
 
+// KnowledgeSourceWorkerBatchEntry is a model used by Loom operations.
+type KnowledgeSourceWorkerBatchEntry struct {
+	DocumentID      string                 `json:"document_id"`
+	Revision        string                 `json:"revision"`
+	TextSHA256      string                 `json:"text_sha256"`
+	Title           string                 `json:"title"`
+	SourceLink      *string                `json:"source_link,omitempty"`
+	MimeType        string                 `json:"mime_type"`
+	ModifiedAt      *string                `json:"modified_at,omitempty"`
+	CreatedAt       *string                `json:"created_at,omitempty"`
+	SourceAuthor    *string                `json:"source_author,omitempty"`
+	Tags            *[]string              `json:"tags,omitempty"`
+	Payload         string                 `json:"payload"`
+	PayloadEncoding *string                `json:"payload_encoding,omitempty"`
+	Access          Optional[AccessListIn] `json:"access,omitempty"`
+	Labels          Optional[[]string]     `json:"labels,omitempty"`
+	DerivedFromRun  *string                `json:"derived_from_run,omitempty"`
+}
+
+// KnowledgeSourceWorkerBatchResult is a model used by Loom operations.
+type KnowledgeSourceWorkerBatchResult struct {
+	Status      string  `json:"status"`
+	SourceURI   *string `json:"source_uri,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
+	ErrorCode   *string `json:"error_code,omitempty"`
+	RetryAfterS *int64  `json:"retry_after_s,omitempty"`
+}
+
 // KnowledgeSourceWorkerBudget is a model used by Loom operations.
 type KnowledgeSourceWorkerBudget struct {
 	Rps        float64  `json:"rps"`
@@ -12257,6 +12285,24 @@ type KnowledgeSourceWorkerProfilesInput = WorkerProfilesInput
 
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = WorkerProfilesOutput
+
+// KnowledgeSourceWorkerPutBatchInput is the request to knowledge.source.worker.put_batch.
+type KnowledgeSourceWorkerPutBatchInput struct {
+	Org       string                            `json:"org"`
+	Namespace string                            `json:"namespace"`
+	Name      string                            `json:"name"`
+	Claim     string                            `json:"claim"`
+	Entries   []KnowledgeSourceWorkerBatchEntry `json:"entries"`
+}
+
+// KnowledgeSourceWorkerPutBatchOutput is the response from knowledge.source.worker.put_batch.
+type KnowledgeSourceWorkerPutBatchOutput struct {
+	IgnoredArgs *[]string                           `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string                  `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                               `json:"mirrored,omitempty"`
+	Degraded    *[]string                           `json:"degraded,omitempty"`
+	Results     *[]KnowledgeSourceWorkerBatchResult `json:"results,omitempty"`
+}
 
 // KnowledgeSourceWorkerPutInput is the request to knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutInput struct {

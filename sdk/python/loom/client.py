@@ -2452,6 +2452,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker.put", body, **options),
         )
 
+    async def source_worker_put_batch(
+        self, body: _ops.KnowledgeSourceWorkerPutBatchBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutBatchOutput:
+        """`knowledge.source.worker.put_batch`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutBatchOutput",
+            await self._agent.call("knowledge.source.worker.put_batch", body, **options),
+        )
+
     async def source_worker_renew(
         self, body: _ops.KnowledgeSourceWorkerRenewBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerRenewOutput:

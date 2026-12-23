@@ -2621,6 +2621,51 @@ async def document_at(
     }
 
 
+async def documents_at(
+    org: str, namespace: str, uris: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """`document_at` for each of `uris` in one statement, by address, with each
+    document's title and the digest of the bytes it was extracted from
+    (`source_bytes_sha256`, '' for none): an address with no live document is left out.
+    The addresses travel as the external table `listed`, as `revisions_at` sends them,
+    and the live chunks read are those of the listed addresses alone. A decision
+    statement: its answers decide which uploads are written."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return {}
+    listed = ExternalData(
+        file_name="listed",
+        data="\n".join(json.dumps({"source_uri": u}) for u in wanted).encode(),
+        fmt="JSONEachRow",
+        structure=["source_uri String"],
+    )
+    scope = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_LISTED}"
+    has_live_chunks = has_live_chunks_sql(scope, live_chunk_sql(namespace="ns", addresses=_LISTED))
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT source_uri, actor, title, "
+            "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+            "JSONExtractString(metadata, 'source_bytes_sha256') AS bytes_sha256, "
+            f"content_sha256, {has_live_chunks} AS searchable, access_json "
+            f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
+            "LIMIT 1 BY source_uri",
+            params={"org": org, "ns": namespace},
+            external_data=listed,
+        )
+    return {
+        str(row["source_uri"]): {
+            "actor": str(row.get("actor") or ""),
+            "title": str(row.get("title") or ""),
+            "source_revision": str(row.get("source_revision") or ""),
+            "bytes_sha256": str(row.get("bytes_sha256") or ""),
+            "content_sha256": hash_text(row.get("content_sha256")),
+            "searchable": bool(row.get("searchable")),
+            "access": access_list.from_json(str(row.get("access_json") or "")),
+        }
+        for row in rows
+    }
+
+
 async def assigned_held(
     org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
 ) -> list[str]:

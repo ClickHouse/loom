@@ -498,6 +498,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which uploads of a worker's batch are written, and which answer unchanged.
+    "documents at a batch's addresses": lambda c: source_store.documents_at(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "source revalidation page": lambda c: source_store.revalidation_page(
         "acme",
         "docs",

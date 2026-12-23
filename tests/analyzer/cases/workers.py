@@ -933,6 +933,14 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The copy at one address, as a put reads it: whether its chunks are live.
     await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
+    # The copies at a batch's addresses, as a put_batch reads them, the addresses sent as
+    # an external table.
+    await sources.documents_at(
+        ORG,
+        NS,
+        [f"source-doc:{item.source_id}:" + c * 64 for c in "ab"],
+        ch=ch,
+    )
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)

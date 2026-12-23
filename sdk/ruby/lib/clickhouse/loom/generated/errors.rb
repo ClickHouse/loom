@@ -195,6 +195,11 @@ module ClickHouse
       CODE = "BAD_TIME"
     end
 
+    # `BATCH_SPLIT`: Server code
+    class BatchSplit < Error
+      CODE = "BATCH_SPLIT"
+    end
+
     # `BLACKLISTED`: Server code
     class Blacklisted < Error
       CODE = "BLACKLISTED"
@@ -488,6 +493,11 @@ module ClickHouse
     # `EXTRACTION_QUEUE_UNAVAILABLE`: Server code
     class ExtractionQueueUnavailable < Error
       CODE = "EXTRACTION_QUEUE_UNAVAILABLE"
+    end
+
+    # `EXTRACTOR_UNAVAILABLE`: Server code
+    class ExtractorUnavailable < Error
+      CODE = "EXTRACTOR_UNAVAILABLE"
     end
 
     # `FORBIDDEN`: Server code
@@ -1470,6 +1480,7 @@ module ClickHouse
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
       "BAD_TIME" => BadTime,
+      "BATCH_SPLIT" => BatchSplit,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
@@ -1529,6 +1540,7 @@ module ClickHouse
       "EXPIRED" => Expired,
       "EXTRACTION_FAILED" => ExtractionFailed,
       "EXTRACTION_QUEUE_UNAVAILABLE" => ExtractionQueueUnavailable,
+      "EXTRACTOR_UNAVAILABLE" => ExtractorUnavailable,
       "FORBIDDEN" => Forbidden,
       "GATEWAY_REQUIRED" => GatewayRequired,
       "GLOSSARY_NEEDS_LEXICAL" => GlossaryNeedsLexical,

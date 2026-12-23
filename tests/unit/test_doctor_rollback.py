@@ -117,6 +117,7 @@ def test_an_audit_row_alone_fails_too() -> None:
         "knowledge.upsert",
         "knowledge.bulk_add",
         "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
     ],
 )
 def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) -> None:

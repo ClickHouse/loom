@@ -2191,6 +2191,24 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`: the turn's renewed share. |
 
+## `knowledge.source.worker.put_batch`
+
+Upload 1-500 documents of a claimed source in one call, each as a put uploads one.
+
+`POST /v1/knowledge.source.worker.put_batch` · MCP `loom_knowledge_source_worker_put_batch` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `entries` | `list[KnowledgeSourceWorkerBatchEntry]` | required | 1-500 documents, at most 4 of a document type, each document id once. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[KnowledgeSourceWorkerBatchResult]` | One result per entry, in the order sent. |
+
 ## `knowledge.source.worker.renew`
 
 Renew a claimed turn's share of its source's upstream budget, and report the rate-limit answers the turn met since its last exchange.

@@ -6,7 +6,7 @@ app module of another plane may not import the erasure store.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.erasure.domain.speaker_match import HashedPerson, SuppressionEntry
@@ -80,6 +80,21 @@ async def erased_whole_at(
     in creation order. ValueError as `active_entries`."""
     cap = settings.erasure_keep_out_max_entries
     rows = await store.entries_erased_whole_at(org, namespace, address_sha256, limit=cap + 1)
+    if len(rows) > cap:
+        raise _past(cap)
+    return tuple(decode(org, r) for r in rows)
+
+
+async def erased_whole_among(
+    org: str, namespace: str, address_sha256s: Sequence[str]
+) -> tuple[SuppressionEntry, ...]:
+    """The namespace's active entries that erased any of the documents at
+    `address_sha256s` whole, in creation order, from one read. ValueError as
+    `active_entries`."""
+    if not address_sha256s:
+        return ()
+    cap = settings.erasure_keep_out_max_entries
+    rows = await store.entries_erased_whole_among(org, namespace, address_sha256s, limit=cap + 1)
     if len(rows) > cap:
         raise _past(cap)
     return tuple(decode(org, r) for r in rows)

@@ -939,6 +939,11 @@ class _KnowledgeBulkEntry(LabelFields):
         "entry without one is written for every reader of the namespace.",
     )
 
+    # The label columns a source worker's batch computed for the entry
+    # (`labels.label_columns`), which its document and chunks store; empty keeps the
+    # head's. Never on the wire.
+    _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
+
 
 class KnowledgeBulkAddInput(AudienceInput):
     """Batched ingestion: many documents in one CH round-trip.

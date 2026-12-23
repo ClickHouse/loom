@@ -277,6 +277,21 @@ async def screen_texts(
     the event loop at once, and the decisions of every document it found a value in read
     in one statement. A refuse policy that meets a value refuses the whole call
     (SecretRefusedError naming the entry)."""
+    screens, refused = await screen_until_refused(org, namespace, texts, policy)
+    if refused is not None:
+        raise refused
+    return screens
+
+
+async def screen_until_refused(
+    org: str,
+    namespace: str,
+    texts: Sequence[tuple[str, str, str, str]],
+    policy: ScreenPolicy | None = None,
+) -> tuple[list[Screened], SecretRefusedError | None]:
+    """`screen_texts` that stops at the first text a refuse policy meets a value in: the
+    screens of the texts before it, and its refusal (naming the entry), or every screen
+    and None. A source worker's batch writes the documents before the refused one."""
     open_ = await screen_open()
     pol = policy or policy_for(None)
     found, heads = await _screened(
@@ -287,12 +302,16 @@ async def screen_texts(
         open_,
         [head for _, _, title, description in texts for head in (title, description)],
     )
-    for i, r in enumerate(found):
-        _refuse(r, entry=i)
-    return [
-        replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
-        for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True))
-    ]
+    screens: list[Screened] = []
+    for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True)):
+        try:
+            _refuse(r, entry=i)
+        except SecretRefusedError as refused:
+            return screens, refused
+        screens.append(
+            replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
+        )
+    return screens, None
 
 
 @dataclass(frozen=True)
@@ -747,6 +766,7 @@ __all__ = [
     "screen_open",
     "screen_text",
     "screen_texts",
+    "screen_until_refused",
     "sync_turn",
     "turn_policy",
 ]

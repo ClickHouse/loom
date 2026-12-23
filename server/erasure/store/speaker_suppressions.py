@@ -148,6 +148,29 @@ async def entries_erased_whole_at(
         )
 
 
+async def entries_erased_whole_among(
+    org: str,
+    namespace: str,
+    address_sha256s: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """`entries_erased_whole_at` for several documents in one statement: the active
+    entries that erased any of the documents at `address_sha256s` whole, in creation
+    order, at most `limit`. A batch of writes reads the entries once."""
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            f"SELECT {_ACTIVE} FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active' AND entry_id IN ("
+            f" SELECT entry_id FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND hasAny(added_sha256, {at:Array(String)}))"
+            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
+            {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
+        )
+
+
 async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
@@ -286,6 +309,7 @@ __all__ = [
     "active_entries",
     "delete_entries_by_namespace",
     "dropped_counts",
+    "entries_erased_whole_among",
     "entries_erased_whole_at",
     "entry",
     "entry_ids",

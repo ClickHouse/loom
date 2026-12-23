@@ -43,7 +43,7 @@ from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
-from server.embedding import get_embedder
+from server.embedding import EmbedderInputTooLarge, get_embedder, length_refusal
 from server.knowledge.api.models_anchors import (
     ConfirmResultOut,
     DecisionWarningOut,
@@ -3049,6 +3049,10 @@ async def _retire_overtaken(
         raise documents_repo.OlderNotRetired(e) from e
 
 
+# `_Bulk.now` before the call's entries are embedded, which stamps it.
+_NOT_YET = datetime.min
+
+
 @dataclass
 class _Bulk:
     """One `knowledge.bulk_add` call as it stands before its sources' claims. Under them
@@ -3073,6 +3077,55 @@ class _Bulk:
     carried: dict[str, TurnMap]
     # What the screen made of each entry's text, by source_uri (`_screened_entries`).
     screens: dict[str, screening.Screened] = field(default_factory=dict)
+    # A source worker's batch (`store_source_batch`); None for knowledge.bulk_add.
+    source: SourceBatch | None = None
+
+    @property
+    def route(self) -> str:
+        """The route the review judges the entries as and their effects name."""
+        return self.source.review_route if self.source is not None else "knowledge.bulk_add"
+
+    def hidden(self, uri: str) -> hidden_text.HiddenMarks | None:
+        """The hidden passages an extraction marked in the text of the entry at `uri`, on
+        the text the screen left; None for none (only a source worker's batch sends
+        them)."""
+        if self.source is None or (marks := self.source.hidden.get(uri)) is None:
+            return None
+        screened = self.screens.get(uri)
+        return screened.remapped(marks) if screened is not None else marks
+
+
+@dataclass(frozen=True)
+class SourceBatch:
+    """What a source worker's batch adds to a bulk write; never fields of an op. Each
+    mapping is by source_uri."""
+
+    # The worker subject whose turn uploads the documents, as `handle_knowledge_upsert`'s
+    # `author`: the rows' actor is `SYNC_WORKER_ACTOR`, and their metadata names it.
+    author: str
+    # The route the review judges the entries as (`document_review.ROUTES`).
+    review_route: str
+    # The turn's proof, held around the inserts, as `handle_knowledge_upsert`'s.
+    commit_guard: Callable[[], AbstractAsyncContextManager[None]]
+    # Each entry's newest row, superseded included, read before the screens: the write
+    # judges the same rows the screens did, and reads none of its own.
+    priors: Mapping[str, DocumentRow]
+    # What the screen made of each entry, whose text, title and description the entry
+    # sends: the write screens none again.
+    screens: Mapping[str, screening.Screened]
+    # A mirrored source's copy's access list, as its row stores it (`access_list.to_json`).
+    access_json: Mapping[str, str] = field(default_factory=dict)
+    # The hidden passages an extraction marked in an entry's text, before the screen.
+    hidden: Mapping[str, hidden_text.HiddenMarks] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SourceBatchStored:
+    """A source worker's batch as the bulk write left it: each entry's outcome, none for an
+    entry after the first one it refused, and the admission of the entries checked."""
+
+    outcomes: dict[str, _KnowledgeBulkEntryOutcome]
+    admission: DocumentAdmission
 
 
 def _applied_links(b: _Bulk) -> list[LinkPlan]:
@@ -3221,6 +3274,8 @@ async def _judged(
     heads: Mapping[str, DocumentRow | None],
     actor: str,
     links: Mapping[str, LinkPlan | None],
+    *,
+    route: str = "knowledge.bulk_add",
 ) -> _Judged:
     """The entries of `entries` the review refuses over their heads (`document_rules.judge`:
     new text on a repository's document, an agent's on a protected one) or for a protected
@@ -3229,10 +3284,11 @@ async def _judged(
     refused action and named entry, and those it holds as drafts (an agent's under Agent
     drafts); an entry judged a draft that sends a `replaces` no draft holds
     (`drafts.holds_replaces`) is refused `review_required`. The others are written. The
-    rules are read once, for an agent, and so are the fields `replaces: []` would end."""
+    rules are read once, for an agent, and so are the fields `replaces: []` would end.
+    `route`: the route the review judges the entries as."""
     refused: dict[str, _KnowledgeBulkEntryOutcome] = {}
     drafted: list[tuple[_KnowledgeBulkEntry, DocumentRow | None]] = []
-    org, ns, route = input.org, input.namespace, "knowledge.bulk_add"
+    org, ns = input.org, input.namespace
     plans = [links[e.source_uri] for e in entries]
     if document_review.rules_decide(route, actor=actor):
         declared = await asyncio.gather(
@@ -3339,6 +3395,32 @@ async def _hold_drafts(
     await batch.flush()
 
 
+async def _entry_windows(
+    i: int,
+    entry: _KnowledgeBulkEntry,
+    embedder: Embedder,
+    prior: DocumentRow | None,
+    plan: _Plan,
+    carried: TurnMap | None,
+    screened: screening.Screened | None,
+    hidden: hidden_text.HiddenMarks | None = None,
+) -> tuple[list[Chunk], frozenset[int]]:
+    """The windows `entry`, the call's `i`th, is cut into over `prior`, and the indexes of
+    those that hold a held value's placeholder, never embedded: its hidden passages kept
+    apart (`_marks`: an extraction's `hidden`, else its head's for the head's own text,
+    with the screen's), snapped to the head's turns (`carried`) and windowed by the
+    original its plan carries. ValidationError past the chunk cap."""
+    marks = _marks(hidden, prior, entry.content, screened)
+    chunks = await plan_text(
+        entry.content,
+        what=f"entries[{i}] ({entry.source_uri})",
+        marks=marks,
+        shape=shape_of(entry, _original_of(prior, plan.author), carried),
+        counter=embedder,
+    )
+    return chunks, _held_chunks(_chunk_marks(marks, chunks, prior))
+
+
 async def _embed_entries(
     org: str,
     namespace: str,
@@ -3348,6 +3430,10 @@ async def _embed_entries(
     plans: Mapping[str, _Plan],
     carried: Mapping[str, TurnMap],
     screens: Mapping[str, screening.Screened],
+    *,
+    windows: Sequence[tuple[list[Chunk], frozenset[int]]] | None = None,
+    path: ReusePath = "bulk_add",
+    length_answer: bool = False,
 ) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
     batch, then every entry's windows embedded in one call before any version is stamped,
@@ -3358,25 +3444,27 @@ async def _embed_entries(
     text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
     turns (`carried`, by source_uri), and it is windowed by the original it carries
     (`_bulk_version`). The screen's hidden spans join each entry's marks (`screens`, by
-    source_uri), and a chunk that holds a held value's placeholder is not embedded."""
-    cut: list[list[Chunk]] = []
-    held: list[frozenset[int]] = []
-    for i, entry in enumerate(entries):
-        prior = priors.get(entry.source_uri)
-        marks = _marks(None, prior, entry.content, screens.get(entry.source_uri))
-        chunks = await plan_text(
-            entry.content,
-            what=f"entries[{i}] ({entry.source_uri})",
-            marks=marks,
-            shape=shape_of(
+    source_uri), and a chunk that holds a held value's placeholder is not embedded.
+
+    A source worker's batch sends the `windows` it cut each entry into, entry by entry
+    (`_entry_windows`), its write `path` and `length_answer`: its embedding call's length
+    answer, Loom's or the provider's (`length_refusal`), is raised as
+    EmbedderInputTooLarge, whichever window it was, the one place the batch reads one."""
+    if windows is None:
+        windows = [
+            await _entry_windows(
+                i,
                 entry,
-                _original_of(prior, plans[entry.source_uri].author),
+                embedder,
+                priors.get(entry.source_uri),
+                plans[entry.source_uri],
                 carried.get(entry.source_uri),
-            ),
-            counter=embedder,
-        )
-        cut.append(chunks)
-        held.append(_held_chunks(_chunk_marks(marks, chunks, prior)))
+                screens.get(entry.source_uri),
+            )
+            for i, entry in enumerate(entries)
+        ]
+    cut = [chunks for chunks, _ in windows]
+    held = [skip for _, skip in windows]
     live = [e.source_uri for e in entries if _live_id(priors.get(e.source_uri))]
     sent = [
         text
@@ -3385,15 +3473,22 @@ async def _embed_entries(
         if i not in skip
     ]
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(sent)):
-        got = await vector_reuse.embed_reusing(
-            org,
-            namespace,
-            embedder,
-            sent,
-            source_uris=live,
-            copies_of=[e.source_uri for e in entries],
-            path="bulk_add",
-        )
+        try:
+            got = await vector_reuse.embed_reusing(
+                org,
+                namespace,
+                embedder,
+                sent,
+                source_uris=live,
+                copies_of=[e.source_uri for e in entries],
+                path=path,
+            )
+        except Exception as e:  # re-raised: a batch's length answer under its own type
+            if not length_answer or not length_refusal(e):
+                raise
+            raise EmbedderInputTooLarge(
+                "the embedder refused a window of this batch as too long"
+            ) from e
     vectors = iter(got.vectors)
     return [
         (
@@ -3435,7 +3530,8 @@ def _bulk_version(
         original=original,
         embedder=b.embedder,
         now=b.now,
-        marks=_marks(None, head, entry.content, screened),
+        access_json=b.source.access_json.get(entry.source_uri, "") if b.source else "",
+        marks=_marks(b.hidden(entry.source_uri), head, entry.content, screened),
         tag_runs=screened.tag_runs if screened is not None else 0,
     )
     return _BulkStored(entry, doc_row, chunk_rows, over, _live_id(head), text.chunks)
@@ -3453,7 +3549,7 @@ def _rebuilt(b: _Bulk, uri: str, head: DocumentRow | None) -> WriteContext:
     assert head is not None  # an entry settles `unchanged` only over a live head
     actor, links = b.stamp["actor"], b.links[uri]
     return WriteContext(
-        b.input.org, b.input.namespace, uri, "knowledge.bulk_add", actor, head, head, None, links
+        b.input.org, b.input.namespace, uri, b.route, actor, head, head, None, links
     )
 
 
@@ -3476,7 +3572,13 @@ async def _store_bulk_under_claim(
     chunk and one of every document row, each over its head (`_insert_bulk`), and the
     effects of the committed entries and of every entry not judged a draft that settles
     `unchanged` with `derived_from` or `replaces`, which their `published` and `unchanged`
-    outcomes answer. Answers the entries committed."""
+    outcomes answer. Answers the entries committed.
+
+    A source worker's batch (`b.source`) writes none of `writing` after the first entry
+    the review refuses here, and answers the entries of a commit whose rows are in, with
+    PUBLICATION_PENDING or OlderNotRetired, `published`: their effects and the older
+    versions' retirement are left as a single write leaves them. Its extraction marks are
+    counted once stored (`hidden_reads.count_marked`)."""
     org, ns = b.input.org, b.input.namespace
     every = [e for e, _ in writing] + rebuilding + held
     heads = await source_claims.heads_under_claim(
@@ -3485,8 +3587,14 @@ async def _store_bulk_under_claim(
     await legal_holds.assert_tags_kept(  # a hold placed since the check before the claims
         org, ns, {e.source_uri: (heads.rows[e.source_uri], e.tags) for e in every}
     )
-    judged = await _judged(b.input, every, heads.rows, b.stamp["actor"], b.links)
+    judged = await _judged(b.input, every, heads.rows, b.stamp["actor"], b.links, route=b.route)
     b.outcomes.update(judged.refused)
+    if b.source is not None:
+        n = _cut_at([e for e, _ in writing], judged.refused)
+        for e, _ in writing[n + 1 :]:
+            b.outcomes.pop(e.source_uri, None)
+        writing = writing[:n]
+        every = [e for e, _ in writing] + rebuilding + held
     moved = [e for e in every if e.source_uri in heads.moved and e.source_uri not in judged.refused]
     for entry in moved:  # the source's locks refuse the batch here, as before the claims
         b.plans[entry.source_uri] = _plan(heads.rows[entry.source_uri], entry, b.stamp)
@@ -3549,11 +3657,23 @@ async def _store_bulk_under_claim(
             )
         ]
     )
-    committed = await _insert_bulk(b, stored, carried, heads.rows, values)
+    try:
+        committed = await _insert_bulk(b, stored, carried, heads.rows, values)
+    except (PublicationPending, documents_repo.OlderNotRetired):
+        if b.source is None:
+            raise
+        for s in stored:  # every entry is unguarded: the commit left none out
+            uri = s.entry.source_uri
+            b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
+        return stored
+    for s in committed:
+        if (marks := b.hidden(s.entry.source_uri)) is not None:
+            head = heads.rows[s.entry.source_uri]
+            hidden_reads.count_marked(marks.spans, head.hidden_visible if head else ())
     published = [
         WriteContext.stored(
             s.doc_row,
-            route="knowledge.bulk_add",
+            route=b.route,
             actor=b.stamp["actor"],
             prior=heads.rows[s.entry.source_uri],
             links=b.links[s.entry.source_uri],
@@ -3592,11 +3712,14 @@ async def _insert_bulk(
         return []
     pending = list(stored)  # `_commit_bulk_rows` takes out each entry it leaves out
     try:
-        # Inside the cleanup: a chunk insert that timed out may land later.
-        await chunk_writes.insert_chunks([r for s in pending for r in s.chunk_rows])
-        # Before the document rows: a person's list of held values joins on their revisions.
-        await held.insert()
-        await _commit_bulk_rows(b, pending, held)
+        # A source worker's turn proved again around the inserts, as a single write's.
+        async with b.source.commit_guard() if b.source is not None else nullcontext():
+            # Inside the cleanup: a chunk insert that timed out may land later.
+            await chunk_writes.insert_chunks([r for s in pending for r in s.chunk_rows])
+            # Before the document rows: a person's list of held values joins on their
+            # revisions.
+            await held.insert()
+            await _commit_bulk_rows(b, pending, held)
     except BaseException as e:  # re-raised: the chunks of a write that did not land go first
         if isinstance(e, PublicationPending | documents_repo.OlderNotRetired):  # rows in
             await _rows_in(b, pending, carried, heads)
@@ -3723,65 +3846,9 @@ async def handle_knowledge_bulk_add(
     together (`_store_bulk_under_claim`); every entry answers its outcome. Each entry is
     screened first (`_screened_entries`)."""
     # not served: a write's prior row; the write serves no text
-    _refuse_access_lists(input.entries)
-    stamp = authorship(input)
+    b, stored = await _bulk_write(input)
+    input = b.input
     uris = [e.source_uri for e in input.entries]
-    _refuse_repeated(uris)
-    org, ns = input.org, input.namespace
-    drafted = await _draft_links(org, ns, stamp, input.entries)
-    folded = [
-        e.model_copy(update={"metadata": folded_metadata(e), **drafted.get(e.source_uri, {})})
-        for e in input.entries
-    ]
-    folded, screens = await _screened_entries(org, ns, folded)
-    input = input.model_copy(update={"entries": folded})
-    sent = [
-        link_targets.LinkEntry(e.source_uri, e.derived_from, e.replaces, e.tags)
-        for e in input.entries
-    ]
-    links = dict(zip(uris, await link_targets.resolve_many(org, ns, sent), strict=True))
-    embedder = get_embedder()
-    await codes_state.refuse_width("chunks", embedder.dim)
-    with _guarded_reads(input.entries):
-        priors = {
-            d.source_uri: d
-            for d in await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
-        }
-    # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
-    # The review's refusals come first, as for a single write, and refuse only their entry;
-    # the entries it holds as drafts are not embedded.
-    judged = await _judged(input, input.entries, priors, stamp["actor"], links)
-    kept = [e for e in input.entries if e.source_uri not in judged.refused]
-    plans = _bulk_plans(input, kept, priors, stamp)
-    await legal_holds.assert_tags_kept(
-        org, ns, {e.source_uri: (priors.get(e.source_uri), e.tags) for e in kept}
-    )
-    outcomes, admission = await _kept_back(
-        input, kept, priors, embedder.model_name, stamp, judged.drafts
-    )
-    outcomes.update(judged.refused)
-    held = [e for e in kept if e.source_uri in judged.drafts and e.source_uri not in outcomes]
-    writing = [
-        e for e in kept if e.source_uri not in outcomes and e.source_uri not in judged.drafts
-    ]
-    new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
-    await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
-    carried = await discussion_writes.carried_maps(
-        [(priors.get(e.source_uri), e.content, e.metadata) for e in writing]
-    )
-    embedded = await _embed_entries(org, ns, writing, embedder, priors, plans, carried, screens)
-    now = datetime.now(UTC).replace(tzinfo=None)
-    b = _Bulk(
-        input, stamp, embedder, now, priors, plans, admission, outcomes, links, carried, screens
-    )
-    rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
-    stored: list[_BulkStored] = []
-    if writing or rebuilding or held:
-        claimed = [e.source_uri for e in writing + rebuilding + held]
-        async with source_claims.holding_sources(org, ns, claimed):
-            stored = await _store_bulk_under_claim(b, embedded, rebuilding, held)
-    own = {s.entry.source_uri: int(s.doc_row["version"]) for s in stored}
-    await _retire_overtaken(org, ns, own, now, embedder.model_name, replacing=input.replace)
     applied = _applied_links(b)
     return KnowledgeBulkAddOutput(
         written=[
@@ -3794,14 +3861,270 @@ async def handle_knowledge_bulk_add(
         ],
         unchanged=[u for u in uris if input.replace and b.outcomes[u].outcome == "unchanged"],
         skipped_checks_required=[
-            DocumentChecksHeld(**entry) for entry in document_gate.held_wire(admission)
+            DocumentChecksHeld(**entry) for entry in document_gate.held_wire(b.admission)
         ],
         outcomes=[b.outcomes[u] for u in uris],
         sources_linked=sum(len(p.derived_from or ()) for p in applied),
         replaces_linked=sum(len(p.replaces or ()) for p in applied),
-        embedding_model=embedder.model_name,
-        embedding_dim=embedder.dim,
+        embedding_model=b.embedder.model_name,
+        embedding_dim=b.embedder.dim,
     )
+
+
+async def store_source_batch(
+    input: KnowledgeBulkAddInput, source: SourceBatch
+) -> SourceBatchStored:
+    """A source worker's batch, `input`'s entries in their order, written as
+    knowledge.bulk_add writes its entries, with `source`'s additions (`_bulk_write`): the
+    entries after the first one it refuses are left out, and nothing else of the call is
+    written when the write fails."""
+    b, _ = await _bulk_write(input, source)
+    return SourceBatchStored(b.outcomes, b.admission)
+
+
+async def _bulk_write(
+    input: KnowledgeBulkAddInput, source: SourceBatch | None = None
+) -> tuple[_Bulk, list[_BulkStored]]:
+    """knowledge.bulk_add's write: the call as `_store_bulk_under_claim` left it, with the
+    entries stored.
+
+    With a `source`, `input` is a source worker's batch, and only then: the rows are
+    written as the worker's (`SYNC_WORKER_ACTOR`, the subject in each entry's metadata,
+    as `handle_knowledge_upsert`'s `author` writes them); `source.priors` and
+    `source.screens` stand for the write's own read and screen; the review judges the
+    entries as `source.review_route`; each check that concerns one entry is made in entry
+    order and cuts the batch at the first entry it refuses (`_source_checks`), which keeps
+    a `refused` outcome with its error's code while those after it get none; the
+    embedding call's length answer is raised as EmbedderInputTooLarge; each row stores
+    its access list and its extraction's marks; the inserts run inside
+    `source.commit_guard()`; and the entries of a commit whose rows are in answer
+    `published`. A failure of the whole call (the turn's guard, a store, the provider, the
+    org's documents limit) raises with nothing written. Without a `source`, each of those
+    checks refuses the whole call."""
+    _refuse_access_lists(input.entries)
+    stamp = authorship(input)
+    if source is not None:
+        stamp["actor"] = SYNC_WORKER_ACTOR
+    uris = [e.source_uri for e in input.entries]
+    _refuse_repeated(uris)
+    org, ns = input.org, input.namespace
+    drafted = await _draft_links(org, ns, stamp, input.entries)
+    folded = [
+        e.model_copy(
+            update={
+                "metadata": _worker_stamped(folded_metadata(e), source),
+                **drafted.get(e.source_uri, {}),
+            }
+        )
+        for e in input.entries
+    ]
+    if source is None:
+        folded, screens = await _screened_entries(org, ns, folded)
+    else:
+        screens = _prescreened(folded, source.screens)
+    input = input.model_copy(update={"entries": folded})
+    sent = [
+        link_targets.LinkEntry(e.source_uri, e.derived_from, e.replaces, e.tags)
+        for e in input.entries
+    ]
+    links = dict(zip(uris, await link_targets.resolve_many(org, ns, sent), strict=True))
+    embedder = get_embedder()
+    await codes_state.refuse_width("chunks", embedder.dim)
+    if source is not None:
+        priors = {u: source.priors[u] for u in uris if u in source.priors}
+    else:
+        with _guarded_reads(input.entries):
+            priors = {
+                d.source_uri: d
+                for d in await documents_repo.get_many_by_uris(
+                    org, ns, uris, include_superseded=True
+                )
+            }
+    b = _Bulk(
+        input, stamp, embedder, _NOT_YET, priors, {}, NO_NEW_TEXT, {}, links, {}, screens, source
+    )
+    # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
+    # The review's refusals come first, as for a single write, and refuse only their entry;
+    # the entries it holds as drafts are not embedded.
+    if source is not None:
+        writing, held, windows = await _source_checks(b)
+    else:
+        (writing, held), windows = await _bulk_checks(b), None
+    embedded = await _embed_entries(
+        org,
+        ns,
+        writing,
+        embedder,
+        priors,
+        b.plans,
+        b.carried,
+        screens,
+        windows=windows,
+        path="worker_put_batch" if source is not None else "bulk_add",
+        length_answer=source is not None,
+    )
+    b.now = datetime.now(UTC).replace(tzinfo=None)  # once embedded, as a single write's
+    rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
+    stored: list[_BulkStored] = []
+    if writing or rebuilding or held:
+        claimed = [e.source_uri for e in writing + rebuilding + held]
+        async with source_claims.holding_sources(org, ns, claimed):
+            stored = await _store_bulk_under_claim(b, embedded, rebuilding, held)
+    own = {s.entry.source_uri: int(s.doc_row["version"]) for s in stored}
+    try:
+        await _retire_overtaken(org, ns, own, b.now, embedder.model_name, replacing=input.replace)
+    except documents_repo.OlderNotRetired:
+        if source is None:
+            raise
+        # The rows are in: the batch's entries are written, as a single write's would be.
+    return b, stored
+
+
+async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_KnowledgeBulkEntry]]:
+    """knowledge.bulk_add's checks before any entry is embedded, setting `b.plans`,
+    `b.outcomes`, `b.admission` and `b.carried`: the review's refusals (`_judged`), which
+    refuse only their entry, the plans, the held tags, the required suites (`_kept_back`)
+    and the org's documents limit, the last three refusing the whole call. Answers the
+    entries to write and those held as drafts."""
+    input, priors, stamp = b.input, b.priors, b.stamp
+    org, ns = input.org, input.namespace
+    judged = await _judged(input, input.entries, priors, stamp["actor"], b.links)
+    kept = [e for e in input.entries if e.source_uri not in judged.refused]
+    b.plans = _bulk_plans(input, kept, priors, stamp)
+    await legal_holds.assert_tags_kept(
+        org, ns, {e.source_uri: (priors.get(e.source_uri), e.tags) for e in kept}
+    )
+    b.outcomes, b.admission = await _kept_back(
+        input, kept, priors, b.embedder.model_name, stamp, judged.drafts
+    )
+    b.outcomes.update(judged.refused)
+    held = [e for e in kept if e.source_uri in judged.drafts and e.source_uri not in b.outcomes]
+    writing = [
+        e for e in kept if e.source_uri not in b.outcomes and e.source_uri not in judged.drafts
+    ]
+    new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
+    await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
+    b.carried = await discussion_writes.carried_maps(
+        [(priors.get(e.source_uri), e.content, e.metadata) for e in writing]
+    )
+    return writing, held
+
+
+def _worker_stamped(metadata: dict[str, Any], source: SourceBatch | None) -> dict[str, Any]:
+    """`metadata` naming the worker subject a source worker's batch writes for, as
+    `_upsert_stamp` names a put's; as it is for any other bulk write."""
+    if source is None:
+        return metadata
+    return {**metadata, "source_worker_subject": source.author}
+
+
+def _prescreened(
+    entries: Sequence[_KnowledgeBulkEntry], screens: Mapping[str, screening.Screened]
+) -> dict[str, screening.Screened]:
+    """A source worker's screens of `entries`, by source_uri, each entry sending the text
+    its screen left. An entry with none, or with other text, is a caller's error: the
+    batch never embeds a text it did not screen."""
+    out: dict[str, screening.Screened] = {}
+    for e in entries:
+        s = screens.get(e.source_uri)
+        if s is None or s.content != e.content:
+            raise RuntimeError("a source batch entry is not the text its screen left")
+        out[e.source_uri] = s
+    return out
+
+
+def _cut_at(entries: Sequence[_KnowledgeBulkEntry], refused: Collection[str]) -> int:
+    """The index of the first of `entries` named in `refused`; their count for none."""
+    return next((i for i, e in enumerate(entries) if e.source_uri in refused), len(entries))
+
+
+def _refused_by(
+    uri: str, head: DocumentRow | None, no: LoomServerError
+) -> _KnowledgeBulkEntryOutcome:
+    """The `refused` outcome of the entry at `uri` that `no` refuses alone."""
+    why = _KnowledgeEntryRefusal(code=no.code, reason=str(no.extra.get("reason") or ""))
+    return _entry_outcome(uri, "refused", write_outcome.live_of(head).revision, why)
+
+
+async def _source_checks(
+    b: _Bulk,
+) -> tuple[
+    list[_KnowledgeBulkEntry],
+    list[_KnowledgeBulkEntry],
+    list[tuple[list[Chunk], frozenset[int]]],
+]:
+    """A source worker's batch checked in entry order before any entry is embedded,
+    setting `b.plans`, `b.outcomes`, `b.admission` and `b.carried`: the review's refusals
+    (`_judged`), each entry's plan and storable row (`_plan`, `check_storable`), the
+    held-tag check, read only for an entry that drops a `source:*` tag of its prior row,
+    the required suites (`_kept_back`, CHECKS_REQUIRED) and the chunk cap. The batch is
+    cut at the first entry a check refuses, which answers `refused` with its error's
+    code; the entries after it are dropped with no outcome. The org's documents limit
+    refuses the whole call. Answers the entries to write, those held as drafts and the
+    windows of each entry to write, aligned."""
+    input, priors, stamp = b.input, b.priors, b.stamp
+    org, ns = input.org, input.namespace
+    kept = list(input.entries)
+    place = {e.source_uri: i for i, e in enumerate(kept)}  # the call's order
+
+    def cut(i: int, outcome: _KnowledgeBulkEntryOutcome) -> None:
+        for e in kept[i + 1 :]:
+            b.outcomes.pop(e.source_uri, None)
+        b.outcomes[kept[i].source_uri] = outcome
+        del kept[i:]
+
+    judged = await _judged(input, kept, priors, stamp["actor"], b.links, route=b.route)
+    if (i := _cut_at(kept, judged.refused)) < len(kept):
+        cut(i, judged.refused[kept[i].source_uri])
+    for i, e in enumerate(kept):
+        uri, prior = e.source_uri, priors.get(e.source_uri)
+        try:
+            b.plans[uri] = _plan(prior, e, stamp)
+            documents_repo.check_storable(
+                [{**b.plans[uri].author, "org": org, "namespace": ns, "source_uri": uri}]
+            )
+            await legal_holds.assert_tags_kept(org, ns, {uri: (prior, e.tags)})
+        except (ValidationError, LegalHoldError) as no:
+            cut(i, _refused_by(uri, prior, no))
+            break
+    settled, b.admission = await _kept_back(
+        input, kept, priors, b.embedder.model_name, stamp, judged.drafts
+    )
+    b.outcomes.update(settled)
+    held_back = {u for u, o in settled.items() if o.outcome == "refused"}
+    if (i := _cut_at(kept, held_back)) < len(kept):
+        cut(i, settled[kept[i].source_uri])
+    held = [e for e in kept if e.source_uri in judged.drafts and e.source_uri not in b.outcomes]
+    writing = [
+        e for e in kept if e.source_uri not in b.outcomes and e.source_uri not in judged.drafts
+    ]
+    new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
+    await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
+    b.carried = await discussion_writes.carried_maps(
+        [(priors.get(e.source_uri), e.content, e.metadata) for e in writing]
+    )
+    windows: list[tuple[list[Chunk], frozenset[int]]] = []
+    for e in writing:
+        uri = e.source_uri
+        try:
+            windows.append(
+                await _entry_windows(
+                    place[uri],
+                    e,
+                    b.embedder,
+                    priors.get(uri),
+                    b.plans[uri],
+                    b.carried.get(uri),
+                    b.screens.get(uri),
+                    b.hidden(uri),
+                )
+            )
+        except ValidationError as no:
+            cut(place[uri], _refused_by(uri, priors.get(uri), no))
+            break
+    writing = writing[: len(windows)]
+    held = [e for e in held if place[e.source_uri] < len(kept)]
+    return writing, held, windows
 
 
 async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> KnowledgeBulkAddOutput:

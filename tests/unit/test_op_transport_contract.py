@@ -202,6 +202,19 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # An upload names the hash of its text and what the text is.
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    # A batch's one entry, as an upload's.
+    "knowledge.source.worker.put_batch": {
+        "entries": [
+            {
+                "document_id": "probe",
+                "revision": "r1",
+                "title": "probe",
+                "payload": "probe",
+                "text_sha256": "a" * 64,
+                "mime_type": "text/plain",
+            }
+        ]
+    },
     # A document draft's id is a UUID.
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
     # A live source's spec is approved by its digest, 64 lower-case hex characters.

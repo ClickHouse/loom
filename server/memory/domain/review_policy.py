@@ -609,6 +609,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
             "knowledge.source.worker_approve",

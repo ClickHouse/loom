@@ -115,6 +115,7 @@ ROUTES: tuple[Route, ...] = (
         "exempt",
         (
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.stored",
             "knowledge.source.worker.claim",

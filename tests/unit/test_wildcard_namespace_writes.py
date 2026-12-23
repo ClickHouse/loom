@@ -232,6 +232,7 @@ def test_a_snapshot_of_star_is_admitted() -> None:
     "name",
     [
         "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
         "knowledge.source.worker.stored",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.renew",

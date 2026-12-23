@@ -233,6 +233,27 @@ async def kept_out_by_store(
     return await _held_off_loop(org, erased, at, title, text)
 
 
+async def kept_out_among(
+    org: str, namespace: str, versions: Sequence[tuple[str, str, str]]
+) -> list[SuppressionEntry | None]:
+    """`kept_out_by_store` for several versions of `namespace`'s documents, each an
+    (address, title, text), aligned: one read of the entries that erased any of them
+    whole, and the text of only those an entry erased read. SuppressionUnreadable as
+    there."""
+    if not versions:
+        return []
+    ats = [address_sha256(address) for address, _, _ in versions]
+    try:
+        with sequential_reads():
+            erased = await speaker_entries.erased_whole_among(org, namespace, ats)
+    except Exception as e:  # any failed read stops the write, never lets it through
+        raise SuppressionUnreadable(namespace) from e
+    return [
+        await _held_off_loop(org, [e for e in erased if at in e.added], at, title, text)
+        for at, (_, title, text) in zip(ats, versions, strict=True)
+    ]
+
+
 async def suppressor(org: str, namespace: str) -> Suppressor:
     """The namespace's suppressor, from one keyed read. SuppressionUnreadable on a failed
     read, an undecodable entry or more than `erasure_keep_out_max_entries`."""
@@ -429,6 +450,7 @@ __all__ = [
     "audit_dropped",
     "audit_rows",
     "entry_ids",
+    "kept_out_among",
     "kept_out_by_store",
     "record_held",
     "suppressor",

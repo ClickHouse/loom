@@ -675,6 +675,52 @@ namespace does not wait for it to lapse. A `put` already past its last proof whe
 source is removed is retired by the queue, which waits out a turn's bound
 ([removing an assigned source](#removing-an-assigned-source)).
 
+**A batch of uploads.** `knowledge.source.worker.put_batch` (experimental) carries 1 to
+500 documents of a turn, each with a put's fields, and every claim lists `put_batch`
+in `server_features`. While an upgrade rolls, a replica of the build before answers the
+op 404 as one it does not serve, and a worker uploads those documents with `put`, which
+both builds serve. A text type carries its text as a
+`put` does. A document type the deployment's extractor converts, such as
+`application/pdf`, carries base64 of the file's bytes with `payload_encoding: base64`
+and the bytes' SHA-256 as `text_sha256`, at most four of them a call and at most the
+file bound a source's sync reads (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`). Its copy
+stores the extractor's Markdown and the bytes' hash as `source_bytes_sha256`, and an
+entry whose copy holds the same bytes, revision, title and list answers `unchanged`
+without an extraction, so a batch sent again costs the extractor nothing. A document id
+appears once a call, and the call is refused with 422 otherwise.
+
+Each entry answers what a `put` of it alone would: `stored`, `unchanged`, `too_large`,
+`over_cap`, `over_budget` or `access_missing`, and for a document type `no_extractor`
+(no extractor of the deployment converts it) or `extraction_failed` (the extractor's
+code is the `reason`). The entries are taken in order and the call stops at the first
+that fails: that entry answers `failed` with the `error_code`, `reason` and
+`retry_after_s` a `put` of it would have been refused with (`SOURCE_ADDRESS_TAKEN`,
+`CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason `secret_refused`, and so on), and
+every later entry answers `not_attempted` and is not written. An entry is written whole
+or not at all.
+
+The call decides the whole batch before it writes: one keyed read of the copies at the
+entries' addresses, the exclusion list and the card's tags once, each entry's access
+list, fields and payload, one read of the person erasures' keep-out entries, one screen
+of every text, and then, entry by entry, the address another writer holds, the
+`unchanged` rule, the source's cap (each new copy of the call counted) and the entry's
+label. The entries left are written on the bulk write path: one embedding pass, one
+chunks insert and one documents commit under the turn's proof, as `put` writes its copy.
+A failure of that write as a whole (the turn ended, a store, the provider) writes none
+of them and ends the batch at its first. When the provider refuses a window of several
+entries as too long without naming it, the first answers `failed` with `BATCH_SPLIT`,
+and the worker sends them again in smaller batches. A dependency that cannot answer
+now, the extractor, the embedding provider or a store, answers its code, such as
+`EXTRACTOR_UNAVAILABLE` or `PROVIDER_UNAVAILABLE`, with the wait it asked for in
+`retry_after_s`, or 30 seconds. A claim that does not hold before any entry is
+answered refuses the call (409 `CLAIM_LOST`); after that it is the `failed` code of the
+entry it stopped at. The worker sends each call with an
+[idempotency key](../reference/http-api.md#idempotency) that names one batch of one
+turn, so a batch sent again answers what the first answered and writes nothing. One
+audit row records the call: the source, the number of copies stored, the writer rule,
+and by the hash of its address the label of each of the first 200 copies whose label is
+not computed from the writer's reads alone.
+
 **What Loom holds.** `stored` answers a page of the source's own key range in address
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and
