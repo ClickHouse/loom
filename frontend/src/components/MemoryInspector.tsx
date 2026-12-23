@@ -1677,7 +1677,7 @@ export function MemoryInspector({
     setDetail({ ...detail, tags: nextTags, kept_tags: prevKept?.length ? change(prevKept) : prevKept });
     // A read still out answers the tags this edit replaces: the edit owes the read in its place.
     if (showChange()) tagsOwed.current = "read";
-    let kept: Awaited<ReturnType<typeof keptRecheck>>["kept"] | undefined;
+    let kept: Awaited<ReturnType<typeof keptTime>>["kept"] | undefined;
     let sent: string[] = nextTags;
     const write = queueWrite(async () => {
       const now = await keptTime(detail);

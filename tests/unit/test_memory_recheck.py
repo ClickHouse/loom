@@ -832,6 +832,37 @@ def test_a_batch_restatement_confirms_a_time_a_confirmation_moves() -> None:
     assert not confirms(recheck_at=passed, recheck_after_seconds=_WEEK, status="conflicted")
 
 
+def test_a_batch_entry_that_says_another_scope_or_stage_writes_its_own_version() -> None:
+    """Fails when a batch entry repeating the stored text with another scope or stage
+    (`bulk_rows._says_otherwise`) is taken for an unchanged restatement that only moves the
+    recheck time: it builds a version of its own, which `_full_version_row` confirms."""
+    from server.memory.app.bulk_rows import _bulk_skip_gate
+
+    live = _row(memory_key="k", recheck_at=_NOW - timedelta(days=1), recheck_after_seconds=_WEEK)
+
+    def gate(**over: Any) -> tuple[bool, list[str]]:
+        entry = SimpleNamespace(
+            memory_key="k",
+            value=live.value,
+            tags=(),
+            sensitivity="",
+            pinned=False,
+            ttl_seconds=None,
+            stage=None,
+            memory_type="semantic",
+        )
+        for name, value in over.items():
+            setattr(entry, name, value)
+        state = _BulkWriteState(
+            existing_rows={"k": live}, existing_sha={"k": "s"}, now_utc=_NOW.replace(tzinfo=UTC)
+        )
+        return _bulk_skip_gate(entry, "s", state, None), list(state.confirms)
+
+    assert gate() == (True, ["k"])
+    assert gate(stage="undecided") == (False, [])
+    assert gate(tags=["scope:session", "lineage:s1"]) == (False, [])
+
+
 def test_a_merged_row_is_due_when_its_first_source_is_at_the_shortest_cadence() -> None:
     from tests.unit.test_memory_consolidate_handler import _T0, _cand, _input
 

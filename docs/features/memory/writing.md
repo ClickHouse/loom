@@ -558,8 +558,9 @@ which tells the two apart; a dispute or a retired row still decides first. `memo
 marks the row's line `(recheck due)`, `context.pack` marks it `recheck_due=true`, and
 `memory.ask` names the due keys it cited under `recheck_due_keys`, the id of a passage of a
 long value's chunks among them when a row of its key that the caller may read is due: the
-writers of a key share its chunks. `memory.get` of that passage's id answers its
-`recheck_due` the same way. The row is listed under the kind `recheck_due` in
+writers of a key share its chunks. `memory.get` of that passage's id answers
+`recheck_due: true` when a row of its key that the caller may read is due, whichever
+agent wrote it. The row is listed under the kind `recheck_due` in
 [the worklist](../namespaces-and-sharing.md#the-worklist).
 
 The agent or a person checks the limit at its source. If it still holds, they confirm it:

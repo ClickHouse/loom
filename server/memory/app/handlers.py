@@ -379,10 +379,11 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
 async def _passage_recheck(
     input: MemoryGetInput, parent: str, user_id: str | None
 ) -> dict[str, Any]:
-    """The recheck state a read of a passage of `parent`'s memory.set chunks serves, read as
-    memory.ask reads it for a passage it cites (`ask.pool._mark_recheck`): from the live
-    heads of the key under each writer of `user_id` (the chunks' own bound) the request may
-    read. Nothing for a conversation's passage. Fail-open: the state is advisory."""
+    """The recheck state a read of a passage of `parent`'s memory.set chunks serves, from the
+    live heads of the key under every writer of `user_id` (the chunks' own bound) that the
+    request may read, as memory.ask reads a passage it cites (`ask.pool._mark_recheck`),
+    which a private read bound to one agent narrows to that agent's. Nothing for a
+    conversation's passage. Fail-open: the state is advisory."""
     if not parent:
         return {}
     from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S
