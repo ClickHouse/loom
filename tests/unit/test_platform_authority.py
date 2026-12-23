@@ -72,6 +72,7 @@ from server.tasks.store import repo as tasks_repo
 from server.tracker.app import registry_sources
 from server.tracker.app import sources as tracker_sources
 from server.transport import mcp_auth, mcp_call
+from server.transport.code_answers import ABSTAIN_REPO_NOT_INDEXED
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
@@ -423,9 +424,11 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
     gate. Its note adds nothing that tells that index from a name that does not exist: it
     is the read's, from the token alone, and none above a read. While a self-service
     registry is unread every name is refused as given, so the three answers are one; once
-    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE, and so is
-    the restricted repository, which the listings keep from the caller (it has no
-    directory row), while the closed one is refused on its name."""
+    it is read, or with self-service off, a missing name is UNKNOWN_NAMESPACE to a write
+    and a repository no index holds to a read (the client here names no repository of its
+    own, so it is offered no other one), and so is the restricted repository, which the
+    listings keep from the caller (it has no directory row), while the closed one is
+    refused on its name."""
     from server.identity.app import registration
 
     monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **_k: None)
@@ -456,8 +459,10 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
                 assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
-            code = "abstain_code" if op.read_only else "code"
-            assert unknown[code].upper() == "UNKNOWN_NAMESPACE", unknown
+            if op.read_only:
+                assert unknown["abstain_code"] == ABSTAIN_REPO_NOT_INDEXED, unknown
+            else:
+                assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
             assert authz.UNWIELDED_NOTE not in json.dumps(unknown)
 
 
