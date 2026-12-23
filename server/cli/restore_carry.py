@@ -2200,6 +2200,7 @@ async def apply_record(
             sessions_from=_sessions_from(header, ""),
             receipts_from=_instant(header, "receipts_from", ""),
             newest=_newest_deletes(path),
+            newest_rows=_newest_rows(path),
             deleted=_deletes_of_keys(path),
             **_key_carries(path),
             orgs=None if orgs is None else frozenset(orgs),
@@ -2630,6 +2631,8 @@ class _Apply:
     failed_keys: set[tuple[str, ...]] = field(default_factory=set)
     # The delete of each key that removed the newest version (`_newest_deletes`).
     newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
+    # And the memory id and type of the row it removed (`_newest_rows`).
+    newest_rows: dict[tuple[str, ...], tuple[str, str]] = field(default_factory=dict)
     # The time of each key's last delete the record proves, and the types of the rows its
     # deletes removed, each with the last that removed one of it (`_deletes_of_keys`).
     deleted: dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]] = field(
@@ -2965,6 +2968,19 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
     """The version, and the version checked, of the record's delete of each key that
     removed the newest version: the one tombstone the apply writes for the key stands for
     that delete (`_trace`), which removed every version through it."""
+    return {k: (int(e["version"]), e["checked"]) for k, e in _newest_entries(path).items()}
+
+
+def _newest_rows(path: Path) -> dict[tuple[str, ...], tuple[str, str]]:
+    """The memory id and the type of the row the delete of each key `_newest_deletes`
+    names removed, which the tombstone the apply writes for it in a copy that holds no
+    row of the key keeps (`_keep_delete`)."""
+    return {
+        k: (str(e["memory_id"]), str(e["memory_type"])) for k, e in _newest_entries(path).items()
+    }
+
+
+def _newest_entries(path: Path) -> dict[tuple[str, ...], dict[str, Any]]:
     from server.memory.store.rows import identity_key
 
     newest: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -2972,9 +2988,9 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
         if e.get("unproven"):  # the apply writes no tombstone for it
             continue
         held = newest.get(key := identity_key(e))
-        if held is None or (_removed(e), int(e["version"])) > (_removed(held), held["version"]):
-            newest[key] = {"version": int(e["version"]), "checked": e["checked"]}
-    return {k: (d["version"], d["checked"]) for k, d in newest.items()}
+        if held is None or (_removed(e), int(e["version"])) > (_removed(held), int(held["version"])):
+            newest[key] = e
+    return newest
 
 
 def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]]:
@@ -3165,7 +3181,32 @@ async def _headless(
     run.tombstoned.add(key)
     if not found:
         return left
+    if run.apply and not deleted:
+        await _keep_delete(run, e)
     return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
+
+
+async def _keep_delete(run: _Apply, e: dict[str, Any]) -> None:
+    """The tombstone of the record's newest delete of a key the copy holds no row of,
+    written into its history alone once the rows derived from the deleted value are
+    retired, with the trace the apply's tombstone over a head names (`_trace`), over none:
+    a later export of the copy reads the delete, with its bound, from it, so a restore of
+    the same backup again and an apply of that record retire those rows again. The copy
+    lacks the deleted value: the tombstone holds none."""
+    import server.memory.store as memory_repo
+    from server.memory.store.rows import identity_key
+
+    key = identity_key(e)
+    memory_id, memory_type = run.newest_rows[key]
+    await memory_repo.keep_history_tombstone(
+        key,
+        memory_id,
+        run.newest[key][0],
+        memory_type=memory_type,
+        at=run.deleted[key][0],
+        trace=_trace(run, e, 0),
+        ch=run.ch,
+    )
 
 
 async def _unproven_rows(

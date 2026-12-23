@@ -627,6 +627,9 @@ class _Copy:
         # read it (`scrub_absent_version`), with its flags.
         self.texts: dict[tuple[str, ...], tuple[bool, set[str]]] = {}
         self.absent: list[tuple[Any, ...]] = []
+        # The history tombstones `keep_history_tombstone` was asked for: of a delete of a
+        # key the copy holds no row of, with its version, type and trace.
+        self.tombstones: list[tuple[Any, ...]] = []
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
             """An in-process op that records its `at`th argument (its keywords when it
@@ -687,6 +690,11 @@ class _Copy:
         async def keep_history_row(key: Any, memory_id: str, version: int, **_: Any) -> None:
             self.history.append((key, memory_id, version, self.names()))
 
+        async def keep_history_tombstone(
+            key: Any, memory_id: str, version: int, *, memory_type: str, trace: str, **_: Any
+        ) -> None:
+            self.tombstones.append((key, memory_id, version, memory_type, trace))
+
         async def scrub_absent(
             key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
         ) -> tuple[bool, set[str]]:
@@ -703,6 +711,7 @@ class _Copy:
         erased = SimpleNamespace(status="completed", residue_count=0, failure_reason="")
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
         monkeypatch.setattr(memory_repo, "keep_history_row", keep_history_row)
+        monkeypatch.setattr(memory_repo, "keep_history_tombstone", keep_history_tombstone)
         monkeypatch.setattr(handlers, "carry_tombstone", issuer("memory.delete", 99))
         ch.on("(scope_kind, scope_value, agent, user_id, session_id, kind", held_fingerprints)
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
@@ -1106,6 +1115,12 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
     calls = [(identity, types, 10, versioned, a) for a in (False, True)]
     assert asked == ([] if held is None else calls)
     assert copy.issued == [] and copy.audits == []
+    # Over no row, the apply keeps the newest delete's tombstone in the copy's history,
+    # which a record of the copy reads it from.
+    carried = "10" if checked is None else f"10:{checked}"
+    trace = f"restore-carry:{_iso(NOW)}@{carried}/0/{memory_type}:10:{DELETED_AT}"
+    kept = [(identity, "m-k1", 10, memory_type, trace)]
+    assert copy.tombstones == (kept if retired and not tombstoned else [])
 
 
 def test_a_key_the_copy_holds_no_row_of_retires_what_each_of_its_deletes_removed(

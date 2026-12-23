@@ -1100,9 +1100,12 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     row of the key, and rows search serves without one. After the backup the store
     deleted the key. The apply retires them as the delete did, which `memory.search_trace`
     then no longer returns; the dry run counts them and leaves them, and a second apply
-    finds none left. When the store wrote the key again after the delete and the backup
-    copied the derived tables after that write, they hold its rows live and the deleted
-    value's retired: the apply leaves them, as the delete never removed them."""
+    finds none left. A record of the applied copy carries the delete, which the apply
+    keeps in the copy's history: an apply of it to another restore of the backup retires
+    them again, and a second finds none left. When the store wrote the key again after
+    the delete and the backup copied the derived tables after that write, they hold its
+    rows live and the deleted value's retired: the apply leaves them, as the delete never
+    removed them."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1182,6 +1185,27 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
     skipped = "skipped: the copy does not hold the key"
     expected = [f"would issue, {retired}", f"issued, {retired}", skipped]
     assert statuses == ([skipped] * 3 if again else expected)
+    if again:
+        return
+    second = tmp_path / "second.jsonl"
+    assert await restore_carry.export(store, second, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert held() == copied and await traced()
+    statuses = []
+    for _ in range(2):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                second, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
+        assert written["memory_id"] in line, line
+        statuses.append(line.split(": ", 1)[1])
+        assert held() == {"search": 0, "chunks": 0}, out
+        assert not await traced(), out
+    assert statuses == [f"issued, {retired}", skipped]
 
 
 @pytest.mark.parametrize("op", ["memory.delete", "memory.delete_version"])
